@@ -5,7 +5,8 @@
 //! 2. **Stream Cache**: resolved stream URLs with quality badges, validated against URL expiry
 //!    (`extract_url_expire`, `is_stream_url_fresh`).
 //! 3. **Playlist & Library Cache**: serialized playlists and library listings with staleness tracking.
-//! 4. **Track Enrichment**: per-track cover URLs, synced/plain lyrics, lyrics status, and average bitrate.
+//! 4. **Track Enrichment & Lyrics Offsets**: per-track cover URLs, synced/plain lyrics, lyrics
+//!    status, average bitrate, and persistent per-track lyrics sync offsets.
 //! 5. **Maintenance**: runtime enable/disable (clearing records when disabled) and re-exports of the
 //!    on-disk media cache pruning helpers from the `media` submodule.
 
@@ -28,6 +29,9 @@ pub const DEFAULT_CACHE_LIMIT_GB: u8 = 1;
 pub const MAX_CACHE_LIMIT_GB: u8 = 10;
 pub const GIGABYTE: u64 = 1024 * 1024 * 1024;
 pub const DEFAULT_CACHE_LIMIT_BYTES: u64 = (DEFAULT_CACHE_LIMIT_GB as u64) * GIGABYTE;
+pub const MIN_LYRIC_OFFSET_MS: i32 = -5_000;
+pub const MAX_LYRIC_OFFSET_MS: i32 = 5_000;
+pub const LYRIC_OFFSET_STEP_MS: i32 = 100;
 
 const CACHE_SCHEMA_VERSION: i64 = 3;
 const MAX_CACHE_DB_PAGES: i64 = 32_768;
@@ -166,6 +170,11 @@ impl CacheDb {
                  lyrics_status TEXT NOT NULL DEFAULT 'NONE',
                  average_bitrate INTEGER NOT NULL DEFAULT 0,
                  updated_at INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE IF NOT EXISTS lyrics_offsets (
+                 track_id TEXT PRIMARY KEY,
+                 offset_ms INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL
              );
              CREATE INDEX IF NOT EXISTS stream_cache_expiry_idx ON stream_cache(expires_at);
              CREATE INDEX IF NOT EXISTS playlist_cache_updated_idx ON playlist_cache(updated_at);
@@ -584,6 +593,92 @@ impl CacheDb {
             tracing::warn!("[sonata:cache] library-write failed key={key} error={error}");
         }
     }
+
+    /// Returns the persisted lyrics sync offset in milliseconds for `track_id`, or `0` if unset.
+    ///
+    /// User-configured sync offsets remain readable even when ephemeral metadata caching is disabled.
+    pub fn get_lyric_offset_ms(&self, track_id: &str) -> i32 {
+        if track_id.is_empty() {
+            return 0;
+        }
+        let guard = self.lock_conn();
+        let Ok(mut stmt) =
+            guard.prepare_cached("SELECT offset_ms FROM lyrics_offsets WHERE track_id = ?1")
+        else {
+            return 0;
+        };
+        stmt.query_row(params![track_id], |row| row.get::<_, i64>(0))
+            .ok()
+            .map(|ms| {
+                clamp_lyric_offset_ms(ms.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+            })
+            .unwrap_or(0)
+    }
+
+    /// Persists a clamped per-track lyrics sync offset in milliseconds, deleting rows reset to `0`.
+    ///
+    /// User-configured sync offsets persist independently of ephemeral cache enablement and pruning.
+    pub fn set_lyric_offset_ms(&self, track_id: &str, offset_ms: i32) {
+        if track_id.is_empty() {
+            return;
+        }
+        let clamped = clamp_lyric_offset_ms(offset_ms);
+        let guard = self.lock_conn();
+        if clamped == 0 {
+            if let Err(error) = guard
+                .prepare_cached("DELETE FROM lyrics_offsets WHERE track_id = ?1")
+                .and_then(|mut stmt| stmt.execute(params![track_id]))
+            {
+                tracing::warn!(
+                    "[sonata:cache] lyric-offset-delete failed track_id={track_id} error={error}"
+                );
+            }
+            return;
+        }
+        let now = now_secs() as i64;
+        if let Err(error) = guard
+            .prepare_cached(
+                "INSERT INTO lyrics_offsets (track_id, offset_ms, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(track_id) DO UPDATE SET offset_ms = excluded.offset_ms, updated_at = excluded.updated_at",
+            )
+            .and_then(|mut stmt| stmt.execute(params![track_id, i64::from(clamped), now]))
+        {
+            tracing::warn!(
+                "[sonata:cache] lyric-offset-write failed track_id={track_id} error={error}"
+            );
+        }
+    }
+}
+
+/// Clamps a per-track lyrics sync offset in milliseconds to `[MIN_LYRIC_OFFSET_MS, MAX_LYRIC_OFFSET_MS]`.
+pub fn clamp_lyric_offset_ms(offset_ms: i32) -> i32 {
+    offset_ms.clamp(MIN_LYRIC_OFFSET_MS, MAX_LYRIC_OFFSET_MS)
+}
+
+/// Applies a lyrics sync offset in milliseconds to a playback position in seconds.
+///
+/// Positive offsets delay lyrics so they appear later: `(position_secs - offset_ms / 1000.0).max(0.0)`.
+pub fn apply_lyric_offset_secs(position_secs: f64, offset_ms: i32) -> f64 {
+    let clamped = clamp_lyric_offset_ms(offset_ms);
+    (position_secs - f64::from(clamped) / 1000.0).max(0.0)
+}
+
+/// Computes the playback seek target in seconds when jumping to a synced lyric line timestamp.
+///
+/// Positive offsets shift playback later to match the delayed lyric display: `(line_time_secs + offset_ms / 1000.0).max(0.0)`.
+pub fn lyric_seek_target_secs(line_time_secs: f64, offset_ms: i32) -> f64 {
+    let clamped = clamp_lyric_offset_ms(offset_ms);
+    (line_time_secs + f64::from(clamped) / 1000.0).max(0.0)
+}
+
+/// Returns the SQLite storage key for per-track lyrics sync offsets, isolating Music Video mode.
+pub fn lyric_offset_storage_key(track_id: &str, video_mode: bool) -> String {
+    if video_mode {
+        format!("{track_id}:video")
+    } else {
+        track_id.to_string()
+    }
 }
 
 fn invalidate_legacy_covers(conn: &Connection) {
@@ -812,5 +907,83 @@ mod tests {
         assert_eq!(db_mode, 0o600);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lyric_offset_helpers_clamp_and_apply_sign_convention() {
+        assert_eq!(clamp_lyric_offset_ms(-9_500), MIN_LYRIC_OFFSET_MS);
+        assert_eq!(clamp_lyric_offset_ms(9_500), MAX_LYRIC_OFFSET_MS);
+        assert_eq!(clamp_lyric_offset_ms(-300), -300);
+
+        // Positive offset delays lyrics (effective lyrics clock moves earlier).
+        assert!((apply_lyric_offset_secs(10.0, 200) - 9.8).abs() < 1e-9);
+        assert!((apply_lyric_offset_secs(0.1, 500) - 0.0).abs() < 1e-9);
+        // Negative offset advances lyrics (effective lyrics clock moves later).
+        assert!((apply_lyric_offset_secs(10.0, -300) - 10.3).abs() < 1e-9);
+
+        // Seeking to a lyric line adds the offset back to playback time.
+        assert!((lyric_seek_target_secs(12.0, 200) - 12.2).abs() < 1e-9);
+        assert!((lyric_seek_target_secs(0.1, -500) - 0.0).abs() < 1e-9);
+
+        assert_eq!(
+            lyric_offset_storage_key("test-track-1", false),
+            "test-track-1"
+        );
+        assert_eq!(
+            lyric_offset_storage_key("test-track-1", true),
+            "test-track-1:video"
+        );
+    }
+
+    #[test]
+    fn persists_updates_clamps_and_resets_lyric_offsets() {
+        let tmp = unique_test_db_path("lyric_offsets");
+        {
+            let db = CacheDb::open_at(&tmp).expect("open sqlite cache");
+            assert_eq!(db.get_lyric_offset_ms("test-track-1"), 0);
+
+            db.set_lyric_offset_ms("test-track-1", 300);
+            assert_eq!(db.get_lyric_offset_ms("test-track-1"), 300);
+
+            // Clamping on write.
+            db.set_lyric_offset_ms("test-track-1", 12_000);
+            assert_eq!(db.get_lyric_offset_ms("test-track-1"), MAX_LYRIC_OFFSET_MS);
+            db.set_lyric_offset_ms("test-track-1", -12_000);
+            assert_eq!(db.get_lyric_offset_ms("test-track-1"), MIN_LYRIC_OFFSET_MS);
+
+            // Video key isolation.
+            let video_key = lyric_offset_storage_key("test-track-1", true);
+            db.set_lyric_offset_ms(&video_key, 400);
+            assert_eq!(db.get_lyric_offset_ms("test-track-1"), MIN_LYRIC_OFFSET_MS);
+            assert_eq!(db.get_lyric_offset_ms(&video_key), 400);
+
+            // Resetting to 0 deletes the row cleanly.
+            db.set_lyric_offset_ms("test-track-1", 0);
+            assert_eq!(db.get_lyric_offset_ms("test-track-1"), 0);
+            let count: i64 = db
+                .lock_conn()
+                .query_row(
+                    "SELECT COUNT(*) FROM lyrics_offsets WHERE track_id = ?1",
+                    params!["test-track-1"],
+                    |row| row.get(0),
+                )
+                .expect("count lyrics_offsets row");
+            assert_eq!(count, 0);
+
+            // Clearing ephemeral cache or disabling caching must not drop user offsets.
+            db.clear_lyrics_cache();
+            db.set_enabled(false);
+            assert_eq!(db.get_lyric_offset_ms(&video_key), 400);
+            db.set_lyric_offset_ms(&video_key, -200);
+            assert_eq!(db.get_lyric_offset_ms(&video_key), -200);
+        }
+
+        // Persisted across reopen without wiping existing tables.
+        let reopened = CacheDb::open_at(&tmp).expect("reopen sqlite cache");
+        assert_eq!(
+            reopened.get_lyric_offset_ms(&lyric_offset_storage_key("test-track-1", true)),
+            -200
+        );
+        cleanup_test_db(&tmp);
     }
 }

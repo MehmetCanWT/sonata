@@ -702,4 +702,9 @@ Net HD albüm kapakları için Ghostty, Kitty, WezTerm veya Foot kullanın.",
         "↑/↓: Seç  Enter: Uygula  r: Yenile  x: Özel Mod  Esc: Kapat",
     tui_audio_pipeline_title: " ✦ Ses Hattı (Detaylı İstatistikler · I) ",
     tui_audio_pipeline_hints: "o: Çıkış Aygıtı  A: Ekolayzer  r: Yenile  Esc/I: Kapat",
+
+    lyrics_sync_offset: "Söz Senkron Ayarı",
+    lyrics_offset_updated: "Söz senkron ayarı güncellendi",
+    lyrics_offset_reset: "Söz senkron ayarı sıfırlandı",
+    tui_help_lyrics_offset: "Söz Senkron: { / }         Kaydır ±100ms  |  \\         Sıfırla (0ms)",
 };

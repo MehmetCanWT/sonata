@@ -699,4 +699,9 @@ For crisp HD album artwork, use Ghostty, Kitty, WezTerm, or Foot.",
         "↑/↓: Select  Enter: Apply  r: Refresh  x: Exclusive  Esc: Close",
     tui_audio_pipeline_title: " ✦ Audio Pipeline (Stats for Nerds · I) ",
     tui_audio_pipeline_hints: "o: Output Device  A: Equalizer  r: Refresh  Esc/I: Close",
+
+    lyrics_sync_offset: "Lyrics Sync Offset",
+    lyrics_offset_updated: "Lyrics sync offset updated",
+    lyrics_offset_reset: "Lyrics sync offset reset",
+    tui_help_lyrics_offset: "Lyrics Sync: { / }         Offset ±100ms |  \\         Reset 0ms",
 };

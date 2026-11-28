@@ -701,4 +701,9 @@ pub const RU: UiStrings = UiStrings {
         "↑/↓: Выбор  Enter: Применить  r: Обновить  x: Монопольный  Esc: Закрыть",
     tui_audio_pipeline_title: " ✦ Звуковой тракт (Статистика · I) ",
     tui_audio_pipeline_hints: "o: Устройство  A: Эквалайзер  r: Обновить  Esc/I: Закрыть",
+
+    lyrics_sync_offset: "Смещение синхронизации текста",
+    lyrics_offset_updated: "Смещение текста обновлено",
+    lyrics_offset_reset: "Смещение текста сброшено",
+    tui_help_lyrics_offset: "Синхр. тек.: { / }         Сдвиг ±100мс   |  \\         Сброс (0мс)",
 };

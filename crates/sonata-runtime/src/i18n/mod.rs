@@ -735,6 +735,12 @@ pub struct UiStrings {
     pub tui_audio_device_hints: &'static str,
     pub tui_audio_pipeline_title: &'static str,
     pub tui_audio_pipeline_hints: &'static str,
+
+    // Lyrics Sync Offset
+    pub lyrics_sync_offset: &'static str,
+    pub lyrics_offset_updated: &'static str,
+    pub lyrics_offset_reset: &'static str,
+    pub tui_help_lyrics_offset: &'static str,
 }
 
 /// Translates common YouTube Music mood and genre chip/tile titles into `Tr` / `Ru`.
@@ -1784,6 +1790,10 @@ mod tests {
             assert!(!s.tui_audio_device_hints.is_empty());
             assert!(!s.tui_audio_pipeline_title.is_empty());
             assert!(!s.tui_audio_pipeline_hints.is_empty());
+            assert!(!s.lyrics_sync_offset.is_empty());
+            assert!(!s.lyrics_offset_updated.is_empty());
+            assert!(!s.lyrics_offset_reset.is_empty());
+            assert!(!s.tui_help_lyrics_offset.is_empty());
         }
     }
 
