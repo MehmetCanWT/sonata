@@ -26,6 +26,7 @@ use sonata_core::providers::hifi::{
     SolvedCipherPair, StreamFallbackMode, StreamResolver, UpgradeDelivery, VideoQualityStream,
 };
 use sonata_core::providers::jiosaavn::{self, ResolvedJioSaavnStream};
+use sonata_core::providers::local::{parse_replaygain_tags, ReplayGainTags};
 use sonata_core::providers::servers::{
     encode_server_item_id, jellyfin, load_server_profiles, parse_server_item_id,
     save_server_profiles, webdav, ServerClient, ServerHealthReport, ServerKind, ServerLibrary,
@@ -654,6 +655,25 @@ pub struct AndroidResolvedStream {
     pub url: String,
     pub badge: String,
     pub headers: Vec<AndroidHeader>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AndroidReplayGain {
+    pub track_gain_db: Option<f32>,
+    pub album_gain_db: Option<f32>,
+    pub track_peak: Option<f32>,
+    pub album_peak: Option<f32>,
+}
+
+impl From<ReplayGainTags> for AndroidReplayGain {
+    fn from(tags: ReplayGainTags) -> Self {
+        Self {
+            track_gain_db: tags.track_gain_db,
+            album_gain_db: tags.album_gain_db,
+            track_peak: tags.track_peak,
+            album_peak: tags.album_peak,
+        }
+    }
 }
 
 impl From<ResolvedStream> for AndroidResolvedStream {
@@ -3057,6 +3077,22 @@ impl SonataAndroidEngine {
         })??;
         Ok(AndroidStatsSummary::from(summary))
     }
+
+    /// Reads ReplayGain (or RFC 7845 Opus R128) loudness and peak tags from a local audio file.
+    pub async fn read_replaygain_tags(&self, file_path: String) -> Option<AndroidReplayGain> {
+        let trimmed = file_path.trim();
+        let plain = trimmed.strip_prefix("file://").unwrap_or(trimmed).trim();
+        if plain.is_empty() {
+            return None;
+        }
+        let path = PathBuf::from(plain);
+        tokio::task::spawn_blocking(move || {
+            parse_replaygain_tags(&path).map(AndroidReplayGain::from)
+        })
+        .await
+        .ok()
+        .flatten()
+    }
 }
 
 #[cfg(test)]
@@ -4021,6 +4057,70 @@ mod tests {
             .await
             .expect("query all time");
         assert_eq!(all.total_plays, 2);
+
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn reads_replaygain_tags_from_synthetic_flac_off_thread() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let base_dir = std::env::temp_dir().join(format!(
+            "sonata_android_rg_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        fs::create_dir_all(&base_dir).expect("create temp dir");
+        let engine = SonataAndroidEngine::new(
+            base_dir.join("cfg").to_string_lossy().into_owned(),
+            base_dir.join("cache").to_string_lossy().into_owned(),
+        )
+        .expect("engine should initialize");
+
+        // Build synthetic FLAC with STREAMINFO + VORBIS_COMMENT ReplayGain tags.
+        let mut flac = Vec::new();
+        flac.extend_from_slice(b"fLaC");
+        flac.push(0x00);
+        flac.extend_from_slice(&[0x00, 0x00, 34]);
+        flac.extend_from_slice(&[0u8; 34]);
+        let tags = [
+            "REPLAYGAIN_TRACK_GAIN=-5.25 dB",
+            "REPLAYGAIN_ALBUM_GAIN=-6.50 dB",
+            "REPLAYGAIN_TRACK_PEAK=0.92",
+            "REPLAYGAIN_ALBUM_PEAK=0.97",
+        ];
+        let mut vc = Vec::new();
+        vc.extend_from_slice(&6u32.to_le_bytes());
+        vc.extend_from_slice(b"Sonata");
+        vc.extend_from_slice(&(tags.len() as u32).to_le_bytes());
+        for tag in tags {
+            vc.extend_from_slice(&(tag.len() as u32).to_le_bytes());
+            vc.extend_from_slice(tag.as_bytes());
+        }
+        let vc_len = vc.len() as u32;
+        flac.push(0x84);
+        flac.push(((vc_len >> 16) & 0xFF) as u8);
+        flac.push(((vc_len >> 8) & 0xFF) as u8);
+        flac.push((vc_len & 0xFF) as u8);
+        flac.extend_from_slice(&vc);
+
+        let flac_path = base_dir.join("sample.flac");
+        fs::write(&flac_path, &flac).expect("write flac");
+
+        let rg = engine
+            .read_replaygain_tags(flac_path.to_string_lossy().into_owned())
+            .await
+            .expect("read replaygain tags");
+        assert!((rg.track_gain_db.unwrap() - (-5.25)).abs() < 1e-5);
+        assert!((rg.album_gain_db.unwrap() - (-6.50)).abs() < 1e-5);
+        assert!((rg.track_peak.unwrap() - 0.92).abs() < 1e-5);
+        assert!((rg.album_peak.unwrap() - 0.97).abs() < 1e-5);
+
+        assert!(engine
+            .read_replaygain_tags(base_dir.join("missing.flac").to_string_lossy().into_owned())
+            .await
+            .is_none());
 
         let _ = fs::remove_dir_all(&base_dir);
     }

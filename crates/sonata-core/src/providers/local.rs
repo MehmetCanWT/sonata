@@ -127,6 +127,24 @@ pub struct LocalScanResult {
     pub folders: Vec<LocalFolder>,
 }
 
+/// ReplayGain (or RFC 7845 Opus R128) loudness and peak metadata parsed from audio tags.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReplayGainTags {
+    pub track_gain_db: Option<f32>,
+    pub album_gain_db: Option<f32>,
+    pub track_peak: Option<f32>,
+    pub album_peak: Option<f32>,
+}
+
+impl ReplayGainTags {
+    fn is_empty(&self) -> bool {
+        self.track_gain_db.is_none()
+            && self.album_gain_db.is_none()
+            && self.track_peak.is_none()
+            && self.album_peak.is_none()
+    }
+}
+
 #[derive(Debug, Default)]
 struct ParsedTags {
     title: Option<String>,
@@ -144,6 +162,7 @@ struct ParsedTags {
     codec: Option<String>,
     is_lossless: bool,
     lyrics: Option<String>,
+    replay_gain: ReplayGainTags,
 }
 
 /// Extracted metadata and audio stream parameters from an in-memory FLAC header slice.
@@ -311,7 +330,7 @@ pub fn parse_audio_file(path: &Path) -> Option<LocalAudioMetadata> {
     if head.len() >= 4 && &head[0..4] == b"fLaC" {
         parse_flac(&mut file, file_size_bytes, &mut parsed);
     } else if head.len() >= 4 && &head[0..4] == b"OggS" {
-        parse_ogg(&mut file, file_size_bytes, &mut parsed);
+        parse_ogg(&mut file, file_size_bytes, true, &mut parsed);
     } else if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WAVE" {
         parse_wav(&mut file, file_size_bytes, &mut parsed);
     } else if head.len() >= 12
@@ -322,7 +341,7 @@ pub fn parse_audio_file(path: &Path) -> Option<LocalAudioMetadata> {
     } else if head.len() >= 8 && &head[4..8] == b"ftyp" {
         parse_mp4(&mut file, file_size_bytes, &ext, &mut parsed);
     } else if (head.len() >= 3 && &head[0..3] == b"ID3") || ext == "mp3" || ext == "aac" {
-        parse_mp3_or_aac(&mut file, file_size_bytes, &ext, &mut parsed);
+        parse_mp3_or_aac(&mut file, file_size_bytes, &ext, true, &mut parsed);
     }
 
     let codec = parsed
@@ -386,6 +405,73 @@ pub fn parse_audio_file(path: &Path) -> Option<LocalAudioMetadata> {
         file_size_bytes,
         cover_path,
     })
+}
+
+/// Parses ReplayGain (or RFC 7845 Opus R128) loudness and peak tags from a local audio file.
+///
+/// Supports FLAC/Ogg Vorbis `VORBIS_COMMENT`, Ogg Opus `R128_*` (with `REPLAYGAIN_*` fallback),
+/// ID3v2.3/v2.4 `TXXX` frames, and MP4/M4A `----` (`com.apple.iTunes`) atoms using bounded reads.
+pub fn parse_replaygain_tags(path: &Path) -> Option<ReplayGainTags> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let file_size_bytes = meta.len();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+
+    let mut file = File::open(path).ok()?;
+    let mut magic = [0u8; 12];
+    let n = file.read(&mut magic).ok()?;
+    let head = &magic[..n];
+    let _ = file.seek(SeekFrom::Start(0));
+
+    let mut parsed = ParsedTags::default();
+    if head.len() >= 4 && &head[0..4] == b"fLaC" {
+        parse_flac(&mut file, file_size_bytes, &mut parsed);
+    } else if head.len() >= 4 && &head[0..4] == b"OggS" {
+        parse_ogg(&mut file, file_size_bytes, false, &mut parsed);
+    } else if head.len() >= 8 && &head[4..8] == b"ftyp" {
+        parse_mp4(&mut file, file_size_bytes, &ext, &mut parsed);
+    } else if (head.len() >= 3 && &head[0..3] == b"ID3") || ext == "mp3" || ext == "aac" {
+        parse_mp3_or_aac(&mut file, file_size_bytes, &ext, false, &mut parsed);
+    }
+
+    if parsed.replay_gain.is_empty() {
+        None
+    } else {
+        Some(parsed.replay_gain)
+    }
+}
+
+/// Computes a linear playback gain multiplier from [`ReplayGainTags`] with clip prevention.
+pub fn compute_replaygain_linear_gain(tags: &ReplayGainTags, prefer_album: bool) -> Option<f32> {
+    let gain_db = if prefer_album {
+        tags.album_gain_db.or(tags.track_gain_db)
+    } else {
+        tags.track_gain_db.or(tags.album_gain_db)
+    }?;
+    if !gain_db.is_finite() {
+        return None;
+    }
+    let peak = if prefer_album {
+        tags.album_peak.or(tags.track_peak)
+    } else {
+        tags.track_peak.or(tags.album_peak)
+    };
+    let mut linear = 10f32.powf(gain_db / 20.0);
+    if !linear.is_finite() {
+        return None;
+    }
+    if let Some(p) = peak.filter(|p| p.is_finite() && *p > 0.0) {
+        if linear * p > 1.0 {
+            linear = 1.0 / p;
+        }
+    }
+    Some(linear.clamp(0.125, 4.0))
 }
 
 /// Converts [`LocalAudioMetadata`] into a Sonata [`Track`] with `local:<encoded_path>` ID.
@@ -782,6 +868,10 @@ fn parse_flac(file: &mut File, _file_size: u64, out: &mut ParsedTags) {
 }
 
 fn parse_vorbis_comment(data: &[u8], out: &mut ParsedTags) {
+    parse_vorbis_comment_inner(data, out, false);
+}
+
+fn parse_vorbis_comment_inner(data: &[u8], out: &mut ParsedTags, is_opus: bool) {
     if data.len() < 8 {
         return;
     }
@@ -806,19 +896,20 @@ fn parse_vorbis_comment(data: &[u8], out: &mut ParsedTags) {
         }
         if let Ok(entry) = std::str::from_utf8(&data[pos..pos + len]) {
             if let Some((key, val)) = entry.split_once('=') {
-                apply_tag_pair(key, val, out);
+                apply_tag_pair_inner(key, val, is_opus, out);
             }
         }
         pos += len;
     }
 }
 
-fn apply_tag_pair(key: &str, raw_val: &str, out: &mut ParsedTags) {
+fn apply_tag_pair_inner(key: &str, raw_val: &str, is_opus: bool, out: &mut ParsedTags) {
     let val = raw_val.trim().trim_end_matches('\0').trim();
     if val.is_empty() {
         return;
     }
-    match key.trim().to_ascii_uppercase().as_str() {
+    let upper = key.trim().to_ascii_uppercase();
+    match upper.as_str() {
         "TITLE" => {
             out.title.get_or_insert_with(|| val.to_string());
         }
@@ -846,8 +937,89 @@ fn apply_tag_pair(key: &str, raw_val: &str, out: &mut ParsedTags) {
         "LYRICS" | "UNSYNCEDLYRICS" => {
             out.lyrics.get_or_insert_with(|| val.to_string());
         }
+        _ => apply_replaygain_tag(&upper, val, is_opus, &mut out.replay_gain),
+    }
+}
+
+fn apply_replaygain_tag(key: &str, raw_val: &str, is_opus: bool, out: &mut ReplayGainTags) {
+    let val = raw_val.trim().trim_end_matches('\0').trim();
+    if val.is_empty() {
+        return;
+    }
+    match key.trim().to_ascii_uppercase().as_str() {
+        "R128_TRACK_GAIN" if is_opus => {
+            if let Some(db) = parse_r128_gain_db(val) {
+                // RFC 7845 R128_* tags take precedence over fallback REPLAYGAIN_* tags in Opus.
+                out.track_gain_db = Some(db);
+            }
+        }
+        "R128_ALBUM_GAIN" if is_opus => {
+            if let Some(db) = parse_r128_gain_db(val) {
+                out.album_gain_db = Some(db);
+            }
+        }
+        "REPLAYGAIN_TRACK_GAIN" => {
+            if let Some(db) = parse_replaygain_db(val) {
+                out.track_gain_db.get_or_insert(db);
+            }
+        }
+        "REPLAYGAIN_ALBUM_GAIN" => {
+            if let Some(db) = parse_replaygain_db(val) {
+                out.album_gain_db.get_or_insert(db);
+            }
+        }
+        "REPLAYGAIN_TRACK_PEAK" => {
+            if let Some(pk) = parse_replaygain_peak(val) {
+                out.track_peak.get_or_insert(pk);
+            }
+        }
+        "REPLAYGAIN_ALBUM_PEAK" => {
+            if let Some(pk) = parse_replaygain_peak(val) {
+                out.album_peak.get_or_insert(pk);
+            }
+        }
         _ => {}
     }
+}
+
+fn parse_replaygain_db(raw: &str) -> Option<f32> {
+    let s = raw.trim().trim_end_matches('\0').trim();
+    if s.is_empty() {
+        return None;
+    }
+    let lower = s.to_ascii_lowercase();
+    let num_str = lower.strip_suffix("db").unwrap_or(&lower).trim();
+    let val = num_str.parse::<f32>().ok()?;
+    if !val.is_finite() {
+        return None;
+    }
+    Some(val.clamp(-24.0, 24.0))
+}
+
+fn parse_replaygain_peak(raw: &str) -> Option<f32> {
+    let s = raw.trim().trim_end_matches('\0').trim();
+    if s.is_empty() {
+        return None;
+    }
+    let val = s.parse::<f32>().ok()?;
+    if !val.is_finite() || val <= 0.0 {
+        return None;
+    }
+    Some(val)
+}
+
+fn parse_r128_gain_db(raw: &str) -> Option<f32> {
+    let s = raw.trim().trim_end_matches('\0').trim();
+    if s.is_empty() {
+        return None;
+    }
+    let q78 = s.parse::<i16>().ok()?;
+    // RFC 7845 Q7.8 is relative to -23 LUFS; shift by +5 dB to align with -18 LUFS ReplayGain.
+    let db = (q78 as f32) / 256.0 + 5.0;
+    if !db.is_finite() {
+        return None;
+    }
+    Some(db.clamp(-24.0, 24.0))
 }
 
 fn parse_leading_u32(val: &str) -> Option<u32> {
@@ -855,7 +1027,13 @@ fn parse_leading_u32(val: &str) -> Option<u32> {
     part.parse::<u32>().ok().filter(|&n| n > 0)
 }
 
-fn parse_mp3_or_aac(file: &mut File, file_size: u64, ext: &str, out: &mut ParsedTags) {
+fn parse_mp3_or_aac(
+    file: &mut File,
+    file_size: u64,
+    ext: &str,
+    scan_audio: bool,
+    out: &mut ParsedTags,
+) {
     let mut id3_offset = 0u64;
     let mut hdr = [0u8; 10];
     if file.read_exact(&mut hdr).is_ok() && &hdr[0..3] == b"ID3" {
@@ -869,6 +1047,10 @@ fn parse_mp3_or_aac(file: &mut File, file_size: u64, ext: &str, out: &mut Parsed
                 parse_id3v2_body(major, flags, &body, out);
             }
         }
+    }
+
+    if !scan_audio {
+        return;
     }
 
     if file_size >= 128
@@ -970,6 +1152,12 @@ fn parse_id3v2_body(major: u8, flags: u8, body: &[u8], out: &mut ParsedTags) {
 }
 
 fn apply_id3_frame(frame_id: &str, payload: &[u8], out: &mut ParsedTags) {
+    if frame_id == "TXXX" || frame_id == "TXX" {
+        if let Some((desc, val)) = decode_id3_txxx(payload) {
+            apply_replaygain_tag(&desc, &val, false, &mut out.replay_gain);
+        }
+        return;
+    }
     let Some(text) = decode_id3_text(payload) else {
         return;
     };
@@ -1016,6 +1204,73 @@ fn apply_id3_frame(frame_id: &str, payload: &[u8], out: &mut ParsedTags) {
             }
         }
         _ => {}
+    }
+}
+
+fn decode_id3_txxx(payload: &[u8]) -> Option<(String, String)> {
+    if payload.len() < 2 {
+        return None;
+    }
+    let enc = payload[0];
+    let raw = &payload[1..];
+    let (desc, val) = match enc {
+        0 => {
+            let sep = raw.iter().position(|&b| b == 0)?;
+            let desc = decode_latin1(&raw[..sep])?;
+            let val = decode_latin1(&raw[sep + 1..])?;
+            (desc, val)
+        }
+        3 => {
+            let sep = raw.iter().position(|&b| b == 0)?;
+            let desc = String::from_utf8_lossy(&raw[..sep]).trim().to_string();
+            let val_raw = &raw[sep + 1..];
+            let val_end = val_raw
+                .iter()
+                .position(|&b| b == 0)
+                .unwrap_or(val_raw.len());
+            let val = String::from_utf8_lossy(&val_raw[..val_end])
+                .trim()
+                .to_string();
+            (desc, val)
+        }
+        1 | 2 => {
+            let mut sep = None;
+            let mut idx = 0usize;
+            while idx + 1 < raw.len() {
+                if raw[idx] == 0 && raw[idx + 1] == 0 {
+                    sep = Some(idx);
+                    break;
+                }
+                idx += 2;
+            }
+            let sep = sep?;
+            let desc_bytes = &raw[..sep];
+            let val_bytes = &raw[sep + 2..];
+            if enc == 1 {
+                let default_le =
+                    !(desc_bytes.len() >= 2 && desc_bytes[0] == 0xFE && desc_bytes[1] == 0xFF);
+                let desc = decode_utf16_with_bom(desc_bytes)?;
+                let has_val_bom = val_bytes.len() >= 2
+                    && ((val_bytes[0] == 0xFF && val_bytes[1] == 0xFE)
+                        || (val_bytes[0] == 0xFE && val_bytes[1] == 0xFF));
+                let val = if has_val_bom {
+                    decode_utf16_with_bom(val_bytes)?
+                } else {
+                    decode_utf16_units(val_bytes, default_le)?
+                };
+                (desc.trim().to_string(), val.trim().to_string())
+            } else {
+                let desc = decode_utf16_units(desc_bytes, false)?;
+                let val = decode_utf16_units(val_bytes, false)?;
+                (desc.trim().to_string(), val.trim().to_string())
+            }
+        }
+        _ => return None,
+    };
+    if desc.is_empty() || val.is_empty() {
+        None
+    } else {
+        Some((desc, val))
     }
 }
 
@@ -1160,14 +1415,25 @@ fn parse_mpeg_audio_frame(buf: &[u8], audio_bytes: u64, out: &mut ParsedTags) {
     }
 }
 
-fn parse_ogg(file: &mut File, file_size: u64, out: &mut ParsedTags) {
-    let read_len = file_size.min(256 * 1024) as usize;
-    let mut head_buf = vec![0u8; read_len];
+fn parse_ogg(file: &mut File, file_size: u64, read_duration: bool, out: &mut ParsedTags) {
+    let initial_len = file_size.min(256 * 1024) as usize;
+    let mut head_buf = vec![0u8; initial_len];
     if file.read_exact(&mut head_buf).is_err() {
         return;
     }
 
-    let packets = extract_ogg_packets(&head_buf, 3);
+    let mut packets = extract_ogg_packets(&head_buf, 3);
+    if packets.len() < 2 {
+        let max_len = file_size.min(MAX_METADATA_READ_BYTES as u64) as usize;
+        if max_len > initial_len {
+            head_buf.resize(max_len, 0);
+            if file.read_exact(&mut head_buf[initial_len..]).is_ok() {
+                packets = extract_ogg_packets(&head_buf, 3);
+            } else {
+                head_buf.truncate(initial_len);
+            }
+        }
+    }
     if packets.is_empty() {
         return;
     }
@@ -1183,7 +1449,7 @@ fn parse_ogg(file: &mut File, file_size: u64, out: &mut ParsedTags) {
         out.sample_rate = Some(48_000);
         if let Some(pkt1) = packets.get(1) {
             if pkt1.starts_with(b"OpusTags") && pkt1.len() > 8 {
-                parse_vorbis_comment(&pkt1[8..], out);
+                parse_vorbis_comment_inner(&pkt1[8..], out, true);
             }
         }
     } else if packets[0].starts_with(b"\x01vorbis") && packets[0].len() >= 28 {
@@ -1216,7 +1482,7 @@ fn parse_ogg(file: &mut File, file_size: u64, out: &mut ParsedTags) {
         }
     }
 
-    if ogg_sample_rate > 0 {
+    if read_duration && ogg_sample_rate > 0 {
         let tail_len = file_size.min(64 * 1024);
         let tail_start = file_size.saturating_sub(tail_len);
         if file.seek(SeekFrom::Start(tail_start)).is_ok() {
@@ -1573,6 +1839,55 @@ fn parse_mp4_stsd(payload: &[u8], out: &mut ParsedTags) {
 
 fn parse_mp4_ilst(payload: &[u8], out: &mut ParsedTags) {
     walk_mp4_boxes(payload, &mut |kind, item| {
+        if kind == b"----" {
+            let mut mean: Option<String> = None;
+            let mut name: Option<String> = None;
+            let mut value: Option<String> = None;
+            walk_mp4_boxes(item, &mut |sub_kind, sub_payload| match sub_kind {
+                b"mean" if sub_payload.len() > 4 => {
+                    let s = String::from_utf8_lossy(&sub_payload[4..])
+                        .trim_end_matches('\0')
+                        .trim()
+                        .to_string();
+                    if !s.is_empty() {
+                        mean = Some(s);
+                    }
+                }
+                b"name" if sub_payload.len() > 4 => {
+                    let s = String::from_utf8_lossy(&sub_payload[4..])
+                        .trim_end_matches('\0')
+                        .trim()
+                        .to_string();
+                    if !s.is_empty() {
+                        name = Some(s);
+                    }
+                }
+                b"data" if sub_payload.len() > 8 => {
+                    let type_ind = u32::from_be_bytes([
+                        sub_payload[0],
+                        sub_payload[1],
+                        sub_payload[2],
+                        sub_payload[3],
+                    ]);
+                    if type_ind == 1 {
+                        let s = String::from_utf8_lossy(&sub_payload[8..])
+                            .trim_end_matches('\0')
+                            .trim()
+                            .to_string();
+                        if !s.is_empty() {
+                            value = Some(s);
+                        }
+                    }
+                }
+                _ => {}
+            });
+            if let (Some(m), Some(n), Some(v)) = (mean, name, value) {
+                if m.eq_ignore_ascii_case("com.apple.iTunes") {
+                    apply_replaygain_tag(&n, &v, false, &mut out.replay_gain);
+                }
+            }
+            return;
+        }
         walk_mp4_boxes(item, &mut |sub_kind, data_box| {
             if sub_kind != b"data" || data_box.len() <= 8 {
                 return;
@@ -1956,5 +2271,337 @@ mod tests {
         assert_eq!(parsed_deep.duration_secs, None);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    fn build_id3v2_txxx_frame(encoding: u8, desc: &str, value: &str, v4: bool) -> Vec<u8> {
+        let mut payload = vec![encoding];
+        match encoding {
+            0 | 3 => {
+                payload.extend_from_slice(desc.as_bytes());
+                payload.push(0x00);
+                payload.extend_from_slice(value.as_bytes());
+                payload.push(0x00);
+            }
+            1 => {
+                // UTF-16LE with BOM on both description and value
+                payload.extend_from_slice(&[0xFF, 0xFE]);
+                for unit in desc.encode_utf16() {
+                    payload.extend_from_slice(&unit.to_le_bytes());
+                }
+                payload.extend_from_slice(&[0x00, 0x00]);
+                payload.extend_from_slice(&[0xFF, 0xFE]);
+                for unit in value.encode_utf16() {
+                    payload.extend_from_slice(&unit.to_le_bytes());
+                }
+                payload.extend_from_slice(&[0x00, 0x00]);
+            }
+            2 => {
+                // UTF-16BE without BOM
+                for unit in desc.encode_utf16() {
+                    payload.extend_from_slice(&unit.to_be_bytes());
+                }
+                payload.extend_from_slice(&[0x00, 0x00]);
+                for unit in value.encode_utf16() {
+                    payload.extend_from_slice(&unit.to_be_bytes());
+                }
+                payload.extend_from_slice(&[0x00, 0x00]);
+            }
+            _ => unreachable!(),
+        }
+        let mut frame = Vec::new();
+        frame.extend_from_slice(b"TXXX");
+        let sz = payload.len() as u32;
+        if v4 {
+            frame.extend_from_slice(&[
+                ((sz >> 21) & 0x7F) as u8,
+                ((sz >> 14) & 0x7F) as u8,
+                ((sz >> 7) & 0x7F) as u8,
+                (sz & 0x7F) as u8,
+            ]);
+        } else {
+            frame.extend_from_slice(&sz.to_be_bytes());
+        }
+        frame.extend_from_slice(&[0x00, 0x00]);
+        frame.extend_from_slice(&payload);
+        frame
+    }
+
+    fn build_id3v2_file(major: u8, frames: &[u8]) -> Vec<u8> {
+        let sz = frames.len() as u32;
+        let synchsafe = [
+            ((sz >> 21) & 0x7F) as u8,
+            ((sz >> 14) & 0x7F) as u8,
+            ((sz >> 7) & 0x7F) as u8,
+            (sz & 0x7F) as u8,
+        ];
+        let mut out = Vec::new();
+        out.extend_from_slice(b"ID3");
+        out.extend_from_slice(&[major, 0, 0]);
+        out.extend_from_slice(&synchsafe);
+        out.extend_from_slice(frames);
+        out.extend_from_slice(&[0xFF, 0xFB, 0xE0, 0x00]);
+        out.resize(out.len() + 256, 0);
+        out
+    }
+
+    fn make_ogg_page(granule: u64, seq: u32, payload: &[u8]) -> Vec<u8> {
+        let mut p = Vec::new();
+        p.extend_from_slice(b"OggS");
+        p.push(0);
+        p.push(0);
+        p.extend_from_slice(&granule.to_le_bytes());
+        p.extend_from_slice(&1u32.to_le_bytes());
+        p.extend_from_slice(&seq.to_le_bytes());
+        p.extend_from_slice(&0u32.to_le_bytes());
+        let mut segs = Vec::new();
+        let mut rem = payload.len();
+        while rem >= 255 {
+            segs.push(255u8);
+            rem -= 255;
+        }
+        segs.push(rem as u8);
+        p.push(segs.len() as u8);
+        p.extend_from_slice(&segs);
+        p.extend_from_slice(payload);
+        p
+    }
+
+    #[test]
+    fn parses_replaygain_from_flac_and_returns_none_when_absent() {
+        let root = unique_temp_dir("rg_flac");
+
+        let plain_path = root.join("plain.flac");
+        let plain_bytes = build_synthetic_flac(44_100, 2, 16, 44_100, &[("TITLE", "Plain")], 1024);
+        fs::write(&plain_path, &plain_bytes).expect("write plain flac");
+        assert_eq!(parse_replaygain_tags(&plain_path), None);
+
+        let rg_path = root.join("rg.flac");
+        let rg_bytes = build_synthetic_flac(
+            48_000,
+            2,
+            24,
+            96_000,
+            &[
+                ("replaygain_track_gain", "-6.50 dB"),
+                ("REPLAYGAIN_ALBUM_GAIN", "+30.0 DB"),
+                ("REPLAYGAIN_TRACK_PEAK", "0.950000"),
+                ("replaygain_album_peak", "0.0"),
+            ],
+            1024,
+        );
+        fs::write(&rg_path, &rg_bytes).expect("write rg flac");
+        let rg = parse_replaygain_tags(&rg_path).expect("parse rg flac");
+        assert!((rg.track_gain_db.unwrap() - (-6.5)).abs() < 1e-5);
+        assert!((rg.album_gain_db.unwrap() - 24.0).abs() < 1e-5);
+        assert!((rg.track_peak.unwrap() - 0.95).abs() < 1e-5);
+        assert_eq!(rg.album_peak, None);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parses_replaygain_from_id3v23_and_id3v24_txxx_encodings() {
+        let root = unique_temp_dir("rg_id3");
+
+        // ID3v2.3: ISO-8859-1 + UTF-16LE BOM
+        let mut frames_v3 = Vec::new();
+        frames_v3.extend_from_slice(&build_id3v2_txxx_frame(
+            0,
+            "replaygain_track_gain",
+            "-4.25 dB",
+            false,
+        ));
+        frames_v3.extend_from_slice(&build_id3v2_txxx_frame(
+            1,
+            "REPLAYGAIN_TRACK_PEAK",
+            "0.875",
+            false,
+        ));
+        let v3_path = root.join("v3.mp3");
+        fs::write(&v3_path, build_id3v2_file(3, &frames_v3)).expect("write v3");
+        let rg_v3 = parse_replaygain_tags(&v3_path).expect("parse v3");
+        assert!((rg_v3.track_gain_db.unwrap() - (-4.25)).abs() < 1e-5);
+        assert!((rg_v3.track_peak.unwrap() - 0.875).abs() < 1e-5);
+
+        // ID3v2.4: UTF-8 + UTF-16BE
+        let mut frames_v4 = Vec::new();
+        frames_v4.extend_from_slice(&build_id3v2_txxx_frame(
+            3,
+            "REPLAYGAIN_ALBUM_GAIN",
+            "+1.50 dB",
+            true,
+        ));
+        frames_v4.extend_from_slice(&build_id3v2_txxx_frame(
+            2,
+            "REPLAYGAIN_ALBUM_PEAK",
+            "0.99",
+            true,
+        ));
+        let v4_path = root.join("v4.mp3");
+        fs::write(&v4_path, build_id3v2_file(4, &frames_v4)).expect("write v4");
+        let rg_v4 = parse_replaygain_tags(&v4_path).expect("parse v4");
+        assert!((rg_v4.album_gain_db.unwrap() - 1.5).abs() < 1e-5);
+        assert!((rg_v4.album_peak.unwrap() - 0.99).abs() < 1e-5);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parses_replaygain_from_ogg_opus_r128_and_vorbis_comments() {
+        let root = unique_temp_dir("rg_ogg");
+
+        // Opus with R128_TRACK_GAIN (-2560 => -10.0 + 5.0 = -5.0 dB), R128_ALBUM_GAIN (-1280 => 0.0 dB),
+        // and fallback REPLAYGAIN_TRACK_PEAK. Also verify R128 wins even when REPLAYGAIN_TRACK_GAIN comes first.
+        let mut opus_head = Vec::new();
+        opus_head.extend_from_slice(b"OpusHead");
+        opus_head.push(1);
+        opus_head.push(2);
+        opus_head.extend_from_slice(&312u16.to_le_bytes());
+        opus_head.extend_from_slice(&48_000u32.to_le_bytes());
+        opus_head.extend_from_slice(&0u16.to_le_bytes());
+        opus_head.push(0);
+
+        let opus_tags_list = [
+            "REPLAYGAIN_TRACK_GAIN=-9.0 dB",
+            "R128_TRACK_GAIN=-2560",
+            "R128_ALBUM_GAIN=-1280",
+            "REPLAYGAIN_TRACK_PEAK=0.91",
+        ];
+        let mut opus_tags = Vec::new();
+        opus_tags.extend_from_slice(b"OpusTags");
+        opus_tags.extend_from_slice(&6u32.to_le_bytes());
+        opus_tags.extend_from_slice(b"Sonata");
+        opus_tags.extend_from_slice(&(opus_tags_list.len() as u32).to_le_bytes());
+        for tag in opus_tags_list {
+            opus_tags.extend_from_slice(&(tag.len() as u32).to_le_bytes());
+            opus_tags.extend_from_slice(tag.as_bytes());
+        }
+
+        let mut opus_bytes = Vec::new();
+        opus_bytes.extend_from_slice(&make_ogg_page(0, 0, &opus_head));
+        opus_bytes.extend_from_slice(&make_ogg_page(0, 1, &opus_tags));
+        let opus_path = root.join("track.opus");
+        fs::write(&opus_path, &opus_bytes).expect("write opus");
+
+        let rg_opus = parse_replaygain_tags(&opus_path).expect("parse opus rg");
+        assert!((rg_opus.track_gain_db.unwrap() - (-5.0)).abs() < 1e-5);
+        assert!((rg_opus.album_gain_db.unwrap() - 0.0).abs() < 1e-5);
+        assert!((rg_opus.track_peak.unwrap() - 0.91).abs() < 1e-5);
+
+        // Ogg Vorbis with REPLAYGAIN_* fallback
+        let mut vorbis_id = vec![0u8; 30];
+        vorbis_id[0..7].copy_from_slice(b"\x01vorbis");
+        vorbis_id[11] = 2;
+        vorbis_id[12..16].copy_from_slice(&44_100u32.to_le_bytes());
+        let mut vorbis_comment = Vec::new();
+        vorbis_comment.extend_from_slice(b"\x03vorbis");
+        vorbis_comment.extend_from_slice(&6u32.to_le_bytes());
+        vorbis_comment.extend_from_slice(b"Sonata");
+        vorbis_comment.extend_from_slice(&2u32.to_le_bytes());
+        for tag in [
+            "REPLAYGAIN_TRACK_GAIN=-3.5 dB",
+            "REPLAYGAIN_TRACK_PEAK=0.88",
+        ] {
+            vorbis_comment.extend_from_slice(&(tag.len() as u32).to_le_bytes());
+            vorbis_comment.extend_from_slice(tag.as_bytes());
+        }
+        let mut ogg_bytes = Vec::new();
+        ogg_bytes.extend_from_slice(&make_ogg_page(0, 0, &vorbis_id));
+        ogg_bytes.extend_from_slice(&make_ogg_page(0, 1, &vorbis_comment));
+        let ogg_path = root.join("track.ogg");
+        fs::write(&ogg_path, &ogg_bytes).expect("write ogg");
+
+        let rg_ogg = parse_replaygain_tags(&ogg_path).expect("parse ogg rg");
+        assert!((rg_ogg.track_gain_db.unwrap() - (-3.5)).abs() < 1e-5);
+        assert!((rg_ogg.track_peak.unwrap() - 0.88).abs() < 1e-5);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parses_replaygain_from_mp4_freeform_itunes_atoms() {
+        let root = unique_temp_dir("rg_mp4");
+        let make_freeform = |name: &str, val: &str| {
+            let mut mean_payload = vec![0u8; 4];
+            mean_payload.extend_from_slice(b"com.apple.iTunes");
+            let mut name_payload = vec![0u8; 4];
+            name_payload.extend_from_slice(name.as_bytes());
+            let mut data_payload = Vec::new();
+            data_payload.extend_from_slice(&1u32.to_be_bytes());
+            data_payload.extend_from_slice(&0u32.to_be_bytes());
+            data_payload.extend_from_slice(val.as_bytes());
+
+            let mut inner = Vec::new();
+            inner.extend_from_slice(&mp4_box(b"mean", &mean_payload));
+            inner.extend_from_slice(&mp4_box(b"name", &name_payload));
+            inner.extend_from_slice(&mp4_box(b"data", &data_payload));
+            mp4_box(b"----", &inner)
+        };
+
+        let mut ilst_payload = Vec::new();
+        ilst_payload.extend_from_slice(&make_freeform("replaygain_track_gain", "-7.25 dB"));
+        ilst_payload.extend_from_slice(&make_freeform("REPLAYGAIN_ALBUM_GAIN", "-5.00 dB"));
+        ilst_payload.extend_from_slice(&make_freeform("replaygain_track_peak", "0.94"));
+        ilst_payload.extend_from_slice(&make_freeform("REPLAYGAIN_ALBUM_PEAK", "0.98"));
+
+        let mut meta_payload = vec![0u8; 4];
+        meta_payload.extend_from_slice(&mp4_box(b"ilst", &ilst_payload));
+        let udta = mp4_box(b"udta", &mp4_box(b"meta", &meta_payload));
+        let moov = mp4_box(b"moov", &udta);
+
+        let mut mp4_bytes = mp4_box(b"ftyp", b"M4A ");
+        mp4_bytes.extend_from_slice(&moov);
+        let m4a_path = root.join("track.m4a");
+        fs::write(&m4a_path, &mp4_bytes).expect("write m4a");
+
+        let rg = parse_replaygain_tags(&m4a_path).expect("parse m4a rg");
+        assert!((rg.track_gain_db.unwrap() - (-7.25)).abs() < 1e-5);
+        assert!((rg.album_gain_db.unwrap() - (-5.0)).abs() < 1e-5);
+        assert!((rg.track_peak.unwrap() - 0.94).abs() < 1e-5);
+        assert!((rg.album_peak.unwrap() - 0.98).abs() < 1e-5);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn computes_replaygain_linear_gain_with_peak_clip_prevention_and_clamping() {
+        let tags = ReplayGainTags {
+            track_gain_db: Some(6.0),
+            album_gain_db: Some(-6.0),
+            track_peak: Some(0.8),
+            album_peak: Some(0.9),
+        };
+        // Track mode: +6 dB (~1.9953) * 0.8 = 1.596 > 1.0 -> clipped to 1.0 / 0.8 = 1.25
+        let track_lin = compute_replaygain_linear_gain(&tags, false).expect("track gain");
+        assert!((track_lin - 1.25).abs() < 1e-5);
+
+        // Album mode: -6 dB (~0.5012) * 0.9 < 1.0 -> no clip prevention
+        let album_lin = compute_replaygain_linear_gain(&tags, true).expect("album gain");
+        assert!((album_lin - 10f32.powf(-6.0 / 20.0)).abs() < 1e-5);
+
+        // Clamp upper bound (4.0) and lower bound (0.125)
+        let high = ReplayGainTags {
+            track_gain_db: Some(20.0),
+            ..Default::default()
+        };
+        assert_eq!(compute_replaygain_linear_gain(&high, false), Some(4.0));
+
+        let low = ReplayGainTags {
+            track_gain_db: Some(-24.0),
+            ..Default::default()
+        };
+        assert_eq!(compute_replaygain_linear_gain(&low, false), Some(0.125));
+
+        // Fallback to track when album is missing in album mode, and None when both gains missing
+        let track_only = ReplayGainTags {
+            track_gain_db: Some(-3.0),
+            track_peak: Some(0.5),
+            ..Default::default()
+        };
+        assert!(compute_replaygain_linear_gain(&track_only, true).is_some());
+        assert_eq!(
+            compute_replaygain_linear_gain(&ReplayGainTags::default(), false),
+            None
+        );
     }
 }

@@ -911,6 +911,8 @@ internal open class UniffiVTableCallbackInterfaceAndroidJsCipherSolver(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1015,6 +1017,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_list_servers(
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_probe_server_health(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_query_listening_stats(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_read_replaygain_tags(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_record_listening_stat(
 ): Short
@@ -1237,6 +1241,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_list_servers(`ptr`: Poin
 fun uniffi_sonata_android_fn_method_sonataandroidengine_probe_server_health(`ptr`: Pointer,`serverId`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_query_listening_stats(`ptr`: Pointer,`window`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_read_replaygain_tags(`ptr`: Pointer,`filePath`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_record_listening_stat(`ptr`: Pointer,`track`: RustBuffer.ByValue,`sourceTag`: RustBuffer.ByValue,`playedSecs`: Long,`playedAtUnix`: RustBuffer.ByValue,
 ): Long
@@ -1569,6 +1575,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_query_listening_stats() != 60007.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_read_replaygain_tags() != 8456.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_record_listening_stat() != 23470.toShort()) {
@@ -1942,6 +1951,29 @@ public object FfiConverterULong: FfiConverter<ULong, Long> {
 
     override fun write(value: ULong, buf: ByteBuffer) {
         buf.putLong(value.toLong())
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterFloat: FfiConverter<Float, Float> {
+    override fun lift(value: Float): Float {
+        return value
+    }
+
+    override fun read(buf: ByteBuffer): Float {
+        return buf.getFloat()
+    }
+
+    override fun lower(value: Float): Float {
+        return value
+    }
+
+    override fun allocationSize(value: Float) = 4UL
+
+    override fun write(value: Float, buf: ByteBuffer) {
+        buf.putFloat(value)
     }
 }
 
@@ -2394,6 +2426,11 @@ public interface SonataAndroidEngineInterface {
      * Queries on-device listening statistics from SQLite `stats.db` for the requested time window.
      */
     suspend fun `queryListeningStats`(`window`: AndroidStatsWindow): AndroidStatsSummary
+    
+    /**
+     * Reads ReplayGain (or RFC 7845 Opus R128) loudness and peak tags from a local audio file.
+     */
+    suspend fun `readReplaygainTags`(`filePath`: kotlin.String): AndroidReplayGain?
     
     /**
      * Records a single on-device listening event into SQLite `stats.db` via `spawn_blocking`.
@@ -3734,6 +3771,29 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { FfiConverterTypeAndroidStatsSummary.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Reads ReplayGain (or RFC 7845 Opus R128) loudness and peak tags from a local audio file.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `readReplaygainTags`(`filePath`: kotlin.String) : AndroidReplayGain? {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_read_replaygain_tags(
+                thisPtr,
+                FfiConverterString.lower(`filePath`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterOptionalTypeAndroidReplayGain.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
     )
     }
 
@@ -5474,6 +5534,46 @@ public object FfiConverterTypeAndroidPlaylist: FfiConverterRustBuffer<AndroidPla
 
 
 
+data class AndroidReplayGain (
+    var `trackGainDb`: kotlin.Float?, 
+    var `albumGainDb`: kotlin.Float?, 
+    var `trackPeak`: kotlin.Float?, 
+    var `albumPeak`: kotlin.Float?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidReplayGain: FfiConverterRustBuffer<AndroidReplayGain> {
+    override fun read(buf: ByteBuffer): AndroidReplayGain {
+        return AndroidReplayGain(
+            FfiConverterOptionalFloat.read(buf),
+            FfiConverterOptionalFloat.read(buf),
+            FfiConverterOptionalFloat.read(buf),
+            FfiConverterOptionalFloat.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidReplayGain) = (
+            FfiConverterOptionalFloat.allocationSize(value.`trackGainDb`) +
+            FfiConverterOptionalFloat.allocationSize(value.`albumGainDb`) +
+            FfiConverterOptionalFloat.allocationSize(value.`trackPeak`) +
+            FfiConverterOptionalFloat.allocationSize(value.`albumPeak`)
+    )
+
+    override fun write(value: AndroidReplayGain, buf: ByteBuffer) {
+            FfiConverterOptionalFloat.write(value.`trackGainDb`, buf)
+            FfiConverterOptionalFloat.write(value.`albumGainDb`, buf)
+            FfiConverterOptionalFloat.write(value.`trackPeak`, buf)
+            FfiConverterOptionalFloat.write(value.`albumPeak`, buf)
+    }
+}
+
+
+
 data class AndroidResolvedMusicVideo (
     var `videoId`: kotlin.String, 
     var `qualities`: List<AndroidVideoQualityStream>, 
@@ -6814,6 +6914,38 @@ public object FfiConverterOptionalULong: FfiConverterRustBuffer<kotlin.ULong?> {
 /**
  * @suppress
  */
+public object FfiConverterOptionalFloat: FfiConverterRustBuffer<kotlin.Float?> {
+    override fun read(buf: ByteBuffer): kotlin.Float? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterFloat.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.Float?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterFloat.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.Float?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterFloat.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalDouble: FfiConverterRustBuffer<kotlin.Double?> {
     override fun read(buf: ByteBuffer): kotlin.Double? {
         if (buf.get().toInt() == 0) {
@@ -7028,6 +7160,38 @@ public object FfiConverterOptionalTypeAndroidMusicVideoCandidate: FfiConverterRu
         } else {
             buf.put(1)
             FfiConverterTypeAndroidMusicVideoCandidate.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeAndroidReplayGain: FfiConverterRustBuffer<AndroidReplayGain?> {
+    override fun read(buf: ByteBuffer): AndroidReplayGain? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeAndroidReplayGain.read(buf)
+    }
+
+    override fun allocationSize(value: AndroidReplayGain?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeAndroidReplayGain.allocationSize(value)
+        }
+    }
+
+    override fun write(value: AndroidReplayGain?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeAndroidReplayGain.write(value, buf)
         }
     }
 }
