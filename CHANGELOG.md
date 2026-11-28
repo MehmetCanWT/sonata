@@ -11,8 +11,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **5-Band Equalizer & 4-Mode Loudness Normalization (`sonata-runtime`, `sonata-desktop`, `desktop-ui`, `sonata-tui`)**: Added Android-parity 5-band peaking EQ (`60`, `230`, `910`, `3600`, `14000` Hz, `Q=1.0`, `-12..+12 dB` in `0.5 dB` steps, automatic negative headroom trim, 6 presets + `Custom`, Flat EQ filter bypass) and 4-mode loudness normalization (`Off`, `ReplayGain Track`, `ReplayGain Album`, `Dynamic` EBU R128 `-14 LUFS`) with live `mpv` filter updates, Desktop Settings controls, TUI Equalizer modal (`A`), and `en`/`tr`/`ru` localization.
 - **Audio Output Device Picker, Exclusive Mode & 4-Stage Audio Pipeline Inspector (`sonata-runtime`, `sonata-desktop`, `desktop-ui`, `sonata-tui`, `docs`)**: Added selectable output devices (`audio_device` with virtual ALSA plugin filtering and safe `"auto"` fallback when unplugged without overwriting saved config), hardware Exclusive Mode (`audio_exclusive`), a 4-stage "Stats for Nerds" `AudioPipeline` inspector (Desktop `AudioPipelineModal` from Settings & Immersive Lyrics; TUI `'I'` modal), `Native Rate` vs `Resampled` detection, `now_playing.json` v2 `audio` telemetry (`docs/integrations.md`), and `en`/`tr`/`ru` localization.
 
+### Changed
+
+- **Rust Dependency & Audit Hygiene (`Cargo.toml`, `Cargo.lock`, `.cargo/audit.toml`)**: Dropped `ratatui-image`'s `image-defaults` feature to eliminate unmaintained `paste` (`RUSTSEC-2024-0436`), `ravif`, and `rav1e` from `Cargo.lock`, and documented the remaining upstream transitive Tauri/GTK/`zbus`/`uniffi-bindgen` advisories in `.cargo/audit.toml`.
+
 ### Fixed
 
+- **Desktop Wayland GTK Titlebar Warning (`sonata-desktop`)**: Start the main Tauri window hidden and show it in `setup` after platform titlebar configuration to eliminate the startup `gtk_window_set_titlebar() called on a realized window` warning on Wayland.
 - **Android Instrumented Compose UI Tests (`android`)**: Aligned `SonataComposeUiTest.kt` with the updated Connect approval flow (`onRequestPairApproval`, `onCancelPairing`) and disambiguated the search bar node matcher.
 
 ## [1.0.10] - 2026-11-27

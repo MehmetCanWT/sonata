@@ -1,0 +1,21 @@
+# Upstream transitive cargo-audit advisory ignores for Sonata.
+# Direct dependency `ratatui-image` was trimmed to remove `paste` (`RUSTSEC-2024-0436`),
+# `ravif`, and `rav1e`; only unactionable upstream transitive advisories remain below.
+
+[advisories]
+ignore = [
+    # basic-toml 0.1.10 (unmaintained): build-time codegen only via sonata-android -> uniffi 0.29.5 -> uniffi_bindgen -> askama 0.13.1.
+    "RUSTSEC-2026-0374",
+    # chrono 0.4.45 (unmaintained): upstream transitive via tauri 2.12.7 -> tauri-utils 2.10.4 -> serde_with 3.25.0.
+    "RUSTSEC-2026-0543",
+    # proc-macro-error 1.0.4 (unmaintained): compile-time proc-macro via tauri 2.12.7 -> gtk 0.18.2 -> glib-macros 0.18.5.
+    "RUSTSEC-2024-0370",
+    # glib 0.18.5 (unsound in glib::VariantStrIter): upstream GTK bindings via tauri 2.12.7 -> gtk 0.18.2 / webkit2gtk 2.0.2 / tao 0.37.3; Sonata never calls glib::VariantStrIter.
+    "RUSTSEC-2024-0429",
+    # zvariant 5.15.1 (unmaintained): upstream D-Bus stack via ksni 0.3.7 / mpris-server 0.11.0 -> zbus 5.19.0.
+    "RUSTSEC-2026-0370",
+    # zbus_names 4.3.5 (unmaintained): upstream D-Bus stack via ksni 0.3.7 / mpris-server 0.11.0 -> zbus 5.19.0.
+    "RUSTSEC-2026-0371",
+    # zvariant_derive 5.15.1 (unmaintained): upstream D-Bus stack via ksni 0.3.7 / mpris-server 0.11.0 -> zbus 5.19.0.
+    "RUSTSEC-2026-0372",
+]

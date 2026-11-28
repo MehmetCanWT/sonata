@@ -28,7 +28,7 @@ libc = "0.2"
 ksni = "0.3.7"
 mpris-server = { version = "0.11.0", features = ["tokio"] }
 ratatui = "0.30"
-ratatui-image = { version = "10.0", default-features = false, features = ["crossterm", "image-defaults"] }
+ratatui-image = { version = "10.0", default-features = false, features = ["crossterm"] }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "cookies", "gzip"] }
 roxmltree = "0.21"
