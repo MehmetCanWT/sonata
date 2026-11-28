@@ -357,6 +357,10 @@ fn main() -> anyhow::Result<()> {
                 let _ = win.set_title_bar_style(tauri::TitleBarStyle::Overlay);
             }
 
+            if let Some(win) = handle.get_webview_window("main") {
+                let _ = win.show();
+            }
+
             #[cfg(target_os = "windows")]
             if let Some(win) = handle.get_webview_window("main") {
                 if let Ok(hwnd) = win.hwnd() {
@@ -508,6 +512,21 @@ mod tests {
             );
         }
         assert!(entries.contains(&"$CACHE/sonata/art/**"));
+    }
+
+    #[test]
+    fn tauri_main_window_starts_hidden_and_frameless() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("valid tauri.conf.json");
+        let windows = conf["app"]["windows"]
+            .as_array()
+            .expect("app.windows array");
+        let main = windows
+            .iter()
+            .find(|w| w["label"].as_str() == Some("main"))
+            .expect("main window config");
+        assert_eq!(main["decorations"].as_bool(), Some(false));
+        assert_eq!(main["visible"].as_bool(), Some(false));
     }
 
     #[test]

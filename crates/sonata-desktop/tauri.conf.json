@@ -21,6 +21,7 @@
         "minHeight": 540,
         "center": true,
         "decorations": false,
+        "visible": false,
         "transparent": false,
         "backgroundColor": "#09090B"
       }
