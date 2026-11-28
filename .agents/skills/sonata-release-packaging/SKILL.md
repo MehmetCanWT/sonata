@@ -30,9 +30,12 @@ For Android version bumps, also update `appVersionName` fallback in `android/app
 - Triggers on `push` to `main` and `workflow_dispatch`.
 - Reads `DV` from `Cargo.toml` (`^version = `) and `AV` from `android/app/build.gradle.kts` (`appVersionName`), deriving `AV_CODE`.
 - **4-platform asset-skip guard**: Checks GitHub Release `v${DV}` for Linux (`Sonata-v${DV}-x86_64.AppImage`), Windows (`Sonata-v${DV}-windows-x64.exe`), and macOS (`Sonata-v${DV}-macos-arm64.dmg`), plus `v${AV}` for Android (`Sonata-v${AV}-arm64.apk`). Bump the version before pushing to `main` if you expect fresh release artifacts.
+- **Recreating an existing release (`vX.Y.Z`)**: Delete both the GitHub Release and its remote tag (`gh release delete vX.Y.Z --yes --cleanup-tag`) **before** pushing to `main` so the asset-skip guard rebuilds all targets, and move new `CHANGELOG.md` entries from `## [Unreleased]` under `## [X.Y.Z] - YYYY-MM-DD` so `publish`'s `awk` notes extractor includes them.
 - **Release notes & artifact publishing**: `publish` extracts `CHANGELOG.md` lines between `## [VER]` and the next `## [` via `awk` (falling back to `--generate-notes`), uploads and hashes all 11 platform binaries (`.AppImage`, `.zsync`, `.deb`, `.rpm`, `.tar.gz`, `-windows-x64.exe`, `-windows-x64-setup.exe`, `-windows-x64.msi`, `-macos-arm64.dmg`, `-macos-arm64.app.tar.gz`, `-arm64.apk`) into `SHA256SUMS.txt`, and asserts expected artifacts exist.
 - **Workflow hardening & zero-warning CI hygiene**:
   - Keep root `permissions: contents: read` (write only on `publish`), pin all `uses:` actions to 40-char commit SHAs, and pin `appimagetool` to an immutable release tag + verified `APPIMAGETOOL_SHA256` (never `continuous`).
+  - In `.github/workflows/pages.yml`, keep workflow `permissions: {}` with job-scoped `build` (`contents: read`) and `deploy` (`pages: write`, `id-token: write`), and pin `actions/upload-pages-artifact` (`v5.0.0`+) and `actions/deploy-pages` (`v5.0.1`+) by 40-char SHA to prevent Node 20 deprecation warnings.
+  - In `ci.yml` and `release.yml`, install `appstream`, validate AppStream metadata offline (`appstreamcli validate --no-net --pedantic`), and pass `--no-appstream` to `appimagetool` so runner HTTP `504` errors on GitHub URL probes do not fail AppImage builds.
   - Use `macos-latest` (never deprecated `macos-14`).
   - Pin `actions/setup-node` to `v7.1.0`+ to avoid Node 20 deprecation warnings.
   - On Ubuntu AppImage jobs, install `libglib2.0-dev` and WebKitGTK build dependencies directly via `apt-get` (avoid `awalsh128/cache-apt-pkgs-action`, which can leave `glib-2.0.pc` missing).
@@ -78,7 +81,7 @@ Keep launcher and icon changes aligned across all four packaging targets:
 2. For Flathub PRs, replace `type: dir` (`path: ../..`) in `packaging/flatpak/dev.sonata.Desktop.yml` with the tagged GitHub release tarball/commit + `sha256` and include `- cargo-sources.json`.
 3. Validate metadata, offline build, and Flathub lint rules:
    ```sh
-   appstreamcli validate --pedantic packaging/flatpak/dev.sonata.Desktop.metainfo.xml
+   appstreamcli validate --no-net --pedantic packaging/flatpak/dev.sonata.Desktop.metainfo.xml
    desktop-file-validate assets/sonata-desktop.desktop
    ! grep -q "0000000000000000" packaging/flatpak/dev.sonata.Desktop.yml
    flatpak-builder --force-clean --sandbox --user --install-deps-from=flathub --repo=repo builddir packaging/flatpak/dev.sonata.Desktop.yml

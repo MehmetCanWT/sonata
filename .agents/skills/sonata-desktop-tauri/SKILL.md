@@ -46,14 +46,25 @@ Follow these Sonata-specific desktop guardrails whenever modifying `crates/sonat
 - **Sonata Connect PIN & Interactive Pairing**: Keep default TCP port `45390`. Never regenerate the Connect PIN on Settings Save (update display name via `ConnectHandle::set_device_name`), surface a localized Approve/Reject prompt for incoming `/connect/pair/request` requests, and localize port-fallback/status notices via i18n keys.
 - **Tauri v2 Path & Cross-Platform `#[cfg]` Rules**: In `crates/sonata-desktop/tauri.conf.json`, `beforeBuildCommand` runs from `crates/` (`../desktop-ui`) while `frontendDist` resolves from `crates/sonata-desktop/` (`../../desktop-ui/dist`). Keep `manualChunks` in `desktop-ui/vite.config.ts` below 500 kB. When editing `mpris.rs`, `tray.rs`, or `hyprland.rs`, keep a wildcard `_ => {}` arm on `souvlaki::MediaControlEvent` and gate OS-specific imports/helpers cleanly (`#[cfg(target_os = "linux")]`, `#[cfg(target_os = "windows")]`, `#[cfg(any(target_os = "linux", test))]`) so Windows/macOS CI compiles under `-D warnings`.
 
-## 6. Local Build & Smoke Test Runbook
+## 6. Desktop Memory & Defense-in-Depth Invariants
+
+- **No Rust desktop thumbnail prefetcher**: Keep legacy card prefetching removed and avoid adding `image` as a direct dependency of `crates/sonata-desktop` (no `REPAIRED_ART_PATHS` sets or `thumb_rev` snapshot churn). React loads public `https://` artwork directly; self-hosted `http://` and authenticated artwork is proxied on demand via `ServerClient::fetch_artwork_bytes` + `sonata_runtime::media::decode_and_cache_art_bytes`.
+- **Bounded runtimes, allocators & media caches**: Cap desktop Tokio runtimes (`worker_threads(2)`, `max_blocking_threads(4)` on `sonata-tauri` and `sonata-bg`), run Unix signal watchers on `tauri::async_runtime`, bound Linux glibc malloc arenas (`M_ARENA_MAX=2` + `malloc_trim(0)` on tray hide/cover decode with `#[cfg(not(all(target_os = "linux", target_env = "gnu")))]` no-op stubs), keep `mpv` demuxer cache bounded (`--cache-secs=20`, `--demuxer-max-bytes=16M` audio / `32M` video, `--demuxer-max-back-bytes=8M`), and keep `YtMusicClient::playlist_cache` capped (`24` entries).
+- **UI tick isolation & motion LRU cap**: Keep `useInterpolatedPosition` isolated from `PlayerScrubBar` (250ms) and `QueueEtaPill` (5s), pause position/motion loops when `document.hidden`, and cap motion `.mp4` RAM `blob:` cache at `2` entries.
+- **Least-privilege plugins & asset scopes**: Keep unused `tauri-plugin-opener` / `@tauri-apps/plugin-opener` removed, and preserve `is_safe_asset_scope_dir` guarding `allow_asset_dir` against filesystem roots, `$HOME`, config/data/state directories, and unrelated `$CACHE` paths.
+
+## 7. Local Build & Smoke Test Runbook
 
 Tauri embeds `desktop-ui/dist/` at Rust compile time—always build the frontend **before** `cargo build`:
 
 ```sh
 cd desktop-ui && npm run typecheck && npm run build && npm test && cd ..
-cargo build --release --locked -p sonata-desktop
+cargo build --release --locked -p sonata-tui -p sonata-desktop
+install -Dm755 target/release/sonata ~/.local/bin/sonata
 install -Dm755 target/release/sonata-desktop ~/.local/bin/sonata-desktop
+install -Dm644 assets/sonata-desktop.desktop ~/.local/share/applications/sonata-desktop.desktop
+install -Dm644 assets/sonata-desktop.svg ~/.local/share/icons/hicolor/scalable/apps/sonata-desktop.svg
+(command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database ~/.local/share/applications || true)
 timeout 4 ~/.local/bin/sonata-desktop
 ```
 

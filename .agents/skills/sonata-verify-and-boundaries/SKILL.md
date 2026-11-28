@@ -29,6 +29,7 @@ For every touched Rust or Android file, verify:
 2. **Secret file permissions**: Create cookie/session/credential files with `OpenOptionsExt::mode(0o600)` and private directories with `0o700` on Unix before writing secrets—never write with default permissions and `chmod` afterward.
 3. **Log & error redaction**: Pass URLs, auth headers, tokens, and JSON payloads through `sonata_core::redaction` (`stream_url`, `sensitive_text`, `json_payload`) before logging or returning errors.
 4. **Blocking I/O offloading**: Never run `std::process::Command` or synchronous file/SQLite work on async or UI threads without `tokio::task::spawn_blocking` (or `Dispatchers.IO` on Android).
+5. **Commit hygiene**: Stage tracked files explicitly (`git add -u` or explicit paths) so untracked local reports (such as `docs/security-audit-*.md`) are never accidentally committed.
 
 ## Crate Boundary Gate (`./scripts/check_boundaries.sh`)
 
@@ -69,7 +70,7 @@ cd desktop-ui && npm run typecheck && npm run build && npm test
 Run whenever editing `.desktop`, AppStream, or Flatpak files, or updating `Cargo.lock`:
 
 ```sh
-appstreamcli validate --pedantic packaging/flatpak/dev.sonata.Desktop.metainfo.xml
+appstreamcli validate --no-net --pedantic packaging/flatpak/dev.sonata.Desktop.metainfo.xml
 desktop-file-validate assets/sonata-desktop.desktop
 ! grep -q "0000000000000000" packaging/flatpak/dev.sonata.Desktop.yml
 cargo audit

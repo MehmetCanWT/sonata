@@ -107,6 +107,7 @@ For fast single-client iteration during development, use `.cargo/config.toml` al
 - **Log & error redaction**: Always pass URLs, cookie headers, and auth tokens through `sonata_core::redaction` before logging (`~/.cache/sonata/sonata.log` or TUI stderr diagnostics `~/.cache/sonata/sonata-tui.log`) or surfacing errors. Never log raw `Cookie`, `Authorization`, `SAPISID`, or `sp_dc` values.
 - **Settings backup**: `SonataPreferences.exportBackupJson()` must exclude all session cookies and credentials.
 - **Blocking I/O**: Never call blocking `std::process::Command` or synchronous file/SQLite operations on async/UI threads without bounding or offloading via `tokio::task::spawn_blocking` (or `Dispatchers.IO` on Android).
+- **Self-hosted transport & artwork proxy**: Require HTTPS by default for credentialed Jellyfin, Subsonic, and WebDAV profiles; allow cleartext `http://` only via explicit per-profile `allow_insecure_lan_http` opt-in after post-DNS verification (`validate_server_transport`) confirms every resolved IP is loopback/private/link-local (`is_private_lan_ip`). Proxy self-hosted `http://` and authenticated artwork through the Rust backend into the private `0o700`/`0o600` art cache instead of relaxing Desktop CSP.
 
 ## Cross-Client Parity, i18n & External Telemetry
 
