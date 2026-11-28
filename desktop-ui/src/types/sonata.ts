@@ -9,6 +9,10 @@ export type ServerKind = "Jellyfin" | "Subsonic" | "Smb" | "WebDav";
 export type StatsWindow = "Week" | "Month" | "AllTime";
 export type AudioDeliveryKind = "offline" | "cached" | "stream";
 
+export const MIN_LYRIC_OFFSET_MS = -5000;
+export const MAX_LYRIC_OFFSET_MS = 5000;
+export const LYRIC_OFFSET_STEP_MS = 100;
+
 export interface AudioOutputDeviceDto {
   name: string;
   description: string;
@@ -420,6 +424,7 @@ export interface UiSnapshotDto {
   video_mode: boolean;
   video_loading: boolean;
   lyrics: LyricsState;
+  lyrics_offset_ms?: number;
   translated_lyrics?: string[] | null;
   romanized_lyrics?: string[] | null;
   art_path?: string | null;
@@ -460,6 +465,8 @@ export interface UiSnapshotDto {
   connect_pending_pair?: PendingPairRequest | null;
   connect_error?: string | null;
 }
+
+export type DesktopSnapshotDto = UiSnapshotDto;
 
 export interface ProgressTickDto {
   position_secs: number;
@@ -544,6 +551,8 @@ export type BackendCmdDto =
   | { type: "SetSleepTimer"; minutes?: number | null }
   | { type: "ToggleLyricsTranslate" }
   | { type: "ToggleLyricsRomanize" }
+  | { type: "SetLyricsOffset"; offset_ms: number }
+  | { type: "StepLyricsOffset"; delta_ms: number }
   | { type: "ToggleLike"; track: Track }
   | { type: "DislikeTrack"; track: Track }
   | { type: "ToggleSaveAlbum" }

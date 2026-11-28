@@ -96,6 +96,13 @@ export interface UiStrings {
   translate: string;
   romanize: string;
   syncLyrics: string;
+  lyricsSyncOffset: string;
+  lyricsOffsetEarlier: string;
+  lyricsOffsetLater: string;
+  lyricsOffsetReset: string;
+  lyricsOffsetMinusLabel: string;
+  lyricsOffsetPlusLabel: string;
+  lyricsOffsetSecondsUnit: string;
   noTrackPlaying: string;
   exitFullscreen: string;
   coverMode: string;

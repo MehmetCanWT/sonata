@@ -155,6 +155,12 @@ pub enum BackendCmd {
     SetSleepTimer(Option<u64>),
     ToggleLyricsTranslate,
     ToggleLyricsRomanize,
+    SetLyricsOffset {
+        offset_ms: i32,
+    },
+    StepLyricsOffset {
+        delta_ms: i32,
+    },
     SetVideoMode(bool),
     SetVideoQuality(String),
     ToggleLike(Track),
@@ -387,6 +393,7 @@ pub struct DesktopSnapshot {
     pub music_video_candidate: Option<MusicVideoCandidate>,
     pub available_video_qualities: Vec<VideoQualityStream>,
     pub lyrics: LyricsState,
+    pub lyrics_offset_ms: i32,
     pub translated_lyrics: Option<Vec<String>>,
     pub romanized_lyrics: Option<Vec<String>>,
     pub art_path: Option<PathBuf>,

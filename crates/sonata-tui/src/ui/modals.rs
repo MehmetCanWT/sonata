@@ -1175,8 +1175,9 @@ fn localized_help_lines(lang: sonata_runtime::i18n::AppLanguage) -> Vec<String> 
     );
     let mut lines: Vec<String> = s.tui_help_lines.iter().map(|l| (*l).to_string()).collect();
     let insert_idx = lines.len().saturating_sub(1);
-    lines.insert(insert_idx, eq_line);
-    lines.insert(insert_idx + 1, pipe_line);
+    lines.insert(insert_idx, s.tui_help_lyrics_offset.to_string());
+    lines.insert(insert_idx + 1, eq_line);
+    lines.insert(insert_idx + 2, pipe_line);
     lines
 }
 
@@ -3267,5 +3268,19 @@ mod tests {
         assert!(save_screen.contains("Enter: Save Preset  Esc: Cancel"));
 
         let _ = render_eq(&app, 28, 8);
+    }
+
+    #[test]
+    fn help_lines_include_localized_lyrics_offset_shortcut() {
+        use sonata_runtime::i18n::{strings, AppLanguage};
+
+        for lang in [AppLanguage::En, AppLanguage::Tr, AppLanguage::Ru] {
+            let s = strings(lang);
+            let lines = super::localized_help_lines(lang);
+            assert!(
+                lines.iter().any(|line| line == s.tui_help_lyrics_offset),
+                "missing localized lyrics offset help line for {lang:?}"
+            );
+        }
     }
 }

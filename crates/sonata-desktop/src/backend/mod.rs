@@ -22,7 +22,10 @@ use crate::integrations::mpris::{spawn_mpris, MprisUpdate};
 use crate::integrations::tray::{spawn_tray, TrayHandle, TrayState};
 use reqwest::Client;
 use sonata_core::auth::ExtractedCookies;
-use sonata_core::cache::{enforce_media_cache_limit_async, start_media_cache_maintenance, CacheDb};
+use sonata_core::cache::{
+    clamp_lyric_offset_ms, enforce_media_cache_limit_async, lyric_offset_storage_key,
+    start_media_cache_maintenance, CacheDb,
+};
 use sonata_core::connect::ConnectCommand;
 use sonata_core::lyrics::LyricsState;
 use sonata_core::paths::CorePaths;
@@ -318,6 +321,50 @@ pub(crate) fn resolve_and_apply_device_auto_eq(
     Some((should_enable_eq, sanitized))
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum LyricsOffsetAction {
+    Set(i32),
+    Step { current_ms: i32, delta_ms: i32 },
+}
+
+pub(crate) fn apply_lyrics_offset_update(
+    cache_db: Option<&CacheDb>,
+    track_id: Option<&str>,
+    video_mode: bool,
+    action: LyricsOffsetAction,
+    status_line: &mut String,
+    lang: sonata_runtime::i18n::AppLanguage,
+) -> i32 {
+    let Some(track_id) = track_id.map(str::trim).filter(|id| !id.is_empty()) else {
+        return 0;
+    };
+    let next_raw = match action {
+        LyricsOffsetAction::Set(offset_ms) => offset_ms,
+        LyricsOffsetAction::Step {
+            current_ms,
+            delta_ms,
+        } => current_ms.saturating_add(delta_ms),
+    };
+    let clamped = clamp_lyric_offset_ms(next_raw);
+    if let Some(db) = cache_db {
+        let key = lyric_offset_storage_key(track_id, video_mode);
+        db.set_lyric_offset_ms(&key, clamped);
+    }
+    let s = sonata_runtime::i18n::strings(lang);
+    *status_line = if clamped == 0 {
+        s.lyrics_offset_reset.to_string()
+    } else if clamped % 100 == 0 {
+        format!(
+            "{}: {:+.1}s",
+            s.lyrics_offset_updated,
+            clamped as f64 / 1000.0
+        )
+    } else {
+        format!("{}: {:+}ms", s.lyrics_offset_updated, clamped)
+    };
+    clamped
+}
+
 pub(crate) fn default_audio_devices_for(
     lang: sonata_runtime::i18n::AppLanguage,
 ) -> Vec<AudioOutputDevice> {
@@ -497,6 +544,7 @@ pub fn spawn_backend(win_tx: mpsc::UnboundedSender<UiWindowCmd>) -> anyhow::Resu
         music_video_candidate: None,
         available_video_qualities: Vec::new(),
         lyrics: LyricsState::Idle,
+        lyrics_offset_ms: 0,
         translated_lyrics: None,
         romanized_lyrics: None,
         art_path: None,
@@ -669,6 +717,7 @@ struct BackendEngine {
     pub(super) playback: PlaybackState,
     pub(super) muted: bool,
     pub(super) lyrics: LyricsState,
+    pub(super) lyrics_offset_ms: i32,
     pub(super) art_path: Option<PathBuf>,
     pub(super) motion_cover_path: Option<PathBuf>,
     pub(super) ambient_rgb: (u8, u8, u8),
@@ -972,6 +1021,7 @@ async fn run_backend_loop(
         playback,
         muted: false,
         lyrics: LyricsState::Idle,
+        lyrics_offset_ms: 0,
         art_path: None,
         motion_cover_path: None,
         ambient_rgb: (110, 90, 170),
@@ -1202,6 +1252,40 @@ impl BackendEngine {
     pub(super) fn refresh_bit_transparent_dsp(&mut self) {
         self.bit_transparent_dsp =
             compute_bit_transparent_dsp(&self.config, self.video_mode, self.playback_speed);
+    }
+
+    async fn update_lyrics_offset(&mut self, action: LyricsOffsetAction) {
+        let Some(track_id) = self
+            .playback
+            .current_track()
+            .map(|t| t.id.clone())
+            .filter(|id| !id.trim().is_empty())
+        else {
+            self.lyrics_offset_ms = 0;
+            return;
+        };
+        let video_mode = self.video_mode;
+        let lang = self.config.language;
+        let cache_db = self.cache_db.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            let mut next_status = String::new();
+            let clamped = apply_lyrics_offset_update(
+                cache_db.as_ref(),
+                Some(&track_id),
+                video_mode,
+                action,
+                &mut next_status,
+                lang,
+            );
+            (clamped, next_status)
+        })
+        .await;
+        if let Ok((clamped, next_status)) = res {
+            self.lyrics_offset_ms = clamped;
+            self.status_line = next_status;
+            self.last_lyrics_export_key = None;
+            self.export_now_playing();
+        }
     }
 
     pub(super) fn effective_active_audio_device(&self) -> String {
@@ -1986,6 +2070,18 @@ impl BackendEngine {
                         s.disabled
                     }
                 );
+            }
+            BackendCmd::SetLyricsOffset { offset_ms } => {
+                self.update_lyrics_offset(LyricsOffsetAction::Set(offset_ms))
+                    .await;
+            }
+            BackendCmd::StepLyricsOffset { delta_ms } => {
+                let current_ms = self.lyrics_offset_ms;
+                self.update_lyrics_offset(LyricsOffsetAction::Step {
+                    current_ms,
+                    delta_ms,
+                })
+                .await;
             }
             BackendCmd::SetVideoMode(enabled) => {
                 self.set_video_mode_enabled(enabled).await;
@@ -3600,6 +3696,7 @@ impl BackendEngine {
                 .map(|mv| mv.qualities.clone())
                 .unwrap_or_default(),
             lyrics: self.lyrics.clone(),
+            lyrics_offset_ms: self.lyrics_offset_ms,
             translated_lyrics: self.translated_lyrics.clone(),
             romanized_lyrics: self.romanized_lyrics.clone(),
             art_path: self.art_path.clone(),
@@ -3828,6 +3925,7 @@ mod tests {
             music_video_candidate: None,
             available_video_qualities: Vec::new(),
             lyrics: LyricsState::Idle,
+            lyrics_offset_ms: 0,
             translated_lyrics: None,
             romanized_lyrics: None,
             art_path: None,
@@ -4207,5 +4305,134 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn lyrics_offset_update_steps_sets_clamps_persists_and_resets() {
+        let tmp = std::env::temp_dir().join(format!(
+            "sonata_desktop_lyric_offset_test_{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        let db = CacheDb::open_at(&tmp).expect("open test CacheDb");
+        let mut status = String::new();
+        let lang = sonata_runtime::i18n::AppLanguage::En;
+
+        // Idle track stays at 0 and writes nothing.
+        assert_eq!(
+            apply_lyrics_offset_update(
+                Some(&db),
+                None,
+                false,
+                LyricsOffsetAction::Step {
+                    current_ms: 200,
+                    delta_ms: 100
+                },
+                &mut status,
+                lang
+            ),
+            0
+        );
+
+        // Step +100ms twice from 0 -> +200ms.
+        let step1 = apply_lyrics_offset_update(
+            Some(&db),
+            Some("test-track-1"),
+            false,
+            LyricsOffsetAction::Step {
+                current_ms: 0,
+                delta_ms: 100,
+            },
+            &mut status,
+            lang,
+        );
+        assert_eq!(step1, 100);
+        assert!(status.contains("Lyrics sync offset updated"));
+        assert!(status.contains("+0.1s"));
+        assert_eq!(db.get_lyric_offset_ms("test-track-1"), 100);
+
+        let step2 = apply_lyrics_offset_update(
+            Some(&db),
+            Some("test-track-1"),
+            false,
+            LyricsOffsetAction::Step {
+                current_ms: step1,
+                delta_ms: 100,
+            },
+            &mut status,
+            lang,
+        );
+        assert_eq!(step2, 200);
+        assert_eq!(db.get_lyric_offset_ms("test-track-1"), 200);
+
+        // SetLyricsOffset clamps to [-5000, +5000].
+        let clamped_hi = apply_lyrics_offset_update(
+            Some(&db),
+            Some("test-track-1"),
+            false,
+            LyricsOffsetAction::Set(9_500),
+            &mut status,
+            lang,
+        );
+        assert_eq!(clamped_hi, sonata_core::cache::MAX_LYRIC_OFFSET_MS);
+        assert_eq!(
+            db.get_lyric_offset_ms("test-track-1"),
+            sonata_core::cache::MAX_LYRIC_OFFSET_MS
+        );
+
+        let clamped_lo = apply_lyrics_offset_update(
+            Some(&db),
+            Some("test-track-1"),
+            false,
+            LyricsOffsetAction::Set(-9_500),
+            &mut status,
+            lang,
+        );
+        assert_eq!(clamped_lo, sonata_core::cache::MIN_LYRIC_OFFSET_MS);
+        assert_eq!(
+            db.get_lyric_offset_ms("test-track-1"),
+            sonata_core::cache::MIN_LYRIC_OFFSET_MS
+        );
+
+        // Video mode uses an isolated storage key.
+        let video_offset = apply_lyrics_offset_update(
+            Some(&db),
+            Some("test-track-1"),
+            true,
+            LyricsOffsetAction::Set(-300),
+            &mut status,
+            lang,
+        );
+        assert_eq!(video_offset, -300);
+        assert_eq!(
+            db.get_lyric_offset_ms(&lyric_offset_storage_key("test-track-1", true)),
+            -300
+        );
+        assert_eq!(
+            db.get_lyric_offset_ms("test-track-1"),
+            sonata_core::cache::MIN_LYRIC_OFFSET_MS
+        );
+
+        // Reset to 0 updates status line to reset message and clears row.
+        let reset = apply_lyrics_offset_update(
+            Some(&db),
+            Some("test-track-1"),
+            false,
+            LyricsOffsetAction::Set(0),
+            &mut status,
+            lang,
+        );
+        assert_eq!(reset, 0);
+        assert_eq!(status, "Lyrics sync offset reset");
+        assert_eq!(db.get_lyric_offset_ms("test-track-1"), 0);
+        assert_eq!(
+            db.get_lyric_offset_ms(&lyric_offset_storage_key("test-track-1", true)),
+            -300
+        );
+
+        drop(db);
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", tmp.display()));
     }
 }

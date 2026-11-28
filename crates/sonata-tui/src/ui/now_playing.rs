@@ -229,12 +229,18 @@ pub fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 
 pub fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let s = sonata_runtime::i18n::strings(app.config.language);
-    let mut title_tags = Vec::new();
+    let mut title_tags: Vec<String> = Vec::new();
     if app.config.lyrics_romanize {
-        title_tags.push(s.tui_badge_romanize);
+        title_tags.push(s.tui_badge_romanize.to_string());
     }
     if app.config.lyrics_translate {
-        title_tags.push(s.tui_badge_translate);
+        title_tags.push(s.tui_badge_translate.to_string());
+    }
+    if app.lyrics_offset_ms != 0 {
+        title_tags.push(format!(
+            "[{}]",
+            App::format_lyrics_offset_value(app.lyrics_offset_ms)
+        ));
     }
     let lyrics_title = if title_tags.is_empty() {
         s.tui_lyrics_title.to_string()
@@ -331,7 +337,10 @@ pub fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         }
         LyricsState::Synced(lines) => {
             const SCROLL_LEAD_SECS: f64 = 0.15;
-            let pos = app.interpolated_position();
+            let pos = sonata_core::cache::apply_lyric_offset_secs(
+                app.interpolated_position(),
+                app.lyrics_offset_ms,
+            );
             let active = active_line_index(lines, pos);
             let scroll_active = active_line_index(lines, pos + SCROLL_LEAD_SECS).or(active);
             let focus_idx = scroll_active.unwrap_or(0);
@@ -588,9 +597,10 @@ pub fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 }
 
 pub fn active_karaoke_line(app: &App) -> Option<Line<'static>> {
-    let pos = app.interpolated_position();
+    let raw_pos = app.interpolated_position();
     match &app.lyrics {
         LyricsState::Synced(lines) if !lines.is_empty() => {
+            let pos = sonata_core::cache::apply_lyric_offset_secs(raw_pos, app.lyrics_offset_ms);
             let idx = active_line_index(lines, pos)?;
             let item = &lines[idx];
             let next_time = lines.get(idx + 1).map(|n| n.time_secs);
@@ -604,7 +614,7 @@ pub fn active_karaoke_line(app: &App) -> Option<Line<'static>> {
         }
         LyricsState::Plain(lines) if !lines.is_empty() => {
             let dur = app.playback.duration_secs.max(1.0);
-            let progress = (pos / dur).clamp(0.0, 1.0);
+            let progress = (raw_pos / dur).clamp(0.0, 1.0);
             let idx = (((lines.len().saturating_sub(1)) as f64) * progress).round() as usize;
             let text = super::sanitize_tui_text(lines.get(idx)?.trim());
             if text.is_empty() {
@@ -1243,5 +1253,99 @@ mod tests {
             .map(|x| narrow_term.backend().buffer()[(x, 7)].symbol())
             .collect();
         assert!(narrow_bottom.contains("Bit-"));
+    }
+
+    #[tokio::test]
+    async fn render_lyrics_applies_offset_and_shows_non_zero_header_badge() {
+        use crate::app::App;
+        use ratatui::backend::TestBackend;
+        use ratatui::layout::Rect;
+        use ratatui::Terminal;
+        use sonata_core::lyrics::LyricsState;
+        use sonata_runtime::config::AppConfig;
+
+        let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
+        app.playback.position_secs = 10.1;
+        app.lyrics = LyricsState::Synced(vec![
+            LyricLine {
+                time_secs: 5.0,
+                text: "First verse".to_string(),
+                words: vec![LyricWord {
+                    start_secs: 5.0,
+                    end_secs: Some(8.0),
+                    text: "First".to_string(),
+                }],
+                voice: LyricVoice::Lead,
+            },
+            LyricLine {
+                time_secs: 10.0,
+                text: "Second verse".to_string(),
+                words: vec![LyricWord {
+                    start_secs: 10.0,
+                    end_secs: Some(12.0),
+                    text: "Second".to_string(),
+                }],
+                voice: LyricVoice::Lead,
+            },
+        ]);
+
+        let draw_lyrics = |app: &mut App| -> (String, Vec<String>, bool, bool) {
+            let mut term = Terminal::new(TestBackend::new(40, 11)).expect("lyrics terminal");
+            term.draw(|frame| {
+                super::render_lyrics(frame, Rect::new(0, 0, 40, 11), app);
+            })
+            .expect("draw lyrics");
+            let buf = term.backend().buffer();
+            let header: String = (0..40).map(|x| buf[(x, 0)].symbol()).collect();
+            let mut rows = Vec::new();
+            let mut first_bold = false;
+            let mut second_bold = false;
+            for y in 1..10u16 {
+                let row: String = (1..39).map(|x| buf[(x, y)].symbol()).collect();
+                if row.contains("First verse") {
+                    first_bold = (1..39).any(|x| buf[(x, y)].modifier.contains(Modifier::BOLD));
+                }
+                if row.contains("Second verse") {
+                    second_bold = (1..39).any(|x| buf[(x, y)].modifier.contains(Modifier::BOLD));
+                }
+                rows.push(row);
+            }
+            (header, rows, first_bold, second_bold)
+        };
+
+        // At 0ms offset, position 10.1s activates "Second verse" and hides the badge.
+        let (header0, _rows0, first_bold0, second_bold0) = draw_lyrics(&mut app);
+        assert!(!header0.contains("0ms]"));
+        assert!(!first_bold0);
+        assert!(second_bold0);
+
+        // At +300ms offset, effective lyrics time is 10.1 - 0.3 = 9.8s -> "First verse" active.
+        app.lyrics_offset_ms = 300;
+        let (header_pos, _rows_pos, first_bold_pos, second_bold_pos) = draw_lyrics(&mut app);
+        assert!(
+            header_pos.contains("[+300ms]"),
+            "expected [+300ms] badge in header: {header_pos}"
+        );
+        assert!(first_bold_pos);
+        assert!(!second_bold_pos);
+
+        // Mini-player karaoke line also reflects the offset.
+        let karaoke_pos: String = super::active_karaoke_line(&app)
+            .expect("karaoke line")
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert_eq!(karaoke_pos, "First verse");
+
+        // Negative offset badge renders with minus sign and activates "Second verse".
+        app.lyrics_offset_ms = -200;
+        let (header_neg, _rows_neg, first_bold_neg, second_bold_neg) = draw_lyrics(&mut app);
+        assert!(
+            header_neg.contains("[-200ms]"),
+            "expected [-200ms] badge in header: {header_neg}"
+        );
+        assert!(!first_bold_neg);
+        assert!(second_bold_neg);
     }
 }

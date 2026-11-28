@@ -22,6 +22,7 @@ import {
   useInterpolatedPosition,
   useSonataStore,
 } from "@/store/useSonataStore";
+import { MAX_LYRIC_OFFSET_MS, MIN_LYRIC_OFFSET_MS } from "@/types/sonata";
 
 beforeAll(() => {
   if (typeof globalThis.ResizeObserver === "undefined") {
@@ -935,6 +936,185 @@ describe("Sonata Desktop UI", () => {
         device: "pipewire/default",
         preset: null,
       });
+    } finally {
+      useSonataStore.setState({ dispatch: originalDispatch });
+    }
+  });
+
+  it("adjusts synced lyrics active line, karaoke timing, and seek target with ±100ms lyrics offset controls", () => {
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    const originalDispatch = useSonataStore.getState().dispatch;
+    const baseSnap = createEmptySnapshot();
+
+    expect(baseSnap.lyrics_offset_ms).toBe(0);
+
+    const syncedLines = [
+      {
+        text: "first test line",
+        start_ms: 1000,
+        end_ms: 3000,
+        words: [
+          { text: "first", start_ms: 1000, end_ms: 1600 },
+          { text: "test", start_ms: 1700, end_ms: 2300 },
+          { text: "line", start_ms: 2400, end_ms: 3000 },
+        ],
+        background: false,
+      },
+      {
+        text: "second test line",
+        start_ms: 4000,
+        end_ms: 6000,
+        words: [
+          { text: "second", start_ms: 4000, end_ms: 4600 },
+          { text: "test", start_ms: 4700, end_ms: 5300 },
+          { text: "line", start_ms: 5400, end_ms: 6000 },
+        ],
+        background: false,
+      },
+    ];
+
+    const makeSnap = (positionSecs: number, lyricsOffsetMs: number) => ({
+      ...baseSnap,
+      paused: true,
+      position_secs: positionSecs,
+      duration_secs: 180,
+      lyrics_offset_ms: lyricsOffsetMs,
+      queue: [
+        {
+          id: "test-track-1",
+          title: "Test Track",
+          artist: "Test Artist",
+          album: "Test Album",
+          duration_secs: 180,
+          source: "YouTubeMusic" as const,
+          liked: false,
+          is_explicit: false,
+        },
+      ],
+      current_index: 0,
+      lyrics: {
+        kind: "Synced" as const,
+        lines: syncedLines,
+      },
+    });
+
+    const setImmersiveState = (positionSecs: number, lyricsOffsetMs: number) => {
+      useSonataStore.setState({
+        snapshot: makeSnap(positionSecs, lyricsOffsetMs),
+        progress: {
+          position_secs: positionSecs,
+          duration_secs: 180,
+          paused: true,
+          playback_speed: 1,
+          loading_track: false,
+          syncedAtMs: performance.now(),
+        },
+        immersiveOpen: true,
+        immersiveTab: "lyrics",
+        dispatch: dispatchSpy,
+      });
+    };
+
+    try {
+      // With +500ms offset at 4.2s playback, effective lyrics clock is 3.7s (< 4.0s),
+      // so line 1 stays inactive (plain <p> without word spans) and clicking it seeks to 4.5s.
+      setImmersiveState(4.2, 500);
+      const { rerender } = render(<ImmersiveLyricsView />);
+
+      const earlierBtn = screen.getByRole("button", {
+        name: "Shift lyrics earlier (-100ms)",
+      }) as HTMLButtonElement;
+      const laterBtn = screen.getByRole("button", {
+        name: "Shift lyrics later (+100ms)",
+      }) as HTMLButtonElement;
+      const resetBtn = screen.getByRole("button", {
+        name: "Reset lyrics sync offset: +0.5s",
+      }) as HTMLButtonElement;
+
+      expect(resetBtn.textContent).toBe("+0.5s");
+      expect(earlierBtn.disabled).toBe(false);
+      expect(laterBtn.disabled).toBe(false);
+
+      fireEvent.click(earlierBtn);
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "StepLyricsOffset",
+        delta_ms: -100,
+      });
+
+      dispatchSpy.mockClear();
+      fireEvent.click(laterBtn);
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "StepLyricsOffset",
+        delta_ms: 100,
+      });
+
+      dispatchSpy.mockClear();
+      fireEvent.click(resetBtn);
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetLyricsOffset",
+        offset_ms: 0,
+      });
+
+      const secondVerseBtn = screen.getByRole("button", { name: /second\s*test\s*line/i });
+      expect(secondVerseBtn.querySelectorAll("span")).toHaveLength(0);
+
+      dispatchSpy.mockClear();
+      fireEvent.click(secondVerseBtn);
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SeekAbsolute",
+        secs: 4.5,
+      });
+
+      // With -500ms offset at 3.6s playback, effective lyrics clock is 4.1s (>= 4.0s),
+      // so line 1 is active (rendered via GlowingKaraokeVerse word spans) and clicking seeks to 3.5s.
+      setImmersiveState(3.6, -500);
+      rerender(<ImmersiveLyricsView />);
+
+      expect(
+        screen.getByRole("button", { name: "Reset lyrics sync offset: -0.5s" }).textContent,
+      ).toBe("-0.5s");
+      const activeSecondVerseBtn = screen.getByRole("button", { name: /second\s*test\s*line/i });
+      expect(activeSecondVerseBtn.querySelectorAll("span").length).toBeGreaterThan(0);
+
+      dispatchSpy.mockClear();
+      fireEvent.click(activeSecondVerseBtn);
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SeekAbsolute",
+        secs: 3.5,
+      });
+
+      // Boundary checks: -100ms disabled at MIN_LYRIC_OFFSET_MS, +100ms disabled at MAX_LYRIC_OFFSET_MS.
+      setImmersiveState(2.0, MIN_LYRIC_OFFSET_MS);
+      rerender(<ImmersiveLyricsView />);
+      expect(
+        (screen.getByRole("button", { name: "Shift lyrics earlier (-100ms)" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+      expect(
+        (screen.getByRole("button", { name: "Shift lyrics later (+100ms)" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false);
+
+      setImmersiveState(2.0, MAX_LYRIC_OFFSET_MS);
+      rerender(<ImmersiveLyricsView />);
+      expect(
+        (screen.getByRole("button", { name: "Shift lyrics earlier (-100ms)" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false);
+      expect(
+        (screen.getByRole("button", { name: "Shift lyrics later (+100ms)" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+
+      // Hidden when lyrics are not Synced.
+      useSonataStore.setState({
+        snapshot: {
+          ...makeSnap(2.0, 0),
+          lyrics: { kind: "Plain", text: "plain test lyrics" },
+        },
+      });
+      rerender(<ImmersiveLyricsView />);
+      expect(screen.queryByTestId("lyrics-offset-pill")).toBeNull();
     } finally {
       useSonataStore.setState({ dispatch: originalDispatch });
     }

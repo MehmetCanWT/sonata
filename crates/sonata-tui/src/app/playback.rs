@@ -685,8 +685,13 @@ impl App {
                 current_index,
                 status,
             } => {
+                let prev_track_id = self.playback.current_track().map(|t| t.id.clone());
                 self.playback.queue = queue;
                 self.playback.current_index = current_index;
+                let next_track_id = self.playback.current_track().map(|t| t.id.clone());
+                if prev_track_id != next_track_id {
+                    self.reload_lyrics_offset();
+                }
                 if let Some(msg) = status {
                     self.status_line = crate::ui::sanitize_tui_text(&msg);
                 }
@@ -1031,6 +1036,7 @@ impl App {
                 self.active_listen_session = None;
                 self.play_seq = generation.value();
                 self.media_tasks.restart();
+                self.reload_lyrics_offset();
                 let s = sonata_runtime::i18n::strings(self.config.language);
                 self.playback.paused = true;
                 self.playback.loading_track = false;
@@ -1074,12 +1080,17 @@ impl App {
                 video_mode,
                 sleep_timer_remaining_secs,
             } => {
+                let video_changed = self.video_mode != video_mode;
                 self.playback_speed = playback_speed;
                 self.skip_silence = skip_silence;
                 self.video_mode = video_mode;
                 self.sleep_timer_deadline = sleep_timer_remaining_secs
                     .filter(|&s| s > 0)
                     .map(|secs| Instant::now() + Duration::from_secs(secs));
+                if video_changed {
+                    self.reload_lyrics_offset();
+                    self.last_lyrics_export_key = None;
+                }
                 self.sync_discord_rpc();
             }
             SessionEvent::PrecacheUpdated { .. } => {}
@@ -1305,6 +1316,71 @@ impl App {
         );
     }
 
+    /// Formats a signed lyrics offset millisecond value (`+200ms`, `-100ms`, `0ms`).
+    pub fn format_lyrics_offset_value(offset_ms: i32) -> String {
+        if offset_ms == 0 {
+            "0ms".to_string()
+        } else {
+            format!("{offset_ms:+}ms")
+        }
+    }
+
+    /// Loads `lyrics_offset_ms` from `CacheDb` for the currently active track and `video_mode`.
+    pub fn reload_lyrics_offset(&mut self) {
+        let track_id = self.playback.current_track().map(|t| t.id.clone());
+        self.reload_lyrics_offset_for_track_id(track_id.as_deref());
+    }
+
+    fn reload_lyrics_offset_for_track_id(&mut self, track_id: Option<&str>) {
+        self.lyrics_offset_ms = match (track_id, self.cache_db.as_ref()) {
+            (Some(id), Some(db)) if !id.trim().is_empty() => {
+                let key = sonata_core::cache::lyric_offset_storage_key(id, self.video_mode);
+                db.get_lyric_offset_ms(&key)
+            }
+            _ => 0,
+        };
+    }
+
+    fn apply_lyrics_offset_update(&mut self, next_offset_ms: i32, reset: bool) {
+        let Some(track) = self.playback.current_track().cloned() else {
+            return;
+        };
+        if track.id.trim().is_empty() {
+            return;
+        }
+        let clamped = sonata_core::cache::clamp_lyric_offset_ms(next_offset_ms);
+        let key = sonata_core::cache::lyric_offset_storage_key(&track.id, self.video_mode);
+        if let Some(ref db) = self.cache_db {
+            db.set_lyric_offset_ms(&key, clamped);
+        }
+        self.lyrics_offset_ms = clamped;
+        self.last_lyrics_export_key = None;
+        self.export_now_playing();
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        self.status_line = if reset {
+            format!("{}: 0ms", s.lyrics_offset_reset)
+        } else {
+            format!(
+                "{}: {}",
+                s.lyrics_offset_updated,
+                Self::format_lyrics_offset_value(clamped)
+            )
+        };
+    }
+
+    /// Steps the active track's persistent lyrics sync offset by `delta_ms` (`[-5000, +5000]`).
+    pub fn step_lyrics_offset(&mut self, delta_ms: i32) {
+        let next = sonata_core::cache::clamp_lyric_offset_ms(
+            self.lyrics_offset_ms.saturating_add(delta_ms),
+        );
+        self.apply_lyrics_offset_update(next, false);
+    }
+
+    /// Resets the active track's persistent lyrics sync offset to `0ms`.
+    pub fn reset_lyrics_offset(&mut self) {
+        self.apply_lyrics_offset_update(0, true);
+    }
+
     pub fn refresh_lyrics_transforms(&mut self) {
         if !self.config.lyrics_translate && !self.config.lyrics_romanize {
             return;
@@ -1423,6 +1499,7 @@ impl App {
         self.media_tasks.restart();
         self.clear_kitty_images();
         self.cover_started_play_seq = None;
+        self.reload_lyrics_offset_for_track_id(Some(&track.id));
         self.lyrics = LyricsState::Loading;
         self.translated_lyrics = None;
         self.romanized_lyrics = None;
@@ -1848,6 +1925,7 @@ impl App {
         };
         let track_id = track.map(|t| t.id.as_str()).unwrap_or("");
         let cur_pos = self.interpolated_position().max(0.0);
+        let lyric_pos = sonata_core::cache::apply_lyric_offset_secs(cur_pos, self.lyrics_offset_ms);
         let dur_secs_f = self.playback.duration_secs.max(0.0);
         let pos_secs = cur_pos.floor() as u64;
         let dur_secs = dur_secs_f.floor() as u64;
@@ -1889,7 +1967,7 @@ impl App {
             position_secs: cur_pos,
             duration_secs: dur_secs_f,
             lyrics: &self.lyrics,
-            lyric_position_secs: cur_pos,
+            lyric_position_secs: lyric_pos,
             translated_lyrics: self.translated_lyrics.as_deref(),
             romanized_lyrics: self.romanized_lyrics.as_deref(),
             art_path: art_path.as_deref(),
@@ -1901,12 +1979,13 @@ impl App {
         .with_audio(audio_telemetry.clone());
 
         let lyrics_key = format!(
-            "{track_id}|{}|{}|{:?}|{}|{}",
+            "{track_id}|{}|{}|{:?}|{}|{}|{}",
             export.lyrics.state,
             export.lyrics.line_count,
             export.lyrics.active_index,
             self.translated_lyrics.is_some(),
             self.romanized_lyrics.is_some(),
+            self.lyrics_offset_ms,
         );
         if self.last_lyrics_export_key.as_ref() != Some(&lyrics_key) {
             self.last_lyrics_export_key = Some(lyrics_key);
@@ -1914,7 +1993,7 @@ impl App {
                 "tui",
                 track,
                 &self.lyrics,
-                cur_pos,
+                lyric_pos,
                 self.translated_lyrics.as_deref(),
                 self.romanized_lyrics.as_deref(),
             );
@@ -2410,5 +2489,172 @@ mod tests {
             app.config.eq_bands_db,
             EqPreset::BassBoost.bands_db().unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn lyrics_offset_step_clamp_reset_and_video_mode_key_parity() {
+        use sonata_core::cache::{
+            lyric_offset_storage_key, MAX_LYRIC_OFFSET_MS, MIN_LYRIC_OFFSET_MS,
+        };
+        use sonata_core::lyrics::{LyricLine, LyricVoice};
+        use sonata_core::player::PlaybackGeneration;
+
+        let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
+        let s = sonata_runtime::i18n::strings(app.config.language);
+
+        // No active track -> no-op at 0ms.
+        app.step_lyrics_offset(100);
+        assert_eq!(app.lyrics_offset_ms, 0);
+
+        let track1 = Track {
+            id: "test-track-1".to_string(),
+            title: "Test Song".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            album_id: None,
+            duration_secs: Some(180),
+            thumbnail_url: None,
+            source: ProviderSource::YouTubeMusic,
+            liked: false,
+            is_explicit: false,
+            set_video_id: None,
+            audio_badge: None,
+        };
+        let track2 = Track {
+            id: "test-track-2".to_string(),
+            title: "Second Song".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            album_id: None,
+            duration_secs: Some(200),
+            thumbnail_url: None,
+            source: ProviderSource::YouTubeMusic,
+            liked: false,
+            is_explicit: false,
+            set_video_id: None,
+            audio_badge: None,
+        };
+
+        app.playback.queue = vec![track1.clone(), track2.clone()];
+        app.handle_session_event(SessionEvent::TrackTransition {
+            generation: PlaybackGeneration::new(1),
+            index: 0,
+            track: track1.clone(),
+            prepared: false,
+        });
+        assert_eq!(app.lyrics_offset_ms, 0);
+
+        // Step +100ms twice and verify status + CacheDb persistence + export key.
+        app.lyrics = LyricsState::Synced(vec![
+            LyricLine {
+                time_secs: 5.0,
+                text: "First line".to_string(),
+                words: Vec::new(),
+                voice: LyricVoice::Lead,
+            },
+            LyricLine {
+                time_secs: 10.0,
+                text: "Second line".to_string(),
+                words: Vec::new(),
+                voice: LyricVoice::Lead,
+            },
+        ]);
+        app.playback.position_secs = 9.9;
+
+        app.step_lyrics_offset(100);
+        assert_eq!(app.lyrics_offset_ms, 100);
+        app.step_lyrics_offset(100);
+        assert_eq!(app.lyrics_offset_ms, 200);
+        assert!(app.status_line.contains(s.lyrics_offset_updated));
+        assert!(app.status_line.contains("+200ms"));
+        let db = app.cache_db.clone().expect("cache db");
+        assert_eq!(
+            db.get_lyric_offset_ms(&lyric_offset_storage_key("test-track-1", false)),
+            200
+        );
+        assert_eq!(
+            app.last_lyrics_export_key.as_deref(),
+            Some("test-track-1|Synced|2|Some(0)|false|false|200")
+        );
+
+        // Negative offset shifts effective lyrics clock forward (`9.9 - (-200ms) = 10.1s` -> line 1).
+        app.step_lyrics_offset(-400);
+        assert_eq!(app.lyrics_offset_ms, -200);
+        assert_eq!(
+            app.last_lyrics_export_key.as_deref(),
+            Some("test-track-1|Synced|2|Some(1)|false|false|-200")
+        );
+
+        // Clamping at +5000ms and -5000ms.
+        app.step_lyrics_offset(10_000);
+        assert_eq!(app.lyrics_offset_ms, MAX_LYRIC_OFFSET_MS);
+        assert_eq!(
+            db.get_lyric_offset_ms(&lyric_offset_storage_key("test-track-1", false)),
+            MAX_LYRIC_OFFSET_MS
+        );
+        app.step_lyrics_offset(-20_000);
+        assert_eq!(app.lyrics_offset_ms, MIN_LYRIC_OFFSET_MS);
+        assert_eq!(
+            db.get_lyric_offset_ms(&lyric_offset_storage_key("test-track-1", false)),
+            MIN_LYRIC_OFFSET_MS
+        );
+
+        // Video mode uses an independent `:video` storage key.
+        app.handle_session_event(SessionEvent::PlaybackOptionsChanged {
+            playback_speed: 1.0,
+            skip_silence: false,
+            video_mode: true,
+            sleep_timer_remaining_secs: None,
+        });
+        assert!(app.video_mode);
+        assert_eq!(app.lyrics_offset_ms, 0);
+        app.step_lyrics_offset(300);
+        assert_eq!(app.lyrics_offset_ms, 300);
+        assert_eq!(
+            db.get_lyric_offset_ms(&lyric_offset_storage_key("test-track-1", true)),
+            300
+        );
+        assert_eq!(
+            db.get_lyric_offset_ms(&lyric_offset_storage_key("test-track-1", false)),
+            MIN_LYRIC_OFFSET_MS
+        );
+
+        // Switching back to audio mode restores audio offset; reset clears to 0ms.
+        app.handle_session_event(SessionEvent::PlaybackOptionsChanged {
+            playback_speed: 1.0,
+            skip_silence: false,
+            video_mode: false,
+            sleep_timer_remaining_secs: None,
+        });
+        assert_eq!(app.lyrics_offset_ms, MIN_LYRIC_OFFSET_MS);
+        app.reset_lyrics_offset();
+        assert_eq!(app.lyrics_offset_ms, 0);
+        assert!(app.status_line.contains(s.lyrics_offset_reset));
+        assert_eq!(
+            db.get_lyric_offset_ms(&lyric_offset_storage_key("test-track-1", false)),
+            0
+        );
+
+        // Track transition loads per-track offset (`test-track-2` -> 0, back to `test-track-1` in video -> 300).
+        app.handle_session_event(SessionEvent::PlaybackOptionsChanged {
+            playback_speed: 1.0,
+            skip_silence: false,
+            video_mode: true,
+            sleep_timer_remaining_secs: None,
+        });
+        app.handle_session_event(SessionEvent::TrackTransition {
+            generation: PlaybackGeneration::new(2),
+            index: 1,
+            track: track2,
+            prepared: false,
+        });
+        assert_eq!(app.lyrics_offset_ms, 0);
+        app.handle_session_event(SessionEvent::TrackTransition {
+            generation: PlaybackGeneration::new(3),
+            index: 0,
+            track: track1,
+            prepared: false,
+        });
+        assert_eq!(app.lyrics_offset_ms, 300);
     }
 }

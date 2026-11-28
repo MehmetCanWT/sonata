@@ -925,6 +925,7 @@ pub struct UiSnapshotDto {
     pub has_music_video_candidate: bool,
     pub available_video_qualities: Vec<String>,
     pub lyrics: UiLyricsDto,
+    pub lyrics_offset_ms: i32,
     pub translated_lyrics: Option<Vec<String>>,
     pub romanized_lyrics: Option<Vec<String>>,
     pub art_path: Option<String>,
@@ -1090,6 +1091,7 @@ impl From<&DesktopSnapshot> for UiSnapshotDto {
                 .map(|q: &VideoQualityStream| q.quality_label.clone())
                 .collect(),
             lyrics: UiLyricsDto::from(&s.lyrics),
+            lyrics_offset_ms: s.lyrics_offset_ms,
             translated_lyrics: s.translated_lyrics.clone(),
             romanized_lyrics: s.romanized_lyrics.clone(),
             art_path: s
@@ -1310,6 +1312,12 @@ pub enum BackendCmdDto {
     },
     ToggleLyricsTranslate,
     ToggleLyricsRomanize,
+    SetLyricsOffset {
+        offset_ms: i32,
+    },
+    StepLyricsOffset {
+        delta_ms: i32,
+    },
     SetVideoMode {
         enabled: bool,
     },
@@ -1600,6 +1608,8 @@ impl From<BackendCmdDto> for BackendCmd {
             BackendCmdDto::SetSleepTimer { minutes } => Self::SetSleepTimer(minutes),
             BackendCmdDto::ToggleLyricsTranslate => Self::ToggleLyricsTranslate,
             BackendCmdDto::ToggleLyricsRomanize => Self::ToggleLyricsRomanize,
+            BackendCmdDto::SetLyricsOffset { offset_ms } => Self::SetLyricsOffset { offset_ms },
+            BackendCmdDto::StepLyricsOffset { delta_ms } => Self::StepLyricsOffset { delta_ms },
             BackendCmdDto::SetVideoMode { enabled } => Self::SetVideoMode(enabled),
             BackendCmdDto::SetVideoQuality { quality } => Self::SetVideoQuality(quality),
             BackendCmdDto::ToggleLike { track } => Self::ToggleLike(track),
@@ -1929,6 +1939,7 @@ fn snapshot_structure_fingerprint(snap: &DesktopSnapshot) -> u64 {
     snap.config.discord_rpc_enabled.hash(&mut h);
     format!("{:?}", snap.discord_status).hash(&mut h);
     format!("{:?}", snap.lyrics).hash(&mut h);
+    snap.lyrics_offset_ms.hash(&mut h);
     snap.translated_lyrics
         .as_ref()
         .map(|v| v.len())
@@ -2439,6 +2450,7 @@ mod tests {
             music_video_candidate: None,
             available_video_qualities: Vec::new(),
             lyrics: LyricsState::Idle,
+            lyrics_offset_ms: 0,
             translated_lyrics: None,
             romanized_lyrics: None,
             art_path: None,
@@ -2826,5 +2838,35 @@ mod tests {
             cfg_json["device_eq_profiles"],
             serde_json::json!({"pipewire/dac":"Studio"})
         );
+    }
+
+    #[test]
+    fn lyrics_offset_dtos_deserialize_serialize_and_change_fingerprint() {
+        let set_dto: BackendCmdDto =
+            serde_json::from_str(r#"{"type":"SetLyricsOffset","offset_ms":-400}"#)
+                .expect("deserialize SetLyricsOffset");
+        assert!(matches!(
+            BackendCmd::from(set_dto),
+            BackendCmd::SetLyricsOffset { offset_ms: -400 }
+        ));
+
+        let step_dto: BackendCmdDto =
+            serde_json::from_str(r#"{"type":"StepLyricsOffset","delta_ms":100}"#)
+                .expect("deserialize StepLyricsOffset");
+        assert!(matches!(
+            BackendCmd::from(step_dto),
+            BackendCmd::StepLyricsOffset { delta_ms: 100 }
+        ));
+
+        let base = sample_desktop_snapshot();
+        let base_hash = snapshot_structure_fingerprint(&base);
+
+        let mut shifted = base.clone();
+        shifted.lyrics_offset_ms = 300;
+        assert_ne!(base_hash, snapshot_structure_fingerprint(&shifted));
+
+        let dto_json =
+            serde_json::to_value(UiSnapshotDto::from(&shifted)).expect("serialize UiSnapshotDto");
+        assert_eq!(dto_json["lyrics_offset_ms"], serde_json::json!(300));
     }
 }

@@ -41,7 +41,21 @@ import {
   sanitizeAmbientBgRgb,
 } from "@/lib/utils";
 import { useInterpolatedPosition, useSonataStore } from "@/store/useSonataStore";
-import type { TimedLine } from "@/types/sonata";
+import {
+  LYRIC_OFFSET_STEP_MS,
+  MAX_LYRIC_OFFSET_MS,
+  MIN_LYRIC_OFFSET_MS,
+  type TimedLine,
+} from "@/types/sonata";
+
+function formatLyricsOffset(offsetMs: number, secondsUnit: string): string {
+  if (offsetMs === 0) return `0.0${secondsUnit}`;
+  const sign = offsetMs > 0 ? "+" : "-";
+  const absMs = Math.abs(offsetMs);
+  const secs =
+    absMs % 100 === 0 ? (absMs / 1000).toFixed(1) : (absMs / 1000).toFixed(2);
+  return `${sign}${secs}${secondsUnit}`;
+}
 
 type DisplayRow =
   | { kind: "instrumental"; startMs: number; endMs: number }
@@ -184,7 +198,13 @@ export function ImmersiveLyricsView() {
   const setVolumeOptimistic = useSonataStore((s) => s.setVolumeOptimistic);
 
   const posSecs = useInterpolatedPosition();
-  const posMs = Math.round(posSecs * 1000);
+  const rawLyricsOffsetMs = snapshot.lyrics_offset_ms ?? 0;
+  const lyricsOffsetMs = Math.max(
+    MIN_LYRIC_OFFSET_MS,
+    Math.min(MAX_LYRIC_OFFSET_MS, Math.round(rawLyricsOffsetMs)),
+  );
+  const effectiveLyricsSecs = Math.max(0, posSecs - lyricsOffsetMs / 1000);
+  const effectiveLyricsMs = Math.round(effectiveLyricsSecs * 1000);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const touchStartYRef = useRef<number | null>(null);
@@ -192,6 +212,8 @@ export function ImmersiveLyricsView() {
 
   const t = getStrings(snapshot.config.language);
   const targetLangLabel = getLanguageLabel(snapshot.config.language);
+  const formattedOffset = formatLyricsOffset(lyricsOffsetMs, t.lyricsOffsetSecondsUnit);
+  const syncedLyricsActive = tab === "lyrics" && snapshot.lyrics.kind === "Synced";
   const currentTrack =
     snapshot.current_index != null ? snapshot.queue[snapshot.current_index] : undefined;
   const durSecs = Math.max(snapshot.duration_secs || currentTrack?.duration_secs || 0, 0);
@@ -210,7 +232,10 @@ export function ImmersiveLyricsView() {
   );
   const displayRows = useMemo(() => buildDisplayRows(lines), [lines]);
   const hasDuets = useMemo(() => lines.some(isCounterSpeaker), [lines]);
-  const activeIdx = useMemo(() => resolveActiveLineIndex(lines, posMs), [lines, posMs]);
+  const activeIdx = useMemo(
+    () => resolveActiveLineIndex(lines, effectiveLyricsMs),
+    [lines, effectiveLyricsMs],
+  );
 
   const [autoFollow, setAutoFollow] = useState(true);
 
@@ -302,11 +327,64 @@ export function ImmersiveLyricsView() {
         }}
       />
 
-      {/* Compact top-right audio pipeline trigger */}
+      {/* Compact top-right lyrics timing pill + audio pipeline trigger */}
       <div
         className="absolute top-4 right-6 z-20 flex items-center gap-2"
         onDoubleClick={(e) => e.stopPropagation()}
       >
+        {syncedLyricsActive && (
+          <div
+            role="group"
+            aria-label={t.lyricsSyncOffset}
+            data-testid="lyrics-offset-pill"
+            className="flex items-center gap-0.5 rounded-xl border border-white/12 bg-black/40 p-1 backdrop-blur-md"
+          >
+            <button
+              type="button"
+              disabled={lyricsOffsetMs <= MIN_LYRIC_OFFSET_MS}
+              onClick={() =>
+                void dispatch({
+                  type: "StepLyricsOffset",
+                  delta_ms: -LYRIC_OFFSET_STEP_MS,
+                })
+              }
+              title={t.lyricsOffsetEarlier}
+              aria-label={t.lyricsOffsetEarlier}
+              className="flex h-7 items-center justify-center rounded-lg px-2 text-xs font-medium tabular-nums text-white/75 transition-colors hover:bg-white/10 hover:text-white disabled:pointer-events-none disabled:opacity-35"
+            >
+              {t.lyricsOffsetMinusLabel}
+            </button>
+            <button
+              type="button"
+              onClick={() => void dispatch({ type: "SetLyricsOffset", offset_ms: 0 })}
+              title={t.lyricsOffsetReset}
+              aria-label={`${t.lyricsOffsetReset}: ${formattedOffset}`}
+              className={cn(
+                "flex h-7 min-w-[3.25rem] items-center justify-center rounded-lg px-2 text-xs font-semibold tabular-nums transition-colors hover:bg-white/10",
+                lyricsOffsetMs !== 0
+                  ? "bg-white/14 text-white"
+                  : "text-white/75 hover:text-white",
+              )}
+            >
+              {formattedOffset}
+            </button>
+            <button
+              type="button"
+              disabled={lyricsOffsetMs >= MAX_LYRIC_OFFSET_MS}
+              onClick={() =>
+                void dispatch({
+                  type: "StepLyricsOffset",
+                  delta_ms: LYRIC_OFFSET_STEP_MS,
+                })
+              }
+              title={t.lyricsOffsetLater}
+              aria-label={t.lyricsOffsetLater}
+              className="flex h-7 items-center justify-center rounded-lg px-2 text-xs font-medium tabular-nums text-white/75 transition-colors hover:bg-white/10 hover:text-white disabled:pointer-events-none disabled:opacity-35"
+            >
+              {t.lyricsOffsetPlusLabel}
+            </button>
+          </div>
+        )}
         <button
           type="button"
           onClick={() => setModal({ type: "audioPipeline" })}
@@ -518,7 +596,7 @@ export function ImmersiveLyricsView() {
             {tab === "lyrics" ? (
               <div className="relative flex-1 min-h-0 h-full">
                 {snapshot.lyrics.kind === "Synced" && !autoFollow && (
-                  <div className="pointer-events-none absolute inset-x-0 top-2 z-20 flex justify-center">
+                  <div className="pointer-events-none absolute inset-x-0 top-10 z-20 flex justify-center">
                     <button
                       type="button"
                       onClick={() => {
@@ -574,7 +652,8 @@ export function ImmersiveLyricsView() {
                     <div className="py-[28vh] flex flex-col gap-6">
                       {displayRows.map((row, rIdx) => {
                         if (row.kind === "instrumental") {
-                          const activeBreak = posMs >= row.startMs && posMs < row.endMs;
+                          const activeBreak =
+                            effectiveLyricsMs >= row.startMs && effectiveLyricsMs < row.endMs;
                           return (
                             <div
                               key={`inst-${rIdx}`}
@@ -592,7 +671,12 @@ export function ImmersiveLyricsView() {
                         const isCounter = isCounterSpeaker(line);
                         const isBg = isBackgroundLine(line);
                         const isScrollAnchor = index === activeIdx;
-                        const isActive = isLyricLineActive(lines, index, activeIdx, posMs);
+                        const isActive = isLyricLineActive(
+                          lines,
+                          index,
+                          activeIdx,
+                          effectiveLyricsMs,
+                        );
                         const isPast = !isActive && activeIdx >= 0 && index < activeIdx;
                         const translated = snapshot.translated_lyrics?.[index];
                         const romanized = snapshot.romanized_lyrics?.[index];
@@ -604,7 +688,11 @@ export function ImmersiveLyricsView() {
                             type="button"
                             onClick={() => {
                               setAutoFollow(true);
-                              void dispatch({ type: "SeekAbsolute", secs: line.start_ms / 1000 });
+                              const seekTargetSecs = Math.max(
+                                0,
+                                line.start_ms / 1000 + lyricsOffsetMs / 1000,
+                              );
+                              void dispatch({ type: "SeekAbsolute", secs: seekTargetSecs });
                             }}
                             className={cn(
                               "block w-full rounded-xl px-3 py-1.5 transition-all duration-200 hover:bg-white/5",
@@ -617,7 +705,7 @@ export function ImmersiveLyricsView() {
                               <GlowingKaraokeVerse
                                 line={line}
                                 nextLineStartMs={nextLineStartMs}
-                                posMs={posMs}
+                                posMs={effectiveLyricsMs}
                                 isCounter={isCounter}
                                 isBg={isBg}
                                 reduceMotion={reduceMotion}

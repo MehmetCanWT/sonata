@@ -946,6 +946,13 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('<') | KeyCode::Char(',') => app.seek(-5.0),
         KeyCode::Char(']') => app.step_playback_speed(true),
         KeyCode::Char('[') => app.step_playback_speed(false),
+        KeyCode::Char('{') => {
+            app.step_lyrics_offset(-sonata_core::cache::LYRIC_OFFSET_STEP_MS);
+        }
+        KeyCode::Char('}') => {
+            app.step_lyrics_offset(sonata_core::cache::LYRIC_OFFSET_STEP_MS);
+        }
+        KeyCode::Char('\\') => app.reset_lyrics_offset(),
         KeyCode::Char('T') => app.toggle_lyrics_translate(),
         KeyCode::Char('O') => app.toggle_lyrics_romanize(),
         KeyCode::Char('+') | KeyCode::Char('=') => app.adjust_volume(5),
@@ -1568,5 +1575,46 @@ mod tests {
             app.config.eq_bands_db,
             EqPreset::BassBoost.bands_db().unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn lyrics_offset_normal_mode_keybindings_step_and_reset_without_search_collision() {
+        use crate::app::FocusPane;
+        use sonata_core::providers::{ProviderSource, Track};
+
+        let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
+        app.focus = FocusPane::Tracks;
+        app.playback.queue = vec![Track {
+            id: "test-track-1".to_string(),
+            title: "Test Song".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            album_id: None,
+            duration_secs: Some(210),
+            thumbnail_url: None,
+            source: ProviderSource::YouTubeMusic,
+            liked: false,
+            is_explicit: false,
+            set_video_id: None,
+            audio_badge: None,
+        }];
+        app.playback.current_index = Some(0);
+
+        handle_key(&mut app, key(KeyCode::Char('}')));
+        assert_eq!(app.lyrics_offset_ms, 100);
+        handle_key(&mut app, key(KeyCode::Char('}')));
+        assert_eq!(app.lyrics_offset_ms, 200);
+        handle_key(&mut app, key(KeyCode::Char('{')));
+        assert_eq!(app.lyrics_offset_ms, 100);
+        handle_key(&mut app, key(KeyCode::Char('\\')));
+        assert_eq!(app.lyrics_offset_ms, 0);
+
+        // Search input continues to accept '{', '}', and '\\' literally.
+        app.focus = FocusPane::SearchInput;
+        handle_key(&mut app, key(KeyCode::Char('{')));
+        handle_key(&mut app, key(KeyCode::Char('}')));
+        handle_key(&mut app, key(KeyCode::Char('\\')));
+        assert_eq!(app.search_query, "{}\\");
+        assert_eq!(app.lyrics_offset_ms, 0);
     }
 }

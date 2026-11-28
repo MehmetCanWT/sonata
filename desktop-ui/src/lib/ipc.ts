@@ -80,6 +80,14 @@ export async function setDeviceEqProfile(device: string, preset: string | null):
   await dispatchBackendCmd({ type: "SetDeviceEqProfile", device, preset });
 }
 
+export async function setLyricsOffset(offsetMs: number): Promise<void> {
+  await dispatchBackendCmd({ type: "SetLyricsOffset", offset_ms: offsetMs });
+}
+
+export async function stepLyricsOffset(deltaMs: number): Promise<void> {
+  await dispatchBackendCmd({ type: "StepLyricsOffset", delta_ms: deltaMs });
+}
+
 export async function fetchDesktopSettings(): Promise<DesktopSettingsDto> {
   if (!isTauriRuntime()) {
     return {
@@ -255,6 +263,7 @@ export function createEmptySnapshot(): UiSnapshotDto {
     video_mode: false,
     video_loading: false,
     lyrics: { kind: "Empty" },
+    lyrics_offset_ms: 0,
     ambient_rgb: [28, 28, 34],
     has_motion_cover: false,
     motion_cover_path: null,

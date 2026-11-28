@@ -140,7 +140,10 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App) {
 
     let active_lyric_idx = match &app.lyrics {
         LyricsState::Synced(lines) if !lines.is_empty() => {
-            let pos = app.interpolated_position();
+            let pos = sonata_core::cache::apply_lyric_offset_secs(
+                app.interpolated_position(),
+                app.lyrics_offset_ms,
+            );
             sonata_core::lyrics::active_line_index(lines, pos + 0.15)
                 .or_else(|| sonata_core::lyrics::active_line_index(lines, pos))
         }
