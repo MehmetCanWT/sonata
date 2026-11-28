@@ -48,12 +48,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import dev.sonata.android.AudioOutputDeviceInfo
+import dev.sonata.android.OutputDeviceKind
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.AudioQualityTier
+import dev.sonata.android.data.CustomEqPreset
 import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.data.DownloadQualityTier
 import dev.sonata.android.data.DownloadStorageLocation
 import dev.sonata.android.data.PlayerBackdropMode
+import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.VideoDownloadQuality
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.EcosystemStrings
@@ -573,26 +577,48 @@ internal fun EqPresetChip(
     secondaryText: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onDelete: (() -> Unit)? = null,
+    deleteContentDescription: String? = null,
 ) {
-    Box(
+    val contentColor = if (selected) {
+        if (primaryText == Color.White) Color.Black else Color.White
+    } else {
+        secondaryText
+    }
+    Row(
         modifier = modifier
             .height(34.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) primaryText else cardBg)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (onDelete != null) 10.dp else 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = if (selected) {
-                if (primaryText == Color.White) Color.Black else Color.White
-            } else {
-                secondaryText
-            },
+            color = contentColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (onDelete != null) {
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDelete),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = SonataIcons.Close,
+                    contentDescription = deleteContentDescription,
+                    tint = contentColor.copy(alpha = 0.8f),
+                    modifier = Modifier.size(12.dp),
+                )
+            }
+        }
     }
 }
 
@@ -700,22 +726,57 @@ internal fun backdropDetail(mode: PlayerBackdropMode, strings: SonataStrings): S
     PlayerBackdropMode.BLURRED_COVER -> strings.backdropBlurredDesc
 }
 
-internal fun eqPresetLabel(preset: String, strings: SonataStrings): String = when (preset) {
-    "Flat" -> strings.eqPresetFlat
-    "Bass Boost" -> strings.eqPresetBassBoost
-    "Vocal" -> strings.eqPresetVocal
-    "Acoustic" -> strings.eqPresetAcoustic
-    "Electronic" -> strings.eqPresetElectronic
-    "Late Night" -> strings.eqPresetLateNight
-    "Custom" -> strings.eqPresetCustom
-    else -> preset
+internal fun eqPresetLabel(preset: String, strings: SonataStrings): String =
+    when (preset.trim().lowercase(Locale.ROOT)) {
+        "flat" -> strings.eqPresetFlat
+        "bass boost" -> strings.eqPresetBassBoost
+        "vocal" -> strings.eqPresetVocal
+        "acoustic" -> strings.eqPresetAcoustic
+        "electronic" -> strings.eqPresetElectronic
+        "late night" -> strings.eqPresetLateNight
+        "custom" -> strings.eqPresetCustom
+        else -> preset
+    }
+
+internal fun eqPresetCurve(
+    preset: String,
+    customPresets: List<CustomEqPreset> = emptyList(),
+): List<Float> {
+    SonataPreferences.resolveBuiltinEqPresetBands(preset)?.let { return it }
+    val trimmed = preset.trim()
+    if (trimmed.isNotEmpty()) {
+        customPresets.firstOrNull { it.name.equals(trimmed, ignoreCase = true) }?.let { match ->
+            return SonataPreferences.sanitizeEqBands(match.bandsDb)
+        }
+    }
+    return listOf(0f, 0f, 0f, 0f, 0f)
 }
 
-internal fun eqPresetCurve(preset: String): List<Float> = when (preset) {
-    "Bass Boost" -> listOf(5.5f, 3.5f, 0.5f, 0.0f, 1.0f)
-    "Vocal" -> listOf(-1.5f, 1.0f, 4.0f, 3.0f, 0.5f)
-    "Acoustic" -> listOf(2.0f, 1.5f, 1.0f, 2.5f, 2.0f)
-    "Electronic" -> listOf(4.5f, 2.0f, -1.0f, 2.5f, 4.0f)
-    "Late Night" -> listOf(-2.0f, 1.0f, 2.0f, 1.0f, -2.5f)
-    else -> listOf(0f, 0f, 0f, 0f, 0f)
+internal fun outputDeviceKindLabel(kind: OutputDeviceKind, strings: SonataStrings): String = when (kind) {
+    OutputDeviceKind.BLUETOOTH -> strings.eqDeviceKindBluetooth
+    OutputDeviceKind.USB -> strings.eqDeviceKindUsb
+    OutputDeviceKind.WIRED -> strings.eqDeviceKindWired
+    OutputDeviceKind.SPEAKER -> strings.eqDeviceKindSpeaker
+    OutputDeviceKind.OTHER -> strings.eqDeviceKindOther
+}
+
+internal fun formatDeviceBindingLabel(
+    deviceId: String,
+    activeDevice: AudioOutputDeviceInfo,
+    strings: SonataStrings,
+): String {
+    if (deviceId == activeDevice.id && activeDevice.label.isNotBlank()) {
+        return activeDevice.label
+    }
+    return when {
+        deviceId.equals("speaker", ignoreCase = true) -> strings.eqDeviceKindSpeaker
+        deviceId.equals("wired", ignoreCase = true) -> strings.eqDeviceKindWired
+        deviceId.startsWith("bt:", ignoreCase = true) ->
+            "${strings.eqDeviceKindBluetooth} · ${deviceId.removePrefix("bt:")}"
+        deviceId.startsWith("usb:", ignoreCase = true) ->
+            "${strings.eqDeviceKindUsb} · ${deviceId.removePrefix("usb:")}"
+        deviceId.startsWith("other:", ignoreCase = true) ->
+            deviceId.removePrefix("other:")
+        else -> deviceId
+    }
 }

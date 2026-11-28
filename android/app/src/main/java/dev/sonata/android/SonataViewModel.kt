@@ -703,6 +703,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     private val homeFetchSequence = AtomicLong(0L)
     @Volatile internal var radioFetchInFlight: Boolean = false
     @Volatile private var lastAppliedLanguageCode: String? = null
+    @Volatile private var lastAutoEqDeviceId: String? = null
     @Volatile internal var fullHomeShelves: List<AndroidHomeShelf> = emptyList()
     internal var radioRefreshJob: Job? = null
     internal var homeMoodChipJob: Job? = null
@@ -978,6 +979,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             connectController.setEnabled(loadedSettings.connectEnabled)
         }
         observePreferences(supports120Hz)
+        observeOutputDeviceAutoEq()
         observeAudioPipelineTelemetry()
         observeDiscordPresence()
         observeConnectRemoteStateImpl()
@@ -1070,6 +1072,33 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         val effectiveCrossfade = state.crossfadeEnabled && !_uiState.value.videoModeEnabled
         PlaybackAudioBridge.applyCrossfade(effectiveCrossfade, state.crossfadeSeconds)
         PlaybackAudioBridge.stopMusicOnClose = state.stopMusicOnClose
+    }
+
+    private fun observeOutputDeviceAutoEq() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { preferences.ensureLoadedState() }
+            PlaybackAudioBridge.activeOutputDevice.collect { device ->
+                applyAutoEqForDeviceIfNeeded(device.id)
+            }
+        }
+    }
+
+    internal fun applyAutoEqForDeviceIfNeeded(deviceId: String, force: Boolean = false) {
+        val cleanId = deviceId.trim()
+        if (cleanId.isEmpty()) return
+        val currentSettings = preferences.state.value
+        if (!currentSettings.deviceAutoEqEnabled) return
+        if (!force && cleanId == lastAutoEqDeviceId) return
+        lastAutoEqDeviceId = cleanId
+        val resolved = SonataPreferences.resolveAutoEqForDevice(currentSettings, cleanId) ?: return
+        PlaybackAudioBridge.applyEqualizer(resolved.eqEnabled, resolved.bandsDb)
+        preferences.update { state ->
+            state.copy(
+                eqEnabled = resolved.eqEnabled,
+                eqPreset = resolved.presetName,
+                eqBandsDb = resolved.bandsDb,
+            )
+        }
     }
 
     private fun observePreferences(supports120Hz: Boolean) {
@@ -1177,6 +1206,16 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                                 resolveReplayGainForOfflineUri(active, offlineUri, playbackGeneration.current)
                             }
                         }
+                    }
+                }
+                if (previous != null && previous.deviceAutoEqEnabled != prefsState.deviceAutoEqEnabled) {
+                    if (prefsState.deviceAutoEqEnabled) {
+                        applyAutoEqForDeviceIfNeeded(
+                            PlaybackAudioBridge.activeOutputDevice.value.id,
+                            force = true,
+                        )
+                    } else {
+                        lastAutoEqDeviceId = null
                     }
                 }
                 prevPrefs = prefsState

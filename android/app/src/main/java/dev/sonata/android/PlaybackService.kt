@@ -2,6 +2,9 @@ package dev.sonata.android
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Process
@@ -297,6 +300,146 @@ internal fun extractReplayGainFromMedia3Metadata(metadata: Metadata?): ParsedRep
 }
 
 /**
+ * High-level category of the currently active Android audio output route.
+ */
+enum class OutputDeviceKind {
+    BLUETOOTH,
+    USB,
+    WIRED,
+    SPEAKER,
+    OTHER,
+}
+
+/**
+ * Lightweight snapshot of an Android [AudioDeviceInfo] output endpoint for pure classification.
+ */
+data class RawOutputDevice(
+    val type: Int,
+    val productName: String = "",
+    val address: String = "",
+)
+
+/**
+ * Classified active audio output device with a stable identifier for per-device EQ bindings.
+ */
+data class AudioOutputDeviceInfo(
+    val id: String,
+    val label: String,
+    val kind: OutputDeviceKind,
+)
+
+private val BLUETOOTH_OUTPUT_TYPES = setOf(
+    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+    AudioDeviceInfo.TYPE_BLE_HEADSET,
+    AudioDeviceInfo.TYPE_BLE_SPEAKER,
+    AudioDeviceInfo.TYPE_HEARING_AID,
+)
+
+private val USB_OUTPUT_TYPES = setOf(
+    AudioDeviceInfo.TYPE_USB_HEADSET,
+    AudioDeviceInfo.TYPE_USB_DEVICE,
+    AudioDeviceInfo.TYPE_USB_ACCESSORY,
+)
+
+private val WIRED_OUTPUT_TYPES = setOf(
+    AudioDeviceInfo.TYPE_WIRED_HEADSET,
+    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+    AudioDeviceInfo.TYPE_LINE_ANALOG,
+    AudioDeviceInfo.TYPE_LINE_DIGITAL,
+    AudioDeviceInfo.TYPE_AUX_LINE,
+)
+
+private val SPEAKER_OUTPUT_TYPES = setOf(
+    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE,
+)
+
+private val OTHER_EXTERNAL_OUTPUT_TYPES = setOf(
+    AudioDeviceInfo.TYPE_HDMI,
+    AudioDeviceInfo.TYPE_HDMI_ARC,
+    AudioDeviceInfo.TYPE_HDMI_EARC,
+    AudioDeviceInfo.TYPE_DOCK,
+    AudioDeviceInfo.TYPE_DOCK_ANALOG,
+    AudioDeviceInfo.TYPE_REMOTE_SUBMIX,
+)
+
+private fun sanitizeOutputDeviceSegment(raw: String): String {
+    val normalized = raw.trim()
+        .lowercase(Locale.ROOT)
+        .replace(Regex("[^a-z0-9_-]+"), "_")
+        .trim('_')
+    return normalized.ifEmpty { "default" }
+}
+
+/**
+ * Classifies connected output devices in priority order:
+ * Bluetooth A2DP/BLE > USB Headset/DAC > Wired Headset/Headphones > Built-in Speaker > default `"speaker"`.
+ */
+fun classifyActiveOutputDevice(devices: List<RawOutputDevice>): AudioOutputDeviceInfo {
+    devices.firstOrNull { it.type in BLUETOOTH_OUTPUT_TYPES }?.let { dev ->
+        val rawName = dev.productName.trim()
+        val rawAddr = dev.address.trim()
+        val idPart = sanitizeOutputDeviceSegment(rawName.ifBlank { rawAddr })
+        val label = rawName.ifBlank { rawAddr.ifBlank { "Bluetooth Audio" } }
+        return AudioOutputDeviceInfo(
+            id = "bt:$idPart",
+            label = label,
+            kind = OutputDeviceKind.BLUETOOTH,
+        )
+    }
+
+    devices.firstOrNull { it.type in USB_OUTPUT_TYPES }?.let { dev ->
+        val rawName = dev.productName.trim()
+        val rawAddr = dev.address.trim()
+        val idPart = sanitizeOutputDeviceSegment(rawName.ifBlank { rawAddr })
+        val label = rawName.ifBlank { rawAddr.ifBlank { "USB Audio" } }
+        return AudioOutputDeviceInfo(
+            id = "usb:$idPart",
+            label = label,
+            kind = OutputDeviceKind.USB,
+        )
+    }
+
+    devices.firstOrNull { it.type in WIRED_OUTPUT_TYPES }?.let { dev ->
+        val rawName = dev.productName.trim()
+        val label = rawName.ifBlank { "Wired Headphones" }
+        return AudioOutputDeviceInfo(
+            id = "wired",
+            label = label,
+            kind = OutputDeviceKind.WIRED,
+        )
+    }
+
+    devices.firstOrNull { it.type in SPEAKER_OUTPUT_TYPES }?.let { dev ->
+        val rawName = dev.productName.trim()
+        val label = rawName.ifBlank { "Speaker" }
+        return AudioOutputDeviceInfo(
+            id = "speaker",
+            label = label,
+            kind = OutputDeviceKind.SPEAKER,
+        )
+    }
+
+    devices.firstOrNull { it.type in OTHER_EXTERNAL_OUTPUT_TYPES }?.let { dev ->
+        val rawName = dev.productName.trim()
+        val rawAddr = dev.address.trim()
+        val idPart = sanitizeOutputDeviceSegment(rawName.ifBlank { rawAddr.ifBlank { dev.type.toString() } })
+        val label = rawName.ifBlank { "Audio Output" }
+        return AudioOutputDeviceInfo(
+            id = "other:$idPart",
+            label = label,
+            kind = OutputDeviceKind.OTHER,
+        )
+    }
+
+    return AudioOutputDeviceInfo(
+        id = "speaker",
+        label = "Speaker",
+        kind = OutputDeviceKind.SPEAKER,
+    )
+}
+
+/**
  * Thread-safe bridge for applying live playback settings (speed, skip silence, EQ,
  * loudness normalization, crossfade, and sleep fade gain) onto the active [PlaybackService].
  */
@@ -361,6 +504,29 @@ object PlaybackAudioBridge {
 
     private val _videoAspectRatio = MutableStateFlow(16f / 9f)
     val videoAspectRatio: StateFlow<Float> = _videoAspectRatio.asStateFlow()
+
+    private val _activeOutputDevice = MutableStateFlow(
+        AudioOutputDeviceInfo(
+            id = "speaker",
+            label = "Speaker",
+            kind = OutputDeviceKind.SPEAKER,
+        ),
+    )
+    val activeOutputDevice: StateFlow<AudioOutputDeviceInfo> = _activeOutputDevice.asStateFlow()
+
+    internal fun updateOutputDevice(info: AudioOutputDeviceInfo) {
+        if (_activeOutputDevice.value != info) {
+            _activeOutputDevice.value = info
+        }
+        val nextOutputPath = if (info.id != "speaker" && info.label.isNotBlank()) {
+            "Media3 AudioTrack · ${info.label}"
+        } else {
+            "Media3 AudioTrack"
+        }
+        AudioPipelineBus.update { current ->
+            if (current.outputPath == nextOutputPath) current else current.copy(outputPath = nextOutputPath)
+        }
+    }
 
     internal fun updateVideoAspectRatio(ratio: Float) {
         if (ratio.isFinite() && ratio > 0.1f) {
@@ -645,6 +811,8 @@ class PlaybackService : MediaLibraryService() {
     private var attachedTextureView: TextureView? = null
     private var playerHandler: Handler? = null
     private var dspProcessor: SonataDspAudioProcessor? = null
+    private var audioManager: AudioManager? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
 
     @Volatile
     private var gaplessEnabledFlag: Boolean = true
@@ -854,6 +1022,7 @@ class PlaybackService : MediaLibraryService() {
 
         exoPlayerInstance = exoPlayer
         playerHandler = Handler(exoPlayer.applicationLooper)
+        registerOutputDeviceCallback(playerHandler)
         PlaybackAudioBridge.activeService = this
         PlaybackAudioBridge.syncAllTo(this)
 
@@ -1317,6 +1486,41 @@ class PlaybackService : MediaLibraryService() {
         dspProcessor?.updateEqualizer(enabled, bandsDb)
     }
 
+    private fun registerOutputDeviceCallback(handler: Handler?) {
+        val am = runCatching { getSystemService(AudioManager::class.java) }.getOrNull() ?: return
+        audioManager = am
+        val callback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                refreshActiveOutputDevice(am)
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                refreshActiveOutputDevice(am)
+            }
+        }
+        audioDeviceCallback = callback
+        am.registerAudioDeviceCallback(callback, handler)
+        refreshActiveOutputDevice(am)
+    }
+
+    private fun unregisterOutputDeviceCallback() {
+        val cb = audioDeviceCallback ?: return
+        runCatching { audioManager?.unregisterAudioDeviceCallback(cb) }
+        audioDeviceCallback = null
+        audioManager = null
+    }
+
+    private fun refreshActiveOutputDevice(am: AudioManager) {
+        val rawDevices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { device ->
+            RawOutputDevice(
+                type = device.type,
+                productName = device.productName?.toString().orEmpty(),
+                address = device.address.orEmpty(),
+            )
+        }
+        PlaybackAudioBridge.updateOutputDevice(classifyActiveOutputDevice(rawDevices))
+    }
+
     internal fun applyNormalizationInternal(mode: NormalizationMode, replayGainLinear: Float) {
         dspProcessor?.updateNormalization(mode, replayGainLinear)
     }
@@ -1739,6 +1943,7 @@ class PlaybackService : MediaLibraryService() {
         if (PlaybackAudioBridge.activeService === this) {
             PlaybackAudioBridge.activeService = null
         }
+        unregisterOutputDeviceCallback()
         playerHandler?.removeCallbacksAndMessages(null)
         playerHandler = null
         exoPlayerInstance = null

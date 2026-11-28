@@ -650,6 +650,29 @@ data class SettingsStrings(
     val storageFreeOf: (String, String) -> String,
 )
 
+data class EqStrings(
+    val eqCustomPresets: String,
+    val eqSavePreset: String,
+    val eqSavePresetTitle: String,
+    val eqPresetNamePlaceholder: String,
+    val eqPresetNameHint: String,
+    val eqPresetNameReservedError: String,
+    val eqPresetNameTooLongError: String,
+    val eqDeletePreset: String,
+    val eqAutoPerDevice: String,
+    val eqAutoPerDeviceDesc: String,
+    val eqActiveOutputDevice: String,
+    val eqDeviceBindingAction: String,
+    val eqDeviceNoPreset: String,
+    val eqSavedDeviceBindings: String,
+    val eqUnbindDevice: String,
+    val eqDeviceKindBluetooth: String,
+    val eqDeviceKindUsb: String,
+    val eqDeviceKindWired: String,
+    val eqDeviceKindSpeaker: String,
+    val eqDeviceKindOther: String,
+)
+
 data class DiscordStrings(
     val catDiscord: String,
     val discordSummary: String,
@@ -710,6 +733,7 @@ data class SonataStrings(
     val player: PlayerStrings,
     val settings: SettingsStrings,
     val discord: DiscordStrings,
+    val eq: EqStrings,
     val servers: ServerStrings = EnglishServerStrings,
 ) {
     val tabHome: String get() = common.tabHome
@@ -1348,6 +1372,26 @@ data class SonataStrings(
     val eqPresetElectronic: String get() = settings.eqPresetElectronic
     val eqPresetLateNight: String get() = settings.eqPresetLateNight
     val eqPresetCustom: String get() = settings.eqPresetCustom
+    val eqCustomPresets: String get() = eq.eqCustomPresets
+    val eqSavePreset: String get() = eq.eqSavePreset
+    val eqSavePresetTitle: String get() = eq.eqSavePresetTitle
+    val eqPresetNamePlaceholder: String get() = eq.eqPresetNamePlaceholder
+    val eqPresetNameHint: String get() = eq.eqPresetNameHint
+    val eqPresetNameReservedError: String get() = eq.eqPresetNameReservedError
+    val eqPresetNameTooLongError: String get() = eq.eqPresetNameTooLongError
+    val eqDeletePreset: String get() = eq.eqDeletePreset
+    val eqAutoPerDevice: String get() = eq.eqAutoPerDevice
+    val eqAutoPerDeviceDesc: String get() = eq.eqAutoPerDeviceDesc
+    val eqActiveOutputDevice: String get() = eq.eqActiveOutputDevice
+    val eqDeviceBindingAction: String get() = eq.eqDeviceBindingAction
+    val eqDeviceNoPreset: String get() = eq.eqDeviceNoPreset
+    val eqSavedDeviceBindings: String get() = eq.eqSavedDeviceBindings
+    val eqUnbindDevice: String get() = eq.eqUnbindDevice
+    val eqDeviceKindBluetooth: String get() = eq.eqDeviceKindBluetooth
+    val eqDeviceKindUsb: String get() = eq.eqDeviceKindUsb
+    val eqDeviceKindWired: String get() = eq.eqDeviceKindWired
+    val eqDeviceKindSpeaker: String get() = eq.eqDeviceKindSpeaker
+    val eqDeviceKindOther: String get() = eq.eqDeviceKindOther
     val storageFreeOf: (String, String) -> String get() = settings.storageFreeOf
     val catDiscord: String get() = discord.catDiscord
     val discordSummary: String get() = discord.discordSummary
@@ -2100,6 +2144,28 @@ val EnglishSonataStrings = SonataStrings(
         discordWebViewLoadErrorTitle = "Could not load Discord",
         discordWebViewLoadErrorBody = "Check your internet connection, VPN, or Private DNS and try again.",
     ),
+    eq = EqStrings(
+        eqCustomPresets = "Custom Presets",
+        eqSavePreset = "Save Preset",
+        eqSavePresetTitle = "Save Equalizer Preset",
+        eqPresetNamePlaceholder = "Preset name",
+        eqPresetNameHint = "Up to 48 characters; built-in preset names are reserved.",
+        eqPresetNameReservedError = "That name is reserved for a built-in preset.",
+        eqPresetNameTooLongError = "Preset name must be 48 characters or fewer.",
+        eqDeletePreset = "Delete preset",
+        eqAutoPerDevice = "Auto EQ per Device",
+        eqAutoPerDeviceDesc = "Automatically switch equalizer presets when output device changes",
+        eqActiveOutputDevice = "Active Output Device",
+        eqDeviceBindingAction = "Device Preset",
+        eqDeviceNoPreset = "No preset (keep current)",
+        eqSavedDeviceBindings = "Saved Device Bindings",
+        eqUnbindDevice = "Remove device binding",
+        eqDeviceKindBluetooth = "Bluetooth",
+        eqDeviceKindUsb = "USB",
+        eqDeviceKindWired = "Wired",
+        eqDeviceKindSpeaker = "Speaker",
+        eqDeviceKindOther = "Audio Output",
+    ),
     servers = EnglishServerStrings,
 )
 
@@ -2806,6 +2872,28 @@ val TurkishSonataStrings = SonataStrings(
         discordWebViewUnavailableBody = "Sistem WebView sağlayıcısı yüklenemedi. Tekrar deneyin veya Android System WebView'i güncelleyin.",
         discordWebViewLoadErrorTitle = "Discord yüklenemedi",
         discordWebViewLoadErrorBody = "İnternet bağlantınızı, VPN veya Özel DNS ayarınızı kontrol edip tekrar deneyin.",
+    ),
+    eq = EqStrings(
+        eqCustomPresets = "Özel Ön Ayarlar",
+        eqSavePreset = "Ön Ayarı Kaydet",
+        eqSavePresetTitle = "Ekolayzer Ön Ayarını Kaydet",
+        eqPresetNamePlaceholder = "Ön ayar adı",
+        eqPresetNameHint = "En fazla 48 karakter; yerleşik ön ayar adları kullanılamaz.",
+        eqPresetNameReservedError = "Bu ad yerleşik bir ön ayar için ayrılmıştır.",
+        eqPresetNameTooLongError = "Ön ayar adı en fazla 48 karakter olmalıdır.",
+        eqDeletePreset = "Ön ayarı sil",
+        eqAutoPerDevice = "Cihaza Göre Otomatik EQ",
+        eqAutoPerDeviceDesc = "Çıkış cihazı değiştiğinde ekolayzer ön ayarını otomatik değiştir",
+        eqActiveOutputDevice = "Etkin Çıkış Cihazı",
+        eqDeviceBindingAction = "Cihaz Ön Ayarı",
+        eqDeviceNoPreset = "Ön ayar yok (mevcut korunsun)",
+        eqSavedDeviceBindings = "Kayıtlı Cihaz Eşleşmeleri",
+        eqUnbindDevice = "Cihaz eşleşmesini kaldır",
+        eqDeviceKindBluetooth = "Bluetooth",
+        eqDeviceKindUsb = "USB",
+        eqDeviceKindWired = "Kablolu",
+        eqDeviceKindSpeaker = "Hoparlör",
+        eqDeviceKindOther = "Ses Çıkışı",
     ),
     servers = TurkishServerStrings,
 )
@@ -3531,6 +3619,28 @@ val RussianSonataStrings = SonataStrings(
         discordWebViewUnavailableBody = "Не удалось загрузить системный WebView. Повторите попытку или обновите Android System WebView.",
         discordWebViewLoadErrorTitle = "Не удалось загрузить Discord",
         discordWebViewLoadErrorBody = "Проверьте подключение к интернету, VPN или персональный DNS и попробуйте снова.",
+    ),
+    eq = EqStrings(
+        eqCustomPresets = "Пользовательские пресеты",
+        eqSavePreset = "Сохранить пресет",
+        eqSavePresetTitle = "Сохранить пресет эквалайзера",
+        eqPresetNamePlaceholder = "Название пресета",
+        eqPresetNameHint = "До 48 символов; имена встроенных пресетов зарезервированы.",
+        eqPresetNameReservedError = "Это имя зарезервировано для встроенного пресета.",
+        eqPresetNameTooLongError = "Название пресета не должно превышать 48 символов.",
+        eqDeletePreset = "Удалить пресет",
+        eqAutoPerDevice = "Авто-EQ по устройству",
+        eqAutoPerDeviceDesc = "Автоматически переключать пресет эквалайзера при смене устройства вывода",
+        eqActiveOutputDevice = "Активное устройство вывода",
+        eqDeviceBindingAction = "Пресет устройства",
+        eqDeviceNoPreset = "Без пресета (оставить текущий)",
+        eqSavedDeviceBindings = "Сохранённые привязки устройств",
+        eqUnbindDevice = "Удалить привязку устройства",
+        eqDeviceKindBluetooth = "Bluetooth",
+        eqDeviceKindUsb = "USB",
+        eqDeviceKindWired = "Проводное",
+        eqDeviceKindSpeaker = "Динамик",
+        eqDeviceKindOther = "Аудиовыход",
     ),
     servers = RussianServerStrings,
 )

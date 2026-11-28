@@ -179,6 +179,25 @@ enum class DownloadStorageLocation(
 }
 
 /**
+ * User-saved named 5-band equalizer preset.
+ */
+@Immutable
+data class CustomEqPreset(
+    val name: String,
+    val bandsDb: List<Float>,
+)
+
+/**
+ * Result of resolving automatic per-device equalizer settings for a connected output device.
+ */
+@Immutable
+data class AutoEqResolution(
+    val presetName: String,
+    val bandsDb: List<Float>,
+    val eqEnabled: Boolean,
+)
+
+/**
  * Immutable snapshot of all persisted user-facing preferences for Sonata Android.
  *
  * Contains no authentication tokens, cookies, or account secrets so it can be
@@ -224,6 +243,9 @@ data class SonataSettingsState(
     val eqEnabled: Boolean = false,
     val eqPreset: String = "Flat",
     val eqBandsDb: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
+    val customEqPresets: List<CustomEqPreset> = emptyList(),
+    val deviceAutoEqEnabled: Boolean = true,
+    val deviceEqProfiles: Map<String, String> = emptyMap(),
     val autoplayEnabled: Boolean = true,
     val shuffleEnabled: Boolean = false,
     val repeatMode: Int = 0,
@@ -599,6 +621,8 @@ class SonataPreferences(
             val parsedBands = settingsObj.optJSONArray(KEY_EQ_BANDS_DB)?.let { array ->
                 List(array.length()) { index -> array.optDouble(index, 0.0).toFloat() }
             } ?: defaults.eqBandsDb
+            val parsedCustomPresets = parseCustomEqPresets(settingsObj.optJSONArray(KEY_CUSTOM_EQ_PRESETS))
+            val parsedDeviceProfiles = parseDeviceEqProfiles(settingsObj.optJSONObject(KEY_DEVICE_EQ_PROFILES))
 
             val restored = sanitize(
                 SonataSettingsState(
@@ -652,6 +676,12 @@ class SonataPreferences(
                     eqEnabled = settingsObj.optBoolean(KEY_EQ_ENABLED, defaults.eqEnabled),
                     eqPreset = settingsObj.optString(KEY_EQ_PRESET, defaults.eqPreset).ifBlank { defaults.eqPreset },
                     eqBandsDb = parsedBands,
+                    customEqPresets = parsedCustomPresets,
+                    deviceAutoEqEnabled = settingsObj.optBoolean(
+                        KEY_DEVICE_AUTO_EQ_ENABLED,
+                        defaults.deviceAutoEqEnabled,
+                    ),
+                    deviceEqProfiles = parsedDeviceProfiles,
                     autoplayEnabled = settingsObj.optBoolean(KEY_AUTOPLAY_ENABLED, defaults.autoplayEnabled),
                     shuffleEnabled = settingsObj.optBoolean(KEY_SHUFFLE_ENABLED, defaults.shuffleEnabled),
                     repeatMode = settingsObj.optInt(KEY_REPEAT_MODE, defaults.repeatMode),
@@ -791,6 +821,8 @@ class SonataPreferences(
         val defaults = SonataSettingsState()
         val rawBands = prefs.getString(KEY_EQ_BANDS_DB, null)
         val parsedBands = parseBands(rawBands, defaults.eqBandsDb)
+        val parsedCustomPresets = parseCustomEqPresets(prefs.getString(KEY_CUSTOM_EQ_PRESETS, null))
+        val parsedDeviceProfiles = parseDeviceEqProfiles(prefs.getString(KEY_DEVICE_EQ_PROFILES, null))
 
         return sanitize(
             SonataSettingsState(
@@ -846,6 +878,9 @@ class SonataPreferences(
                     ?.takeIf { it.isNotBlank() }
                     ?: defaults.eqPreset,
                 eqBandsDb = parsedBands,
+                customEqPresets = parsedCustomPresets,
+                deviceAutoEqEnabled = prefs.getBoolean(KEY_DEVICE_AUTO_EQ_ENABLED, defaults.deviceAutoEqEnabled),
+                deviceEqProfiles = parsedDeviceProfiles,
                 autoplayEnabled = prefs.getBoolean(KEY_AUTOPLAY_ENABLED, defaults.autoplayEnabled),
                 shuffleEnabled = prefs.getBoolean(KEY_SHUFFLE_ENABLED, defaults.shuffleEnabled),
                 repeatMode = prefs.getInt(KEY_REPEAT_MODE, defaults.repeatMode),
@@ -978,6 +1013,9 @@ class SonataPreferences(
             .putBoolean(KEY_EQ_ENABLED, state.eqEnabled)
             .putString(KEY_EQ_PRESET, state.eqPreset)
             .putString(KEY_EQ_BANDS_DB, encodeBands(state.eqBandsDb))
+            .putString(KEY_CUSTOM_EQ_PRESETS, encodeCustomEqPresets(state.customEqPresets))
+            .putBoolean(KEY_DEVICE_AUTO_EQ_ENABLED, state.deviceAutoEqEnabled)
+            .putString(KEY_DEVICE_EQ_PROFILES, encodeDeviceEqProfiles(state.deviceEqProfiles))
             .putBoolean(KEY_AUTOPLAY_ENABLED, state.autoplayEnabled)
             .putBoolean(KEY_SHUFFLE_ENABLED, state.shuffleEnabled)
             .putInt(KEY_REPEAT_MODE, state.repeatMode)
@@ -1088,9 +1126,24 @@ class SonataPreferences(
         }
 
         internal fun sanitize(state: SonataSettingsState): SonataSettingsState {
-            val normalizedBands = List(EQ_BAND_COUNT) { index ->
-                val raw = state.eqBandsDb.getOrElse(index) { 0f }
-                if (raw.isFinite()) raw.coerceIn(MIN_EQ_DB, MAX_EQ_DB) else 0f
+            val normalizedBands = sanitizeEqBands(state.eqBandsDb)
+            val normalizedCustomPresets = sanitizeCustomEqPresets(state.customEqPresets)
+            val customState = state.copy(customEqPresets = normalizedCustomPresets)
+            val normalizedDeviceProfiles = LinkedHashMap<String, String>()
+            state.deviceEqProfiles.forEach { (rawDevice, rawPreset) ->
+                val cleanDevice = rawDevice.trim()
+                if (cleanDevice.isNotEmpty()) {
+                    val canonical = canonicalEqPresetName(customState, rawPreset)
+                    if (canonical != null) {
+                        normalizedDeviceProfiles[cleanDevice] = canonical
+                    }
+                }
+            }
+            val trimmedPreset = state.eqPreset.trim()
+            val normalizedEqPreset = when {
+                trimmedPreset.isEmpty() -> "Flat"
+                trimmedPreset.equals("Custom", ignoreCase = true) -> "Custom"
+                else -> canonicalEqPresetName(customState, trimmedPreset) ?: trimmedPreset
             }
             val normalizedSpeed = if (state.playbackSpeed.isFinite()) {
                 state.playbackSpeed.coerceIn(MIN_SPEED, MAX_SPEED)
@@ -1107,8 +1160,10 @@ class SonataPreferences(
                 fpsLimit = normalizedFps,
                 crossfadeSeconds = state.crossfadeSeconds.coerceIn(MIN_CROSSFADE_SEC, MAX_CROSSFADE_SEC),
                 playbackSpeed = normalizedSpeed,
-                eqPreset = state.eqPreset.trim().ifEmpty { "Flat" },
+                eqPreset = normalizedEqPreset,
                 eqBandsDb = normalizedBands,
+                customEqPresets = normalizedCustomPresets,
+                deviceEqProfiles = normalizedDeviceProfiles,
                 repeatMode = state.repeatMode.coerceIn(0, 2),
                 lyricsTranslationLang = state.lyricsTranslationLang.trim().lowercase().ifEmpty { "en" },
                 lyricsOffsetMs = state.lyricsOffsetMs.coerceIn(MIN_LYRIC_OFFSET_MS, MAX_LYRIC_OFFSET_MS),
@@ -1164,6 +1219,225 @@ class SonataPreferences(
             }.getOrDefault(fallback)
         }
 
+        fun sanitizeEqBands(bandsDb: List<Float>): List<Float> = List(EQ_BAND_COUNT) { index ->
+            val raw = bandsDb.getOrElse(index) { 0f }
+            if (raw.isFinite()) raw.coerceIn(MIN_EQ_DB, MAX_EQ_DB) else 0f
+        }
+
+        fun sanitizeCustomEqPresetName(name: String): String? {
+            val trimmed = name.trim()
+            if (trimmed.isEmpty() || trimmed.length > MAX_CUSTOM_EQ_PRESET_NAME_LENGTH) return null
+            if (trimmed.any { it.isISOControl() }) return null
+            if (RESERVED_EQ_PRESET_NAMES.any { it.equals(trimmed, ignoreCase = true) }) return null
+            return trimmed
+        }
+
+        fun resolveBuiltinEqPresetBands(name: String): List<Float>? {
+            val trimmed = name.trim()
+            if (trimmed.isEmpty()) return null
+            return BUILTIN_EQ_PRESET_CURVES.firstOrNull { (builtin, _) ->
+                builtin.equals(trimmed, ignoreCase = true)
+            }?.second?.toList()
+        }
+
+        fun canonicalEqPresetName(state: SonataSettingsState, presetName: String): String? {
+            val trimmed = presetName.trim()
+            if (trimmed.isEmpty()) return null
+            BUILTIN_EQ_PRESET_CURVES.firstOrNull { (builtin, _) ->
+                builtin.equals(trimmed, ignoreCase = true)
+            }?.let { return it.first }
+            return state.customEqPresets.firstOrNull {
+                it.name.equals(trimmed, ignoreCase = true)
+            }?.name
+        }
+
+        fun resolveEqPresetBands(state: SonataSettingsState, presetName: String): List<Float>? {
+            resolveBuiltinEqPresetBands(presetName)?.let { return it }
+            val trimmed = presetName.trim()
+            if (trimmed.isEmpty()) return null
+            return state.customEqPresets.firstOrNull {
+                it.name.equals(trimmed, ignoreCase = true)
+            }?.let { sanitizeEqBands(it.bandsDb) }
+        }
+
+        fun saveCustomEqPreset(
+            state: SonataSettingsState,
+            name: String,
+            bandsDb: List<Float>,
+        ): SonataSettingsState? {
+            val cleanName = sanitizeCustomEqPresetName(name) ?: return null
+            val cleanBands = sanitizeEqBands(bandsDb)
+            val updatedPresets = state.customEqPresets.toMutableList()
+            val existingIndex = updatedPresets.indexOfFirst { it.name.equals(cleanName, ignoreCase = true) }
+            val entry = CustomEqPreset(name = cleanName, bandsDb = cleanBands)
+            if (existingIndex >= 0) {
+                updatedPresets[existingIndex] = entry
+            } else {
+                updatedPresets.add(entry)
+            }
+            val updatedProfiles = state.deviceEqProfiles.mapValues { (_, bound) ->
+                if (bound.equals(cleanName, ignoreCase = true)) cleanName else bound
+            }
+            return sanitize(
+                state.copy(
+                    eqPreset = cleanName,
+                    eqBandsDb = cleanBands,
+                    customEqPresets = updatedPresets,
+                    deviceEqProfiles = updatedProfiles,
+                ),
+            )
+        }
+
+        fun deleteCustomEqPreset(
+            state: SonataSettingsState,
+            name: String,
+        ): SonataSettingsState {
+            val trimmed = name.trim()
+            if (trimmed.isEmpty()) return state
+            val remaining = state.customEqPresets.filterNot { it.name.equals(trimmed, ignoreCase = true) }
+            if (remaining.size == state.customEqPresets.size) return state
+            val prunedProfiles = state.deviceEqProfiles.filterValues { bound ->
+                !bound.equals(trimmed, ignoreCase = true)
+            }
+            val nextPreset = if (state.eqPreset.equals(trimmed, ignoreCase = true)) {
+                "Custom"
+            } else {
+                state.eqPreset
+            }
+            return sanitize(
+                state.copy(
+                    eqPreset = nextPreset,
+                    customEqPresets = remaining,
+                    deviceEqProfiles = prunedProfiles,
+                ),
+            )
+        }
+
+        fun setDeviceEqProfile(
+            state: SonataSettingsState,
+            deviceId: String,
+            presetName: String?,
+        ): SonataSettingsState {
+            val cleanDeviceId = deviceId.trim()
+            if (cleanDeviceId.isEmpty()) return state
+            val updatedProfiles = state.deviceEqProfiles.toMutableMap()
+            if (presetName.isNullOrBlank()) {
+                updatedProfiles.remove(cleanDeviceId)
+            } else {
+                val canonical = canonicalEqPresetName(state, presetName) ?: return state
+                updatedProfiles[cleanDeviceId] = canonical
+            }
+            return sanitize(state.copy(deviceEqProfiles = updatedProfiles))
+        }
+
+        fun resolveAutoEqForDevice(
+            state: SonataSettingsState,
+            deviceId: String,
+        ): AutoEqResolution? {
+            if (!state.deviceAutoEqEnabled) return null
+            val cleanDeviceId = deviceId.trim()
+            if (cleanDeviceId.isEmpty()) return null
+            val boundName = state.deviceEqProfiles[cleanDeviceId] ?: return null
+            val canonical = canonicalEqPresetName(state, boundName) ?: return null
+            if (canonical == "Flat") {
+                return AutoEqResolution(
+                    presetName = "Flat",
+                    bandsDb = listOf(0f, 0f, 0f, 0f, 0f),
+                    eqEnabled = false,
+                )
+            }
+            val bands = resolveEqPresetBands(state, canonical) ?: return null
+            return AutoEqResolution(
+                presetName = canonical,
+                bandsDb = bands,
+                eqEnabled = true,
+            )
+        }
+
+        internal fun sanitizeCustomEqPresets(presets: List<CustomEqPreset>): List<CustomEqPreset> {
+            val deduped = LinkedHashMap<String, CustomEqPreset>()
+            presets.forEach { preset ->
+                val cleanName = sanitizeCustomEqPresetName(preset.name) ?: return@forEach
+                val cleanBands = sanitizeEqBands(preset.bandsDb)
+                val key = cleanName.lowercase(Locale.ROOT)
+                deduped.remove(key)
+                deduped[key] = CustomEqPreset(name = cleanName, bandsDb = cleanBands)
+            }
+            return deduped.values.toList()
+        }
+
+        internal fun encodeCustomEqPresetsJsonArray(presets: List<CustomEqPreset>): JSONArray =
+            JSONArray().apply {
+                sanitizeCustomEqPresets(presets).forEach { preset ->
+                    put(
+                        JSONObject().apply {
+                            put("name", preset.name)
+                            put("bands_db", JSONArray().apply { preset.bandsDb.forEach { put(it.toDouble()) } })
+                        },
+                    )
+                }
+            }
+
+        internal fun encodeCustomEqPresets(presets: List<CustomEqPreset>): String =
+            encodeCustomEqPresetsJsonArray(presets).toString()
+
+        internal fun parseCustomEqPresets(array: JSONArray?): List<CustomEqPreset> {
+            if (array == null) return emptyList()
+            val out = mutableListOf<CustomEqPreset>()
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val name = obj.optString("name", "")
+                val bandsArray = obj.optJSONArray("bands_db") ?: obj.optJSONArray("bandsDb")
+                val bands = if (bandsArray != null) {
+                    List(EQ_BAND_COUNT) { idx ->
+                        if (idx < bandsArray.length()) bandsArray.optDouble(idx, 0.0).toFloat() else 0f
+                    }
+                } else {
+                    List(EQ_BAND_COUNT) { 0f }
+                }
+                out.add(CustomEqPreset(name = name, bandsDb = bands))
+            }
+            return sanitizeCustomEqPresets(out)
+        }
+
+        internal fun parseCustomEqPresets(raw: String?): List<CustomEqPreset> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return runCatching { parseCustomEqPresets(JSONArray(raw)) }.getOrDefault(emptyList())
+        }
+
+        internal fun encodeDeviceEqProfilesJsonObject(profiles: Map<String, String>): JSONObject =
+            JSONObject().apply {
+                profiles.forEach { (deviceId, presetName) ->
+                    val cleanDevice = deviceId.trim()
+                    val cleanPreset = presetName.trim()
+                    if (cleanDevice.isNotEmpty() && cleanPreset.isNotEmpty()) {
+                        put(cleanDevice, cleanPreset)
+                    }
+                }
+            }
+
+        internal fun encodeDeviceEqProfiles(profiles: Map<String, String>): String =
+            encodeDeviceEqProfilesJsonObject(profiles).toString()
+
+        internal fun parseDeviceEqProfiles(obj: JSONObject?): Map<String, String> {
+            if (obj == null) return emptyMap()
+            val out = LinkedHashMap<String, String>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = obj.optString(key, "")
+                if (key.isNotBlank() && value.isNotBlank()) {
+                    out[key.trim()] = value.trim()
+                }
+            }
+            return out
+        }
+
+        internal fun parseDeviceEqProfiles(raw: String?): Map<String, String> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            return runCatching { parseDeviceEqProfiles(JSONObject(raw)) }.getOrDefault(emptyMap())
+        }
+
         internal fun parseThemeMode(raw: String?, fallback: ThemeMode): ThemeMode {
             val normalized = raw?.trim()?.uppercase() ?: return fallback
             return when (normalized) {
@@ -1177,6 +1451,24 @@ class SonataPreferences(
         private const val EQ_BAND_COUNT = 5
         private const val MIN_EQ_DB = -12f
         private const val MAX_EQ_DB = 12f
+        internal const val MAX_CUSTOM_EQ_PRESET_NAME_LENGTH = 48
+        internal val BUILTIN_EQ_PRESET_CURVES: List<Pair<String, List<Float>>> = listOf(
+            "Flat" to listOf(0f, 0f, 0f, 0f, 0f),
+            "Bass Boost" to listOf(5.5f, 3.5f, 0.5f, 0.0f, 1.0f),
+            "Vocal" to listOf(-1.5f, 1.0f, 4.0f, 3.0f, 0.5f),
+            "Acoustic" to listOf(2.0f, 1.5f, 1.0f, 2.5f, 2.0f),
+            "Electronic" to listOf(4.5f, 2.0f, -1.0f, 2.5f, 4.0f),
+            "Late Night" to listOf(-2.0f, 1.0f, 2.0f, 1.0f, -2.5f),
+        )
+        private val RESERVED_EQ_PRESET_NAMES = setOf(
+            "Flat",
+            "Bass Boost",
+            "Vocal",
+            "Acoustic",
+            "Electronic",
+            "Late Night",
+            "Custom",
+        )
         private const val MIN_SPEED = 0.5f
         private const val MAX_SPEED = 2.0f
         private const val MIN_CROSSFADE_SEC = 1
@@ -1230,6 +1522,9 @@ class SonataPreferences(
         private const val KEY_EQ_ENABLED = "eq_enabled"
         private const val KEY_EQ_PRESET = "eq_preset"
         private const val KEY_EQ_BANDS_DB = "eq_bands_db"
+        private const val KEY_CUSTOM_EQ_PRESETS = "custom_eq_presets"
+        private const val KEY_DEVICE_AUTO_EQ_ENABLED = "device_auto_eq_enabled"
+        private const val KEY_DEVICE_EQ_PROFILES = "device_eq_profiles"
         private const val KEY_AUTOPLAY_ENABLED = "autoplay_enabled"
         private const val KEY_SHUFFLE_ENABLED = "shuffle_enabled"
         private const val KEY_REPEAT_MODE = "repeat_mode"
@@ -1320,6 +1615,9 @@ class SonataPreferences(
                 put(KEY_EQ_ENABLED, current.eqEnabled)
                 put(KEY_EQ_PRESET, current.eqPreset)
                 put(KEY_EQ_BANDS_DB, JSONArray().apply { current.eqBandsDb.forEach { put(it.toDouble()) } })
+                put(KEY_CUSTOM_EQ_PRESETS, encodeCustomEqPresetsJsonArray(current.customEqPresets))
+                put(KEY_DEVICE_AUTO_EQ_ENABLED, current.deviceAutoEqEnabled)
+                put(KEY_DEVICE_EQ_PROFILES, encodeDeviceEqProfilesJsonObject(current.deviceEqProfiles))
                 put(KEY_AUTOPLAY_ENABLED, current.autoplayEnabled)
                 put(KEY_SHUFFLE_ENABLED, current.shuffleEnabled)
                 put(KEY_REPEAT_MODE, current.repeatMode)

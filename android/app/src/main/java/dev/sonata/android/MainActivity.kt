@@ -1740,6 +1740,7 @@ private fun SonataAppContent(
             }
             val discordConnected by vm.discordConnected.collectAsStateWithLifecycle()
             val discordStatus by vm.discordStatus.collectAsStateWithLifecycle()
+            val activeOutputDevice by PlaybackAudioBridge.activeOutputDevice.collectAsStateWithLifecycle()
             SonataSettingsScreen(
                 settings = settings,
                 signedIn = state.signedIn,
@@ -1791,6 +1792,7 @@ private fun SonataAppContent(
                 onToggleExcludeNonMusic = { excluded ->
                     vm.updateSettings { it.copy(excludeNonMusicAudio = excluded) }
                 },
+                activeOutputDevice = activeOutputDevice,
                 onToggleLocalMusicFolder = { folder ->
                     val normalizedTarget = dev.sonata.android.data.LocalMusicScanner.normalizeFolderPath(folder)
                     val targetKey = normalizedTarget.lowercase(Locale.ROOT)

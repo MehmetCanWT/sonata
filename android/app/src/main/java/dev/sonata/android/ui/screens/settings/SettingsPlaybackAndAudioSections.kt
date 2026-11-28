@@ -4,29 +4,49 @@
 package dev.sonata.android.ui.screens.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.sonata.android.AudioOutputDeviceInfo
+import dev.sonata.android.PlaybackAudioBridge
 import dev.sonata.android.data.NormalizationMode
 import dev.sonata.android.data.SonataDownloadManager
+import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.EcosystemStrings
@@ -262,6 +282,7 @@ internal fun DownloadsCategoryContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PlaybackCategoryContent(
     settings: SonataSettingsState,
@@ -273,6 +294,7 @@ internal fun PlaybackCategoryContent(
     secondaryText: Color,
     accentTint: Color,
     onUpdateSettings: ((SonataSettingsState) -> SonataSettingsState) -> Unit,
+    activeOutputDevice: AudioOutputDeviceInfo = PlaybackAudioBridge.activeOutputDevice.value,
 ) {
     val strings = LocalSonataStrings.current
     SettingsGroup(
@@ -417,7 +439,204 @@ internal fun PlaybackCategoryContent(
         Spacer(Modifier.height(14.dp))
     }
 
-    if (search.matches("Speed", "Tempo", "Hız", "Скорость", "Equalizer", "EQ", "Audio")) {
+    if (search.matches(
+            "Speed",
+            "Tempo",
+            "Hız",
+            "Скорость",
+            "Equalizer",
+            "EQ",
+            "Audio",
+            "Preset",
+            "Device",
+            "Auto EQ",
+            "Bluetooth",
+            "USB",
+            "Cihaz",
+            "Ön Ayar",
+            "Устройство",
+            "Пресет",
+        )
+    ) {
+        var showSavePresetDialog by rememberSaveable { mutableStateOf(false) }
+        var draftPresetName by rememberSaveable { mutableStateOf("") }
+        var showDeviceBindingDialog by rememberSaveable { mutableStateOf(false) }
+
+        if (showSavePresetDialog) {
+            val trimmedDraft = draftPresetName.trim()
+            val sanitizedDraft = SonataPreferences.sanitizeCustomEqPresetName(draftPresetName)
+            val validationError = when {
+                trimmedDraft.isEmpty() || sanitizedDraft != null -> null
+                trimmedDraft.length > SonataPreferences.MAX_CUSTOM_EQ_PRESET_NAME_LENGTH ->
+                    strings.eqPresetNameTooLongError
+                else -> strings.eqPresetNameReservedError
+            }
+            AlertDialog(
+                onDismissRequest = { showSavePresetDialog = false },
+                containerColor = cardBg,
+                titleContentColor = primaryText,
+                textContentColor = secondaryText,
+                title = { Text(strings.eqSavePresetTitle) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(dividerColor.copy(alpha = 0.45f))
+                                .border(1.dp, dividerColor, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            if (draftPresetName.isEmpty()) {
+                                Text(
+                                    text = strings.eqPresetNamePlaceholder,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = secondaryText,
+                                )
+                            }
+                            BasicTextField(
+                                value = draftPresetName,
+                                onValueChange = { draftPresetName = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = primaryText),
+                                cursorBrush = SolidColor(primaryText),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Text(
+                            text = validationError ?: strings.eqPresetNameHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (validationError != null) BasicPalette.AccentRed else secondaryText,
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = sanitizedDraft != null,
+                        onClick = {
+                            onUpdateSettings { current ->
+                                SonataPreferences.saveCustomEqPreset(current, draftPresetName, current.eqBandsDb)
+                                    ?: current
+                            }
+                            showSavePresetDialog = false
+                        },
+                    ) {
+                        Text(
+                            text = strings.save,
+                            color = if (sanitizedDraft != null) primaryText else secondaryText.copy(alpha = 0.4f),
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showSavePresetDialog = false }) {
+                        Text(strings.cancel, color = primaryText)
+                    }
+                },
+            )
+        }
+
+        if (showDeviceBindingDialog) {
+            val currentBound = settings.deviceEqProfiles[activeOutputDevice.id]
+            val selectablePresets = EqPresets + settings.customEqPresets.map { it.name }
+            AlertDialog(
+                onDismissRequest = { showDeviceBindingDialog = false },
+                containerColor = cardBg,
+                titleContentColor = primaryText,
+                textContentColor = secondaryText,
+                title = {
+                    Text(
+                        text = "${activeOutputDevice.label} · ${outputDeviceKindLabel(activeOutputDevice.kind, strings)}",
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val applyBinding: (String?) -> Unit = { chosenPreset ->
+                            onUpdateSettings { current ->
+                                val updated = SonataPreferences.setDeviceEqProfile(
+                                    current,
+                                    activeOutputDevice.id,
+                                    chosenPreset,
+                                )
+                                val resolved = SonataPreferences.resolveAutoEqForDevice(
+                                    updated,
+                                    activeOutputDevice.id,
+                                )
+                                if (resolved != null) {
+                                    updated.copy(
+                                        eqEnabled = resolved.eqEnabled,
+                                        eqPreset = resolved.presetName,
+                                        eqBandsDb = resolved.bandsDb,
+                                    )
+                                } else {
+                                    updated
+                                }
+                            }
+                            showDeviceBindingDialog = false
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { applyBinding(null) }
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = strings.eqDeviceNoPreset,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = if (currentBound == null) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                color = primaryText,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (currentBound == null) {
+                                Icon(
+                                    imageVector = SonataIcons.Check,
+                                    contentDescription = strings.done,
+                                    tint = accentTint,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                        selectablePresets.forEach { presetName ->
+                            val isSelected = currentBound != null && currentBound.equals(presetName, ignoreCase = true)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { applyBinding(presetName) }
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = eqPresetLabel(presetName, strings),
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = primaryText,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = SonataIcons.Check,
+                                        contentDescription = strings.done,
+                                        tint = accentTint,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showDeviceBindingDialog = false }) {
+                        Text(strings.close, color = primaryText)
+                    }
+                },
+            )
+        }
+
         SettingsGroup(
             cardBg = cardBg,
             dividerColor = dividerColor,
@@ -482,13 +701,16 @@ internal fun PlaybackCategoryContent(
                             EqPresets.take(3).forEach { preset ->
                                 EqPresetChip(
                                     label = eqPresetLabel(preset, strings),
-                                    selected = settings.eqPreset == preset,
+                                    selected = settings.eqPreset.equals(preset, ignoreCase = true),
                                     cardBg = dividerColor,
                                     primaryText = primaryText,
                                     secondaryText = secondaryText,
                                     onClick = {
                                         onUpdateSettings {
-                                            it.copy(eqPreset = preset, eqBandsDb = eqPresetCurve(preset))
+                                            it.copy(
+                                                eqPreset = preset,
+                                                eqBandsDb = eqPresetCurve(preset, it.customEqPresets),
+                                            )
                                         }
                                     },
                                     modifier = Modifier.weight(1f),
@@ -502,17 +724,56 @@ internal fun PlaybackCategoryContent(
                             EqPresets.drop(3).forEach { preset ->
                                 EqPresetChip(
                                     label = eqPresetLabel(preset, strings),
-                                    selected = settings.eqPreset == preset,
+                                    selected = settings.eqPreset.equals(preset, ignoreCase = true),
                                     cardBg = dividerColor,
                                     primaryText = primaryText,
                                     secondaryText = secondaryText,
                                     onClick = {
                                         onUpdateSettings {
-                                            it.copy(eqPreset = preset, eqBandsDb = eqPresetCurve(preset))
+                                            it.copy(
+                                                eqPreset = preset,
+                                                eqBandsDb = eqPresetCurve(preset, it.customEqPresets),
+                                            )
                                         }
                                     },
                                     modifier = Modifier.weight(1f),
                                 )
+                            }
+                        }
+                        if (settings.customEqPresets.isNotEmpty()) {
+                            Text(
+                                text = strings.eqCustomPresets,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = secondaryText,
+                            )
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                settings.customEqPresets.forEach { customPreset ->
+                                    EqPresetChip(
+                                        label = customPreset.name,
+                                        selected = settings.eqPreset.equals(customPreset.name, ignoreCase = true),
+                                        cardBg = dividerColor,
+                                        primaryText = primaryText,
+                                        secondaryText = secondaryText,
+                                        onClick = {
+                                            onUpdateSettings {
+                                                it.copy(
+                                                    eqPreset = customPreset.name,
+                                                    eqBandsDb = eqPresetCurve(customPreset.name, it.customEqPresets),
+                                                )
+                                            }
+                                        },
+                                        onDelete = {
+                                            onUpdateSettings { current ->
+                                                SonataPreferences.deleteCustomEqPreset(current, customPreset.name)
+                                            }
+                                        },
+                                        deleteContentDescription = strings.eqDeletePreset,
+                                    )
+                                }
                             }
                         }
                         val bandLabels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
@@ -553,6 +814,151 @@ internal fun PlaybackCategoryContent(
                                 )
                             }
                         }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(dividerColor)
+                                    .clickable {
+                                        val existingCustom = settings.customEqPresets.firstOrNull {
+                                            it.name.equals(settings.eqPreset, ignoreCase = true)
+                                        }
+                                        draftPresetName = existingCustom?.name ?: ""
+                                        showSavePresetDialog = true
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = SonataIcons.Add,
+                                    contentDescription = null,
+                                    tint = primaryText,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = strings.eqSavePreset,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = primaryText,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            SettingsSwitchRow(
+                title = strings.eqAutoPerDevice,
+                subtitle = strings.eqAutoPerDeviceDesc,
+                checked = settings.deviceAutoEqEnabled,
+                primaryText = primaryText,
+                secondaryText = secondaryText,
+                onCheckedChange = { enabled -> onUpdateSettings { it.copy(deviceAutoEqEnabled = enabled) } },
+            )
+
+            addRow(dividerStart = ROW_INSET) {
+                val activeBoundPreset = settings.deviceEqProfiles[activeOutputDevice.id]
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showDeviceBindingDialog = true }
+                        .padding(horizontal = ROW_INSET, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = strings.eqActiveOutputDevice,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = primaryText,
+                        )
+                        Text(
+                            text = "${activeOutputDevice.label} · ${outputDeviceKindLabel(activeOutputDevice.kind, strings)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = secondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = activeBoundPreset?.let { eqPresetLabel(it, strings) } ?: strings.eqDeviceNoPreset,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (activeBoundPreset != null) primaryText else secondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(
+                        imageVector = SonataIcons.ChevronRight,
+                        contentDescription = strings.eqDeviceBindingAction,
+                        tint = secondaryText,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            if (settings.deviceEqProfiles.isNotEmpty()) {
+                addRow(dividerStart = ROW_INSET) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = ROW_INSET, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = strings.eqSavedDeviceBindings,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = secondaryText,
+                        )
+                        settings.deviceEqProfiles.entries
+                            .sortedBy { it.key.lowercase(Locale.ROOT) }
+                            .forEach { (deviceId, presetName) ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(dividerColor.copy(alpha = 0.45f))
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = formatDeviceBindingLabel(deviceId, activeOutputDevice, strings),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = primaryText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = eqPresetLabel(presetName, strings),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = secondaryText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                onUpdateSettings { current ->
+                                                    SonataPreferences.setDeviceEqProfile(current, deviceId, null)
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = SonataIcons.Close,
+                                            contentDescription = strings.eqUnbindDevice,
+                                            tint = secondaryText,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
+                                }
+                            }
                     }
                 }
             }

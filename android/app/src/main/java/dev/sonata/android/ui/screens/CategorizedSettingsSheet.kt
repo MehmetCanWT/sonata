@@ -59,6 +59,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.sonata.android.AudioOutputDeviceInfo
+import dev.sonata.android.PlaybackAudioBridge
 import dev.sonata.android.connect.ConnectUiState
 import dev.sonata.android.data.LocalAudioTrack
 import dev.sonata.android.data.SonataDownloadManager
@@ -195,6 +197,7 @@ fun SonataSettingsScreen(
     onToggleLocalMusicFolder: (String) -> Unit = {},
     onAddLocalMusicFolder: () -> Unit = {},
     onClearLocalMusicFolders: () -> Unit = {},
+    activeOutputDevice: AudioOutputDeviceInfo = PlaybackAudioBridge.activeOutputDevice.value,
 ) {
     val strings = LocalSonataStrings.current
     val srcStrings = remember(settings.appLanguage) { sourcesStrings(settings.appLanguage) }
@@ -690,6 +693,15 @@ fun SonataSettingsScreen(
                                             "Speed",
                                             "Equalizer",
                                             "EQ",
+                                            "Preset",
+                                            "Device",
+                                            "Auto EQ",
+                                            "Bluetooth",
+                                            "USB",
+                                            "Cihaz",
+                                            "Ön Ayar",
+                                            "Устройство",
+                                            "Пресет",
                                         )
                                     ) {
                                         matchCount++
@@ -703,6 +715,7 @@ fun SonataSettingsScreen(
                                             secondaryText = secondaryText,
                                             accentTint = accentTint,
                                             onUpdateSettings = onUpdateSettings,
+                                            activeOutputDevice = activeOutputDevice,
                                         )
                                         Spacer(Modifier.height(14.dp))
                                     }
@@ -1034,6 +1047,7 @@ fun SonataSettingsScreen(
                                         secondaryText = secondaryText,
                                         accentTint = accentTint,
                                         onUpdateSettings = onUpdateSettings,
+                                        activeOutputDevice = activeOutputDevice,
                                     )
 
                                     SettingsCategory.CONNECT -> ConnectCategoryContent(
