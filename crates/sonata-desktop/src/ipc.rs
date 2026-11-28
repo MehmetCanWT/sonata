@@ -26,15 +26,15 @@ use sonata_core::stats::{StatsSummary, StatsWindow};
 use sonata_core::updater::UpdateCheckResult;
 use sonata_runtime::auth::BrowserOption;
 use sonata_runtime::config::{
-    sanitize_audio_device, sanitize_eq_bands, AppConfig, NormalizationMode, ProviderMode,
-    EQ_BAND_COUNT,
+    sanitize_audio_device, sanitize_eq_bands, AppConfig, CustomEqPreset, NormalizationMode,
+    ProviderMode, EQ_BAND_COUNT,
 };
 use sonata_runtime::connect::{PairedDeviceInfo, PendingPairRequest};
 use sonata_runtime::discord::DiscordRpcStatus;
 use sonata_runtime::downloads::{DownloadedCollection, DownloadedTrack};
 use sonata_runtime::i18n::AppLanguage;
 use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -725,6 +725,21 @@ impl From<&AudioPipelineTelemetry> for AudioPipelineDto {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CustomEqPresetDto {
+    pub name: String,
+    pub bands_db: [f32; EQ_BAND_COUNT],
+}
+
+impl From<&CustomEqPreset> for CustomEqPresetDto {
+    fn from(p: &CustomEqPreset) -> Self {
+        Self {
+            name: p.name.clone(),
+            bands_db: sanitize_eq_bands(p.bands_db),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct UiConfigDto {
     pub language: AppLanguage,
@@ -756,6 +771,9 @@ pub struct UiConfigDto {
     pub crossfade_secs: u8,
     pub eq_enabled: bool,
     pub eq_bands_db: [f32; EQ_BAND_COUNT],
+    pub custom_eq_presets: Vec<CustomEqPresetDto>,
+    pub device_auto_eq_enabled: bool,
+    pub device_eq_profiles: BTreeMap<String, String>,
     pub normalization_mode: NormalizationMode,
     pub audio_device: String,
     pub audio_exclusive: bool,
@@ -814,6 +832,13 @@ impl From<&AppConfig> for UiConfigDto {
             crossfade_secs: c.crossfade_secs,
             eq_enabled: c.eq_enabled,
             eq_bands_db: sanitize_eq_bands(c.eq_bands_db),
+            custom_eq_presets: c
+                .custom_eq_presets
+                .iter()
+                .map(CustomEqPresetDto::from)
+                .collect(),
+            device_auto_eq_enabled: c.device_auto_eq_enabled,
+            device_eq_profiles: c.device_eq_profiles.clone(),
             normalization_mode: c.normalization_mode,
             audio_device: sanitize_audio_device(&c.audio_device),
             audio_exclusive: c.audio_exclusive,
@@ -1413,6 +1438,20 @@ pub enum BackendCmdDto {
         #[serde(default = "default_true")]
         persist: bool,
     },
+    SaveCustomEqPreset {
+        name: String,
+        bands_db: Vec<f32>,
+    },
+    DeleteCustomEqPreset {
+        name: String,
+    },
+    SetDeviceAutoEqEnabled {
+        enabled: bool,
+    },
+    SetDeviceEqProfile {
+        device: String,
+        preset: Option<String>,
+    },
     SetNormalizationMode {
         mode: NormalizationMode,
     },
@@ -1712,6 +1751,17 @@ impl From<BackendCmdDto> for BackendCmd {
                 bands_db: sanitize_eq_bands_slice(&bands_db),
                 persist,
             },
+            BackendCmdDto::SaveCustomEqPreset { name, bands_db } => Self::SaveCustomEqPreset {
+                name,
+                bands_db: sanitize_eq_bands_slice(&bands_db),
+            },
+            BackendCmdDto::DeleteCustomEqPreset { name } => Self::DeleteCustomEqPreset { name },
+            BackendCmdDto::SetDeviceAutoEqEnabled { enabled } => {
+                Self::SetDeviceAutoEqEnabled { enabled }
+            }
+            BackendCmdDto::SetDeviceEqProfile { device, preset } => {
+                Self::SetDeviceEqProfile { device, preset }
+            }
             BackendCmdDto::SetNormalizationMode { mode } => Self::SetNormalizationMode(mode),
             BackendCmdDto::SetAudioDevice { device } => Self::SetAudioDevice { device },
             BackendCmdDto::SetAudioExclusive { enabled } => Self::SetAudioExclusive { enabled },
@@ -1821,6 +1871,19 @@ fn snapshot_structure_fingerprint(snap: &DesktopSnapshot) -> u64 {
     snap.config.eq_enabled.hash(&mut h);
     for band in sanitize_eq_bands(snap.config.eq_bands_db) {
         band.to_bits().hash(&mut h);
+    }
+    snap.config.custom_eq_presets.len().hash(&mut h);
+    for preset in &snap.config.custom_eq_presets {
+        preset.name.hash(&mut h);
+        for band in sanitize_eq_bands(preset.bands_db) {
+            band.to_bits().hash(&mut h);
+        }
+    }
+    snap.config.device_auto_eq_enabled.hash(&mut h);
+    snap.config.device_eq_profiles.len().hash(&mut h);
+    for (dev, preset) in &snap.config.device_eq_profiles {
+        dev.hash(&mut h);
+        preset.hash(&mut h);
     }
     format!("{:?}", snap.config.normalization_mode).hash(&mut h);
     sanitize_audio_device(&snap.config.audio_device).hash(&mut h);
@@ -2674,5 +2737,94 @@ mod tests {
         assert_eq!(pipe["device_fallback_active"], serde_json::json!(true));
         assert_eq!(pipe["audio_exclusive"], serde_json::json!(true));
         assert_eq!(pipe["exclusive_supported"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn custom_eq_preset_and_device_auto_eq_dtos_deserialize_serialize_and_fingerprint() {
+        let save_dto: BackendCmdDto = serde_json::from_str(
+            r#"{"type":"SaveCustomEqPreset","name":"Studio","bands_db":[15.0,-20.0,1.5]}"#,
+        )
+        .expect("deserialize SaveCustomEqPreset");
+        match BackendCmd::from(save_dto) {
+            BackendCmd::SaveCustomEqPreset { name, bands_db } => {
+                assert_eq!(name, "Studio");
+                assert_eq!(bands_db, [12.0, -12.0, 1.5, 0.0, 0.0]);
+            }
+            other => panic!("unexpected cmd: {other:?}"),
+        }
+
+        let delete_dto: BackendCmdDto =
+            serde_json::from_str(r#"{"type":"DeleteCustomEqPreset","name":"Studio"}"#)
+                .expect("deserialize DeleteCustomEqPreset");
+        assert!(matches!(
+            BackendCmd::from(delete_dto),
+            BackendCmd::DeleteCustomEqPreset { name } if name == "Studio"
+        ));
+
+        let auto_dto: BackendCmdDto =
+            serde_json::from_str(r#"{"type":"SetDeviceAutoEqEnabled","enabled":false}"#)
+                .expect("deserialize SetDeviceAutoEqEnabled");
+        assert!(matches!(
+            BackendCmd::from(auto_dto),
+            BackendCmd::SetDeviceAutoEqEnabled { enabled: false }
+        ));
+
+        let bind_dto: BackendCmdDto = serde_json::from_str(
+            r#"{"type":"SetDeviceEqProfile","device":"pipewire/dac","preset":"Studio"}"#,
+        )
+        .expect("deserialize SetDeviceEqProfile bind");
+        assert!(matches!(
+            BackendCmd::from(bind_dto),
+            BackendCmd::SetDeviceEqProfile { device, preset }
+                if device == "pipewire/dac" && preset.as_deref() == Some("Studio")
+        ));
+
+        let unbind_dto: BackendCmdDto = serde_json::from_str(
+            r#"{"type":"SetDeviceEqProfile","device":"pipewire/dac","preset":null}"#,
+        )
+        .expect("deserialize SetDeviceEqProfile unbind");
+        assert!(matches!(
+            BackendCmd::from(unbind_dto),
+            BackendCmd::SetDeviceEqProfile { device, preset: None } if device == "pipewire/dac"
+        ));
+
+        let base = sample_desktop_snapshot();
+        let base_hash = snapshot_structure_fingerprint(&base);
+
+        let mut with_preset = base.clone();
+        with_preset.config.custom_eq_presets.push(CustomEqPreset {
+            name: "Studio".to_string(),
+            bands_db: [1.5, 0.0, -1.0, 2.0, 3.0],
+        });
+        assert_ne!(base_hash, snapshot_structure_fingerprint(&with_preset));
+
+        let mut auto_off = with_preset.clone();
+        auto_off.config.device_auto_eq_enabled = false;
+        assert_ne!(
+            snapshot_structure_fingerprint(&with_preset),
+            snapshot_structure_fingerprint(&auto_off)
+        );
+
+        let mut with_binding = with_preset.clone();
+        with_binding
+            .config
+            .device_eq_profiles
+            .insert("pipewire/dac".to_string(), "Studio".to_string());
+        assert_ne!(
+            snapshot_structure_fingerprint(&with_preset),
+            snapshot_structure_fingerprint(&with_binding)
+        );
+
+        let cfg_json = serde_json::to_value(UiConfigDto::from(&with_binding.config))
+            .expect("serialize UiConfigDto");
+        assert_eq!(cfg_json["device_auto_eq_enabled"], serde_json::json!(true));
+        assert_eq!(
+            cfg_json["custom_eq_presets"],
+            serde_json::json!([{"name":"Studio","bands_db":[1.5,0.0,-1.0,2.0,3.0]}])
+        );
+        assert_eq!(
+            cfg_json["device_eq_profiles"],
+            serde_json::json!({"pipewire/dac":"Studio"})
+        );
     }
 }

@@ -64,6 +64,22 @@ export async function dispatchBackendCmd(cmd: BackendCmdDto): Promise<void> {
   await invoke("dispatch_cmd", { cmd });
 }
 
+export async function saveCustomEqPreset(name: string, bands_db: number[]): Promise<void> {
+  await dispatchBackendCmd({ type: "SaveCustomEqPreset", name, bands_db });
+}
+
+export async function deleteCustomEqPreset(name: string): Promise<void> {
+  await dispatchBackendCmd({ type: "DeleteCustomEqPreset", name });
+}
+
+export async function setDeviceAutoEqEnabled(enabled: boolean): Promise<void> {
+  await dispatchBackendCmd({ type: "SetDeviceAutoEqEnabled", enabled });
+}
+
+export async function setDeviceEqProfile(device: string, preset: string | null): Promise<void> {
+  await dispatchBackendCmd({ type: "SetDeviceEqProfile", device, preset });
+}
+
 export async function fetchDesktopSettings(): Promise<DesktopSettingsDto> {
   if (!isTauriRuntime()) {
     return {
@@ -154,6 +170,9 @@ export function createEmptySnapshot(): UiSnapshotDto {
       crossfade_secs: 0,
       eq_enabled: false,
       eq_bands_db: [0, 0, 0, 0, 0],
+      custom_eq_presets: [],
+      device_auto_eq_enabled: true,
+      device_eq_profiles: {},
       normalization_mode: "off",
       audio_device: "auto",
       audio_exclusive: false,

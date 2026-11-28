@@ -7,7 +7,9 @@
 //! 3. **Terminal Graphics & Export**: renders Kitty inline images and writes deduplicated
 //!    `$XDG_RUNTIME_DIR/sonata/now_playing.json` state.
 
-use super::{tui_track_source_tag, ActiveModal, App, AppEvent, ExportFingerprint};
+use super::{
+    tui_track_source_tag, ActiveModal, App, AppEvent, ExportFingerprint, SelectedEqPreset,
+};
 use base64::Engine as _;
 use ratatui_image::picker::ProtocolType;
 use sonata_core::lyrics::{lrclib, romanize_lyrics_state, translate_lyrics_state, LyricsState};
@@ -16,8 +18,9 @@ use sonata_core::providers::Track;
 use sonata_core::redaction::sensitive_text;
 use sonata_core::scrobble::{should_scrobble, ScrobbleTrack, ScrobbleTracker};
 use sonata_runtime::config::{
-    detect_eq_preset, sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands, AppConfig,
-    DEFAULT_AUDIO_DEVICE, EQ_BAND_COUNT, EQ_MAX_DB, EQ_MIN_DB, MAX_CROSSFADE_SECS,
+    detect_eq_preset, resolve_builtin_eq_preset_bands, sanitize_audio_device,
+    sanitize_crossfade_secs, sanitize_eq_bands, AppConfig, EqPreset, DEFAULT_AUDIO_DEVICE,
+    EQ_BAND_COUNT, EQ_MAX_DB, EQ_MIN_DB, MAX_CROSSFADE_SECS,
 };
 use sonata_runtime::media;
 use sonata_runtime::player::{mpv::audio_backend_supports_exclusive, SessionCommand, SessionEvent};
@@ -32,6 +35,10 @@ pub const SLEEP_TIMER_PRESET_SECS: &[Option<u64>] = &[
     Some(45 * 60),
     Some(60 * 60),
 ];
+
+fn eq_curves_match(a: &[f32; EQ_BAND_COUNT], b: &[f32; EQ_BAND_COUNT]) -> bool {
+    a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() < 0.05)
+}
 
 /// Preserves source context tags (e.g., `Cached`, `Offline`, `JioSaavn`, `Jellyfin`) when
 /// replacing an initial stream badge with live measured `mpv` codec/bitrate/bit-depth telemetry.
@@ -354,27 +361,287 @@ impl App {
         }
         let mut bands = sanitize_eq_bands(self.config.eq_bands_db);
         bands[band] = (bands[band] + delta_db).clamp(EQ_MIN_DB, EQ_MAX_DB);
+        self.active_eq_preset = None;
         self.set_equalizer(self.config.eq_enabled, bands, false);
     }
 
+    pub fn resolve_selected_eq_preset(&self) -> Option<SelectedEqPreset> {
+        let current = sanitize_eq_bands(self.config.eq_bands_db);
+        if let Some(ref active_name) = self.active_eq_preset {
+            if let Some(bands) = self.config.resolve_eq_preset_bands(active_name) {
+                if eq_curves_match(&current, &bands) {
+                    if resolve_builtin_eq_preset_bands(active_name).is_some() {
+                        return Some(SelectedEqPreset::Builtin(detect_eq_preset(&bands)));
+                    }
+                    if let Some(canonical) = self.config.canonical_eq_preset_name(active_name) {
+                        return Some(SelectedEqPreset::Custom(canonical));
+                    }
+                }
+            }
+        }
+        let builtin = detect_eq_preset(&current);
+        if builtin != EqPreset::Custom {
+            return Some(SelectedEqPreset::Builtin(builtin));
+        }
+        self.config
+            .custom_eq_presets
+            .iter()
+            .find(|preset| eq_curves_match(&current, &sanitize_eq_bands(preset.bands_db)))
+            .map(|preset| SelectedEqPreset::Custom(preset.name.clone()))
+    }
+
+    pub fn display_eq_preset_name(&self, canonical: &str) -> String {
+        let trimmed = canonical.trim();
+        for preset in EqPreset::BUILTIN {
+            if preset.label().eq_ignore_ascii_case(trimmed) {
+                return preset.label_for(self.config.language).to_string();
+            }
+        }
+        crate::ui::sanitize_tui_text(trimmed)
+    }
+
+    pub fn current_eq_preset_label(&self) -> String {
+        match self.resolve_selected_eq_preset() {
+            Some(SelectedEqPreset::Builtin(preset)) => {
+                preset.label_for(self.config.language).to_string()
+            }
+            Some(SelectedEqPreset::Custom(name)) => crate::ui::sanitize_tui_text(&name),
+            None => EqPreset::Custom.label_for(self.config.language).to_string(),
+        }
+    }
+
     pub fn cycle_eq_preset(&mut self, forward: bool) {
-        let current = detect_eq_preset(&self.config.eq_bands_db);
-        let next = if forward {
-            current.next_builtin()
-        } else {
-            current.prev_builtin()
+        let mut presets: Vec<(String, [f32; EQ_BAND_COUNT])> =
+            Vec::with_capacity(EqPreset::BUILTIN.len() + self.config.custom_eq_presets.len());
+        for preset in EqPreset::BUILTIN {
+            presets.push((
+                preset.label().to_string(),
+                preset.bands_db().unwrap_or([0.0; EQ_BAND_COUNT]),
+            ));
+        }
+        for custom in &self.config.custom_eq_presets {
+            presets.push((custom.name.clone(), sanitize_eq_bands(custom.bands_db)));
+        }
+        let len = presets.len();
+        let cur_idx = match self.resolve_selected_eq_preset() {
+            Some(SelectedEqPreset::Builtin(builtin)) => EqPreset::BUILTIN
+                .iter()
+                .position(|p| *p == builtin)
+                .unwrap_or(0),
+            Some(SelectedEqPreset::Custom(name)) => self
+                .config
+                .custom_eq_presets
+                .iter()
+                .position(|p| p.name.eq_ignore_ascii_case(&name))
+                .map(|idx| EqPreset::BUILTIN.len() + idx)
+                .unwrap_or_else(|| if forward { len - 1 } else { 0 }),
+            None => {
+                if forward {
+                    len - 1
+                } else {
+                    0
+                }
+            }
         };
-        let bands = next.bands_db().unwrap_or([0.0; EQ_BAND_COUNT]);
+        let next_idx = if forward {
+            (cur_idx + 1) % len
+        } else {
+            (cur_idx + len - 1) % len
+        };
+        let (canonical_name, bands) = presets[next_idx].clone();
+        self.active_eq_preset = Some(canonical_name.clone());
         self.set_equalizer(self.config.eq_enabled, bands, true);
         let s = sonata_runtime::i18n::strings(self.config.language);
-        self.status_line = format!("{}: {}", s.equalizer, next.label_for(self.config.language));
+        self.status_line = format!(
+            "{}: {}",
+            s.equalizer,
+            self.display_eq_preset_name(&canonical_name)
+        );
     }
 
     pub fn reset_eq_flat(&mut self) {
         let bands = [0.0; EQ_BAND_COUNT];
+        self.active_eq_preset = Some("Flat".to_string());
         self.set_equalizer(self.config.eq_enabled, bands, true);
         let s = sonata_runtime::i18n::strings(self.config.language);
         self.status_line = format!("{}: {}", s.equalizer, s.eq_preset_flat);
+    }
+
+    pub fn open_equalizer_modal(&mut self) {
+        self.eq_save_input = None;
+        self.modal = ActiveModal::Equalizer { selected_band: 0 };
+    }
+
+    pub fn close_equalizer_modal(&mut self) {
+        self.eq_save_input = None;
+        self.flush_config();
+        self.modal = ActiveModal::None;
+    }
+
+    pub fn open_eq_save_prompt(&mut self) {
+        self.eq_save_input = Some(String::new());
+    }
+
+    pub fn save_custom_eq_preset(&mut self, name: &str) -> bool {
+        let bands = sanitize_eq_bands(self.config.eq_bands_db);
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        match self.config.upsert_custom_eq_preset(name, bands) {
+            Some(saved) => {
+                self.active_eq_preset = Some(saved.name.clone());
+                self.config_dirty = false;
+                self.save_config_async();
+                self.status_line = format!(
+                    "{}: {}",
+                    s.eq_preset_saved,
+                    crate::ui::sanitize_tui_text(&saved.name)
+                );
+                true
+            }
+            None => {
+                self.status_line = s.eq_preset_invalid_name.to_string();
+                false
+            }
+        }
+    }
+
+    pub fn delete_selected_custom_eq_preset(&mut self) -> bool {
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        match self.resolve_selected_eq_preset() {
+            Some(SelectedEqPreset::Builtin(_)) => {
+                self.status_line = s.eq_preset_delete_builtin_err.to_string();
+                false
+            }
+            Some(SelectedEqPreset::Custom(name)) if self.config.delete_custom_eq_preset(&name) => {
+                if self
+                    .active_eq_preset
+                    .as_deref()
+                    .is_some_and(|active| active.eq_ignore_ascii_case(&name))
+                {
+                    self.active_eq_preset = None;
+                }
+                self.save_config_async();
+                self.status_line = format!(
+                    "{}: {}",
+                    s.eq_preset_deleted,
+                    crate::ui::sanitize_tui_text(&name)
+                );
+                true
+            }
+            Some(SelectedEqPreset::Custom(_)) | None => {
+                self.status_line = s.eq_preset_not_found.to_string();
+                false
+            }
+        }
+    }
+
+    pub fn effective_active_audio_device(&self) -> String {
+        let active = self.audio_pipeline.active_device.trim();
+        if !active.is_empty() {
+            sanitize_audio_device(active)
+        } else {
+            sanitize_audio_device(&self.config.audio_device)
+        }
+    }
+
+    pub fn audio_device_label(&self, device_id: &str) -> String {
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        let sanitized = sanitize_audio_device(device_id);
+        if sanitized == DEFAULT_AUDIO_DEVICE {
+            return s.output_device_auto.to_string();
+        }
+        self.audio_devices
+            .iter()
+            .find(|d| d.name == sanitized)
+            .map(|d| crate::ui::sanitize_tui_text(&d.description))
+            .unwrap_or_else(|| crate::ui::sanitize_tui_text(&sanitized))
+    }
+
+    pub fn toggle_device_auto_eq(&mut self) {
+        let next = !self.config.device_auto_eq_enabled;
+        self.config.device_auto_eq_enabled = next;
+        self.save_config_async();
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        if next {
+            self.last_auto_eq_device = None;
+            if !self.apply_auto_eq_for_active_device() {
+                self.status_line = s.device_auto_eq_enabled_notice.to_string();
+            }
+        } else {
+            self.status_line = s.device_auto_eq_disabled_notice.to_string();
+        }
+    }
+
+    pub fn cycle_active_device_eq_binding(&mut self, forward: bool) {
+        let device_id = self.effective_active_audio_device();
+        let mut candidates: Vec<Option<String>> =
+            Vec::with_capacity(1 + EqPreset::BUILTIN.len() + self.config.custom_eq_presets.len());
+        candidates.push(None);
+        for preset in EqPreset::BUILTIN {
+            candidates.push(Some(preset.label().to_string()));
+        }
+        for custom in &self.config.custom_eq_presets {
+            candidates.push(Some(custom.name.clone()));
+        }
+        let current_bound = self
+            .config
+            .device_eq_profiles
+            .get(&device_id)
+            .and_then(|name| self.config.canonical_eq_preset_name(name));
+        let cur_idx = match current_bound {
+            Some(ref bound) => candidates
+                .iter()
+                .position(|cand| {
+                    cand.as_deref()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(bound))
+                })
+                .unwrap_or(0),
+            None => 0,
+        };
+        let len = candidates.len();
+        let next_idx = if forward {
+            (cur_idx + 1) % len
+        } else {
+            (cur_idx + len - 1) % len
+        };
+        let next_binding = candidates[next_idx].as_deref();
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        if self.config.set_device_eq_profile(&device_id, next_binding) {
+            self.save_config_async();
+            let dev_label = self.audio_device_label(&device_id);
+            self.status_line = match next_binding {
+                Some(preset_name) => format!(
+                    "{}: {} → {}",
+                    s.device_eq_bound_notice,
+                    dev_label,
+                    self.display_eq_preset_name(preset_name)
+                ),
+                None => format!("{}: {}", s.device_eq_unbound_notice, dev_label),
+            };
+        } else {
+            self.status_line = s.device_eq_bind_failed.to_string();
+        }
+    }
+
+    pub fn apply_auto_eq_for_active_device(&mut self) -> bool {
+        let device_id = self.effective_active_audio_device();
+        if self.last_auto_eq_device.as_deref() == Some(device_id.as_str()) {
+            return false;
+        }
+        self.last_auto_eq_device = Some(device_id.clone());
+        let Some((preset, bands, enable)) = self.config.resolve_auto_eq_for_device(&device_id)
+        else {
+            return false;
+        };
+        self.active_eq_preset = Some(preset.clone());
+        self.set_equalizer(enable, bands, true);
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        let preset_label = self.display_eq_preset_name(&preset);
+        let dev_label = self.audio_device_label(&device_id);
+        self.status_line = format!(
+            "{}: {} ({})",
+            s.device_auto_eq_applied, preset_label, dev_label
+        );
+        true
     }
 
     pub fn step_normalization_mode(&mut self, forward: bool) {
@@ -832,6 +1099,7 @@ impl App {
                     let s = sonata_runtime::i18n::strings(self.config.language);
                     self.status_line = s.output_device_fallback_notice.to_string();
                 }
+                self.apply_auto_eq_for_active_device();
             }
             SessionEvent::AudioPipelineUpdated(telemetry) => {
                 let was_fallback = self.audio_pipeline.device_fallback_active;
@@ -841,6 +1109,7 @@ impl App {
                     let s = sonata_runtime::i18n::strings(self.config.language);
                     self.status_line = s.output_device_fallback_notice.to_string();
                 }
+                self.apply_auto_eq_for_active_device();
             }
         }
     }
@@ -896,6 +1165,7 @@ impl App {
             crate::ui::sanitize_tui_text(&next_dev.description)
         };
         self.status_line = format!("{}: {label}", s.output_device);
+        self.apply_auto_eq_for_active_device();
     }
 
     pub fn refresh_audio_devices(&mut self) {
@@ -1996,5 +2266,149 @@ mod tests {
         let json = serde_json::to_value(&exported).expect("serialize export");
         assert_eq!(json["audio"]["audio_device"], "auto");
         assert_eq!(json["audio"]["resampled"], true);
+    }
+
+    #[tokio::test]
+    async fn custom_eq_presets_save_cycle_and_delete_behavior() {
+        let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
+        app.pending_session_cmds.clear();
+        let s = sonata_runtime::i18n::strings(app.config.language);
+
+        // Adjust curve and reject invalid/reserved names.
+        app.adjust_eq_band(0, 3.0);
+        app.adjust_eq_band(4, -1.5);
+        assert!(!app.save_custom_eq_preset("   "));
+        assert_eq!(app.status_line, s.eq_preset_invalid_name);
+        assert!(!app.save_custom_eq_preset("Flat"));
+        assert_eq!(app.status_line, s.eq_preset_invalid_name);
+        assert!(!app.save_custom_eq_preset("custom"));
+        assert_eq!(app.status_line, s.eq_preset_invalid_name);
+        assert!(app.config.custom_eq_presets.is_empty());
+
+        // Save valid custom preset.
+        assert!(app.save_custom_eq_preset("  Warm Studio  "));
+        assert_eq!(app.config.custom_eq_presets.len(), 1);
+        assert_eq!(app.config.custom_eq_presets[0].name, "Warm Studio");
+        assert_eq!(
+            app.config.custom_eq_presets[0].bands_db,
+            [3.0, 0.0, 0.0, 0.0, -1.5]
+        );
+        assert!(app.status_line.contains(s.eq_preset_saved));
+        assert_eq!(app.current_eq_preset_label(), "Warm Studio");
+
+        // Cycle forward from custom wraps to Flat, backward wraps back to Warm Studio.
+        app.cycle_eq_preset(true);
+        assert_eq!(app.config.eq_bands_db, EqPreset::Flat.bands_db().unwrap());
+        app.cycle_eq_preset(false);
+        assert_eq!(app.config.eq_bands_db, [3.0, 0.0, 0.0, 0.0, -1.5]);
+        assert_eq!(app.current_eq_preset_label(), "Warm Studio");
+
+        // Built-in presets cannot be deleted.
+        app.cycle_eq_preset(true);
+        assert!(!app.delete_selected_custom_eq_preset());
+        assert_eq!(app.status_line, s.eq_preset_delete_builtin_err);
+        assert_eq!(app.config.custom_eq_presets.len(), 1);
+
+        // Selected custom preset deletes cleanly.
+        app.cycle_eq_preset(false);
+        assert!(app.delete_selected_custom_eq_preset());
+        assert!(app.config.custom_eq_presets.is_empty());
+        assert!(app.status_line.contains(s.eq_preset_deleted));
+    }
+
+    #[tokio::test]
+    async fn per_device_auto_eq_applies_on_switch_and_deduplicates_same_device() {
+        use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry};
+
+        let mut cfg = AppConfig::default();
+        cfg.upsert_custom_eq_preset("Warm Studio", [2.5, 1.0, 0.0, -0.5, 1.5])
+            .expect("custom preset");
+        assert!(cfg.set_device_eq_profile("alsa/hw:CARD=DAC,DEV=0", Some("Bass Boost")));
+        assert!(cfg.set_device_eq_profile("auto", Some("Flat")));
+        assert!(cfg.set_device_eq_profile("pipewire/hdmi", Some("Warm Studio")));
+
+        let (mut app, _srx, _arx) = App::new_for_test(cfg);
+        app.audio_devices = vec![
+            AudioOutputDevice {
+                name: "auto".to_string(),
+                description: "Autoselect device".to_string(),
+            },
+            AudioOutputDevice {
+                name: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+                description: "USB DAC".to_string(),
+            },
+            AudioOutputDevice {
+                name: "pipewire/hdmi".to_string(),
+                description: "HDMI Audio".to_string(),
+            },
+        ];
+        app.pending_session_cmds.clear();
+
+        let s = sonata_runtime::i18n::strings(app.config.language);
+
+        // Pipeline update for USB DAC applies Bass Boost and enables EQ.
+        app.handle_session_event(SessionEvent::AudioPipelineUpdated(AudioPipelineTelemetry {
+            active_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+            configured_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+            ..Default::default()
+        }));
+        assert_eq!(
+            app.last_auto_eq_device.as_deref(),
+            Some("alsa/hw:CARD=DAC,DEV=0")
+        );
+        assert!(app.config.eq_enabled);
+        assert_eq!(
+            app.config.eq_bands_db,
+            EqPreset::BassBoost.bands_db().unwrap()
+        );
+        assert!(app.status_line.contains(s.device_auto_eq_applied));
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::SetEqualizer { enabled: true, .. })
+        ));
+
+        // Same-device AudioPipelineUpdated is a no-op and preserves manual band adjustments.
+        app.adjust_eq_band(2, 1.5);
+        app.pending_session_cmds.clear();
+        app.handle_session_event(SessionEvent::AudioPipelineUpdated(AudioPipelineTelemetry {
+            active_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+            configured_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+            ..Default::default()
+        }));
+        assert!(app.pending_session_cmds.is_empty());
+        assert!((app.config.eq_bands_db[2] - 1.5).abs() < 1e-4);
+
+        // Stepping to HDMI applies custom preset and enables EQ.
+        app.config.audio_device = "alsa/hw:CARD=DAC,DEV=0".to_string();
+        app.step_audio_device(true);
+        assert_eq!(app.config.audio_device, "pipewire/hdmi");
+        assert_eq!(app.last_auto_eq_device.as_deref(), Some("pipewire/hdmi"));
+        assert!(app.config.eq_enabled);
+        assert_eq!(app.config.eq_bands_db, [2.5, 1.0, 0.0, -0.5, 1.5]);
+
+        // Stepping to auto (bound to Flat) disables EQ.
+        app.step_audio_device(true);
+        assert_eq!(app.config.audio_device, "auto");
+        assert_eq!(app.last_auto_eq_device.as_deref(), Some("auto"));
+        assert!(!app.config.eq_enabled);
+        assert_eq!(app.config.eq_bands_db, [0.0; EQ_BAND_COUNT]);
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::SetEqualizer { enabled: false, .. })
+        ));
+
+        // Disabling Auto-EQ suppresses switch; turning it back on applies active device's binding.
+        app.toggle_device_auto_eq();
+        assert!(!app.config.device_auto_eq_enabled);
+        app.step_audio_device(true);
+        assert_eq!(app.config.audio_device, "alsa/hw:CARD=DAC,DEV=0");
+        assert!(!app.config.eq_enabled);
+        app.toggle_device_auto_eq();
+        assert!(app.config.device_auto_eq_enabled);
+        assert!(app.config.eq_enabled);
+        assert_eq!(
+            app.config.eq_bands_db,
+            EqPreset::BassBoost.bands_db().unwrap()
+        );
     }
 }

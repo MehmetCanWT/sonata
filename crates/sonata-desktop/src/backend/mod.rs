@@ -47,8 +47,9 @@ use sonata_core::scrobble::{ScrobbleClient, ScrobbleConfig, ScrobbleTracker};
 use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow};
 use sonata_runtime::auth::{list_supported_browsers, BrowserOption};
 use sonata_runtime::config::{
-    detect_eq_preset, sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands,
-    sanitize_playback_speed, AppConfig, NormalizationMode, DEFAULT_AUDIO_DEVICE, EQ_BAND_COUNT,
+    detect_eq_preset, resolve_builtin_eq_preset_bands, sanitize_audio_device,
+    sanitize_crossfade_secs, sanitize_eq_bands, sanitize_playback_speed, AppConfig,
+    NormalizationMode, DEFAULT_AUDIO_DEVICE, EQ_BAND_COUNT,
 };
 use sonata_runtime::connect::{
     ConnectHandle, ConnectServerConfig, PairedDeviceInfo, PendingPairRequest,
@@ -207,6 +208,114 @@ pub(crate) fn apply_normalization_state(
     *config_dirty = true;
     let s = sonata_runtime::i18n::strings(lang);
     *status_line = format!("{}: {}", s.normalization, mode.label_for(lang));
+}
+
+pub(crate) fn save_custom_eq_preset_state(
+    config: &mut AppConfig,
+    status_line: &mut String,
+    lang: sonata_runtime::i18n::AppLanguage,
+    name: &str,
+    bands_db: [f32; EQ_BAND_COUNT],
+) -> bool {
+    let s = sonata_runtime::i18n::strings(lang);
+    match config.upsert_custom_eq_preset(name, bands_db) {
+        Some(saved) => {
+            *status_line = format!("{}: {}", s.eq_preset_saved, saved.name);
+            true
+        }
+        None => {
+            *status_line = s.eq_preset_invalid_name.to_string();
+            false
+        }
+    }
+}
+
+pub(crate) fn delete_custom_eq_preset_state(
+    config: &mut AppConfig,
+    status_line: &mut String,
+    lang: sonata_runtime::i18n::AppLanguage,
+    name: &str,
+) -> bool {
+    let s = sonata_runtime::i18n::strings(lang);
+    let trimmed = name.trim();
+    if resolve_builtin_eq_preset_bands(trimmed).is_some() || trimmed.eq_ignore_ascii_case("Custom")
+    {
+        *status_line = s.eq_preset_delete_builtin_err.to_string();
+        return false;
+    }
+    if config.delete_custom_eq_preset(trimmed) {
+        *status_line = format!("{}: {trimmed}", s.eq_preset_deleted);
+        true
+    } else {
+        *status_line = s.eq_preset_not_found.to_string();
+        false
+    }
+}
+
+pub(crate) fn set_device_auto_eq_enabled_state(
+    config: &mut AppConfig,
+    last_auto_eq_device: &mut Option<String>,
+    status_line: &mut String,
+    lang: sonata_runtime::i18n::AppLanguage,
+    enabled: bool,
+) {
+    config.device_auto_eq_enabled = enabled;
+    *last_auto_eq_device = None;
+    let s = sonata_runtime::i18n::strings(lang);
+    *status_line = if enabled {
+        s.device_auto_eq_enabled_notice.to_string()
+    } else {
+        s.device_auto_eq_disabled_notice.to_string()
+    };
+}
+
+pub(crate) fn set_device_eq_profile_state(
+    config: &mut AppConfig,
+    status_line: &mut String,
+    lang: sonata_runtime::i18n::AppLanguage,
+    device: &str,
+    preset: Option<&str>,
+) -> bool {
+    let s = sonata_runtime::i18n::strings(lang);
+    let trimmed_device = device.trim();
+    if !config.set_device_eq_profile(trimmed_device, preset) {
+        *status_line = s.device_eq_bind_failed.to_string();
+        return false;
+    }
+    if let Some(bound_name) = config.device_eq_profiles.get(trimmed_device) {
+        *status_line = format!(
+            "{}: {} -> {}",
+            s.device_eq_bound_notice, trimmed_device, bound_name
+        );
+    } else {
+        *status_line = format!("{}: {}", s.device_eq_unbound_notice, trimmed_device);
+    }
+    true
+}
+
+pub(crate) fn resolve_and_apply_device_auto_eq(
+    config: &mut AppConfig,
+    last_auto_eq_device: &mut Option<String>,
+    status_line: &mut String,
+    lang: sonata_runtime::i18n::AppLanguage,
+    active_device: &str,
+) -> Option<(bool, [f32; EQ_BAND_COUNT])> {
+    let device_id = sanitize_audio_device(active_device);
+    if last_auto_eq_device.as_deref() == Some(device_id.as_str()) {
+        return None;
+    }
+    *last_auto_eq_device = Some(device_id.clone());
+    let (preset_name, bands_db, should_enable_eq) =
+        config.resolve_auto_eq_for_device(&device_id)?;
+    let sanitized = sanitize_eq_bands(bands_db);
+    config.eq_enabled = should_enable_eq;
+    config.eq_bands_db = sanitized;
+    let s = sonata_runtime::i18n::strings(lang);
+    *status_line = format!(
+        "{}: {} ({})",
+        s.device_auto_eq_applied, preset_name, device_id
+    );
+    Some((should_enable_eq, sanitized))
 }
 
 pub(crate) fn default_audio_devices_for(
@@ -587,6 +696,7 @@ struct BackendEngine {
     pub(super) bit_transparent_dsp: bool,
     pub(super) audio_devices: Vec<AudioOutputDevice>,
     pub(super) audio_pipeline: AudioPipelineTelemetry,
+    pub(super) last_auto_eq_device: Option<String>,
     pub(super) sleep_timer_deadline: Option<Instant>,
     pub(super) video_mode: bool,
     pub(super) video_loading: bool,
@@ -889,6 +999,7 @@ async fn run_backend_loop(
         bit_transparent_dsp: initial_bit_transparent_dsp,
         audio_devices: initial_audio_devices,
         audio_pipeline: initial_audio_pipeline,
+        last_auto_eq_device: None,
         sleep_timer_deadline: None,
         video_mode: false,
         video_loading: false,
@@ -1091,6 +1202,36 @@ impl BackendEngine {
     pub(super) fn refresh_bit_transparent_dsp(&mut self) {
         self.bit_transparent_dsp =
             compute_bit_transparent_dsp(&self.config, self.video_mode, self.playback_speed);
+    }
+
+    pub(super) fn effective_active_audio_device(&self) -> String {
+        let pipeline_dev = self.audio_pipeline.active_device.trim();
+        if !pipeline_dev.is_empty() {
+            sanitize_audio_device(pipeline_dev)
+        } else {
+            sanitize_audio_device(&self.config.audio_device)
+        }
+    }
+
+    pub(super) async fn maybe_apply_auto_eq_for_device(&mut self, active_device: &str) -> bool {
+        let lang = self.config.language;
+        if let Some((enabled, bands_db)) = resolve_and_apply_device_auto_eq(
+            &mut self.config,
+            &mut self.last_auto_eq_device,
+            &mut self.status_line,
+            lang,
+            active_device,
+        ) {
+            self.save_config_async();
+            self.refresh_bit_transparent_dsp();
+            let _ = self
+                .session
+                .send(SessionCommand::SetEqualizer { enabled, bands_db })
+                .await;
+            true
+        } else {
+            false
+        }
     }
 
     fn session_policy(&self) -> SessionPolicy {
@@ -2113,6 +2254,67 @@ impl BackendEngine {
                     })
                     .await;
             }
+            BackendCmd::SaveCustomEqPreset { name, bands_db } => {
+                let lang = self.config.language;
+                if save_custom_eq_preset_state(
+                    &mut self.config,
+                    &mut self.status_line,
+                    lang,
+                    &name,
+                    bands_db,
+                ) {
+                    self.save_config_async();
+                }
+            }
+            BackendCmd::DeleteCustomEqPreset { name } => {
+                let lang = self.config.language;
+                if delete_custom_eq_preset_state(
+                    &mut self.config,
+                    &mut self.status_line,
+                    lang,
+                    &name,
+                ) {
+                    self.save_config_async();
+                }
+            }
+            BackendCmd::SetDeviceAutoEqEnabled { enabled } => {
+                let lang = self.config.language;
+                set_device_auto_eq_enabled_state(
+                    &mut self.config,
+                    &mut self.last_auto_eq_device,
+                    &mut self.status_line,
+                    lang,
+                    enabled,
+                );
+                self.save_config_async();
+                if enabled {
+                    let active_device = self.effective_active_audio_device();
+                    self.maybe_apply_auto_eq_for_device(&active_device).await;
+                }
+            }
+            BackendCmd::SetDeviceEqProfile { device, preset } => {
+                let lang = self.config.language;
+                let is_binding = preset
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|p| !p.is_empty());
+                if set_device_eq_profile_state(
+                    &mut self.config,
+                    &mut self.status_line,
+                    lang,
+                    &device,
+                    preset.as_deref(),
+                ) {
+                    self.save_config_async();
+                    if is_binding && self.config.device_auto_eq_enabled {
+                        let active_device = self.effective_active_audio_device();
+                        if sanitize_audio_device(&device) == active_device {
+                            self.last_auto_eq_device = None;
+                            self.maybe_apply_auto_eq_for_device(&active_device).await;
+                        }
+                    }
+                }
+            }
             BackendCmd::SetNormalizationMode(mode) => {
                 apply_normalization_state(
                     &mut self.config,
@@ -2147,6 +2349,7 @@ impl BackendEngine {
                         .unwrap_or(sanitized.as_str())
                 };
                 self.status_line = format!("{}: {}", s.output_device, label);
+                self.maybe_apply_auto_eq_for_device(&sanitized).await;
             }
             BackendCmd::SetAudioExclusive { enabled } => {
                 self.config.audio_exclusive = enabled;
@@ -3840,5 +4043,169 @@ mod tests {
         // Normalization remains active in Video Mode.
         cfg.normalization_mode = NormalizationMode::ReplayGainTrack;
         assert!(!compute_bit_transparent_dsp(&cfg, true, 1.0));
+    }
+
+    #[test]
+    fn custom_eq_presets_save_delete_and_protect_builtins() {
+        let mut cfg = AppConfig::default();
+        let mut status = String::new();
+        let lang = sonata_runtime::i18n::AppLanguage::En;
+
+        // Reserved built-in names must be rejected.
+        assert!(!save_custom_eq_preset_state(
+            &mut cfg,
+            &mut status,
+            lang,
+            "Bass Boost",
+            [3.0, 1.0, 0.0, 0.0, 0.0],
+        ));
+        assert!(cfg.custom_eq_presets.is_empty());
+        assert!(status.contains("Invalid") || status.contains("reserved"));
+
+        // Saving a valid custom preset clamps out-of-range gains and trims the name.
+        assert!(save_custom_eq_preset_state(
+            &mut cfg,
+            &mut status,
+            lang,
+            "  Desk Studio  ",
+            [18.0, 2.0, -1.5, 0.0, -20.0],
+        ));
+        assert_eq!(cfg.custom_eq_presets.len(), 1);
+        assert_eq!(cfg.custom_eq_presets[0].name, "Desk Studio");
+        assert_eq!(
+            cfg.custom_eq_presets[0].bands_db,
+            [12.0, 2.0, -1.5, 0.0, -12.0]
+        );
+        assert!(status.contains("Desk Studio"));
+
+        // Bind a device to the custom preset, then verify deletion prunes the binding.
+        assert!(set_device_eq_profile_state(
+            &mut cfg,
+            &mut status,
+            lang,
+            "pipewire/desk-dac",
+            Some("desk studio"),
+        ));
+        assert_eq!(
+            cfg.device_eq_profiles
+                .get("pipewire/desk-dac")
+                .map(String::as_str),
+            Some("Desk Studio")
+        );
+
+        // Built-in preset cannot be deleted.
+        assert!(!delete_custom_eq_preset_state(
+            &mut cfg,
+            &mut status,
+            lang,
+            "Flat"
+        ));
+        assert!(status.contains("Built-in"));
+
+        assert!(delete_custom_eq_preset_state(
+            &mut cfg,
+            &mut status,
+            lang,
+            "Desk Studio",
+        ));
+        assert!(cfg.custom_eq_presets.is_empty());
+        assert!(!cfg.device_eq_profiles.contains_key("pipewire/desk-dac"));
+    }
+
+    #[test]
+    fn device_auto_eq_switches_on_device_change_and_deduplicates_same_device() {
+        let mut cfg = AppConfig::default();
+        let mut last_device: Option<String> = None;
+        let mut status = String::new();
+        let lang = sonata_runtime::i18n::AppLanguage::En;
+
+        assert!(save_custom_eq_preset_state(
+            &mut cfg,
+            &mut status,
+            lang,
+            "Headphones",
+            [3.5, 1.5, 0.0, 1.0, 2.5],
+        ));
+        assert!(set_device_eq_profile_state(
+            &mut cfg,
+            &mut status,
+            lang,
+            "pipewire/headphones",
+            Some("Headphones"),
+        ));
+        assert!(set_device_eq_profile_state(
+            &mut cfg,
+            &mut status,
+            lang,
+            "alsa/speakers",
+            Some("Flat"),
+        ));
+
+        // First visit to headphones applies custom preset and enables EQ.
+        let first = resolve_and_apply_device_auto_eq(
+            &mut cfg,
+            &mut last_device,
+            &mut status,
+            lang,
+            "pipewire/headphones",
+        );
+        assert_eq!(first, Some((true, [3.5, 1.5, 0.0, 1.0, 2.5])));
+        assert!(cfg.eq_enabled);
+        assert_eq!(last_device.as_deref(), Some("pipewire/headphones"));
+        assert!(status.contains("Headphones"));
+
+        // Manual slider edit must not be overwritten by duplicate events for the same device.
+        cfg.eq_bands_db = [6.0, 0.0, 0.0, 0.0, 0.0];
+        let dup = resolve_and_apply_device_auto_eq(
+            &mut cfg,
+            &mut last_device,
+            &mut status,
+            lang,
+            "pipewire/headphones",
+        );
+        assert_eq!(dup, None);
+        assert_eq!(cfg.eq_bands_db, [6.0, 0.0, 0.0, 0.0, 0.0]);
+
+        // Switching to a device bound to Flat disables EQ.
+        let speakers = resolve_and_apply_device_auto_eq(
+            &mut cfg,
+            &mut last_device,
+            &mut status,
+            lang,
+            "alsa/speakers",
+        );
+        assert_eq!(speakers, Some((false, [0.0; EQ_BAND_COUNT])));
+        assert!(!cfg.eq_enabled);
+
+        // Switching to an unbound device leaves EQ as-is while still advancing last_device,
+        // so returning to headphones re-applies Headphones.
+        let unbound =
+            resolve_and_apply_device_auto_eq(&mut cfg, &mut last_device, &mut status, lang, "auto");
+        assert_eq!(unbound, None);
+        assert_eq!(last_device.as_deref(), Some("auto"));
+
+        let back = resolve_and_apply_device_auto_eq(
+            &mut cfg,
+            &mut last_device,
+            &mut status,
+            lang,
+            "pipewire/headphones",
+        );
+        assert_eq!(back, Some((true, [3.5, 1.5, 0.0, 1.0, 2.5])));
+
+        // Disabling Auto-EQ resets deduplication and suppresses automatic switching.
+        set_device_auto_eq_enabled_state(&mut cfg, &mut last_device, &mut status, lang, false);
+        assert!(!cfg.device_auto_eq_enabled);
+        assert_eq!(last_device, None);
+        assert_eq!(
+            resolve_and_apply_device_auto_eq(
+                &mut cfg,
+                &mut last_device,
+                &mut status,
+                lang,
+                "alsa/speakers",
+            ),
+            None
+        );
     }
 }

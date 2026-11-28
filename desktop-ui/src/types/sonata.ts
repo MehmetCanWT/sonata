@@ -14,6 +14,11 @@ export interface AudioOutputDeviceDto {
   description: string;
 }
 
+export interface CustomEqPresetDto {
+  name: string;
+  bands_db: number[];
+}
+
 export interface AudioPipelineDto {
   source_label: string;
   delivery: AudioDeliveryKind;
@@ -313,6 +318,9 @@ export interface DesktopConfigDto {
   crossfade_secs: number;
   eq_enabled: boolean;
   eq_bands_db: number[];
+  custom_eq_presets?: CustomEqPresetDto[];
+  device_auto_eq_enabled?: boolean;
+  device_eq_profiles?: Record<string, string>;
   normalization_mode: NormalizationMode;
   audio_device: string;
   audio_exclusive: boolean;
@@ -580,6 +588,10 @@ export type BackendCmdDto =
   | { type: "ToggleGapless" }
   | { type: "SetCrossfade"; secs: number }
   | { type: "SetEqualizer"; enabled: boolean; bands_db: number[]; persist?: boolean }
+  | { type: "SaveCustomEqPreset"; name: string; bands_db: number[] }
+  | { type: "DeleteCustomEqPreset"; name: string }
+  | { type: "SetDeviceAutoEqEnabled"; enabled: boolean }
+  | { type: "SetDeviceEqProfile"; device: string; preset: string | null }
   | { type: "SetNormalizationMode"; mode: NormalizationMode }
   | { type: "SetAudioDevice"; device: string }
   | { type: "SetAudioExclusive"; enabled: boolean }

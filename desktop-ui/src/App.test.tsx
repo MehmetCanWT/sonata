@@ -805,4 +805,138 @@ describe("Sonata Desktop UI", () => {
       "Resampled (44.1 -> 48 kHz)",
     );
   });
+
+  it("manages custom EQ presets and per-device Auto EQ bindings in SettingsView", () => {
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    const originalDispatch = useSonataStore.getState().dispatch;
+    const baseSnap = createEmptySnapshot();
+
+    expect(baseSnap.config.custom_eq_presets).toEqual([]);
+    expect(baseSnap.config.device_auto_eq_enabled).toBe(true);
+    expect(baseSnap.config.device_eq_profiles).toEqual({});
+
+    useSonataStore.setState({
+      snapshot: {
+        ...baseSnap,
+        audio_devices: [
+          { name: "auto", description: "Auto" },
+          { name: "alsa/hw:1,0", description: "USB DAC (ALSA Direct)" },
+          { name: "pipewire/default", description: "Built-in Speakers" },
+        ],
+        audio_pipeline: {
+          ...baseSnap.audio_pipeline,
+          configured_device: "alsa/hw:1,0",
+          active_device: "alsa/hw:1,0",
+        },
+        config: {
+          ...baseSnap.config,
+          eq_enabled: true,
+          eq_bands_db: [1.5, 0, -1, 2, 3],
+          audio_device: "alsa/hw:1,0",
+          custom_eq_presets: [
+            { name: "Warm Studio", bands_db: [2.5, 1.5, 0.5, -0.5, -1.0] },
+          ],
+          device_auto_eq_enabled: true,
+          device_eq_profiles: {
+            "alsa/hw:1,0": "Warm Studio",
+            "pipewire/default": "Bass Boost",
+          },
+        },
+      },
+      dispatch: dispatchSpy,
+    });
+
+    try {
+      render(<SettingsView />);
+
+      // Save button is disabled when blank or matching reserved built-in names case-insensitively
+      const nameInput = screen.getByPlaceholderText("Custom preset name...");
+      const saveButton = screen.getByRole("button", { name: "Save Custom Preset" }) as HTMLButtonElement;
+      expect(saveButton.disabled).toBe(true);
+
+      fireEvent.change(nameInput, { target: { value: "  bass boost " } });
+      expect(saveButton.disabled).toBe(true);
+      expect(screen.getByTestId("reserved-preset-name-hint")).toBeTruthy();
+
+      fireEvent.change(nameInput, { target: { value: "CUSTOM" } });
+      expect(saveButton.disabled).toBe(true);
+
+      // Valid custom preset name saves current 5-band sliders and clears input
+      fireEvent.change(nameInput, { target: { value: "  Bright Vocal  " } });
+      expect(saveButton.disabled).toBe(false);
+      fireEvent.click(saveButton);
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SaveCustomEqPreset",
+        name: "Bright Vocal",
+        bands_db: [1.5, 0, -1, 2, 3],
+      });
+      expect((nameInput as HTMLInputElement).value).toBe("");
+
+      // Deleting a custom preset via its x button dispatches DeleteCustomEqPreset without hijacking selection
+      dispatchSpy.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Delete custom preset Warm Studio" }));
+      expect(dispatchSpy).toHaveBeenCalledTimes(1);
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "DeleteCustomEqPreset",
+        name: "Warm Studio",
+      });
+
+      // Clicking a custom preset pill applies its 5-band curve immediately
+      dispatchSpy.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Warm Studio" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetEqualizer",
+        enabled: true,
+        bands_db: [2.5, 1.5, 0.5, -0.5, -1.0],
+        persist: true,
+      });
+
+      // Auto EQ per Output Device toggle switch
+      dispatchSpy.mockClear();
+      fireEvent.click(screen.getByRole("switch", { name: "Auto EQ per Output Device" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetDeviceAutoEqEnabled",
+        enabled: false,
+      });
+
+      // Active device binding dropdown binds & unbinds active output device
+      dispatchSpy.mockClear();
+      const deviceBindingTrigger = screen.getByRole("combobox", {
+        name: "Preset for active device",
+      });
+      fireEvent.click(deviceBindingTrigger);
+      fireEvent.click(screen.getByRole("option", { name: "Electronic" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetDeviceEqProfile",
+        device: "alsa/hw:1,0",
+        preset: "Electronic",
+      });
+
+      dispatchSpy.mockClear();
+      fireEvent.click(deviceBindingTrigger);
+      fireEvent.click(screen.getByRole("option", { name: "No preset (keep current)" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetDeviceEqProfile",
+        device: "alsa/hw:1,0",
+        preset: null,
+      });
+
+      // Saved device bindings list renders entries and one-click unbind dispatches SetDeviceEqProfile(null)
+      const bindingsList = screen.getByTestId("saved-device-eq-bindings");
+      expect(bindingsList.textContent).toContain("USB DAC (ALSA Direct)");
+      expect(bindingsList.textContent).toContain("Warm Studio");
+      expect(bindingsList.textContent).toContain("Built-in Speakers");
+      expect(bindingsList.textContent).toContain("Bass Boost");
+
+      dispatchSpy.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Unbind Built-in Speakers" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetDeviceEqProfile",
+        device: "pipewire/default",
+        preset: null,
+      });
+    } finally {
+      useSonataStore.setState({ dispatch: originalDispatch });
+    }
+  });
 });

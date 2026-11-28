@@ -249,6 +249,17 @@ export interface UiStrings {
   eqPresetElectronic: string;
   eqPresetLateNight: string;
   eqPresetCustom: string;
+  eqCustomPresetsLabel: string;
+  eqSaveCustomPresetPlaceholder: string;
+  eqSaveCustomPreset: string;
+  eqDeleteCustomPreset: string;
+  eqReservedPresetNameHint: string;
+  eqAutoPerDevice: string;
+  eqAutoPerDeviceDesc: string;
+  eqDeviceBindingLabel: string;
+  eqDeviceNoPreset: string;
+  eqSavedDeviceBindings: string;
+  eqUnbindDevice: string;
   audioOutputDevice: string;
   audioOutputDeviceDesc: string;
   audioOutputAuto: string;

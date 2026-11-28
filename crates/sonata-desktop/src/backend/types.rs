@@ -251,6 +251,20 @@ pub enum BackendCmd {
         bands_db: [f32; EQ_BAND_COUNT],
         persist: bool,
     },
+    SaveCustomEqPreset {
+        name: String,
+        bands_db: [f32; EQ_BAND_COUNT],
+    },
+    DeleteCustomEqPreset {
+        name: String,
+    },
+    SetDeviceAutoEqEnabled {
+        enabled: bool,
+    },
+    SetDeviceEqProfile {
+        device: String,
+        preset: Option<String>,
+    },
     SetNormalizationMode(NormalizationMode),
     SetAudioDevice {
         device: String,

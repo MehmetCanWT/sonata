@@ -845,8 +845,10 @@ impl BackendEngine {
             }
             SessionEvent::AudioPipelineUpdated(telemetry) => {
                 let prev_fallback = self.audio_pipeline.device_fallback_active;
+                let active_device = telemetry.active_device.clone();
                 self.audio_pipeline = telemetry;
                 self.notify_audio_fallback_if_new(prev_fallback);
+                self.maybe_apply_auto_eq_for_device(&active_device).await;
             }
         }
     }

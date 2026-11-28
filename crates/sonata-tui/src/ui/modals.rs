@@ -6,8 +6,9 @@
 
 use crate::app::{
     format_tui_health_badge_for, format_tui_speed_badge_for, ActiveModal, App, LastFmField,
-    LastFmFormState, ListenBrainzField, ListenBrainzFormState, ServerBrowserState,
-    ServerBrowserTab, ServerFormField, ServerFormState, StatsModalState, TuiPlaylistAddTarget,
+    LastFmFormState, ListenBrainzField, ListenBrainzFormState, SelectedEqPreset,
+    ServerBrowserState, ServerBrowserTab, ServerFormField, ServerFormState, StatsModalState,
+    TuiPlaylistAddTarget,
 };
 use crate::theme_tui::to_ratatui_color;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
@@ -21,9 +22,8 @@ use sonata_core::providers::servers::ServerKind;
 use sonata_core::stats::StatsWindow;
 use sonata_core::updater::CURRENT_VERSION;
 use sonata_runtime::config::{
-    detect_eq_preset, eq_bands_are_flat, eq_headroom_trim_db, sanitize_audio_device,
-    sanitize_crossfade_secs, sanitize_eq_bands, AppConfig, NormalizationMode, DEFAULT_AUDIO_DEVICE,
-    EQ_BAND_COUNT, EQ_BAND_LABELS, EQ_MAX_DB,
+    eq_bands_are_flat, eq_headroom_trim_db, sanitize_audio_device, sanitize_crossfade_secs,
+    sanitize_eq_bands, AppConfig, NormalizationMode, EQ_BAND_COUNT, EQ_BAND_LABELS, EQ_MAX_DB,
 };
 use sonata_runtime::hyprland;
 use sonata_runtime::player::mpv::is_effective_eq_active;
@@ -489,7 +489,7 @@ pub(crate) fn build_settings_entries(app: &App) -> Vec<SettingEntry> {
     } else {
         s.enabled_320k
     };
-    let eq_preset_label = detect_eq_preset(&app.config.eq_bands_db).label_for(app.config.language);
+    let eq_preset_label = app.current_eq_preset_label();
     let eq_summary = format!(
         "{} · {}",
         if app.config.eq_enabled {
@@ -1211,17 +1211,49 @@ fn render_equalizer(frame: &mut Frame<'_>, area: Rect, app: &App, selected_band:
     let s = sonata_runtime::i18n::strings(app.config.language);
     let selected = selected_band.min(EQ_BAND_COUNT - 1);
     let bands = sanitize_eq_bands(app.config.eq_bands_db);
-    let preset = detect_eq_preset(&bands);
+    let selected_preset = app.resolve_selected_eq_preset();
+    let preset_label = app.current_eq_preset_label();
     let headroom = eq_headroom_trim_db(&bands);
     let bit_transparent = app.is_bit_transparent_dsp();
     let is_flat = eq_bands_are_flat(&bands);
+    let saving = app.eq_save_input.as_deref();
 
-    let hint_rows = if area.width >= s.tui_equalizer_hints.chars().count() as u16 + 6 {
-        1
+    let custom_chars: usize = s.eq_custom_presets.chars().count()
+        + 2
+        + if app.config.custom_eq_presets.is_empty() {
+            1
+        } else {
+            app.config
+                .custom_eq_presets
+                .iter()
+                .map(|p| p.name.chars().count() + 4)
+                .sum()
+        };
+    let approx_inner_w = area.width.saturating_sub(6).clamp(20, 84) as usize;
+    let custom_rows = if custom_chars > approx_inner_w { 2 } else { 1 };
+    let save_rows: u16 = if saving.is_some() { 2 } else { 0 };
+    let info_rows = custom_rows + 2 + save_rows;
+
+    let hint_rows = if saving.is_some() {
+        if area.width >= s.tui_equalizer_save_hints.chars().count() as u16 + 6 {
+            1
+        } else {
+            2
+        }
     } else {
-        2
+        let row1 = if area.width >= s.tui_equalizer_hints.chars().count() as u16 + 6 {
+            1
+        } else {
+            2
+        };
+        let row2 = if area.width >= s.tui_equalizer_custom_hints.chars().count() as u16 + 6 {
+            1
+        } else {
+            2
+        };
+        row1 + row2
     };
-    let popup = sized_popup(54, 80, 21 + hint_rows, area);
+    let popup = sized_popup(58, 86, 20 + info_rows + hint_rows, area);
     frame.render_widget(Clear, popup);
 
     let block = Block::default()
@@ -1245,6 +1277,8 @@ fn render_equalizer(frame: &mut Frame<'_>, area: Rect, app: &App, selected_band:
             Constraint::Length(1),
             Constraint::Min(5),
             Constraint::Length(1),
+            Constraint::Length(info_rows),
+            Constraint::Length(1),
             Constraint::Length(hint_rows),
         ])
         .split(inner);
@@ -1261,10 +1295,13 @@ fn render_equalizer(frame: &mut Frame<'_>, area: Rect, app: &App, selected_band:
     } else {
         Style::default().fg(app.theme.muted)
     };
-    let preset_text = if !app.config.eq_enabled && is_flat {
-        s.tui_equalizer_bypassed_flat
+    let preset_text = if !app.config.eq_enabled
+        && is_flat
+        && !matches!(selected_preset, Some(SelectedEqPreset::Custom(_)))
+    {
+        s.tui_equalizer_bypassed_flat.to_string()
     } else {
-        preset.label_for(app.config.language)
+        preset_label
     };
     let mut header_row_1 = vec![
         Span::styled(state_badge, state_style),
@@ -1513,31 +1550,169 @@ fn render_equalizer(frame: &mut Frame<'_>, area: Rect, app: &App, selected_band:
     }
 
     frame.render_widget(
-        Paragraph::new(Span::styled(rule, Style::default().fg(app.theme.border)))
-            .alignment(Alignment::Center),
+        Paragraph::new(Span::styled(
+            rule.clone(),
+            Style::default().fg(app.theme.border),
+        ))
+        .alignment(Alignment::Center),
         chunks[3],
     );
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            s.tui_equalizer_hints,
+
+    let mut custom_spans = vec![Span::styled(
+        format!("{}: ", s.eq_custom_presets),
+        Style::default().fg(app.theme.muted),
+    )];
+    if app.config.custom_eq_presets.is_empty() {
+        custom_spans.push(Span::styled("—", Style::default().fg(app.theme.muted)));
+    } else {
+        for (idx, preset) in app.config.custom_eq_presets.iter().enumerate() {
+            if idx > 0 {
+                custom_spans.push(Span::raw(" "));
+            }
+            let is_active_custom = matches!(
+                &selected_preset,
+                Some(SelectedEqPreset::Custom(name)) if name.eq_ignore_ascii_case(&preset.name)
+            );
+            let pill_style = if is_active_custom {
+                Style::default()
+                    .fg(app.theme.accent)
+                    .bg(app.theme.highlight_bg)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(app.theme.fg)
+            };
+            custom_spans.push(Span::styled(
+                format!("[{}]", crate::ui::sanitize_tui_text(&preset.name)),
+                pill_style,
+            ));
+        }
+    }
+
+    let active_device_id = app.effective_active_audio_device();
+    let active_device_label = app.audio_device_label(&active_device_id);
+    let auto_badge = if app.config.device_auto_eq_enabled {
+        format!("● {}", s.on_upper)
+    } else {
+        format!("○ {}", s.off_upper)
+    };
+    let auto_style = if app.config.device_auto_eq_enabled {
+        Style::default()
+            .fg(app.theme.success)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(app.theme.muted)
+    };
+    let device_row = vec![
+        Span::styled(
+            format!("{}: ", s.device_auto_eq),
             Style::default().fg(app.theme.muted),
-        ))
-        .alignment(Alignment::Center)
-        .wrap(Wrap { trim: true }),
+        ),
+        Span::styled(auto_badge, auto_style),
+        Span::styled("  ·  ", Style::default().fg(app.theme.border)),
+        Span::styled(
+            format!("{}: ", s.device_eq_current_device),
+            Style::default().fg(app.theme.muted),
+        ),
+        Span::styled(
+            active_device_label,
+            Style::default()
+                .fg(app.theme.fg)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+
+    let bound_canonical = app
+        .config
+        .device_eq_profiles
+        .get(&active_device_id)
+        .and_then(|name| app.config.canonical_eq_preset_name(name));
+    let (bound_text, bound_style) = match bound_canonical {
+        Some(ref canonical) => (
+            app.display_eq_preset_name(canonical),
+            Style::default()
+                .fg(app.theme.accent)
+                .add_modifier(Modifier::BOLD),
+        ),
+        None => (
+            s.device_eq_unbound.to_string(),
+            Style::default().fg(app.theme.muted),
+        ),
+    };
+    let binding_row = vec![
+        Span::styled(
+            format!("{}: ", s.device_eq_binding),
+            Style::default().fg(app.theme.muted),
+        ),
+        Span::styled(bound_text, bound_style),
+    ];
+
+    let mut info_lines = vec![
+        Line::from(custom_spans),
+        Line::from(device_row),
+        Line::from(binding_row),
+    ];
+    if let Some(buf) = saving {
+        info_lines.push(Line::from(Span::styled(
+            s.eq_save_preset_prompt,
+            Style::default()
+                .fg(app.theme.accent)
+                .add_modifier(Modifier::BOLD),
+        )));
+        let mut input_spans = vec![Span::styled(
+            format!("> {}▏", crate::ui::sanitize_tui_text(buf)),
+            Style::default()
+                .fg(app.theme.fg)
+                .bg(app.theme.highlight_bg)
+                .add_modifier(Modifier::BOLD),
+        )];
+        if buf.is_empty() {
+            input_spans.push(Span::styled(
+                format!(" {}", s.eq_preset_name_placeholder),
+                Style::default().fg(app.theme.muted),
+            ));
+        }
+        info_lines.push(Line::from(input_spans));
+    }
+
+    frame.render_widget(
+        Paragraph::new(info_lines)
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true }),
         chunks[4],
+    );
+
+    frame.render_widget(
+        Paragraph::new(Span::styled(rule, Style::default().fg(app.theme.border)))
+            .alignment(Alignment::Center),
+        chunks[5],
+    );
+    let hint_lines = if saving.is_some() {
+        vec![Line::from(Span::styled(
+            s.tui_equalizer_save_hints,
+            Style::default().fg(app.theme.muted),
+        ))]
+    } else {
+        vec![
+            Line::from(Span::styled(
+                s.tui_equalizer_hints,
+                Style::default().fg(app.theme.muted),
+            )),
+            Line::from(Span::styled(
+                s.tui_equalizer_custom_hints,
+                Style::default().fg(app.theme.muted),
+            )),
+        ]
+    };
+    frame.render_widget(
+        Paragraph::new(hint_lines)
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true }),
+        chunks[6],
     );
 }
 
-fn audio_device_display_name(app: &App, s: &sonata_runtime::i18n::UiStrings) -> String {
-    let configured = sanitize_audio_device(&app.config.audio_device);
-    if configured == DEFAULT_AUDIO_DEVICE {
-        return s.output_device_auto.to_string();
-    }
-    app.audio_devices
-        .iter()
-        .find(|d| d.name == configured)
-        .map(|d| crate::ui::sanitize_tui_text(&d.description))
-        .unwrap_or_else(|| crate::ui::sanitize_tui_text(&configured))
+fn audio_device_display_name(app: &App, _s: &sonata_runtime::i18n::UiStrings) -> String {
+    app.audio_device_label(&sanitize_audio_device(&app.config.audio_device))
 }
 
 fn format_sample_rate_khz(hz: Option<u32>, unknown: &str) -> String {
@@ -1578,7 +1753,7 @@ fn active_dsp_stages(app: &App, s: &sonata_runtime::i18n::UiStrings) -> Vec<Stri
         stages.push(format!(
             "{} ({})",
             s.dsp_stage_eq,
-            detect_eq_preset(&bands).label_for(app.config.language)
+            app.current_eq_preset_label()
         ));
     }
     match app.config.normalization_mode {
@@ -3041,5 +3216,56 @@ mod tests {
 
         // Tiny terminal does not panic.
         let _ = render_screen(&app, 28, 8);
+    }
+
+    #[tokio::test]
+    async fn equalizer_modal_renders_custom_presets_save_prompt_and_device_auto_eq() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+        use sonata_runtime::config::AppConfig;
+
+        let render_eq = |app: &crate::app::App, w: u16, h: u16| -> String {
+            let mut term = Terminal::new(TestBackend::new(w, h)).expect("terminal");
+            term.draw(|f| super::render(f, f.area(), app))
+                .expect("draw eq");
+            (0..h)
+                .map(|y| {
+                    (0..w)
+                        .map(|x| term.backend().buffer()[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        let mut cfg = AppConfig {
+            eq_enabled: true,
+            eq_bands_db: [2.0, 0.5, 0.0, -0.5, 1.0],
+            device_auto_eq_enabled: true,
+            ..Default::default()
+        };
+        cfg.upsert_custom_eq_preset("Warm Studio", cfg.eq_bands_db)
+            .expect("custom preset");
+        assert!(cfg.set_device_eq_profile("auto", Some("Warm Studio")));
+
+        let (mut app, _srx, _arx) = crate::app::App::new_for_test(cfg);
+        app.active_eq_preset = Some("Warm Studio".to_string());
+        app.modal = crate::app::ActiveModal::Equalizer { selected_band: 0 };
+
+        let screen = render_eq(&app, 92, 32);
+        assert!(screen.contains("Custom Presets"));
+        assert!(screen.contains("[Warm Studio]"));
+        assert!(screen.contains("Auto-EQ per Device"));
+        assert!(screen.contains("Device Preset"));
+        assert!(screen.contains("Warm Studio"));
+        assert!(screen.contains("s: Save  d/Del: Delete  a: Auto-EQ  b: Bind Device"));
+
+        app.eq_save_input = Some("Night Mix".to_string());
+        let save_screen = render_eq(&app, 92, 32);
+        assert!(save_screen.contains("Save custom preset name:"));
+        assert!(save_screen.contains("> Night Mix"));
+        assert!(save_screen.contains("Enter: Save Preset  Esc: Cancel"));
+
+        let _ = render_eq(&app, 28, 8);
     }
 }

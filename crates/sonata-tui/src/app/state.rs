@@ -495,6 +495,12 @@ pub struct ServerBrowserState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelectedEqPreset {
+    Builtin(sonata_runtime::config::EqPreset),
+    Custom(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveModal {
     None,
     ImageWarning(usize),

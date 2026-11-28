@@ -1,4 +1,4 @@
-import { Activity, ExternalLink, RefreshCw, RotateCcw } from "lucide-react";
+import { Activity, ExternalLink, RefreshCw, RotateCcw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -32,6 +32,9 @@ import type {
 } from "@/types/sonata";
 
 const EQ_DRAG_THROTTLE_MS = 50;
+const MAX_CUSTOM_PRESET_NAME_LEN = 48;
+const NO_DEVICE_EQ_VALUE = "__sonata_no_preset__";
+const DEVICE_EQ_VALUE_PREFIX = "preset:";
 
 type EqPresetKey =
   | "flat"
@@ -43,6 +46,7 @@ type EqPresetKey =
 
 const EQ_PRESETS: ReadonlyArray<{
   key: EqPresetKey;
+  canonicalName: string;
   labelKey:
     | "eqPresetFlat"
     | "eqPresetBassBoost"
@@ -52,13 +56,56 @@ const EQ_PRESETS: ReadonlyArray<{
     | "eqPresetLateNight";
   bands: readonly [number, number, number, number, number];
 }> = [
-  { key: "flat", labelKey: "eqPresetFlat", bands: [0, 0, 0, 0, 0] },
-  { key: "bass_boost", labelKey: "eqPresetBassBoost", bands: [4.5, 2.5, 0, 0.5, 1.0] },
-  { key: "vocal", labelKey: "eqPresetVocal", bands: [-1.5, 1.0, 3.5, 2.5, 0.5] },
-  { key: "acoustic", labelKey: "eqPresetAcoustic", bands: [2.0, 1.0, 1.5, 2.0, 2.5] },
-  { key: "electronic", labelKey: "eqPresetElectronic", bands: [4.0, 2.0, -0.5, 2.0, 3.5] },
-  { key: "late_night", labelKey: "eqPresetLateNight", bands: [2.5, 1.0, 0, -1.0, -2.5] },
+  { key: "flat", canonicalName: "Flat", labelKey: "eqPresetFlat", bands: [0, 0, 0, 0, 0] },
+  {
+    key: "bass_boost",
+    canonicalName: "Bass Boost",
+    labelKey: "eqPresetBassBoost",
+    bands: [4.5, 2.5, 0, 0.5, 1.0],
+  },
+  {
+    key: "vocal",
+    canonicalName: "Vocal",
+    labelKey: "eqPresetVocal",
+    bands: [-1.5, 1.0, 3.5, 2.5, 0.5],
+  },
+  {
+    key: "acoustic",
+    canonicalName: "Acoustic",
+    labelKey: "eqPresetAcoustic",
+    bands: [2.0, 1.0, 1.5, 2.0, 2.5],
+  },
+  {
+    key: "electronic",
+    canonicalName: "Electronic",
+    labelKey: "eqPresetElectronic",
+    bands: [4.0, 2.0, -0.5, 2.0, 3.5],
+  },
+  {
+    key: "late_night",
+    canonicalName: "Late Night",
+    labelKey: "eqPresetLateNight",
+    bands: [2.5, 1.0, 0, -1.0, -2.5],
+  },
 ];
+
+const RESERVED_EQ_PRESET_NAMES = new Set([
+  "flat",
+  "bass boost",
+  "vocal",
+  "acoustic",
+  "electronic",
+  "late night",
+  "custom",
+]);
+
+function isReservedEqPresetName(raw: string): boolean {
+  return RESERVED_EQ_PRESET_NAMES.has(raw.trim().toLowerCase());
+}
+
+function bandsMatch(a: readonly number[], b: readonly number[]): boolean {
+  return EQ_BAND_LABELS.every((_, idx) => Math.abs((a[idx] ?? 0) - (b[idx] ?? 0)) < 0.05);
+}
 
 const NORMALIZATION_MODES: ReadonlyArray<{
   mode: NormalizationMode;
@@ -75,10 +122,17 @@ const NORMALIZATION_MODES: ReadonlyArray<{
 ];
 
 function detectEqPreset(bands: readonly number[]): EqPresetKey | "custom" {
-  const match = EQ_PRESETS.find((preset) =>
-    preset.bands.every((target, idx) => Math.abs((bands[idx] ?? 0) - target) < 0.05),
-  );
+  const match = EQ_PRESETS.find((preset) => bandsMatch(bands, preset.bands));
   return match ? match.key : "custom";
+}
+
+function resolveEqPresetDisplayLabel(
+  presetName: string,
+  t: ReturnType<typeof getStrings>,
+): string {
+  const normalized = presetName.trim().toLowerCase();
+  const builtin = EQ_PRESETS.find((p) => p.canonicalName.toLowerCase() === normalized);
+  return builtin ? t[builtin.labelKey] : presetName;
 }
 
 function formatDb(db: number): string {
@@ -134,6 +188,7 @@ export function SettingsView() {
   const [draftEqBands, setDraftEqBands] = useState<number[]>(() =>
     normalizeEqBands(snapshot.config.eq_bands_db),
   );
+  const [customPresetName, setCustomPresetName] = useState("");
 
   const isDraggingEqRef = useRef(false);
   const eqThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -256,7 +311,66 @@ export function SettingsView() {
   };
 
   const t = getStrings(snapshot.config.language);
-  const activePreset = detectEqPreset(draftEqBands);
+  const customPresets = snapshot.config.custom_eq_presets ?? [];
+  const detectedBuiltinPreset = detectEqPreset(draftEqBands);
+  const activeCustomPreset =
+    detectedBuiltinPreset === "custom"
+      ? customPresets.find((preset) =>
+          bandsMatch(draftEqBands, normalizeEqBands(preset.bands_db)),
+        )
+      : undefined;
+  const isUnsavedCustomCurve = detectedBuiltinPreset === "custom" && !activeCustomPreset;
+  const trimmedPresetName = customPresetName.trim();
+  const isReservedPresetName =
+    trimmedPresetName.length > 0 && isReservedEqPresetName(trimmedPresetName);
+  const canSaveCustomPreset =
+    trimmedPresetName.length > 0 &&
+    trimmedPresetName.length <= MAX_CUSTOM_PRESET_NAME_LEN &&
+    !isReservedPresetName;
+
+  const handleSaveCustomPreset = () => {
+    if (!canSaveCustomPreset) return;
+    void dispatch({
+      type: "SaveCustomEqPreset",
+      name: trimmedPresetName,
+      bands_db: normalizeEqBands(draftEqBandsRef.current),
+    });
+    setCustomPresetName("");
+  };
+
+  const deviceAutoEqEnabled = snapshot.config.device_auto_eq_enabled ?? true;
+  const deviceEqProfiles = snapshot.config.device_eq_profiles ?? {};
+  const activeBindingDevice =
+    (snapshot.audio_pipeline.active_device || snapshot.config.audio_device || "auto").trim() ||
+    "auto";
+  const activeBindingDeviceLabel = resolveDeviceDisplayName(
+    activeBindingDevice,
+    snapshot.audio_devices,
+    t,
+  );
+  const boundPresetRaw = deviceEqProfiles[activeBindingDevice];
+  const matchedBuiltinForDevice = boundPresetRaw
+    ? EQ_PRESETS.find(
+        (p) => p.canonicalName.toLowerCase() === boundPresetRaw.trim().toLowerCase(),
+      )
+    : undefined;
+  const matchedCustomForDevice =
+    !matchedBuiltinForDevice && boundPresetRaw
+      ? customPresets.find(
+          (p) => p.name.toLowerCase() === boundPresetRaw.trim().toLowerCase(),
+        )
+      : undefined;
+  const selectedDeviceEqValue = matchedBuiltinForDevice
+    ? `${DEVICE_EQ_VALUE_PREFIX}${matchedBuiltinForDevice.canonicalName}`
+    : matchedCustomForDevice
+      ? `${DEVICE_EQ_VALUE_PREFIX}${matchedCustomForDevice.name}`
+      : boundPresetRaw
+        ? `${DEVICE_EQ_VALUE_PREFIX}${boundPresetRaw}`
+        : NO_DEVICE_EQ_VALUE;
+  const savedDeviceBindings = Object.entries(deviceEqProfiles).sort(([a], [b]) =>
+    a.localeCompare(b),
+  );
+
   const maxPositiveBoost = Math.max(0, ...draftEqBands);
   const activeDspStages = getActiveDspStages(
     t,
@@ -602,7 +716,7 @@ export function SettingsView() {
                   <span className="text-sm font-medium text-[var(--ink-primary)]">
                     {t.equalizer}
                   </span>
-                  {activePreset === "custom" && (
+                  {isUnsavedCustomCurve && (
                     <Badge className="normal-case tracking-normal">
                       {t.eqPresetCustom}
                     </Badge>
@@ -637,7 +751,7 @@ export function SettingsView() {
 
             <div className="flex flex-wrap gap-1.5" role="group" aria-label={t.equalizer}>
               {EQ_PRESETS.map((preset) => {
-                const selected = activePreset === preset.key;
+                const selected = detectedBuiltinPreset === preset.key;
                 return (
                   <button
                     key={preset.key}
@@ -655,7 +769,78 @@ export function SettingsView() {
                   </button>
                 );
               })}
+              {customPresets.map((preset) => {
+                const normalized = normalizeEqBands(preset.bands_db);
+                const selected = activeCustomPreset?.name === preset.name;
+                return (
+                  <div
+                    key={preset.name}
+                    className={cn(
+                      "inline-flex items-center rounded-full border text-xs font-medium transition-colors",
+                      selected
+                        ? "border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--ink-primary)]"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]",
+                    )}
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => handleEqPresetOrReset(normalized)}
+                      className="rounded-l-full py-1 pl-3 pr-1.5 cursor-pointer focus-visible:outline-none"
+                    >
+                      {preset.name}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`${t.eqDeleteCustomPreset} ${preset.name}`}
+                      title={t.eqDeleteCustomPreset}
+                      onClick={() =>
+                        void dispatch({ type: "DeleteCustomEqPreset", name: preset.name })
+                      }
+                      className="rounded-r-full py-1 pl-0.5 pr-2 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer focus-visible:outline-none"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSaveCustomPreset();
+              }}
+              className="space-y-1.5"
+            >
+              <div className="flex flex-col @sm:flex-row items-stretch @sm:items-center gap-2">
+                <Input
+                  value={customPresetName}
+                  onChange={(e) => setCustomPresetName(e.target.value)}
+                  placeholder={t.eqSaveCustomPresetPlaceholder}
+                  aria-label={t.eqSaveCustomPresetPlaceholder}
+                  maxLength={MAX_CUSTOM_PRESET_NAME_LEN}
+                  className="h-8 flex-1 text-xs"
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="secondary"
+                  disabled={!canSaveCustomPreset}
+                  className="shrink-0"
+                >
+                  {t.eqSaveCustomPreset}
+                </Button>
+              </div>
+              {isReservedPresetName && (
+                <p
+                  data-testid="reserved-preset-name-hint"
+                  className="text-[11px] text-amber-600 dark:text-amber-300"
+                >
+                  {t.eqReservedPresetNameHint}
+                </p>
+              )}
+            </form>
 
             <div
               className={cn(
@@ -687,6 +872,132 @@ export function SettingsView() {
                   </div>
                 );
               })}
+            </div>
+
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-3 space-y-3">
+              <div className="flex flex-col @sm:flex-row @sm:items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-[var(--ink-primary)]">
+                    {t.eqAutoPerDevice}
+                  </div>
+                  <div className="text-[11px] text-[var(--ink-secondary)] mt-0.5">
+                    {t.eqAutoPerDeviceDesc}
+                  </div>
+                </div>
+                <Switch
+                  aria-label={t.eqAutoPerDevice}
+                  checked={deviceAutoEqEnabled}
+                  onCheckedChange={(enabled) =>
+                    void dispatch({ type: "SetDeviceAutoEqEnabled", enabled })
+                  }
+                />
+              </div>
+
+              <div className="flex flex-col @sm:flex-row @sm:items-center justify-between gap-2">
+                <div className="min-w-0 text-xs text-[var(--ink-secondary)]">
+                  <span>{t.eqDeviceBindingLabel}: </span>
+                  <span className="font-medium text-[var(--ink-primary)]">
+                    {activeBindingDeviceLabel}
+                  </span>
+                </div>
+                <Select
+                  value={selectedDeviceEqValue}
+                  onValueChange={(val) => {
+                    const preset =
+                      val === NO_DEVICE_EQ_VALUE
+                        ? null
+                        : val.startsWith(DEVICE_EQ_VALUE_PREFIX)
+                          ? val.slice(DEVICE_EQ_VALUE_PREFIX.length)
+                          : null;
+                    void dispatch({
+                      type: "SetDeviceEqProfile",
+                      device: activeBindingDevice,
+                      preset,
+                    });
+                  }}
+                >
+                  <SelectTrigger
+                    aria-label={t.eqDeviceBindingLabel}
+                    className="w-full @sm:w-56 h-8 text-xs"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={NO_DEVICE_EQ_VALUE}>{t.eqDeviceNoPreset}</SelectItem>
+                    {EQ_PRESETS.map((preset) => (
+                      <SelectItem
+                        key={preset.canonicalName}
+                        value={`${DEVICE_EQ_VALUE_PREFIX}${preset.canonicalName}`}
+                      >
+                        {t[preset.labelKey]}
+                      </SelectItem>
+                    ))}
+                    {customPresets.map((preset) => (
+                      <SelectItem
+                        key={preset.name}
+                        value={`${DEVICE_EQ_VALUE_PREFIX}${preset.name}`}
+                      >
+                        {preset.name}
+                      </SelectItem>
+                    ))}
+                    {boundPresetRaw &&
+                      !matchedBuiltinForDevice &&
+                      !matchedCustomForDevice && (
+                        <SelectItem value={`${DEVICE_EQ_VALUE_PREFIX}${boundPresetRaw}`}>
+                          {boundPresetRaw}
+                        </SelectItem>
+                      )}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {savedDeviceBindings.length > 0 && (
+                <div className="space-y-1.5 pt-1" data-testid="saved-device-eq-bindings">
+                  <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--ink-muted)]">
+                    {t.eqSavedDeviceBindings}
+                  </div>
+                  <div className="space-y-1">
+                    {savedDeviceBindings.map(([deviceId, presetName]) => {
+                      const deviceLabel = resolveDeviceDisplayName(
+                        deviceId,
+                        snapshot.audio_devices,
+                        t,
+                      );
+                      const presetLabel = resolveEqPresetDisplayLabel(presetName, t);
+                      return (
+                        <div
+                          key={deviceId}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs"
+                        >
+                          <div className="min-w-0 truncate">
+                            <span className="font-medium text-[var(--ink-primary)]">
+                              {deviceLabel}
+                            </span>
+                            <span className="mx-1.5 text-[var(--ink-muted)]">→</span>
+                            <span className="text-[var(--ink-secondary)]">{presetLabel}</span>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            aria-label={`${t.eqUnbindDevice} ${deviceLabel}`}
+                            onClick={() =>
+                              void dispatch({
+                                type: "SetDeviceEqProfile",
+                                device: deviceId,
+                                preset: null,
+                              })
+                            }
+                            className="h-6 px-2 text-xs shrink-0"
+                          >
+                            {t.eqUnbindDevice}
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 

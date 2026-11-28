@@ -105,7 +105,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 KeyCode::Down | KeyCode::Char('j') => *sel = (*sel + 1) % n,
                 KeyCode::Up | KeyCode::Char('k') => *sel = (*sel + n - 1) % n,
                 KeyCode::Enter if *sel == SETTINGS_ROW_EQUALIZER => {
-                    app.modal = ActiveModal::Equalizer { selected_band: 0 };
+                    app.open_equalizer_modal();
                 }
                 KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter | KeyCode::Char(' ') => {
                     match *sel {
@@ -797,6 +797,30 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             return;
         }
         ActiveModal::Equalizer { selected_band } => {
+            if let Some(buf) = app.eq_save_input.as_mut() {
+                match key.code {
+                    KeyCode::Esc => {
+                        app.eq_save_input = None;
+                    }
+                    KeyCode::Backspace => {
+                        buf.pop();
+                    }
+                    KeyCode::Enter => {
+                        let name = buf.clone();
+                        if app.save_custom_eq_preset(&name) {
+                            app.eq_save_input = None;
+                        }
+                    }
+                    KeyCode::Char(c)
+                        if !key.modifiers.contains(KeyModifiers::CONTROL)
+                            && !key.modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        buf.push(c);
+                    }
+                    _ => {}
+                }
+                return;
+            }
             let band = *selected_band;
             match key.code {
                 KeyCode::Left | KeyCode::Char('h') => {
@@ -814,12 +838,18 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 KeyCode::Char(' ') => app.toggle_equalizer(),
                 KeyCode::Char('p') => app.cycle_eq_preset(true),
                 KeyCode::Char('P') => app.cycle_eq_preset(false),
+                KeyCode::Char('s') => app.open_eq_save_prompt(),
+                KeyCode::Char('d') | KeyCode::Delete => {
+                    app.delete_selected_custom_eq_preset();
+                }
+                KeyCode::Char('a') => app.toggle_device_auto_eq(),
+                KeyCode::Char('b') => app.cycle_active_device_eq_binding(true),
+                KeyCode::Char('B') => app.cycle_active_device_eq_binding(false),
                 KeyCode::Char('n') => app.step_normalization_mode(true),
                 KeyCode::Char('N') => app.step_normalization_mode(false),
                 KeyCode::Char('r') | KeyCode::Char('R') => app.reset_eq_flat(),
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('A') | KeyCode::Enter => {
-                    app.flush_config();
-                    app.modal = ActiveModal::None;
+                    app.close_equalizer_modal();
                 }
                 _ => {}
             }
@@ -836,7 +866,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 }
                 KeyCode::Char('A') => {
                     app.audio_pipeline_opened_from_settings = false;
-                    app.modal = ActiveModal::Equalizer { selected_band: 0 };
+                    app.open_equalizer_modal();
                 }
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('I') | KeyCode::Enter => {
                     app.modal = if app.audio_pipeline_opened_from_settings {
@@ -968,7 +998,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             };
         }
         KeyCode::Char('S') => app.modal = ActiveModal::Settings(0),
-        KeyCode::Char('A') => app.modal = ActiveModal::Equalizer { selected_band: 0 },
+        KeyCode::Char('A') => app.open_equalizer_modal(),
         KeyCode::Char('I') => {
             app.audio_pipeline_opened_from_settings = false;
             app.modal = ActiveModal::AudioPipeline;
@@ -1451,5 +1481,92 @@ mod tests {
             handle_key(&mut app, key(close_key));
             assert_eq!(app.modal, ActiveModal::None);
         }
+    }
+
+    #[tokio::test]
+    async fn equalizer_custom_preset_save_delete_cycle_and_device_binding_keys() {
+        let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
+        let s = sonata_runtime::i18n::strings(app.config.language);
+
+        handle_key(&mut app, key(KeyCode::Char('A')));
+        assert_eq!(app.modal, ActiveModal::Equalizer { selected_band: 0 });
+        handle_key(&mut app, key(KeyCode::Up));
+        handle_key(&mut app, key(KeyCode::Up));
+
+        // 's' opens inline save prompt; Esc cancels without saving.
+        handle_key(&mut app, key(KeyCode::Char('s')));
+        assert_eq!(app.eq_save_input.as_deref(), Some(""));
+        handle_key(&mut app, key(KeyCode::Char('X')));
+        assert_eq!(app.eq_save_input.as_deref(), Some("X"));
+        handle_key(&mut app, key(KeyCode::Esc));
+        assert_eq!(app.eq_save_input, None);
+        assert_eq!(app.modal, ActiveModal::Equalizer { selected_band: 0 });
+        assert!(app.config.custom_eq_presets.is_empty());
+
+        // Reserved built-in name shows error and keeps save prompt open.
+        handle_key(&mut app, key(KeyCode::Char('s')));
+        for ch in "Flat".chars() {
+            handle_key(&mut app, key(KeyCode::Char(ch)));
+        }
+        handle_key(&mut app, key(KeyCode::Enter));
+        assert_eq!(app.status_line, s.eq_preset_invalid_name);
+        assert_eq!(app.eq_save_input.as_deref(), Some("Flat"));
+        handle_key(&mut app, key(KeyCode::Esc));
+
+        // Valid name saves and closes inline prompt.
+        handle_key(&mut app, key(KeyCode::Char('s')));
+        for ch in "Studio".chars() {
+            handle_key(&mut app, key(KeyCode::Char(ch)));
+        }
+        handle_key(&mut app, key(KeyCode::Enter));
+        assert_eq!(app.eq_save_input, None);
+        assert_eq!(app.config.custom_eq_presets.len(), 1);
+        assert_eq!(app.config.custom_eq_presets[0].name, "Studio");
+
+        // 'p'/'P' cycles built-ins and custom presets; 'd' protects built-ins and Delete removes custom.
+        handle_key(&mut app, key(KeyCode::Char('p')));
+        assert_eq!(app.config.eq_bands_db, EqPreset::Flat.bands_db().unwrap());
+        handle_key(&mut app, key(KeyCode::Char('d')));
+        assert_eq!(app.status_line, s.eq_preset_delete_builtin_err);
+        handle_key(&mut app, key(KeyCode::Char('P')));
+        assert_eq!(app.current_eq_preset_label(), "Studio");
+        handle_key(&mut app, key(KeyCode::Delete));
+        assert!(app.config.custom_eq_presets.is_empty());
+        assert!(app.status_line.contains(s.eq_preset_deleted));
+
+        // 'b'/'B' cycles device EQ binding and 'a' toggles Auto-EQ.
+        assert_eq!(app.config.device_eq_profiles.get("auto"), None);
+        handle_key(&mut app, key(KeyCode::Char('b')));
+        assert_eq!(
+            app.config
+                .device_eq_profiles
+                .get("auto")
+                .map(String::as_str),
+            Some("Flat")
+        );
+        handle_key(&mut app, key(KeyCode::Char('b')));
+        assert_eq!(
+            app.config
+                .device_eq_profiles
+                .get("auto")
+                .map(String::as_str),
+            Some("Bass Boost")
+        );
+        handle_key(&mut app, key(KeyCode::Char('B')));
+        handle_key(&mut app, key(KeyCode::Char('B')));
+        assert_eq!(app.config.device_eq_profiles.get("auto"), None);
+
+        assert!(app.config.device_auto_eq_enabled);
+        handle_key(&mut app, key(KeyCode::Char('a')));
+        assert!(!app.config.device_auto_eq_enabled);
+        handle_key(&mut app, key(KeyCode::Char('b')));
+        handle_key(&mut app, key(KeyCode::Char('b')));
+        handle_key(&mut app, key(KeyCode::Char('a')));
+        assert!(app.config.device_auto_eq_enabled);
+        assert!(app.config.eq_enabled);
+        assert_eq!(
+            app.config.eq_bands_db,
+            EqPreset::BassBoost.bands_db().unwrap()
+        );
     }
 }
