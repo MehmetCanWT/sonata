@@ -160,21 +160,42 @@ fn redirect_tui_diagnostics() -> io::Result<()> {
     Ok(())
 }
 
+fn fallback_protocol_for_env(
+    term: &str,
+    term_program: &str,
+    has_kitty_window_id: bool,
+) -> Option<ProtocolType> {
+    let term_lower = term.to_ascii_lowercase();
+    let prog_lower = term_program.to_ascii_lowercase();
+    if term_lower.contains("ghostty")
+        || prog_lower.contains("ghostty")
+        || term_lower.contains("kitty")
+        || has_kitty_window_id
+    {
+        Some(ProtocolType::Kitty)
+    } else if prog_lower.contains("iterm")
+        || term_lower.contains("iterm")
+        || prog_lower.contains("wezterm")
+        || term_lower.contains("wezterm")
+    {
+        Some(ProtocolType::Iterm2)
+    } else {
+        None
+    }
+}
+
 fn detect_picker() -> Picker {
     let mut picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
     if picker.protocol_type() == ProtocolType::Halfblocks {
-        let term = std::env::var("TERM")
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let term = std::env::var("TERM").unwrap_or_default();
         let prog = std::env::var("TERM_PROGRAM")
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if term.contains("ghostty")
-            || prog.contains("ghostty")
-            || term.contains("kitty")
-            || std::env::var_os("KITTY_WINDOW_ID").is_some()
-        {
-            picker.set_protocol_type(ProtocolType::Kitty);
+            .ok()
+            .filter(|s| !s.is_empty())
+            .or_else(|| std::env::var("LC_TERMINAL").ok())
+            .unwrap_or_default();
+        let has_kitty = std::env::var_os("KITTY_WINDOW_ID").is_some_and(|v| !v.is_empty());
+        if let Some(proto) = fallback_protocol_for_env(&term, &prog, has_kitty) {
+            picker.set_protocol_type(proto);
         }
     }
     picker
@@ -415,4 +436,46 @@ async fn main() -> Result<()> {
     term_guard.restore();
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fallback_protocol_for_env, ProtocolType};
+
+    #[test]
+    fn fallback_protocol_for_env_detects_kitty_ghostty_iterm2_wezterm_and_plain() {
+        assert_eq!(
+            fallback_protocol_for_env("xterm-ghostty", "", false),
+            Some(ProtocolType::Kitty)
+        );
+        assert_eq!(
+            fallback_protocol_for_env("xterm-256color", "ghostty", false),
+            Some(ProtocolType::Kitty)
+        );
+        assert_eq!(
+            fallback_protocol_for_env("xterm-kitty", "", false),
+            Some(ProtocolType::Kitty)
+        );
+        assert_eq!(
+            fallback_protocol_for_env("xterm-256color", "", true),
+            Some(ProtocolType::Kitty)
+        );
+        assert_eq!(
+            fallback_protocol_for_env("xterm-256color", "iTerm.app", false),
+            Some(ProtocolType::Iterm2)
+        );
+        assert_eq!(
+            fallback_protocol_for_env("xterm-256color", "iTerm2", false),
+            Some(ProtocolType::Iterm2)
+        );
+        assert_eq!(
+            fallback_protocol_for_env("xterm-256color", "WezTerm", false),
+            Some(ProtocolType::Iterm2)
+        );
+        assert_eq!(
+            fallback_protocol_for_env("xterm-256color", "Apple_Terminal", false),
+            None
+        );
+        assert_eq!(fallback_protocol_for_env("", "", false), None);
+    }
 }

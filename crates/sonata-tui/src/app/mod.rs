@@ -1319,9 +1319,13 @@ impl App {
                 .and_then(|info| validated_https_url(&info.release_url))
                 .unwrap_or_else(|| DEFAULT_RELEASES_URL.to_string());
             let _ = std::thread::Builder::new()
-                .name("sonata-xdg-open".into())
+                .name("sonata-url-open".into())
                 .spawn(move || {
-                    if let Ok(mut child) = std::process::Command::new("xdg-open")
+                    #[cfg(target_os = "macos")]
+                    let opener = "open";
+                    #[cfg(not(target_os = "macos"))]
+                    let opener = "xdg-open";
+                    if let Ok(mut child) = std::process::Command::new(opener)
                         .arg(&url)
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())

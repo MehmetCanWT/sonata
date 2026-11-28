@@ -531,6 +531,7 @@ pub enum ActiveModal {
     Help,
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub enum MprisCmd {
     SetPaused(bool),
     TogglePause,
@@ -606,6 +607,7 @@ pub enum AppEvent {
         track_id: String,
         motion_path: std::path::PathBuf,
     },
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Mpris(MprisCmd),
     PlaylistCreated(Playlist),
     AutoplayTracksReady {

@@ -252,7 +252,13 @@ pub fn is_supported_audio_device_entry(name: &str) -> bool {
     if lower == DEFAULT_AUDIO_DEVICE {
         return true;
     }
-    for prefix in ["pipewire", "pulse", "coreaudio", "wasapi"] {
+    for prefix in [
+        "pipewire",
+        "pulse",
+        "coreaudio",
+        "coreaudio_exclusive",
+        "wasapi",
+    ] {
         if lower == prefix
             || lower
                 .strip_prefix(prefix)
@@ -379,8 +385,13 @@ fn is_direct_hardware_audio_backend(name: &str) -> bool {
         || (lower.starts_with("alsa/") && !is_shared_server_audio_backend(&lower))
         || lower == "wasapi"
         || lower.starts_with("wasapi/")
+        || lower.starts_with("wasapi:")
         || lower == "coreaudio"
         || lower.starts_with("coreaudio/")
+        || lower.starts_with("coreaudio:")
+        || lower == "coreaudio_exclusive"
+        || lower.starts_with("coreaudio_exclusive/")
+        || lower.starts_with("coreaudio_exclusive:")
 }
 
 /// Returns `false` when the selected or active backend is a shared sound server (`pipewire` or `pulse`),
@@ -877,6 +888,41 @@ fn remove_ipc_endpoint(path: &Path) {
     let _ = path;
 }
 
+#[cfg(any(unix, test))]
+const MAX_UNIX_IPC_SOCKET_BYTES: usize = 100;
+
+#[cfg(any(unix, test))]
+fn resolve_unix_ipc_socket_path_from(
+    dirs_runtime_dir: Option<PathBuf>,
+    xdg_runtime_dir: Option<&std::ffi::OsStr>,
+    cache_dir: PathBuf,
+    pid: u32,
+) -> (PathBuf, PathBuf, bool) {
+    let (mut sock_dir, mut is_fallback) = match dirs_runtime_dir {
+        Some(dir) => (dir, false),
+        None => match xdg_runtime_dir
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            Some(dir) => (dir, false),
+            None => (cache_dir, true),
+        },
+    };
+    let file_name = format!("sonata-mpv-{pid}.sock");
+    let mut sock_path = sock_dir.join(&file_name);
+    // Keep socket paths under macOS's 104-byte sockaddr_un.sun_path limit.
+    if sock_path.as_os_str().len() > MAX_UNIX_IPC_SOCKET_BYTES {
+        let short_dir = PathBuf::from(format!("/tmp/snt-{pid}"));
+        if short_dir.join(&file_name).as_os_str().len() <= MAX_UNIX_IPC_SOCKET_BYTES {
+            sock_dir = short_dir;
+            sock_path = sock_dir.join(&file_name);
+            is_fallback = true;
+        }
+    }
+    (sock_dir, sock_path, is_fallback)
+}
+
 impl MpvController {
     pub async fn spawn(volume: u8, event_tx: mpsc::Sender<MpvEvent>) -> Result<Self> {
         Self::spawn_inner(volume, event_tx).await
@@ -890,10 +936,13 @@ impl MpvController {
         let pid = std::process::id();
         #[cfg(unix)]
         let sock_path = {
-            let (sock_dir, is_fallback) = match dirs::runtime_dir() {
-                Some(dir) => (dir, false),
-                None => (crate::config::AppConfig::cache_dir(), true),
-            };
+            let xdg = std::env::var_os("XDG_RUNTIME_DIR");
+            let (sock_dir, sock_path, is_fallback) = resolve_unix_ipc_socket_path_from(
+                dirs::runtime_dir(),
+                xdg.as_deref(),
+                crate::config::AppConfig::cache_dir(),
+                pid,
+            );
             if is_fallback {
                 let _ = sonata_core::auth::ensure_private_dir(&sock_dir);
             } else {
@@ -903,7 +952,7 @@ impl MpvController {
                 builder.mode(0o700);
                 let _ = builder.create(&sock_dir);
             }
-            sock_dir.join(format!("sonata-mpv-{pid}.sock"))
+            sock_path
         };
         #[cfg(windows)]
         let sock_path = PathBuf::from(format!(r"\\.\pipe\sonata-mpv-{pid}"));
@@ -2371,7 +2420,11 @@ mod tests {
         ));
         assert!(is_supported_audio_device_entry("pulse"));
         assert!(is_supported_audio_device_entry("pulse/default"));
+        assert!(is_supported_audio_device_entry("coreaudio"));
         assert!(is_supported_audio_device_entry("coreaudio/AppleHDA"));
+        assert!(is_supported_audio_device_entry(
+            "coreaudio_exclusive/BuiltIn"
+        ));
         assert!(is_supported_audio_device_entry("wasapi/{guid-1234}"));
         assert!(is_supported_audio_device_entry("alsa"));
         assert!(is_supported_audio_device_entry("alsa/sysdefault:CARD=PCH"));
@@ -2513,7 +2566,13 @@ mod tests {
             None
         ));
         assert!(audio_backend_supports_exclusive("wasapi/{id}", None));
+        assert!(audio_backend_supports_exclusive("coreaudio", None));
         assert!(audio_backend_supports_exclusive("coreaudio/BuiltIn", None));
+        assert!(audio_backend_supports_exclusive(
+            "coreaudio_exclusive/BuiltIn",
+            None
+        ));
+        assert!(audio_backend_supports_exclusive("auto", Some("coreaudio")));
 
         // Spawn args include device and exclusive flag
         let args = build_mpv_spawn_args_with_audio(
@@ -2611,5 +2670,49 @@ mod tests {
             ]
         )));
         assert!(pending_reqs.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn resolves_unix_ipc_socket_path_with_macos_xdg_fallback_and_length_cap() {
+        use super::{resolve_unix_ipc_socket_path_from, MAX_UNIX_IPC_SOCKET_BYTES};
+        use std::ffi::OsStr;
+        use std::path::PathBuf;
+
+        let cache = PathBuf::from("/Users/alex/Library/Caches/sonata");
+
+        let (dir1, path1, fb1) = resolve_unix_ipc_socket_path_from(
+            Some(PathBuf::from("/run/user/1000")),
+            None,
+            cache.clone(),
+            42,
+        );
+        assert_eq!(dir1, PathBuf::from("/run/user/1000"));
+        assert_eq!(path1, PathBuf::from("/run/user/1000/sonata-mpv-42.sock"));
+        assert!(!fb1);
+
+        let (dir2, path2, fb2) = resolve_unix_ipc_socket_path_from(
+            None,
+            Some(OsStr::new("/tmp/xdg-mac")),
+            cache.clone(),
+            42,
+        );
+        assert_eq!(dir2, PathBuf::from("/tmp/xdg-mac"));
+        assert_eq!(path2, PathBuf::from("/tmp/xdg-mac/sonata-mpv-42.sock"));
+        assert!(!fb2);
+
+        let (dir3, path3, fb3) = resolve_unix_ipc_socket_path_from(None, None, cache, 42);
+        assert_eq!(dir3, PathBuf::from("/Users/alex/Library/Caches/sonata"));
+        assert_eq!(
+            path3,
+            PathBuf::from("/Users/alex/Library/Caches/sonata/sonata-mpv-42.sock")
+        );
+        assert!(fb3);
+
+        let very_long_cache =
+            PathBuf::from(format!("/Users/{}/Library/Caches/sonata", "a".repeat(90)));
+        let (dir4, path4, fb4) = resolve_unix_ipc_socket_path_from(None, None, very_long_cache, 42);
+        assert!(fb4);
+        assert!(path4.as_os_str().len() <= MAX_UNIX_IPC_SOCKET_BYTES);
+        assert_eq!(dir4, PathBuf::from("/tmp/snt-42"));
     }
 }

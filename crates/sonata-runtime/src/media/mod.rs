@@ -83,18 +83,35 @@ impl NowPlayingExport {
 
 const MAX_ARTWORK_BYTES: usize = 16 * 1024 * 1024;
 
+fn resolve_runtime_export_dir(
+    dirs_runtime_dir: Option<PathBuf>,
+    xdg_runtime_dir: Option<&std::ffi::OsStr>,
+    cache_dir: PathBuf,
+) -> PathBuf {
+    if let Some(dir) = dirs_runtime_dir {
+        return dir.join("sonata");
+    }
+    if let Some(xdg) = xdg_runtime_dir.filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(xdg);
+        if path.is_absolute() {
+            return path.join("sonata");
+        }
+    }
+    // `AppConfig::cache_dir()` already ends with `"sonata"`, so do not nest a second `"sonata"`.
+    cache_dir
+}
+
+fn runtime_export_dir() -> PathBuf {
+    let xdg = std::env::var_os("XDG_RUNTIME_DIR");
+    resolve_runtime_export_dir(dirs::runtime_dir(), xdg.as_deref(), AppConfig::cache_dir())
+}
+
 pub fn now_playing_path() -> PathBuf {
-    dirs::runtime_dir()
-        .unwrap_or_else(AppConfig::cache_dir)
-        .join("sonata")
-        .join("now_playing.json")
+    runtime_export_dir().join("now_playing.json")
 }
 
 pub fn lyrics_export_path() -> PathBuf {
-    dirs::runtime_dir()
-        .unwrap_or_else(AppConfig::cache_dir)
-        .join("sonata")
-        .join("lyrics.json")
+    runtime_export_dir().join("lyrics.json")
 }
 
 pub fn path_to_file_url(path: &Path) -> Option<String> {
@@ -622,5 +639,32 @@ mod tests {
         let roundtrip: NowPlayingExport =
             serde_json::from_value(json).expect("deserialize with audio");
         assert_eq!(roundtrip, with_audio);
+    }
+
+    #[test]
+    fn runtime_export_dir_prefers_runtime_dir_or_xdg_and_avoids_double_sonata_in_cache_fallback() {
+        let cache = PathBuf::from("/Users/test/Library/Caches/sonata");
+
+        assert_eq!(
+            resolve_runtime_export_dir(Some(PathBuf::from("/run/user/1000")), None, cache.clone(),),
+            PathBuf::from("/run/user/1000/sonata")
+        );
+        assert_eq!(
+            resolve_runtime_export_dir(
+                None,
+                Some(std::ffi::OsStr::new("/tmp/xdg-rt")),
+                cache.clone(),
+            ),
+            PathBuf::from("/tmp/xdg-rt/sonata")
+        );
+        assert_eq!(
+            resolve_runtime_export_dir(
+                None,
+                Some(std::ffi::OsStr::new("relative/path")),
+                cache.clone()
+            ),
+            cache
+        );
+        assert_eq!(resolve_runtime_export_dir(None, None, cache.clone()), cache);
     }
 }

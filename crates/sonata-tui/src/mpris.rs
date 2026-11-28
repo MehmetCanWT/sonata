@@ -4,12 +4,13 @@
 //! 2. **Linux Backend**: publishes `mpris:artUrl` (static cover) and custom `sonata:motionArtUrl` (animated `.mp4` cover) via `mpris_server::Player` on a dedicated `LocalSet`.
 //! 3. **Media Key Routing**: forwards OS play/pause/seek/volume/shuffle/loop commands to `AppEvent::Mpris`.
 
-use crate::app::{AppEvent, MprisCmd};
+use crate::app::AppEvent;
 use sonata_core::player::RepeatMode;
 use sonata_core::providers::Track;
 use std::path::PathBuf;
 use tokio::sync::mpsc::{self, UnboundedSender};
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub struct TuiMprisSnapshot {
     pub track: Option<Track>,
@@ -26,6 +27,7 @@ pub struct TuiMprisSnapshot {
     pub current_index: Option<usize>,
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub enum MprisUpdate {
     Sync(Box<TuiMprisSnapshot>),
@@ -34,7 +36,8 @@ pub enum MprisUpdate {
 
 #[cfg(target_os = "linux")]
 mod linux_impl {
-    use super::{mpsc, AppEvent, MprisCmd, MprisUpdate, RepeatMode, Track, UnboundedSender};
+    use super::{mpsc, AppEvent, MprisUpdate, RepeatMode, Track, UnboundedSender};
+    use crate::app::MprisCmd;
     use mpris_server::{LoopStatus, Metadata, PlaybackStatus, Player, Time, TrackId};
 
     pub(super) fn sanitize_track_id(track_id: &str) -> TrackId {
