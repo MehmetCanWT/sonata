@@ -28,6 +28,8 @@ data class AudioPipelineInfo(
     val playbackSpeed: Float = 1.0f,
     val eqActive: Boolean = false,
     val loudnessNormActive: Boolean = false,
+    val normalizationMode: NormalizationMode = NormalizationMode.OFF,
+    val normalizationGainDb: Float? = null,
     val crossfadeSeconds: Int = 0,
     val fromCache: Boolean = false,
     val fromOfflineDownload: Boolean = false,
@@ -39,6 +41,7 @@ data class AudioPipelineInfo(
         get() = !skipSilenceActive &&
             playbackSpeed == 1.0f &&
             !eqActive &&
+            normalizationMode == NormalizationMode.OFF &&
             !loudnessNormActive &&
             crossfadeSeconds <= 0
 

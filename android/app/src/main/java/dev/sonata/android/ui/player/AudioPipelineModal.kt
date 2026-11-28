@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.sonata.android.data.AudioPipelineInfo
+import dev.sonata.android.data.NormalizationMode
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.SonataStrings
 import dev.sonata.android.ui.sonataThemeAccent
@@ -166,21 +167,28 @@ fun AudioPipelineModal(
             // Stage 3: Playback Processing
             val activeStages = buildList {
                 if (info.eqActive) add(localizedEqualizerLabel(strings))
-                if (info.loudnessNormActive) add(localizedLoudnessLabel(strings))
+                if (info.normalizationMode != NormalizationMode.OFF) {
+                    add(localizedNormalizationLabel(info.normalizationMode, info.normalizationGainDb, strings))
+                } else if (info.loudnessNormActive) {
+                    add(localizedLoudnessLabel(strings))
+                }
                 if (info.crossfadeSeconds > 0) add("${strings.crossfade} (${info.crossfadeSeconds}s)")
                 if (info.skipSilenceActive) add(strings.skipSilence)
                 if (info.playbackSpeed != 1.0f) {
                     add(String.format(Locale.US, "%.2fx", info.playbackSpeed))
                 }
             }
+            val normSummary = "${strings.loudnessNormalization}: ${
+                localizedNormalizationLabel(info.normalizationMode, info.normalizationGainDb, strings)
+            }"
             PipelineStageCard(
                 step = "3",
                 title = strings.audioPipelineMode,
                 primary = if (activeStages.isEmpty()) strings.audioPipelineBitTransparent else activeStages.joinToString(" · "),
                 secondary = if (activeStages.isEmpty()) {
-                    strings.audioPipelineBitTransparent
+                    normSummary
                 } else {
-                    "Media3 DSP"
+                    "Media3 DSP · $normSummary"
                 },
                 badgeLabel = strings.audioPipelineMode,
                 badgeActive = activeStages.isNotEmpty(),
@@ -599,3 +607,20 @@ private fun localizedDspActiveLabel(strings: SonataStrings): String = strings.pi
 private fun localizedEqualizerLabel(strings: SonataStrings): String = strings.pipelineEqualizer
 
 private fun localizedLoudnessLabel(strings: SonataStrings): String = strings.pipelineLoudnessNorm
+
+private fun localizedNormalizationLabel(
+    mode: NormalizationMode,
+    gainDb: Float?,
+    strings: SonataStrings,
+): String {
+    val modeName = when (mode) {
+        NormalizationMode.OFF -> strings.pipelineNormOff
+        NormalizationMode.REPLAYGAIN_TRACK -> strings.pipelineNormReplayGainTrack
+        NormalizationMode.REPLAYGAIN_ALBUM -> strings.pipelineNormReplayGainAlbum
+        NormalizationMode.DYNAMIC -> strings.pipelineNormDynamic
+    }
+    if (mode == NormalizationMode.OFF || gainDb == null || !gainDb.isFinite()) {
+        return modeName
+    }
+    return "$modeName (${String.format(Locale.US, "%+.1f dB", gainDb)})"
+}

@@ -1165,6 +1165,7 @@ internal fun SonataViewModel.disableVideoModeImpl() {
                     }
                 }
             }
+            resolveReplayGainForOfflineUri(track, offlineUri, generation)
             val displayOfflineBadge = resolveDisplayBadgeForTrack(track.id, offlineBadge)
             _uiState.update {
                 if (isGenerationActive(generation, track.id)) {

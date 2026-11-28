@@ -5,19 +5,26 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import dev.sonata.android.data.NormalizationMode
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tanh
 
 /**
  * Real-time Media3 [BaseAudioProcessor] providing:
  * 1. A 5-band cascaded peaking EQ (`60`, `230`, `910`, `3600`, `14000` Hz, `Q = 1.0`)
  *    with per-channel biquad delay lines and automatic negative headroom trim.
- * 2. Separate, smoothed DSP gain stages for sleep-timer fade-out and crossfade ramps
+ * 2. 4-mode loudness normalization (`OFF`, `REPLAYGAIN_TRACK`, `REPLAYGAIN_ALBUM`, `DYNAMIC`
+ *    targeting `-14 dBFS` RMS with `-50 dBFS` silence gate and `<= 0.98` soft peak limiter).
+ * 3. Separate, smoothed DSP gain stages for sleep-timer fade-out and crossfade ramps
  *    that never mutate `player.volume`.
  *
  * Supports both [C.ENCODING_PCM_16BIT] and [C.ENCODING_PCM_FLOAT] streams.
@@ -29,11 +36,17 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
     private var eqBandsDb: FloatArray = FloatArray(BAND_COUNT)
     private var coefficientsDirty: Boolean = true
 
+    private var normalizationMode: NormalizationMode = NormalizationMode.OFF
+    private var targetReplayGainLinear: Float = 1.0f
+
     @Volatile
     private var targetSleepFadeMultiplier: Float = 1.0f
 
     @Volatile
     private var targetCrossfadeMultiplier: Float = 1.0f
+
+    @Volatile
+    private var currentAppliedGainDb: Float? = null
 
     private val paramLock = Any()
 
@@ -42,7 +55,14 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
     private var sampleRate: Int = 0
     private var channelCount: Int = 0
     private var wasEqActive: Boolean = false
+    private var wasNormMode: NormalizationMode = NormalizationMode.OFF
     private var currentGain: Double = 1.0
+    private var currentNormGain: Double = 1.0
+    private var dynamicRmsSq: Double = 0.0
+    private var dynamicGateRmsSq: Double = 0.0
+    private var dynamicGain: Double = 1.0
+    private var dynamicWarmupFrames: Int = 0
+    private var frameScratch = DoubleArray(0)
 
     private val b0 = DoubleArray(BAND_COUNT) { 1.0 }
     private val b1 = DoubleArray(BAND_COUNT)
@@ -68,6 +88,23 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
             coefficientsDirty = true
         }
     }
+
+    fun updateNormalization(mode: NormalizationMode, replayGainLinear: Float = 1.0f) {
+        val sanitizedGain = if (replayGainLinear.isFinite()) {
+            replayGainLinear.coerceIn(MIN_REPLAYGAIN_LINEAR, MAX_REPLAYGAIN_LINEAR)
+        } else {
+            1.0f
+        }
+        synchronized(paramLock) {
+            normalizationMode = mode
+            targetReplayGainLinear = sanitizedGain
+            if (mode == NormalizationMode.OFF) {
+                currentAppliedGainDb = null
+            }
+        }
+    }
+
+    fun currentNormalizationGainDb(): Float? = currentAppliedGainDb
 
     fun setSleepFadeMultiplier(multiplier: Float) {
         targetSleepFadeMultiplier = if (multiplier.isFinite()) {
@@ -125,6 +162,8 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
 
         val eqOn: Boolean
         val bandsToRecompute: FloatArray?
+        val activeNormMode: NormalizationMode
+        val activeReplayGain: Double
         synchronized(paramLock) {
             eqOn = eqEnabled
             if (eqOn && coefficientsDirty) {
@@ -133,11 +172,22 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
             } else {
                 bandsToRecompute = null
             }
+            activeNormMode = normalizationMode
+            activeReplayGain = targetReplayGainLinear.toDouble()
         }
         if (eqOn != wasEqActive) {
             // Clear delay lines on enable/disable transition to prevent residual filter thumps.
             clearFilterState()
             wasEqActive = eqOn
+        }
+        if (activeNormMode != wasNormMode) {
+            if (activeNormMode == NormalizationMode.DYNAMIC) {
+                dynamicRmsSq = 0.0
+                dynamicGateRmsSq = 0.0
+                dynamicGain = 1.0
+                dynamicWarmupFrames = 0
+            }
+            wasNormMode = activeNormMode
         }
         if (bandsToRecompute != null) {
             recomputeCoefficients(rate, bandsToRecompute)
@@ -147,7 +197,13 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
             .coerceIn(0f, 1f)
             .toDouble()
 
-        if (!eqOn && targetGain >= 1.0 && currentGain >= 1.0) {
+        if (!eqOn &&
+            activeNormMode == NormalizationMode.OFF &&
+            targetGain >= 1.0 &&
+            currentGain >= 1.0 &&
+            currentNormGain == 1.0
+        ) {
+            currentAppliedGainDb = null
             val output = replaceOutputBuffer(remaining)
             copyBuffer(inputBuffer, output, remaining)
             return
@@ -159,18 +215,51 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
 
         val slewStep = 1.0 / (rate * GAIN_SLEW_SECONDS).coerceAtLeast(1.0)
         val trim = if (eqOn) headroomTrim else 1.0
+        val applyLimiter = activeNormMode != NormalizationMode.OFF
+        val rateD = rate.toDouble().coerceAtLeast(1.0)
+        val rmsAttackAlpha = 1.0 - exp(-1.0 / (rateD * RMS_ATTACK_SECONDS))
+        val rmsReleaseAlpha = 1.0 - exp(-1.0 / (rateD * RMS_RELEASE_SECONDS))
+        val gateReleaseAlpha = 1.0 - exp(-1.0 / (rateD * GATE_RELEASE_SECONDS))
+        val gainAttackAlpha = 1.0 - exp(-1.0 / (rateD * DYNAMIC_ATTACK_SECONDS))
+        val gainReleaseAlpha = 1.0 - exp(-1.0 / (rateD * DYNAMIC_RELEASE_SECONDS))
+        val warmupLimit = (rate * RMS_WARMUP_SECONDS).roundToInt().coerceAtLeast(1)
 
         when (activeEncoding) {
             C.ENCODING_PCM_16BIT -> {
                 val bytesPerFrame = channels * 2
                 while (inputBuffer.remaining() >= bytesPerFrame) {
-                    val g = stepGain(targetGain, slewStep) * trim
+                    val fadeG = stepGain(targetGain, slewStep)
+                    var sumSq = 0.0
                     for (ch in 0 until channels) {
-                        var sample = inputBuffer.short.toDouble()
+                        var sample = inputBuffer.short.toDouble() / PCM_16_FULL_SCALE
+                        if (!sample.isFinite()) sample = 0.0
                         if (eqOn) {
                             sample = processChannelBiquads(ch, channels, sample)
                         }
-                        val outVal = (sample * g).let { scaled ->
+                        sample *= trim
+                        if (!sample.isFinite()) sample = 0.0
+                        frameScratch[ch] = sample
+                        sumSq += sample * sample
+                    }
+                    val normG = stepNormalizationGain(
+                        mode = activeNormMode,
+                        replayGainLinear = activeReplayGain,
+                        frameEnergy = sumSq / channels,
+                        slewStep = slewStep,
+                        rmsAttackAlpha = rmsAttackAlpha,
+                        rmsReleaseAlpha = rmsReleaseAlpha,
+                        gateReleaseAlpha = gateReleaseAlpha,
+                        gainAttackAlpha = gainAttackAlpha,
+                        gainReleaseAlpha = gainReleaseAlpha,
+                        warmupLimit = warmupLimit,
+                    )
+                    val totalGain = fadeG * normG
+                    for (ch in 0 until channels) {
+                        var outSample = frameScratch[ch] * totalGain
+                        if (applyLimiter) {
+                            outSample = softLimit(outSample)
+                        }
+                        val outVal = (outSample * PCM_16_FULL_SCALE).let { scaled ->
                             if (scaled.isFinite()) {
                                 scaled.roundToInt()
                                     .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
@@ -185,19 +274,51 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
             C.ENCODING_PCM_FLOAT -> {
                 val bytesPerFrame = channels * 4
                 while (inputBuffer.remaining() >= bytesPerFrame) {
-                    val g = stepGain(targetGain, slewStep) * trim
+                    val fadeG = stepGain(targetGain, slewStep)
+                    var sumSq = 0.0
                     for (ch in 0 until channels) {
                         var sample = inputBuffer.float.toDouble()
+                        if (!sample.isFinite()) sample = 0.0
                         if (eqOn) {
                             sample = processChannelBiquads(ch, channels, sample)
                         }
-                        val outVal = (sample * g).toFloat().let { scaled ->
+                        sample *= trim
+                        if (!sample.isFinite()) sample = 0.0
+                        frameScratch[ch] = sample
+                        sumSq += sample * sample
+                    }
+                    val normG = stepNormalizationGain(
+                        mode = activeNormMode,
+                        replayGainLinear = activeReplayGain,
+                        frameEnergy = sumSq / channels,
+                        slewStep = slewStep,
+                        rmsAttackAlpha = rmsAttackAlpha,
+                        rmsReleaseAlpha = rmsReleaseAlpha,
+                        gateReleaseAlpha = gateReleaseAlpha,
+                        gainAttackAlpha = gainAttackAlpha,
+                        gainReleaseAlpha = gainReleaseAlpha,
+                        warmupLimit = warmupLimit,
+                    )
+                    val totalGain = fadeG * normG
+                    for (ch in 0 until channels) {
+                        var outSample = frameScratch[ch] * totalGain
+                        if (applyLimiter) {
+                            outSample = softLimit(outSample)
+                        }
+                        val outVal = outSample.toFloat().let { scaled ->
                             if (scaled.isFinite()) scaled.coerceIn(-1.0f, 1.0f) else 0f
                         }
                         output.putFloat(outVal)
                     }
                 }
             }
+        }
+
+        currentAppliedGainDb = if (activeNormMode == NormalizationMode.OFF) {
+            null
+        } else {
+            val db = (20.0 * log10(currentNormGain.coerceAtLeast(1e-4))).toFloat()
+            if (db.isFinite()) db else null
         }
 
         while (inputBuffer.hasRemaining()) {
@@ -207,8 +328,19 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
-        // Seek or format change: clear filter history only, keep user EQ & fade settings intact.
+        // Seek or format change: clear filter and dynamic envelope history, keep user settings intact.
         clearFilterState()
+        dynamicRmsSq = 0.0
+        dynamicGateRmsSq = 0.0
+        dynamicGain = 1.0
+        dynamicWarmupFrames = 0
+        val (activeMode, activeRg) = synchronized(paramLock) {
+            normalizationMode to targetReplayGainLinear.toDouble()
+        }
+        currentNormGain = when (activeMode) {
+            NormalizationMode.REPLAYGAIN_TRACK, NormalizationMode.REPLAYGAIN_ALBUM -> activeRg
+            NormalizationMode.OFF, NormalizationMode.DYNAMIC -> 1.0
+        }
         currentGain = (targetSleepFadeMultiplier * targetCrossfadeMultiplier)
             .coerceIn(0f, 1f)
             .toDouble()
@@ -219,7 +351,14 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
         sampleRate = 0
         channelCount = 0
         wasEqActive = false
+        wasNormMode = NormalizationMode.OFF
         clearFilterState()
+        dynamicRmsSq = 0.0
+        dynamicGateRmsSq = 0.0
+        dynamicGain = 1.0
+        dynamicWarmupFrames = 0
+        currentNormGain = 1.0
+        currentAppliedGainDb = null
         currentGain = (targetSleepFadeMultiplier * targetCrossfadeMultiplier)
             .coerceIn(0f, 1f)
             .toDouble()
@@ -235,6 +374,9 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
             x2 = DoubleArray(required)
             y1 = DoubleArray(required)
             y2 = DoubleArray(required)
+        }
+        if (frameScratch.size != channels) {
+            frameScratch = DoubleArray(channels)
         }
     }
 
@@ -331,6 +473,82 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
         return currentGain
     }
 
+    private fun stepNormGain(target: Double, slewStep: Double): Double {
+        val diff = target - currentNormGain
+        if (abs(diff) <= slewStep) {
+            currentNormGain = target
+        } else if (diff > 0.0) {
+            currentNormGain += slewStep
+        } else {
+            currentNormGain -= slewStep
+        }
+        return currentNormGain
+    }
+
+    private fun stepNormalizationGain(
+        mode: NormalizationMode,
+        replayGainLinear: Double,
+        frameEnergy: Double,
+        slewStep: Double,
+        rmsAttackAlpha: Double,
+        rmsReleaseAlpha: Double,
+        gateReleaseAlpha: Double,
+        gainAttackAlpha: Double,
+        gainReleaseAlpha: Double,
+        warmupLimit: Int,
+    ): Double {
+        return when (mode) {
+            NormalizationMode.OFF -> stepNormGain(1.0, slewStep)
+            NormalizationMode.REPLAYGAIN_TRACK,
+            NormalizationMode.REPLAYGAIN_ALBUM,
+            -> stepNormGain(replayGainLinear, slewStep)
+            NormalizationMode.DYNAMIC -> {
+                val safeEnergy = if (frameEnergy.isFinite() && frameEnergy >= 0.0) frameEnergy else 0.0
+                val rmsAlpha = if (safeEnergy > dynamicRmsSq) rmsAttackAlpha else rmsReleaseAlpha
+                dynamicRmsSq += rmsAlpha * (safeEnergy - dynamicRmsSq)
+                if (!dynamicRmsSq.isFinite() || dynamicRmsSq < 0.0) {
+                    dynamicRmsSq = 0.0
+                }
+                val gateAlpha = if (safeEnergy > dynamicGateRmsSq) rmsAttackAlpha else gateReleaseAlpha
+                dynamicGateRmsSq += gateAlpha * (safeEnergy - dynamicGateRmsSq)
+                if (!dynamicGateRmsSq.isFinite() || dynamicGateRmsSq < 0.0) {
+                    dynamicGateRmsSq = 0.0
+                }
+                val rms = sqrt(dynamicRmsSq)
+                val gateRms = sqrt(dynamicGateRmsSq)
+                if (gateRms >= SILENCE_GATE_RMS && rms >= SILENCE_GATE_RMS) {
+                    if (dynamicWarmupFrames < warmupLimit) {
+                        dynamicWarmupFrames += 1
+                    }
+                    val rawDesired = (TARGET_RMS_LINEAR / rms).coerceIn(MIN_DYNAMIC_GAIN, MAX_DYNAMIC_GAIN)
+                    val desiredGain = if (dynamicWarmupFrames < warmupLimit && rawDesired > dynamicGain) {
+                        dynamicGain
+                    } else {
+                        rawDesired
+                    }
+                    val gainAlpha = if (desiredGain < dynamicGain) gainAttackAlpha else gainReleaseAlpha
+                    dynamicGain += gainAlpha * (desiredGain - dynamicGain)
+                    if (!dynamicGain.isFinite()) {
+                        dynamicGain = 1.0
+                    } else {
+                        dynamicGain = dynamicGain.coerceIn(MIN_DYNAMIC_GAIN, MAX_DYNAMIC_GAIN)
+                    }
+                }
+                currentNormGain = dynamicGain
+                dynamicGain
+            }
+        }
+    }
+
+    private fun softLimit(sample: Double): Double {
+        if (!sample.isFinite()) return 0.0
+        val mag = abs(sample)
+        if (mag <= SOFT_LIMIT_KNEE) return sample
+        val limitedMag = SOFT_LIMIT_KNEE + SOFT_LIMIT_HEADROOM * tanh((mag - SOFT_LIMIT_KNEE) / SOFT_LIMIT_HEADROOM)
+        val clamped = limitedMag.coerceAtMost(SOFT_LIMIT_CEILING)
+        return if (sample >= 0.0) clamped else -clamped
+    }
+
     private fun copyBuffer(src: ByteBuffer, dst: ByteBuffer, size: Int) {
         if (src === dst) {
             dst.position(0)
@@ -351,6 +569,22 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
         const val Q_FACTOR = 1.0
         const val MIN_EQ_DB = -12f
         const val MAX_EQ_DB = 12f
+        const val MIN_REPLAYGAIN_LINEAR = 0.125f
+        const val MAX_REPLAYGAIN_LINEAR = 4.0f
+        const val SOFT_LIMIT_CEILING = 0.98
+        private const val SOFT_LIMIT_KNEE = 0.92
+        private const val SOFT_LIMIT_HEADROOM = SOFT_LIMIT_CEILING - SOFT_LIMIT_KNEE
+        private const val PCM_16_FULL_SCALE = 32768.0
         private const val GAIN_SLEW_SECONDS = 0.010
+        private const val RMS_ATTACK_SECONDS = 0.015
+        private const val RMS_RELEASE_SECONDS = 0.050
+        private const val GATE_RELEASE_SECONDS = 0.008
+        private const val RMS_WARMUP_SECONDS = 0.025
+        private const val DYNAMIC_ATTACK_SECONDS = 0.040
+        private const val DYNAMIC_RELEASE_SECONDS = 0.450
+        private val TARGET_RMS_LINEAR = 10.0.pow(-14.0 / 20.0)
+        private val SILENCE_GATE_RMS = 10.0.pow(-50.0 / 20.0)
+        private val MIN_DYNAMIC_GAIN = 10.0.pow(-12.0 / 20.0)
+        private val MAX_DYNAMIC_GAIN = 10.0.pow(10.0 / 20.0)
     }
 }

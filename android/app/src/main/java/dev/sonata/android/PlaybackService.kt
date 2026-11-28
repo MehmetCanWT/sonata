@@ -2,7 +2,6 @@ package dev.sonata.android
 
 import android.content.Context
 import android.content.Intent
-import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Handler
 import android.os.Process
@@ -15,11 +14,15 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Metadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.container.MdtaMetadataEntry
+import androidx.media3.extractor.metadata.id3.TextInformationFrame
+import androidx.media3.extractor.metadata.vorbis.VorbisComment
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -51,6 +54,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import dev.sonata.android.data.AudioPipelineBus
 import dev.sonata.android.data.AppLanguage
+import dev.sonata.android.data.NormalizationMode
 import dev.sonata.android.data.SmbAwareDataSourceFactory
 import dev.sonata.android.data.SmbDataSourceFactory
 import dev.sonata.android.data.formatMeasuredAudioBadge
@@ -76,6 +80,8 @@ import java.io.File
 import java.io.InterruptedIOException
 import java.util.Locale
 import kotlin.math.cos
+import kotlin.math.log10
+import kotlin.math.pow
 import kotlin.math.sin
 
 internal object PlaybackQueueBridge {
@@ -160,6 +166,137 @@ fun computeCrossfadeGain(
 }
 
 /**
+ * Computes a clip-safe linear ReplayGain multiplier for [mode] from track/album gain (dB)
+ * and peak tags, clamped to `[0.125f, 4.0f]`. Returns `1.0f` when tags are unavailable or
+ * [mode] is not a ReplayGain mode.
+ */
+fun computeReplayGainLinearGain(
+    mode: NormalizationMode,
+    trackGainDb: Float?,
+    albumGainDb: Float?,
+    trackPeak: Float?,
+    albumPeak: Float?,
+): Float {
+    val selectedGainDb: Float?
+    val selectedPeak: Float?
+    when (mode) {
+        NormalizationMode.REPLAYGAIN_TRACK -> {
+            selectedGainDb = trackGainDb?.takeIf { it.isFinite() } ?: albumGainDb?.takeIf { it.isFinite() }
+            selectedPeak = trackPeak?.takeIf { it.isFinite() && it > 0f } ?: albumPeak?.takeIf { it.isFinite() && it > 0f }
+        }
+        NormalizationMode.REPLAYGAIN_ALBUM -> {
+            selectedGainDb = albumGainDb?.takeIf { it.isFinite() } ?: trackGainDb?.takeIf { it.isFinite() }
+            selectedPeak = albumPeak?.takeIf { it.isFinite() && it > 0f } ?: trackPeak?.takeIf { it.isFinite() && it > 0f }
+        }
+        NormalizationMode.OFF,
+        NormalizationMode.DYNAMIC,
+        -> return 1.0f
+    }
+    val gainDb = selectedGainDb ?: return 1.0f
+    var linear = 10.0.pow(gainDb.toDouble() / 20.0)
+    if (!linear.isFinite() || linear <= 0.0) return 1.0f
+    if (selectedPeak != null) {
+        val maxNoClip = 1.0 / selectedPeak.toDouble()
+        if (maxNoClip.isFinite() && maxNoClip > 0.0) {
+            linear = minOf(linear, maxNoClip)
+        }
+    }
+    return linear.toFloat().coerceIn(
+        SonataDspAudioProcessor.MIN_REPLAYGAIN_LINEAR,
+        SonataDspAudioProcessor.MAX_REPLAYGAIN_LINEAR,
+    )
+}
+
+internal data class ParsedReplayGainTags(
+    val trackGainDb: Float? = null,
+    val albumGainDb: Float? = null,
+    val trackPeak: Float? = null,
+    val albumPeak: Float? = null,
+) {
+    val hasAny: Boolean
+        get() = trackGainDb != null || albumGainDb != null || trackPeak != null || albumPeak != null
+}
+
+internal fun parseReplayGainDbTag(raw: String?): Float? {
+    val clean = raw?.trim().orEmpty()
+    if (clean.isEmpty()) return null
+    val numericPart = clean.replace("dB", "", ignoreCase = true)
+        .trim()
+        .replace(',', '.')
+    return numericPart.toFloatOrNull()?.takeIf { it.isFinite() }
+}
+
+internal fun parseR128GainTag(raw: String?): Float? {
+    val clean = raw?.trim().orEmpty()
+    if (clean.isEmpty()) return null
+    val q78 = clean.toIntOrNull() ?: return parseReplayGainDbTag(clean)
+    return ((q78.toDouble() / 256.0) + 5.0).toFloat().takeIf { it.isFinite() }
+}
+
+internal fun parseReplayGainPeakTag(raw: String?): Float? {
+    val clean = raw?.trim()?.replace(',', '.').orEmpty()
+    if (clean.isEmpty()) return null
+    return clean.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f }
+}
+
+internal fun extractReplayGainFromTagPairs(pairs: Iterable<Pair<String, String>>): ParsedReplayGainTags? {
+    var trackGainDb: Float? = null
+    var albumGainDb: Float? = null
+    var trackPeak: Float? = null
+    var albumPeak: Float? = null
+
+    for ((rawKey, rawVal) in pairs) {
+        val key = rawKey.trim().lowercase(Locale.ROOT)
+            .removePrefix("----:com.apple.itunes:")
+        when (key) {
+            "replaygain_track_gain" -> if (trackGainDb == null) trackGainDb = parseReplayGainDbTag(rawVal)
+            "replaygain_album_gain" -> if (albumGainDb == null) albumGainDb = parseReplayGainDbTag(rawVal)
+            "replaygain_track_peak" -> if (trackPeak == null) trackPeak = parseReplayGainPeakTag(rawVal)
+            "replaygain_album_peak" -> if (albumPeak == null) albumPeak = parseReplayGainPeakTag(rawVal)
+            "r128_track_gain" -> if (trackGainDb == null) trackGainDb = parseR128GainTag(rawVal)
+            "r128_album_gain" -> if (albumGainDb == null) albumGainDb = parseR128GainTag(rawVal)
+        }
+    }
+    val parsed = ParsedReplayGainTags(
+        trackGainDb = trackGainDb,
+        albumGainDb = albumGainDb,
+        trackPeak = trackPeak,
+        albumPeak = albumPeak,
+    )
+    return parsed.takeIf { it.hasAny }
+}
+
+@OptIn(UnstableApi::class)
+internal fun extractReplayGainFromMedia3Metadata(metadata: Metadata?): ParsedReplayGainTags? {
+    if (metadata == null || metadata.length() == 0) return null
+    val pairs = ArrayList<Pair<String, String>>(metadata.length())
+    for (i in 0 until metadata.length()) {
+        when (val entry = metadata.get(i)) {
+            is TextInformationFrame -> {
+                val value = entry.values.firstOrNull().orEmpty()
+                val desc = entry.description.orEmpty()
+                if (desc.isNotBlank() && value.isNotBlank()) {
+                    pairs.add(desc to value)
+                }
+            }
+            is VorbisComment -> {
+                if (entry.key.isNotBlank() && entry.value.isNotBlank()) {
+                    pairs.add(entry.key to entry.value)
+                }
+            }
+            is MdtaMetadataEntry -> {
+                if (entry.key.isNotBlank() && entry.typeIndicator == MdtaMetadataEntry.TYPE_INDICATOR_STRING) {
+                    val text = String(entry.value, Charsets.UTF_8)
+                    if (text.isNotBlank()) pairs.add(entry.key to text)
+                }
+            }
+        }
+    }
+    if (pairs.isEmpty()) return null
+    return extractReplayGainFromTagPairs(pairs)
+}
+
+/**
  * Thread-safe bridge for applying live playback settings (speed, skip silence, EQ,
  * loudness normalization, crossfade, and sleep fade gain) onto the active [PlaybackService].
  */
@@ -180,7 +317,22 @@ object PlaybackAudioBridge {
     private var eqBandsDb: List<Float> = listOf(0f, 0f, 0f, 0f, 0f)
 
     @Volatile
-    private var loudnessNormEnabled: Boolean = false
+    private var normalizationMode: NormalizationMode = NormalizationMode.OFF
+
+    @Volatile
+    private var trackReplayGainDb: Float? = null
+
+    @Volatile
+    private var albumReplayGainDb: Float? = null
+
+    @Volatile
+    private var trackReplayPeak: Float? = null
+
+    @Volatile
+    private var albumReplayPeak: Float? = null
+
+    @Volatile
+    private var replayGainMediaId: String? = null
 
     @Volatile
     private var gaplessEnabled: Boolean = true
@@ -272,10 +424,110 @@ object PlaybackAudioBridge {
         activeService?.applyEqualizerInternal(enabled, sanitized)
     }
 
-    fun applyLoudnessNormalization(enabled: Boolean) {
-        loudnessNormEnabled = enabled
-        AudioPipelineBus.update { it.copy(loudnessNormActive = enabled) }
-        activeService?.applyLoudnessNormalizationInternal(enabled)
+    fun applyNormalizationMode(mode: NormalizationMode) {
+        normalizationMode = mode
+        val linear = computeReplayGainLinearGain(
+            mode = mode,
+            trackGainDb = trackReplayGainDb,
+            albumGainDb = albumReplayGainDb,
+            trackPeak = trackReplayPeak,
+            albumPeak = albumReplayPeak,
+        )
+        val gainDb = computeReportedNormalizationGainDb(mode, linear)
+        AudioPipelineBus.update {
+            it.copy(
+                loudnessNormActive = mode != NormalizationMode.OFF,
+                normalizationMode = mode,
+                normalizationGainDb = gainDb,
+            )
+        }
+        activeService?.applyNormalizationInternal(mode, linear)
+    }
+
+    fun applyTrackReplayGain(
+        trackGainDb: Float?,
+        albumGainDb: Float?,
+        trackPeak: Float?,
+        albumPeak: Float?,
+        mediaId: String? = null,
+    ) {
+        replayGainMediaId = mediaId
+        trackReplayGainDb = trackGainDb?.takeIf { it.isFinite() }
+        albumReplayGainDb = albumGainDb?.takeIf { it.isFinite() }
+        trackReplayPeak = trackPeak?.takeIf { it.isFinite() && it > 0f }
+        albumReplayPeak = albumPeak?.takeIf { it.isFinite() && it > 0f }
+        val mode = normalizationMode
+        val linear = computeReplayGainLinearGain(
+            mode = mode,
+            trackGainDb = trackReplayGainDb,
+            albumGainDb = albumReplayGainDb,
+            trackPeak = trackReplayPeak,
+            albumPeak = albumReplayPeak,
+        )
+        val gainDb = computeReportedNormalizationGainDb(mode, linear)
+        AudioPipelineBus.update {
+            it.copy(
+                loudnessNormActive = mode != NormalizationMode.OFF,
+                normalizationMode = mode,
+                normalizationGainDb = gainDb,
+            )
+        }
+        activeService?.applyNormalizationInternal(mode, linear)
+    }
+
+    internal fun onMediaItemTransition(mediaId: String?) {
+        if (mediaId != null && mediaId == replayGainMediaId) {
+            return
+        }
+        replayGainMediaId = mediaId
+        trackReplayGainDb = null
+        albumReplayGainDb = null
+        trackReplayPeak = null
+        albumReplayPeak = null
+        val mode = normalizationMode
+        val gainDb = computeReportedNormalizationGainDb(mode, 1.0f)
+        AudioPipelineBus.update {
+            it.copy(
+                loudnessNormActive = mode != NormalizationMode.OFF,
+                normalizationMode = mode,
+                normalizationGainDb = gainDb,
+            )
+        }
+        activeService?.applyNormalizationInternal(mode, 1.0f)
+    }
+
+    internal fun refreshDynamicNormalizationGainDb() {
+        if (normalizationMode != NormalizationMode.DYNAMIC) return
+        val db = activeService?.currentNormalizationGainDb() ?: return
+        AudioPipelineBus.update { current ->
+            if (current.normalizationMode == NormalizationMode.DYNAMIC && current.normalizationGainDb != db) {
+                current.copy(normalizationGainDb = db)
+            } else {
+                current
+            }
+        }
+    }
+
+    private fun computeReportedNormalizationGainDb(mode: NormalizationMode, linearGain: Float): Float? {
+        return when (mode) {
+            NormalizationMode.OFF -> null
+            NormalizationMode.REPLAYGAIN_TRACK,
+            NormalizationMode.REPLAYGAIN_ALBUM,
+            -> {
+                val hasTag = when (mode) {
+                    NormalizationMode.REPLAYGAIN_TRACK -> trackReplayGainDb != null || albumReplayGainDb != null
+                    NormalizationMode.REPLAYGAIN_ALBUM -> albumReplayGainDb != null || trackReplayGainDb != null
+                    else -> false
+                }
+                if (!hasTag) {
+                    null
+                } else {
+                    (20.0 * log10(linearGain.toDouble().coerceAtLeast(1e-4))).toFloat()
+                        .takeIf { it.isFinite() }
+                }
+            }
+            NormalizationMode.DYNAMIC -> activeService?.currentNormalizationGainDb()
+        }
     }
 
     fun applyGapless(enabled: Boolean) {
@@ -350,12 +602,23 @@ object PlaybackAudioBridge {
     }
 
     internal fun syncAllTo(service: PlaybackService) {
+        val mode = normalizationMode
+        val linear = computeReplayGainLinearGain(
+            mode = mode,
+            trackGainDb = trackReplayGainDb,
+            albumGainDb = albumReplayGainDb,
+            trackPeak = trackReplayPeak,
+            albumPeak = albumReplayPeak,
+        )
+        val gainDb = computeReportedNormalizationGainDb(mode, linear)
         AudioPipelineBus.update { current ->
             val next = current.copy(
                 playbackSpeed = playbackSpeed,
                 skipSilenceActive = skipSilenceEnabled,
                 eqActive = eqEnabled,
-                loudnessNormActive = loudnessNormEnabled,
+                loudnessNormActive = mode != NormalizationMode.OFF,
+                normalizationMode = mode,
+                normalizationGainDb = gainDb,
                 crossfadeSeconds = if (crossfadeEnabled) crossfadeSeconds else 0,
             )
             if (next == current) current else next
@@ -367,7 +630,7 @@ object PlaybackAudioBridge {
             service.applySkipSilenceInternal(true)
         }
         service.applyEqualizerInternal(eqEnabled, eqBandsDb)
-        service.applyLoudnessNormalizationInternal(loudnessNormEnabled)
+        service.applyNormalizationInternal(mode, linear)
         service.applyGaplessInternal(gaplessEnabled)
         service.applyCrossfadeInternal(crossfadeEnabled, crossfadeSeconds)
         service.applySleepFadeMultiplierInternal(sleepFadeMultiplier)
@@ -382,9 +645,6 @@ class PlaybackService : MediaLibraryService() {
     private var attachedTextureView: TextureView? = null
     private var playerHandler: Handler? = null
     private var dspProcessor: SonataDspAudioProcessor? = null
-    private var loudnessEnhancer: LoudnessEnhancer? = null
-    @OptIn(UnstableApi::class)
-    private var loudnessSessionId: Int = C.AUDIO_SESSION_ID_UNSET
 
     @Volatile
     private var gaplessEnabledFlag: Boolean = true
@@ -394,9 +654,6 @@ class PlaybackService : MediaLibraryService() {
 
     @Volatile
     private var crossfadeDurationMs: Long = 4_000L
-
-    @Volatile
-    private var loudnessEnabledFlag: Boolean = false
 
     private var crossfadeActiveItemToken: Int = 0
     private var crossfadeFadeOutTriggeredToken: Int = -1
@@ -507,8 +764,33 @@ class PlaybackService : MediaLibraryService() {
                     dspProcessor?.setCrossfadeMultiplier(1f)
                 }
                 resetPipelineForMediaItem(mediaItem)
-                syncLoudnessEnhancerForSession(exoPlayer.audioSessionId)
+                PlaybackAudioBridge.onMediaItemTransition(mediaItem?.mediaId)
                 maybeScheduleCrossfadeMonitor()
+            }
+
+            override fun onMetadata(metadata: Metadata) {
+                extractReplayGainFromMedia3Metadata(metadata)?.let { tags ->
+                    PlaybackAudioBridge.applyTrackReplayGain(
+                        trackGainDb = tags.trackGainDb,
+                        albumGainDb = tags.albumGainDb,
+                        trackPeak = tags.trackPeak,
+                        albumPeak = tags.albumPeak,
+                        mediaId = exoPlayer.currentMediaItem?.mediaId,
+                    )
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                val activeFormat = findSelectedAudioFormat(tracks)
+                extractReplayGainFromMedia3Metadata(activeFormat?.metadata)?.let { tags ->
+                    PlaybackAudioBridge.applyTrackReplayGain(
+                        trackGainDb = tags.trackGainDb,
+                        albumGainDb = tags.albumGainDb,
+                        trackPeak = tags.trackPeak,
+                        albumPeak = tags.albumPeak,
+                        mediaId = exoPlayer.currentMediaItem?.mediaId,
+                    )
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -673,7 +955,6 @@ class PlaybackService : MediaLibraryService() {
             audioSessionId: Int,
         ) {
             if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
-                syncLoudnessEnhancerForSession(audioSessionId)
                 PlaybackAudioBridge.syncAllTo(this@PlaybackService)
             }
         }
@@ -1036,22 +1317,11 @@ class PlaybackService : MediaLibraryService() {
         dspProcessor?.updateEqualizer(enabled, bandsDb)
     }
 
-    @OptIn(UnstableApi::class)
-    internal fun applyLoudnessNormalizationInternal(enabled: Boolean) {
-        loudnessEnabledFlag = enabled
-        val player = exoPlayerInstance
-        if (player == null) {
-            if (!enabled) releaseLoudnessEnhancer()
-            return
-        }
-        postOnPlayer {
-            if (!loudnessEnabledFlag) {
-                releaseLoudnessEnhancer()
-            } else {
-                syncLoudnessEnhancerForSession(player.audioSessionId)
-            }
-        }
+    internal fun applyNormalizationInternal(mode: NormalizationMode, replayGainLinear: Float) {
+        dspProcessor?.updateNormalization(mode, replayGainLinear)
     }
+
+    internal fun currentNormalizationGainDb(): Float? = dspProcessor?.currentNormalizationGainDb()
 
     internal fun applyCrossfadeInternal(enabled: Boolean, seconds: Int) {
         val clamped = clampCrossfadeSeconds(seconds)
@@ -1068,56 +1338,6 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun applySleepFadeMultiplierInternal(multiplier: Float) {
         dspProcessor?.setSleepFadeMultiplier(multiplier)
-    }
-
-    @OptIn(UnstableApi::class)
-    private fun syncLoudnessEnhancerForSession(sessionId: Int) {
-        if (!loudnessEnabledFlag) {
-            releaseLoudnessEnhancer()
-            return
-        }
-        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId <= 0) {
-            return
-        }
-        if (loudnessEnhancer != null && loudnessSessionId == sessionId) {
-            runCatching {
-                loudnessEnhancer?.setTargetGain(LOUDNESS_NORM_TARGET_MB)
-                loudnessEnhancer?.enabled = true
-            }
-            return
-        }
-        releaseLoudnessEnhancer()
-        try {
-            val enhancer = LoudnessEnhancer(sessionId).apply {
-                setTargetGain(LOUDNESS_NORM_TARGET_MB)
-                enabled = true
-            }
-            loudnessEnhancer = enhancer
-            loudnessSessionId = sessionId
-        } catch (e: Exception) {
-            Log.w(TAG, "LoudnessEnhancer unavailable for session $sessionId: ${e.message}")
-            loudnessEnhancer = null
-            loudnessSessionId = C.AUDIO_SESSION_ID_UNSET
-        }
-    }
-
-    @OptIn(UnstableApi::class)
-    private fun releaseLoudnessEnhancer() {
-        val existing = loudnessEnhancer
-        loudnessEnhancer = null
-        loudnessSessionId = C.AUDIO_SESSION_ID_UNSET
-        if (existing != null) {
-            try {
-                existing.enabled = false
-            } catch (_: Exception) {
-                // Intentionally ignored during teardown; session may already be gone.
-            }
-            try {
-                existing.release()
-            } catch (_: Exception) {
-                // Intentionally ignored during teardown; session may already be gone.
-            }
-        }
     }
 
     private fun shouldRunCrossfadeMonitor(): Boolean {
@@ -1511,7 +1731,7 @@ class PlaybackService : MediaLibraryService() {
         isServiceDestroyed = true
         endedTransitionGuard.clear()
         cancelCrossfadeMonitor()
-        releaseLoudnessEnhancer()
+        dspProcessor?.updateNormalization(NormalizationMode.OFF, 1.0f)
         dspProcessor?.setCrossfadeMultiplier(1f)
         dspProcessor?.setSleepFadeMultiplier(1f)
         dspProcessor = null
@@ -1955,7 +2175,6 @@ class PlaybackService : MediaLibraryService() {
 
     companion object {
         private const val TAG = "SonataPlayback"
-        private const val LOUDNESS_NORM_TARGET_MB = 300
         private const val MIN_CROSSFADE_TRACK_MS = 30_000L
         private const val CROSSFADE_POLL_INTERVAL_MS = 100L
         private const val CROSSFADE_TAIL_MS = 350L

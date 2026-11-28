@@ -19,6 +19,7 @@ import uniffi.sonata_android.AndroidMotionMedia
 import uniffi.sonata_android.AndroidMusicVideoCandidate
 import uniffi.sonata_android.AndroidPersonalPlaylist
 import uniffi.sonata_android.AndroidPlaylist
+import uniffi.sonata_android.AndroidReplayGain
 import uniffi.sonata_android.AndroidResolvedMusicVideo
 import uniffi.sonata_android.AndroidResolvedStream
 import uniffi.sonata_android.AndroidScrobbleConfig
@@ -37,6 +38,16 @@ import uniffi.sonata_android.AndroidTrackStat
 import uniffi.sonata_android.AndroidUpdateInfo
 import uniffi.sonata_android.AndroidWebDavListing
 import uniffi.sonata_android.SonataAndroidEngine
+
+/**
+ * ReplayGain track/album gain (dB) and peak values read from local/offline audio file tags.
+ */
+data class ReplayGainMetadata(
+    val trackGainDb: Float? = null,
+    val albumGainDb: Float? = null,
+    val trackPeak: Float? = null,
+    val albumPeak: Float? = null,
+)
 
 /**
  * Coroutine-safe equivalent of [runCatching] that always rethrows [CancellationException] so
@@ -118,6 +129,7 @@ interface SonataEngineGateway {
         track: AndroidTrack,
         current: AndroidResolvedStream,
     ): AndroidResolvedStream?
+    suspend fun readReplayGainTags(filePath: String): ReplayGainMetadata?
 
     suspend fun fetchLyrics(track: AndroidTrack): List<AndroidLyricLine>
     suspend fun fetchServerLyrics(track: AndroidTrack): List<AndroidLyricLine>
@@ -322,6 +334,19 @@ class NativeSonataEngineGateway(
         track: AndroidTrack,
         current: AndroidResolvedStream,
     ): AndroidResolvedStream? = engine.resolveHifiUpgrade(track, current)
+
+    override suspend fun readReplayGainTags(filePath: String): ReplayGainMetadata? {
+        if (filePath.isBlank()) return null
+        val parsed: AndroidReplayGain = runSuspendCatching {
+            engine.readReplaygainTags(filePath)
+        }.getOrNull() ?: return null
+        return ReplayGainMetadata(
+            trackGainDb = parsed.trackGainDb,
+            albumGainDb = parsed.albumGainDb,
+            trackPeak = parsed.trackPeak,
+            albumPeak = parsed.albumPeak,
+        )
+    }
 
     override suspend fun fetchLyrics(track: AndroidTrack): List<AndroidLyricLine> =
         engine.fetchLyrics(track)

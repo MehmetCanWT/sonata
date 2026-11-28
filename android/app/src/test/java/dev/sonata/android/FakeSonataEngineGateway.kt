@@ -1,5 +1,6 @@
 package dev.sonata.android
 
+import dev.sonata.android.data.ReplayGainMetadata
 import dev.sonata.android.data.SonataEngineGateway
 import kotlinx.coroutines.CancellationException
 import uniffi.sonata_android.AndroidAccountProfile
@@ -657,6 +658,11 @@ class FakeSonataEngineGateway : SonataEngineGateway {
             ),
         )
     }
+
+    var replayGainTagsHandler: suspend (String) -> ReplayGainMetadata? = { null }
+
+    override suspend fun readReplayGainTags(filePath: String): ReplayGainMetadata? =
+        replayGainTagsHandler(filePath)
 
     override suspend fun queryListeningStats(window: AndroidStatsWindow): AndroidStatsSummary {
         val now = fakeStatsNowUnix

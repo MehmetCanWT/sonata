@@ -25,11 +25,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.sonata.android.data.NormalizationMode
 import dev.sonata.android.data.SonataDownloadManager
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.EcosystemStrings
 import dev.sonata.android.ui.i18n.LocalSonataStrings
+import dev.sonata.android.ui.i18n.SonataStrings
 import dev.sonata.android.ui.theme.BasicPalette
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -299,16 +301,6 @@ internal fun PlaybackCategoryContent(
                 onCheckedChange = { enabled -> onUpdateSettings { it.copy(autoplayEnabled = enabled) } },
             )
         }
-        if (search.matches("Loudness", "Normalization", "Volume", "Ses", "Eşitleme", "Громкость", "Выравнивание")) {
-            SettingsSwitchRow(
-                title = strings.loudnessNormalization,
-                subtitle = strings.loudnessNormalizationDesc,
-                checked = settings.loudnessNormEnabled,
-                primaryText = primaryText,
-                secondaryText = secondaryText,
-                onCheckedChange = { enabled -> onUpdateSettings { it.copy(loudnessNormEnabled = enabled) } },
-            )
-        }
         if (search.matches("Crossfade", "Blend", "Transitions", "Geçiş", "Кроссфейд")) {
             val effectiveSeconds = if (settings.crossfadeEnabled) settings.crossfadeSeconds.coerceIn(1, 12) else 0
             SettingsSwitchRow(
@@ -385,6 +377,45 @@ internal fun PlaybackCategoryContent(
     }
 
     Spacer(Modifier.height(14.dp))
+
+    if (search.matches(
+            "Loudness",
+            "Normalization",
+            "ReplayGain",
+            "Dynamic",
+            "LUFS",
+            "Volume",
+            "Ses",
+            "Eşitleme",
+            "Dinamik",
+            "Громкость",
+            "Выравнивание",
+            "Нормализация",
+        )
+    ) {
+        SettingsGroup(
+            cardBg = cardBg,
+            dividerColor = dividerColor,
+            header = strings.loudnessNormalization,
+            footer = strings.loudnessNormalizationDesc,
+            secondaryText = secondaryText,
+        ) {
+            NormalizationMode.entries.forEach { mode ->
+                SettingsChoiceRow(
+                    title = normalizationModeLabel(mode, strings),
+                    subtitle = normalizationModeDescription(mode, strings),
+                    selected = settings.normalizationMode == mode,
+                    primaryText = primaryText,
+                    secondaryText = secondaryText,
+                    accentTint = accentTint,
+                    onClick = {
+                        onUpdateSettings { it.copy(normalizationMode = mode) }
+                    },
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+    }
 
     if (search.matches("Speed", "Tempo", "Hız", "Скорость", "Equalizer", "EQ", "Audio")) {
         SettingsGroup(
@@ -527,6 +558,20 @@ internal fun PlaybackCategoryContent(
             }
         }
     }
+}
+
+private fun normalizationModeLabel(mode: NormalizationMode, strings: SonataStrings): String = when (mode) {
+    NormalizationMode.OFF -> strings.normModeOff
+    NormalizationMode.REPLAYGAIN_TRACK -> strings.normModeReplayGainTrack
+    NormalizationMode.REPLAYGAIN_ALBUM -> strings.normModeReplayGainAlbum
+    NormalizationMode.DYNAMIC -> strings.normModeDynamic
+}
+
+private fun normalizationModeDescription(mode: NormalizationMode, strings: SonataStrings): String = when (mode) {
+    NormalizationMode.OFF -> strings.normModeOffDesc
+    NormalizationMode.REPLAYGAIN_TRACK -> strings.normModeReplayGainTrackDesc
+    NormalizationMode.REPLAYGAIN_ALBUM -> strings.normModeReplayGainAlbumDesc
+    NormalizationMode.DYNAMIC -> strings.normModeDynamicDesc
 }
 
 @Composable

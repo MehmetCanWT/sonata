@@ -45,6 +45,7 @@ import dev.sonata.android.data.DownloadedTrackRecord
 import dev.sonata.android.data.LocalAudioTrack
 import dev.sonata.android.data.LocalMusicLibrary
 import dev.sonata.android.data.LocalMusicScanner
+import dev.sonata.android.data.NormalizationMode
 import dev.sonata.android.data.SmbClient
 import dev.sonata.android.data.SmbProfileRegistry
 import dev.sonata.android.data.SonataDownloadManager
@@ -663,6 +664,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         autoplayJob?.cancel()
         autoplayPrefetchJob?.cancel()
         speculativePrefetchJob?.cancel()
+        replayGainJob?.cancel()
         videoSwitchJob?.cancel()
         runCatching { controller?.pause() }
     }
@@ -676,6 +678,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     internal var upgradeJob: Job? = null
     internal var lyricsJob: Job? = null
     internal var canvasJob: Job? = null
+    internal var replayGainJob: Job? = null
     internal var sleepTimerJob: Job? = null
     internal var refreshJob: Job? = null
     internal var speculativePrefetchJob: Job? = null
@@ -1062,7 +1065,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         PlaybackAudioBridge.applyPlaybackSpeed(state.playbackSpeed)
         PlaybackAudioBridge.applySkipSilence(state.skipSilenceEnabled)
         PlaybackAudioBridge.applyEqualizer(state.eqEnabled, state.eqBandsDb)
-        PlaybackAudioBridge.applyLoudnessNormalization(state.loudnessNormEnabled)
+        PlaybackAudioBridge.applyNormalizationMode(state.normalizationMode)
         PlaybackAudioBridge.applyGapless(state.gaplessEnabled)
         val effectiveCrossfade = state.crossfadeEnabled && !_uiState.value.videoModeEnabled
         PlaybackAudioBridge.applyCrossfade(effectiveCrossfade, state.crossfadeSeconds)
@@ -1155,13 +1158,26 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     old.skipSilenceEnabled != prefsState.skipSilenceEnabled ||
                     old.eqEnabled != prefsState.eqEnabled ||
                     old.eqBandsDb != prefsState.eqBandsDb ||
-                    old.loudnessNormEnabled != prefsState.loudnessNormEnabled ||
+                    old.normalizationMode != prefsState.normalizationMode ||
                     old.gaplessEnabled != prefsState.gaplessEnabled ||
                     old.crossfadeEnabled != prefsState.crossfadeEnabled ||
                     old.crossfadeSeconds != prefsState.crossfadeSeconds ||
                     old.stopMusicOnClose != prefsState.stopMusicOnClose
                 ) {
                     applyAudioSettings(prefsState)
+                    if (old != null &&
+                        old.normalizationMode != prefsState.normalizationMode &&
+                        (prefsState.normalizationMode == NormalizationMode.REPLAYGAIN_TRACK ||
+                            prefsState.normalizationMode == NormalizationMode.REPLAYGAIN_ALBUM)
+                    ) {
+                        _uiState.value.activeTrack?.let { active ->
+                            val offlineUri = downloadManager.localUriFor(active.id)
+                                ?: resolveLocalContentUri(active.id)
+                            if (offlineUri != null) {
+                                resolveReplayGainForOfflineUri(active, offlineUri, playbackGeneration.current)
+                            }
+                        }
+                    }
                 }
                 prevPrefs = prefsState
 
@@ -2123,6 +2139,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                                 positionMs = ctrl.currentPosition.coerceAtLeast(0L),
                                 durationMs = ctrl.duration.coerceAtLeast(0L),
                             )
+                            PlaybackAudioBridge.refreshDynamicNormalizationGainDb()
                             val gen = playbackGeneration.current
                             scrobbleAndStatsTracker.consumeNowPlaying(gen)?.let { startedTrack ->
                                 dispatchScrobbleNowPlaying(startedTrack)
@@ -2950,6 +2967,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         speculativePrefetchJob?.cancel()
         lyricsJob?.cancel()
         canvasJob?.cancel()
+        replayGainJob?.cancel()
         musicVideoProbeJob?.cancel()
         videoSwitchJob?.cancel()
         val generation = playbackGeneration.next()
@@ -3124,6 +3142,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                         play()
                     }
                 }
+                resolveReplayGainForOfflineUri(track, offlineUri, generation)
                 reportTrackPlaybackToYtm(track, playbackPlaylistId)
                 if (localMediaUri == null) {
                     val engine = requireEngine()
@@ -3365,6 +3384,56 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
         }
+    }
+
+    internal fun resolveReplayGainForOfflineUri(
+        track: AndroidTrack,
+        uriString: String,
+        generation: Long,
+    ) {
+        val mode = preferences.state.value.normalizationMode
+        if (mode != NormalizationMode.REPLAYGAIN_TRACK && mode != NormalizationMode.REPLAYGAIN_ALBUM) {
+            return
+        }
+        replayGainJob?.cancel()
+        replayGainJob = viewModelScope.launch(Dispatchers.IO) {
+            val filePath = resolveLocalFilePathForUri(uriString) ?: return@launch
+            val engine = requireEngine()
+            val tags = engine.readReplayGainTags(filePath) ?: return@launch
+            if (!isActive || !isGenerationActive(generation, track.id)) return@launch
+            PlaybackAudioBridge.applyTrackReplayGain(
+                trackGainDb = tags.trackGainDb,
+                albumGainDb = tags.albumGainDb,
+                trackPeak = tags.trackPeak,
+                albumPeak = tags.albumPeak,
+                mediaId = track.id,
+            )
+        }
+    }
+
+    private fun resolveLocalFilePathForUri(uriString: String): String? {
+        val trimmed = uriString.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("file://", ignoreCase = true)) {
+            val path = Uri.parse(trimmed).path ?: return null
+            return File(path).takeIf { it.isFile && it.canRead() }?.absolutePath
+        }
+        if (!trimmed.contains("://")) {
+            return File(trimmed).takeIf { it.isFile && it.canRead() }?.absolutePath
+        }
+        if (trimmed.startsWith("content://", ignoreCase = true)) {
+            val resolver = getApplication<Application>().contentResolver
+            val queried = runCatching {
+                resolver.query(Uri.parse(trimmed), arrayOf("_data"), null, null, null)?.use { cursor ->
+                    val col = cursor.getColumnIndex("_data")
+                    if (col >= 0 && cursor.moveToFirst()) cursor.getString(col) else null
+                }
+            }.getOrNull()
+            if (!queried.isNullOrBlank()) {
+                return File(queried).takeIf { it.isFile && it.canRead() }?.absolutePath
+            }
+        }
+        return null
     }
 
     @OptIn(UnstableApi::class)

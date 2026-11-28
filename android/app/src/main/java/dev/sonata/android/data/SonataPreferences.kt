@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 /**
  * Application UI language preference for Sonata Android.
@@ -83,6 +84,34 @@ enum class VideoDownloadQuality(
         P720 -> VideoQualityPreference.P720
         P480 -> VideoQualityPreference.P480
         P360 -> VideoQualityPreference.P360
+    }
+}
+
+/**
+ * Audio loudness normalization mode aligned across Desktop, TUI, and Android.
+ */
+enum class NormalizationMode(val id: String) {
+    OFF("off"),
+    REPLAYGAIN_TRACK("replaygain_track"),
+    REPLAYGAIN_ALBUM("replaygain_album"),
+    DYNAMIC("dynamic"),
+    ;
+
+    companion object {
+        fun fromId(raw: String?, legacyEnabled: Boolean = false): NormalizationMode {
+            val clean = raw?.trim()?.lowercase(Locale.ROOT)
+            if (clean.isNullOrEmpty()) {
+                return if (legacyEnabled) DYNAMIC else OFF
+            }
+            return when (clean) {
+                "off" -> OFF
+                "replaygain_track", "replaygaintrack" -> REPLAYGAIN_TRACK
+                "replaygain_album", "replaygainalbum" -> REPLAYGAIN_ALBUM
+                "dynamic" -> DYNAMIC
+                else -> entries.firstOrNull { it.name.equals(clean, ignoreCase = true) }
+                    ?: if (legacyEnabled) DYNAMIC else OFF
+            }
+        }
     }
 }
 
@@ -188,7 +217,7 @@ data class SonataSettingsState(
     val gaplessEnabled: Boolean = true,
     val crossfadeEnabled: Boolean = false,
     val crossfadeSeconds: Int = 4,
-    val loudnessNormEnabled: Boolean = false,
+    val normalizationMode: NormalizationMode = NormalizationMode.OFF,
     val skipSilenceEnabled: Boolean = false,
     val sleepTimerFadeOut: Boolean = true,
     val playbackSpeed: Float = 1.0f,
@@ -250,6 +279,10 @@ data class SonataSettingsState(
     val lastFmEnabled: Boolean = false,
     val listenBrainzEnabled: Boolean = false,
 ) {
+    /** Computed compatibility flag indicating whether any loudness normalization mode is active. */
+    val loudnessNormEnabled: Boolean
+        get() = normalizationMode != NormalizationMode.OFF
+
     fun resolvedDesignTheme(): DesignTheme = DesignTheme.BASIC
 
     fun isDarkActive(systemDark: Boolean): Boolean = when (themeMode) {
@@ -609,7 +642,10 @@ class SonataPreferences(
                     gaplessEnabled = settingsObj.optBoolean(KEY_GAPLESS_ENABLED, defaults.gaplessEnabled),
                     crossfadeEnabled = settingsObj.optBoolean(KEY_CROSSFADE_ENABLED, defaults.crossfadeEnabled),
                     crossfadeSeconds = settingsObj.optInt(KEY_CROSSFADE_SECONDS, defaults.crossfadeSeconds),
-                    loudnessNormEnabled = settingsObj.optBoolean(KEY_LOUDNESS_NORM_ENABLED, defaults.loudnessNormEnabled),
+                    normalizationMode = NormalizationMode.fromId(
+                        raw = settingsObj.optString(KEY_NORMALIZATION_MODE, "").takeIf { it.isNotBlank() },
+                        legacyEnabled = settingsObj.optBoolean(KEY_LOUDNESS_NORM_ENABLED, false),
+                    ),
                     skipSilenceEnabled = settingsObj.optBoolean(KEY_SKIP_SILENCE_ENABLED, defaults.skipSilenceEnabled),
                     sleepTimerFadeOut = settingsObj.optBoolean(KEY_SLEEP_TIMER_FADE_OUT, defaults.sleepTimerFadeOut),
                     playbackSpeed = settingsObj.optDouble(KEY_PLAYBACK_SPEED, defaults.playbackSpeed.toDouble()).toFloat(),
@@ -798,7 +834,10 @@ class SonataPreferences(
                 gaplessEnabled = prefs.getBoolean(KEY_GAPLESS_ENABLED, defaults.gaplessEnabled),
                 crossfadeEnabled = prefs.getBoolean(KEY_CROSSFADE_ENABLED, defaults.crossfadeEnabled),
                 crossfadeSeconds = prefs.getInt(KEY_CROSSFADE_SECONDS, defaults.crossfadeSeconds),
-                loudnessNormEnabled = prefs.getBoolean(KEY_LOUDNESS_NORM_ENABLED, defaults.loudnessNormEnabled),
+                normalizationMode = NormalizationMode.fromId(
+                    raw = prefs.getString(KEY_NORMALIZATION_MODE, null),
+                    legacyEnabled = prefs.getBoolean(KEY_LOUDNESS_NORM_ENABLED, false),
+                ),
                 skipSilenceEnabled = prefs.getBoolean(KEY_SKIP_SILENCE_ENABLED, defaults.skipSilenceEnabled),
                 sleepTimerFadeOut = prefs.getBoolean(KEY_SLEEP_TIMER_FADE_OUT, defaults.sleepTimerFadeOut),
                 playbackSpeed = prefs.getFloat(KEY_PLAYBACK_SPEED, defaults.playbackSpeed),
@@ -931,6 +970,7 @@ class SonataPreferences(
             .putBoolean(KEY_GAPLESS_ENABLED, state.gaplessEnabled)
             .putBoolean(KEY_CROSSFADE_ENABLED, state.crossfadeEnabled)
             .putInt(KEY_CROSSFADE_SECONDS, state.crossfadeSeconds)
+            .putString(KEY_NORMALIZATION_MODE, state.normalizationMode.id)
             .putBoolean(KEY_LOUDNESS_NORM_ENABLED, state.loudnessNormEnabled)
             .putBoolean(KEY_SKIP_SILENCE_ENABLED, state.skipSilenceEnabled)
             .putBoolean(KEY_SLEEP_TIMER_FADE_OUT, state.sleepTimerFadeOut)
@@ -1182,6 +1222,7 @@ class SonataPreferences(
         private const val KEY_GAPLESS_ENABLED = "gapless_enabled"
         private const val KEY_CROSSFADE_ENABLED = "crossfade_enabled"
         private const val KEY_CROSSFADE_SECONDS = "crossfade_seconds"
+        private const val KEY_NORMALIZATION_MODE = "normalization_mode"
         private const val KEY_LOUDNESS_NORM_ENABLED = "loudness_norm_enabled"
         private const val KEY_SKIP_SILENCE_ENABLED = "skip_silence_enabled"
         private const val KEY_SLEEP_TIMER_FADE_OUT = "sleep_timer_fade_out"
@@ -1271,6 +1312,7 @@ class SonataPreferences(
                 put(KEY_GAPLESS_ENABLED, current.gaplessEnabled)
                 put(KEY_CROSSFADE_ENABLED, current.crossfadeEnabled)
                 put(KEY_CROSSFADE_SECONDS, current.crossfadeSeconds)
+                put(KEY_NORMALIZATION_MODE, current.normalizationMode.id)
                 put(KEY_LOUDNESS_NORM_ENABLED, current.loudnessNormEnabled)
                 put(KEY_SKIP_SILENCE_ENABLED, current.skipSilenceEnabled)
                 put(KEY_SLEEP_TIMER_FADE_OUT, current.sleepTimerFadeOut)

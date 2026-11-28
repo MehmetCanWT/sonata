@@ -410,6 +410,10 @@ data class PlayerStrings(
     val pipelineDspActive: String,
     val pipelineEqualizer: String,
     val pipelineLoudnessNorm: String,
+    val pipelineNormOff: String,
+    val pipelineNormReplayGainTrack: String,
+    val pipelineNormReplayGainAlbum: String,
+    val pipelineNormDynamic: String,
     val jioSaavnStreamUnavailable: String,
     val downloadStageStarting: String,
     val downloadStageDownloading: String,
@@ -627,6 +631,14 @@ data class SettingsStrings(
     val backdropBlurredDesc: String,
     val loudnessNormalization: String,
     val loudnessNormalizationDesc: String,
+    val normModeOff: String,
+    val normModeOffDesc: String,
+    val normModeReplayGainTrack: String,
+    val normModeReplayGainTrackDesc: String,
+    val normModeReplayGainAlbum: String,
+    val normModeReplayGainAlbumDesc: String,
+    val normModeDynamic: String,
+    val normModeDynamicDesc: String,
     val equalizerTitle: String,
     val eqPresetFlat: String,
     val eqPresetBassBoost: String,
@@ -1101,6 +1113,10 @@ data class SonataStrings(
     val pipelineDspActive: String get() = player.pipelineDspActive
     val pipelineEqualizer: String get() = player.pipelineEqualizer
     val pipelineLoudnessNorm: String get() = player.pipelineLoudnessNorm
+    val pipelineNormOff: String get() = player.pipelineNormOff
+    val pipelineNormReplayGainTrack: String get() = player.pipelineNormReplayGainTrack
+    val pipelineNormReplayGainAlbum: String get() = player.pipelineNormReplayGainAlbum
+    val pipelineNormDynamic: String get() = player.pipelineNormDynamic
     val jioSaavnStreamUnavailable: String get() = player.jioSaavnStreamUnavailable
     val downloadStageStarting: String get() = player.downloadStageStarting
     val downloadStageDownloading: String get() = player.downloadStageDownloading
@@ -1316,6 +1332,14 @@ data class SonataStrings(
     val backdropBlurredDesc: String get() = settings.backdropBlurredDesc
     val loudnessNormalization: String get() = settings.loudnessNormalization
     val loudnessNormalizationDesc: String get() = settings.loudnessNormalizationDesc
+    val normModeOff: String get() = settings.normModeOff
+    val normModeOffDesc: String get() = settings.normModeOffDesc
+    val normModeReplayGainTrack: String get() = settings.normModeReplayGainTrack
+    val normModeReplayGainTrackDesc: String get() = settings.normModeReplayGainTrackDesc
+    val normModeReplayGainAlbum: String get() = settings.normModeReplayGainAlbum
+    val normModeReplayGainAlbumDesc: String get() = settings.normModeReplayGainAlbumDesc
+    val normModeDynamic: String get() = settings.normModeDynamic
+    val normModeDynamicDesc: String get() = settings.normModeDynamicDesc
     val equalizerTitle: String get() = settings.equalizerTitle
     val eqPresetFlat: String get() = settings.eqPresetFlat
     val eqPresetBassBoost: String get() = settings.eqPresetBassBoost
@@ -1791,6 +1815,10 @@ val EnglishSonataStrings = SonataStrings(
         pipelineDspActive = "DSP Active",
         pipelineEqualizer = "Equalizer",
         pipelineLoudnessNorm = "Loudness Norm",
+        pipelineNormOff = "Off",
+        pipelineNormReplayGainTrack = "ReplayGain (Track)",
+        pipelineNormReplayGainAlbum = "ReplayGain (Album)",
+        pipelineNormDynamic = "Dynamic (-14 LUFS)",
         jioSaavnStreamUnavailable = "JioSaavn stream unavailable",
         downloadStageStarting = "Starting",
         downloadStageDownloading = "Downloading",
@@ -2007,6 +2035,14 @@ val EnglishSonataStrings = SonataStrings(
         backdropBlurredDesc = "Full-screen softly blurred cover art",
         loudnessNormalization = "Loudness Normalization",
         loudnessNormalizationDesc = "Keep perceived volume balanced across tracks",
+        normModeOff = "Off",
+        normModeOffDesc = "Bit-transparent playback without gain adjustment",
+        normModeReplayGainTrack = "ReplayGain (Track)",
+        normModeReplayGainTrackDesc = "Use per-track ReplayGain tags to balance track loudness",
+        normModeReplayGainAlbum = "ReplayGain (Album)",
+        normModeReplayGainAlbumDesc = "Preserve relative loudness across tracks in an album",
+        normModeDynamic = "Dynamic (-14 LUFS)",
+        normModeDynamicDesc = "Real-time adaptive RMS normalization targeting -14 LUFS",
         equalizerTitle = "5-Band Equalizer",
         eqPresetFlat = "Flat",
         eqPresetBassBoost = "Bass Boost",
@@ -2486,6 +2522,10 @@ val TurkishSonataStrings = SonataStrings(
         pipelineDspActive = "DSP Etkin",
         pipelineEqualizer = "Ekolayzer",
         pipelineLoudnessNorm = "Ses Dengeleme",
+        pipelineNormOff = "Kapalı",
+        pipelineNormReplayGainTrack = "ReplayGain (Parça)",
+        pipelineNormReplayGainAlbum = "ReplayGain (Albüm)",
+        pipelineNormDynamic = "Dinamik (-14 LUFS)",
         jioSaavnStreamUnavailable = "JioSaavn akışı kullanılamıyor",
         downloadStageStarting = "Başlatılıyor",
         downloadStageDownloading = "İndiriliyor",
@@ -2702,6 +2742,14 @@ val TurkishSonataStrings = SonataStrings(
         backdropBlurredDesc = "Tam ekran yumuşak bulanıklaştırılmış kapak",
         loudnessNormalization = "Ses Seviyesi Eşitleme",
         loudnessNormalizationDesc = "Parçalar arasında algılanan ses düzeyini dengede tut",
+        normModeOff = "Kapalı",
+        normModeOffDesc = "Kazanç ayarı olmadan bit-şeffaf oynatma",
+        normModeReplayGainTrack = "ReplayGain (Parça)",
+        normModeReplayGainTrackDesc = "Parça ses düzeyini dengelemek için parça ReplayGain etiketlerini kullan",
+        normModeReplayGainAlbum = "ReplayGain (Albüm)",
+        normModeReplayGainAlbumDesc = "Albümdeki parçalar arasındaki göreceli ses dinamiklerini koru",
+        normModeDynamic = "Dinamik (-14 LUFS)",
+        normModeDynamicDesc = "-14 LUFS hedefli gerçek zamanlı uyarlanabilir RMS dengeleme",
         equalizerTitle = "5 Bantlı Ekolayzer",
         eqPresetFlat = "Düz",
         eqPresetBassBoost = "Bas Güçlendirme",
@@ -3199,6 +3247,10 @@ val RussianSonataStrings = SonataStrings(
         pipelineDspActive = "DSP активен",
         pipelineEqualizer = "Эквалайзер",
         pipelineLoudnessNorm = "Нормализация",
+        pipelineNormOff = "Выкл.",
+        pipelineNormReplayGainTrack = "ReplayGain (Трек)",
+        pipelineNormReplayGainAlbum = "ReplayGain (Альбом)",
+        pipelineNormDynamic = "Динамическая (-14 LUFS)",
         jioSaavnStreamUnavailable = "Поток JioSaavn недоступен",
         downloadStageStarting = "Запуск",
         downloadStageDownloading = "Загрузка",
@@ -3415,6 +3467,14 @@ val RussianSonataStrings = SonataStrings(
         backdropBlurredDesc = "Мягко размытая обложка во весь экран",
         loudnessNormalization = "Выравнивание громкости",
         loudnessNormalizationDesc = "Поддерживать ровную воспринимаемую громкость между треками",
+        normModeOff = "Выкл.",
+        normModeOffDesc = "Побитово-точное воспроизведение без изменения громкости",
+        normModeReplayGainTrack = "ReplayGain (Трек)",
+        normModeReplayGainTrackDesc = "Использовать теги ReplayGain трека для выравнивания громкости",
+        normModeReplayGainAlbum = "ReplayGain (Альбом)",
+        normModeReplayGainAlbumDesc = "Сохранять относительную громкость между треками в альбоме",
+        normModeDynamic = "Динамическая (-14 LUFS)",
+        normModeDynamicDesc = "Адаптивная RMS-нормализация в реальном времени (цель -14 LUFS)",
         equalizerTitle = "5-полосный эквалайзер",
         eqPresetFlat = "Ровный",
         eqPresetBassBoost = "Усиление баса",
