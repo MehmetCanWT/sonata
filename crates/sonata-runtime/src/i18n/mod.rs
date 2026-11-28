@@ -677,7 +677,32 @@ pub struct UiStrings {
     pub dsp_stage_speed: &'static str,
     pub tui_equalizer_title: &'static str,
     pub tui_equalizer_hints: &'static str,
+    pub tui_equalizer_custom_hints: &'static str,
+    pub tui_equalizer_save_hints: &'static str,
     pub tui_equalizer_bypassed_flat: &'static str,
+    pub eq_custom_presets: &'static str,
+    pub eq_save_preset: &'static str,
+    pub eq_save_preset_prompt: &'static str,
+    pub eq_preset_name_placeholder: &'static str,
+    pub eq_preset_saved: &'static str,
+    pub eq_delete_preset: &'static str,
+    pub eq_preset_deleted: &'static str,
+    pub eq_preset_delete_builtin_err: &'static str,
+    pub eq_preset_not_found: &'static str,
+    pub eq_preset_invalid_name: &'static str,
+    pub device_auto_eq: &'static str,
+    pub device_auto_eq_desc: &'static str,
+    pub device_auto_eq_enabled_notice: &'static str,
+    pub device_auto_eq_disabled_notice: &'static str,
+    pub device_eq_binding: &'static str,
+    pub device_eq_unbound: &'static str,
+    pub device_eq_bind: &'static str,
+    pub device_eq_unbind: &'static str,
+    pub device_eq_current_device: &'static str,
+    pub device_eq_bound_notice: &'static str,
+    pub device_eq_unbound_notice: &'static str,
+    pub device_eq_bind_failed: &'static str,
+    pub device_auto_eq_applied: &'static str,
 
     // Audio Output Device, Exclusive Mode & Stats for Nerds Pipeline
     pub output_device: &'static str,
@@ -1759,6 +1784,38 @@ mod tests {
             assert!(!s.tui_audio_device_hints.is_empty());
             assert!(!s.tui_audio_pipeline_title.is_empty());
             assert!(!s.tui_audio_pipeline_hints.is_empty());
+        }
+    }
+
+    #[test]
+    fn custom_eq_and_device_auto_eq_strings_cover_en_tr_ru() {
+        for lang in [AppLanguage::En, AppLanguage::Tr, AppLanguage::Ru] {
+            let s = strings(lang);
+            assert!(!s.tui_equalizer_custom_hints.is_empty());
+            assert!(!s.tui_equalizer_save_hints.is_empty());
+            assert!(!s.eq_custom_presets.is_empty());
+            assert!(!s.eq_save_preset.is_empty());
+            assert!(!s.eq_save_preset_prompt.is_empty());
+            assert!(!s.eq_preset_name_placeholder.is_empty());
+            assert!(!s.eq_preset_saved.is_empty());
+            assert!(!s.eq_delete_preset.is_empty());
+            assert!(!s.eq_preset_deleted.is_empty());
+            assert!(!s.eq_preset_delete_builtin_err.is_empty());
+            assert!(!s.eq_preset_not_found.is_empty());
+            assert!(!s.eq_preset_invalid_name.is_empty());
+            assert!(!s.device_auto_eq.is_empty());
+            assert!(!s.device_auto_eq_desc.is_empty());
+            assert!(!s.device_auto_eq_enabled_notice.is_empty());
+            assert!(!s.device_auto_eq_disabled_notice.is_empty());
+            assert!(!s.device_eq_binding.is_empty());
+            assert!(!s.device_eq_unbound.is_empty());
+            assert!(!s.device_eq_bind.is_empty());
+            assert!(!s.device_eq_unbind.is_empty());
+            assert!(!s.device_eq_current_device.is_empty());
+            assert!(!s.device_eq_bound_notice.is_empty());
+            assert!(!s.device_eq_unbound_notice.is_empty());
+            assert!(!s.device_eq_bind_failed.is_empty());
+            assert!(!s.device_auto_eq_applied.is_empty());
         }
     }
 }
