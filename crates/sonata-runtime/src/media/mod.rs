@@ -12,19 +12,74 @@ pub mod motion;
 use crate::config::AppConfig;
 use image::DynamicImage;
 use reqwest::Client;
+use serde::{Deserialize, Serialize};
 use sonata_core::auth::{create_private_file, ensure_private_dir};
 use sonata_core::cache::prune_media_cache_in;
 use sonata_core::paths::CorePaths;
 use std::io::Write as _;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 
 pub use sonata_core::media::{
     art_cache_path_in, build_now_playing_json, extract_apple_motion_video_url, format_mm_ss,
     motion_cache_key_hex, resolve_track_cover, select_fast_hls_variant_url, upscale_artwork_url,
-    ExportedLyricLine, ExportedLyricWord, LyricsExport, NowPlayingArtwork, NowPlayingExport,
-    NowPlayingInput, NowPlayingLyricLine, NowPlayingLyricPreview, NowPlayingLyricWord,
-    NowPlayingLyrics, NowPlayingPlayback, NOW_PLAYING_SCHEMA_VERSION,
+    ExportedLyricLine, ExportedLyricWord, LyricsExport, NowPlayingArtwork, NowPlayingInput,
+    NowPlayingLyricLine, NowPlayingLyricPreview, NowPlayingLyricWord, NowPlayingLyrics,
+    NowPlayingPlayback, NOW_PLAYING_SCHEMA_VERSION,
 };
+
+/// Optional audio output and DSP telemetry exported under the `"audio"` key of `now_playing.json` v2.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NowPlayingAudioTelemetry {
+    pub audio_device: String,
+    pub current_ao: Option<String>,
+    pub audio_exclusive: bool,
+    pub bit_transparent_dsp: bool,
+    pub input_sample_rate_hz: Option<u32>,
+    pub output_sample_rate_hz: Option<u32>,
+    pub input_bit_depth: Option<u8>,
+    pub output_bit_depth: Option<u8>,
+    pub resampled: bool,
+}
+
+/// Extended `now_playing.json` v2 export combining portable core metadata with optional Linux audio pipeline telemetry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NowPlayingExport {
+    #[serde(flatten)]
+    pub core: sonata_core::media::NowPlayingExport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<NowPlayingAudioTelemetry>,
+}
+
+impl Deref for NowPlayingExport {
+    type Target = sonata_core::media::NowPlayingExport;
+
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+
+impl DerefMut for NowPlayingExport {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.core
+    }
+}
+
+impl NowPlayingExport {
+    /// Builds a `now_playing.json` v2 payload from core playback metadata without audio telemetry.
+    pub fn build(input: NowPlayingInput<'_>) -> Self {
+        Self {
+            core: sonata_core::media::NowPlayingExport::build(input),
+            audio: None,
+        }
+    }
+
+    /// Attaches optional audio device and signal-path telemetry to this `now_playing.json` v2 export.
+    pub fn with_audio(mut self, audio: Option<NowPlayingAudioTelemetry>) -> Self {
+        self.audio = audio;
+        self
+    }
+}
 
 const MAX_ARTWORK_BYTES: usize = 16 * 1024 * 1024;
 
@@ -514,5 +569,58 @@ mod tests {
         let res = fetch_and_decode_art(&http, &format!("http://{addr}/huge.png"), &paths, 0).await;
         assert!(res.is_none());
         server.abort();
+    }
+
+    #[test]
+    fn now_playing_export_serializes_optional_audio_telemetry_block() {
+        use sonata_core::lyrics::LyricsState;
+
+        let base = NowPlayingExport::build(NowPlayingInput {
+            client: "desktop",
+            status: "Playing",
+            track: None,
+            quality: "FLAC · 880 kbps · 16-bit/44.1kHz",
+            position_secs: 10.0,
+            duration_secs: 100.0,
+            lyrics: &LyricsState::Idle,
+            lyric_position_secs: 10.0,
+            translated_lyrics: None,
+            romanized_lyrics: None,
+            art_path: None,
+            art_url: None,
+            motion_art_path: None,
+            motion_art_url: None,
+            ambient_rgb: None,
+        });
+        assert_eq!(base.schema_version, NOW_PLAYING_SCHEMA_VERSION);
+        let without_audio = serde_json::to_value(&base).expect("serialize without audio");
+        assert!(without_audio.get("audio").is_none());
+
+        let with_audio = base.with_audio(Some(NowPlayingAudioTelemetry {
+            audio_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+            current_ao: Some("alsa".to_string()),
+            audio_exclusive: true,
+            bit_transparent_dsp: true,
+            input_sample_rate_hz: Some(44100),
+            output_sample_rate_hz: Some(44100),
+            input_bit_depth: Some(16),
+            output_bit_depth: Some(16),
+            resampled: false,
+        }));
+        let json = serde_json::to_value(&with_audio).expect("serialize with audio");
+        assert_eq!(json["schema_version"], NOW_PLAYING_SCHEMA_VERSION);
+        assert_eq!(json["audio"]["audio_device"], "alsa/hw:CARD=DAC,DEV=0");
+        assert_eq!(json["audio"]["current_ao"], "alsa");
+        assert_eq!(json["audio"]["audio_exclusive"], true);
+        assert_eq!(json["audio"]["bit_transparent_dsp"], true);
+        assert_eq!(json["audio"]["input_sample_rate_hz"], 44100);
+        assert_eq!(json["audio"]["output_sample_rate_hz"], 44100);
+        assert_eq!(json["audio"]["input_bit_depth"], 16);
+        assert_eq!(json["audio"]["output_bit_depth"], 16);
+        assert_eq!(json["audio"]["resampled"], false);
+
+        let roundtrip: NowPlayingExport =
+            serde_json::from_value(json).expect("deserialize with audio");
+        assert_eq!(roundtrip, with_audio);
     }
 }

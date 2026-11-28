@@ -1,6 +1,6 @@
-//! Now Playing column combining HD terminal artwork and vertically centered synced lyrics.
+//! Now Playing column combining HD terminal artwork, DSP status badge, and vertically centered synced lyrics.
 //!
-//! 1. **Artwork (`render_artwork`)**: Renders square-fitted album cover art via Kitty, Sixel, or Halfblock protocols.
+//! 1. **Artwork (`render_artwork`)**: Renders square-fitted album cover art via Kitty, Sixel, or Halfblock protocols and shows the live Signal Path / DSP badge on the bottom border.
 //! 2. **Centered Lyrics (`render_lyrics`)**: Anchors the active synced lyric line at vertical center (`visible_rows / 2`) with distance-graded brightness.
 
 use crate::app::App;
@@ -48,6 +48,85 @@ fn center_square_area(inner: Rect, font_size: (u16, u16)) -> Rect {
     }
 }
 
+/// Snapshot of active audio DSP settings used to format the Now Playing signal path badge.
+#[derive(Debug, Clone, Copy)]
+pub struct DspStatusInput<'a> {
+    pub lang: sonata_runtime::i18n::AppLanguage,
+    pub skip_silence: bool,
+    pub video_mode: bool,
+    pub eq_enabled: bool,
+    pub eq_bands_db: &'a [f32; sonata_runtime::config::EQ_BAND_COUNT],
+    pub normalization_mode: sonata_runtime::config::NormalizationMode,
+    pub playback_speed: f64,
+    pub crossfade_secs: u8,
+}
+
+/// Formats a concise localized DSP / Signal Path status badge and whether playback is bit-transparent.
+pub fn format_dsp_status_badge(input: DspStatusInput<'_>) -> (String, bool) {
+    let effective_crossfade = if input.video_mode {
+        0
+    } else {
+        input.crossfade_secs
+    };
+    let bit_transparent = sonata_runtime::player::mpv::is_bit_transparent_dsp(
+        input.skip_silence,
+        input.video_mode,
+        input.eq_enabled,
+        input.eq_bands_db,
+        input.normalization_mode,
+        input.playback_speed,
+        effective_crossfade,
+    );
+    let s = sonata_runtime::i18n::strings(input.lang);
+    if bit_transparent {
+        return (s.bit_transparent.to_string(), true);
+    }
+
+    let mut stages: Vec<String> = Vec::new();
+    if sonata_runtime::player::mpv::is_effective_eq_active(input.eq_enabled, input.eq_bands_db) {
+        stages.push("EQ".to_string());
+    }
+    match input.normalization_mode {
+        sonata_runtime::config::NormalizationMode::Off => {}
+        sonata_runtime::config::NormalizationMode::ReplayGainTrack
+        | sonata_runtime::config::NormalizationMode::ReplayGainAlbum => {
+            stages.push("RG".to_string());
+        }
+        sonata_runtime::config::NormalizationMode::Dynamic => {
+            stages.push(s.dsp_stage_dynamic.to_string());
+        }
+    }
+    if input.skip_silence && !input.video_mode {
+        stages.push(s.dsp_stage_skip_silence.to_string());
+    }
+    if effective_crossfade > 0 {
+        stages.push(format!("{} {effective_crossfade}s", s.dsp_stage_crossfade));
+    }
+    if (input.playback_speed - 1.0).abs() >= 0.01 {
+        stages.push(format!("{:.2}x", input.playback_speed));
+    }
+    if stages.is_empty() {
+        (s.bit_transparent.to_string(), true)
+    } else {
+        (stages.join(" · "), false)
+    }
+}
+
+fn truncate_badge_label(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    if max_chars == 1 {
+        return "…".to_string();
+    }
+    let mut out: String = text.chars().take(max_chars - 1).collect();
+    out.push('…');
+    out
+}
+
 pub fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let s = sonata_runtime::i18n::strings(app.config.language);
     app.ui_rects.album_art_box = area;
@@ -61,7 +140,7 @@ pub fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             _ => s.tui_album_art,
         }
     };
-    let block = Block::default()
+    let mut block = Block::default()
         .title(art_title)
         .title_style(
             Style::default()
@@ -73,6 +152,36 @@ pub fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(app.theme.border))
         .style(Style::default().bg(app.theme.surface).fg(app.theme.fg));
+
+    if area.width >= 16 && area.height >= 4 {
+        let (dsp_badge, bit_transparent) = format_dsp_status_badge(DspStatusInput {
+            lang: app.config.language,
+            skip_silence: app.config.skip_silence,
+            video_mode: app.video_mode,
+            eq_enabled: app.config.eq_enabled,
+            eq_bands_db: &app.config.eq_bands_db,
+            normalization_mode: app.config.normalization_mode,
+            playback_speed: app.playback_speed,
+            crossfade_secs: sonata_runtime::config::sanitize_crossfade_secs(
+                app.config.crossfade_secs,
+            ),
+        });
+        let max_badge_chars = area.width.saturating_sub(6) as usize;
+        let badge_text = truncate_badge_label(&dsp_badge, max_badge_chars);
+        if !badge_text.is_empty() {
+            let badge_style = if bit_transparent {
+                Style::default().fg(app.theme.success)
+            } else {
+                Style::default()
+                    .fg(app.theme.accent)
+                    .add_modifier(Modifier::BOLD)
+            };
+            block = block.title_bottom(
+                Line::from(Span::styled(format!(" {badge_text} "), badge_style))
+                    .alignment(Alignment::Center),
+            );
+        }
+    }
 
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -1018,5 +1127,121 @@ mod tests {
                 assert_eq!(joined, text);
             }
         }
+    }
+
+    #[test]
+    fn dsp_status_badge_formats_bit_transparent_and_active_stages() {
+        use super::DspStatusInput;
+        use sonata_runtime::config::NormalizationMode;
+        use sonata_runtime::i18n::AppLanguage;
+
+        let flat = [0.0; 5];
+        let boosted = [4.5, 2.5, 0.0, 0.5, 1.0];
+
+        assert_eq!(
+            super::format_dsp_status_badge(DspStatusInput {
+                lang: AppLanguage::En,
+                skip_silence: false,
+                video_mode: false,
+                eq_enabled: false,
+                eq_bands_db: &flat,
+                normalization_mode: NormalizationMode::Off,
+                playback_speed: 1.0,
+                crossfade_secs: 0,
+            }),
+            ("Bit-Transparent".to_string(), true)
+        );
+        // Enabled EQ with flat bands remains bit-transparent.
+        assert_eq!(
+            super::format_dsp_status_badge(DspStatusInput {
+                lang: AppLanguage::Tr,
+                skip_silence: false,
+                video_mode: false,
+                eq_enabled: true,
+                eq_bands_db: &flat,
+                normalization_mode: NormalizationMode::Off,
+                playback_speed: 1.0,
+                crossfade_secs: 0,
+            }),
+            ("Bit Şeffaf".to_string(), true)
+        );
+        // Active EQ + ReplayGain.
+        assert_eq!(
+            super::format_dsp_status_badge(DspStatusInput {
+                lang: AppLanguage::En,
+                skip_silence: false,
+                video_mode: false,
+                eq_enabled: true,
+                eq_bands_db: &boosted,
+                normalization_mode: NormalizationMode::ReplayGainTrack,
+                playback_speed: 1.0,
+                crossfade_secs: 0,
+            }),
+            ("EQ · RG".to_string(), false)
+        );
+        // Dynamic normalization + speed.
+        assert_eq!(
+            super::format_dsp_status_badge(DspStatusInput {
+                lang: AppLanguage::En,
+                skip_silence: false,
+                video_mode: false,
+                eq_enabled: false,
+                eq_bands_db: &flat,
+                normalization_mode: NormalizationMode::Dynamic,
+                playback_speed: 1.25,
+                crossfade_secs: 0,
+            }),
+            ("Dynamic Loudnorm · 1.25x".to_string(), false)
+        );
+        // Truncation never exceeds max_chars.
+        assert_eq!(
+            super::truncate_badge_label("EQ · Dynamic Loudnorm", 10),
+            "EQ · Dyna…"
+        );
+    }
+
+    #[tokio::test]
+    async fn render_artwork_shows_dsp_badge_without_clipping() {
+        use ratatui::backend::TestBackend;
+        use ratatui::layout::Rect;
+        use ratatui::Terminal;
+        use sonata_runtime::config::{AppConfig, NormalizationMode};
+
+        let mut cfg = AppConfig {
+            eq_enabled: true,
+            eq_bands_db: [4.5, 2.5, 0.0, 0.5, 1.0],
+            normalization_mode: NormalizationMode::ReplayGainAlbum,
+            ..Default::default()
+        };
+        let (mut app, _srx, _arx) = crate::app::App::new_for_test(cfg.clone());
+        let backend = TestBackend::new(38, 14);
+        let mut terminal = Terminal::new(backend).expect("test terminal");
+        terminal
+            .draw(|frame| {
+                super::render_artwork(frame, Rect::new(0, 0, 38, 14), &mut app);
+            })
+            .expect("draw artwork");
+        let buf = terminal.backend().buffer();
+        let bottom_row: String = (0..38).map(|x| buf[(x, 13)].symbol()).collect();
+        assert!(
+            bottom_row.contains("EQ · RG"),
+            "expected EQ · RG badge in bottom border, got: {bottom_row}"
+        );
+
+        // Narrow width clamps cleanly without panic or overflow.
+        cfg.eq_enabled = false;
+        cfg.normalization_mode = NormalizationMode::Off;
+        let (mut bt_app, _srx2, _arx2) = crate::app::App::new_for_test(cfg);
+        let narrow_backend = TestBackend::new(18, 8);
+        let mut narrow_term = Terminal::new(narrow_backend).expect("narrow terminal");
+        narrow_term
+            .draw(|frame| {
+                super::render_artwork(frame, Rect::new(0, 0, 18, 8), &mut bt_app);
+            })
+            .expect("draw narrow artwork");
+        let narrow_bottom: String = (0..18)
+            .map(|x| narrow_term.backend().buffer()[(x, 7)].symbol())
+            .collect();
+        assert!(narrow_bottom.contains("Bit-"));
     }
 }

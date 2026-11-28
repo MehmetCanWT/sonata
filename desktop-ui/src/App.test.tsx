@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App } from "@/App";
+import { Modals } from "@/components/Modals";
 import { PlayerDock } from "@/components/PlayerDock";
 import { QueuePanel } from "@/components/QueuePanel";
 import { ArtistView } from "@/views/ArtistView";
@@ -32,6 +33,12 @@ beforeAll(() => {
   }
   if (typeof globalThis.Element !== "undefined" && !Element.prototype.scrollIntoView) {
     Element.prototype.scrollIntoView = () => {};
+  }
+  if (typeof globalThis.Element !== "undefined" && !Element.prototype.hasPointerCapture) {
+    Element.prototype.hasPointerCapture = () => false;
+  }
+  if (typeof globalThis.Element !== "undefined" && !Element.prototype.releasePointerCapture) {
+    Element.prototype.releasePointerCapture = () => {};
   }
 });
 
@@ -479,5 +486,323 @@ describe("Sonata Desktop UI", () => {
     expect(intervalSpy).toHaveBeenCalled();
     rafSpy.mockRestore();
     intervalSpy.mockRestore();
+  });
+
+  it("renders Signal Path Bit-Transparent vs active DSP stages and dispatches Normalization & EQ commands", () => {
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    const originalDispatch = useSonataStore.getState().dispatch;
+    const baseSnap = createEmptySnapshot();
+
+    useSonataStore.setState({
+      snapshot: {
+        ...baseSnap,
+        bit_transparent_dsp: true,
+      },
+      dispatch: dispatchSpy,
+    });
+
+    try {
+      const { rerender } = render(<SettingsView />);
+
+      // Bit-Transparent pill is shown when bit_transparent_dsp is true
+      const pill = screen.getByTestId("signal-path-pill");
+      expect(pill.textContent).toContain("Bit-Transparent");
+
+      // Normalization mode dispatch
+      fireEvent.click(screen.getByRole("button", { name: "ReplayGain (Track)" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetNormalizationMode",
+        mode: "replaygain_track",
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Dynamic (EBU R128)" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetNormalizationMode",
+        mode: "dynamic",
+      });
+
+      // EQ toggle dispatch (persist: true)
+      const eqSwitch = screen.getByRole("switch", { name: "5-Band Equalizer" });
+      fireEvent.click(eqSwitch);
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetEqualizer",
+        enabled: true,
+        bands_db: [0, 0, 0, 0, 0],
+        persist: true,
+      });
+
+      // Preset selection ("Bass Boost")
+      fireEvent.click(screen.getByRole("button", { name: "Bass Boost" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetEqualizer",
+        enabled: true,
+        bands_db: [4.5, 2.5, 0, 0.5, 1.0],
+        persist: true,
+      });
+      expect(screen.getByText("Headroom trim: -4.5 dB")).toBeTruthy();
+
+      // Slider drag/commit dispatches persist: false on change and persist: true on commit
+      dispatchSpy.mockClear();
+      const firstBandSliderRoot = screen.getByLabelText("60 Hz");
+      const firstBandThumb = firstBandSliderRoot.querySelector(
+        '[role="slider"]',
+      ) as HTMLElement | null;
+      expect(firstBandThumb).toBeTruthy();
+      if (firstBandThumb) {
+        fireEvent.keyDown(firstBandThumb, { key: "ArrowRight" });
+      }
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetEqualizer",
+        enabled: true,
+        bands_db: [5, 2.5, 0, 0.5, 1.0],
+        persist: false,
+      });
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetEqualizer",
+        enabled: true,
+        bands_db: [5, 2.5, 0, 0.5, 1.0],
+        persist: true,
+      });
+      expect(screen.getByText("Custom")).toBeTruthy();
+
+      // Reset returns bands to Flat
+      fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetEqualizer",
+        enabled: true,
+        bands_db: [0, 0, 0, 0, 0],
+        persist: true,
+      });
+
+      // Active DSP pill lists active stages when bit_transparent_dsp is false
+      useSonataStore.setState({
+        snapshot: {
+          ...baseSnap,
+          bit_transparent_dsp: false,
+          skip_silence: true,
+          video_mode: false,
+          playback_speed: 1.25,
+          config: {
+            ...baseSnap.config,
+            eq_enabled: true,
+            eq_bands_db: [4.5, 2.5, 0, 0.5, 1.0],
+            normalization_mode: "replaygain_album",
+            crossfade_secs: 4,
+          },
+        },
+      });
+      rerender(<SettingsView />);
+      const activePill = screen.getByTestId("signal-path-pill");
+      expect(activePill.textContent).not.toContain("Bit-Transparent");
+      expect(activePill.textContent).toContain("EQ");
+      expect(activePill.textContent).toContain("ReplayGain");
+      expect(activePill.textContent).toContain("Skip Silence");
+      expect(activePill.textContent).toContain("Crossfade");
+      expect(activePill.textContent).toContain("Speed");
+    } finally {
+      useSonataStore.setState({ dispatch: originalDispatch });
+    }
+  });
+
+  it("dispatches audio output device selection, refresh, exclusive toggle, and renders fallback/unsupported warnings", () => {
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    const originalDispatch = useSonataStore.getState().dispatch;
+    const baseSnap = createEmptySnapshot();
+
+    useSonataStore.setState({
+      snapshot: {
+        ...baseSnap,
+        audio_devices: [
+          { name: "auto", description: "Auto" },
+          { name: "alsa/hw:1,0", description: "USB DAC (ALSA Direct)" },
+          { name: "pipewire/default", description: "Built-in Audio" },
+        ],
+        config: {
+          ...baseSnap.config,
+          audio_device: "alsa/hw:1,0",
+          audio_exclusive: true,
+        },
+        audio_pipeline: {
+          ...baseSnap.audio_pipeline,
+          configured_device: "alsa/hw:1,0",
+          active_device: "pipewire/default",
+          device_fallback_active: true,
+          audio_exclusive: true,
+          exclusive_supported: false,
+        },
+      },
+      dispatch: dispatchSpy,
+    });
+
+    try {
+      render(<SettingsView />);
+
+      // Unplugged device fallback notice & PipeWire/Pulse unsupported notice
+      const fallbackBanner = screen.getByTestId("audio-device-fallback-warning");
+      expect(fallbackBanner.textContent).toContain("Built-in Audio");
+      const unsupportedBanner = screen.getByTestId("exclusive-unsupported-warning");
+      expect(unsupportedBanner.textContent).toContain(
+        "Exclusive mode requires a direct ALSA, WASAPI, or CoreAudio output device",
+      );
+
+      // Refresh audio devices button
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({ type: "RefreshAudioDevices" });
+
+      // Exclusive mode switch toggle
+      const exclusiveSwitch = screen.getByRole("switch", { name: "Exclusive audio mode" });
+      fireEvent.click(exclusiveSwitch);
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetAudioExclusive",
+        enabled: false,
+      });
+
+      // Audio output device selection
+      const deviceTrigger = screen.getByRole("combobox", { name: "Audio output device" });
+      fireEvent.click(deviceTrigger);
+      fireEvent.click(screen.getByRole("option", { name: "Built-in Audio" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetAudioDevice",
+        device: "pipewire/default",
+      });
+    } finally {
+      useSonataStore.setState({ dispatch: originalDispatch });
+    }
+  });
+
+  it("opens AudioPipelineModal from Settings and ImmersiveLyricsView and renders all 4 stages with Native Rate vs Resampled", () => {
+    const baseSnap = createEmptySnapshot();
+
+    useSonataStore.setState({
+      activeModal: null,
+      snapshot: {
+        ...baseSnap,
+        bit_transparent_dsp: true,
+        audio_devices: [
+          { name: "auto", description: "Auto" },
+          { name: "alsa/hw:1,0", description: "External USB DAC" },
+        ],
+        config: {
+          ...baseSnap.config,
+          audio_device: "alsa/hw:1,0",
+          audio_exclusive: true,
+        },
+        audio_pipeline: {
+          source_label: "Local FLAC Library",
+          delivery: "offline",
+          codec: "FLAC",
+          bitrate_kbps: null,
+          input_sample_rate_hz: 96000,
+          input_bit_depth: 24,
+          input_channels: 2,
+          output_sample_rate_hz: 96000,
+          output_bit_depth: 24,
+          output_channels: 2,
+          resampled: false,
+          current_ao: "alsa",
+          configured_device: "alsa/hw:1,0",
+          active_device: "alsa/hw:1,0",
+          device_fallback_active: false,
+          audio_exclusive: true,
+          exclusive_supported: true,
+        },
+      },
+    });
+
+    const { rerender } = render(
+      <>
+        <SettingsView />
+        <Modals />
+      </>,
+    );
+
+    // Open via Stats for Nerds button in SettingsView
+    fireEvent.click(screen.getByRole("button", { name: "Stats for Nerds" }));
+    expect(useSonataStore.getState().activeModal).toEqual({ type: "audioPipeline" });
+
+    const sourceStage = screen.getByTestId("pipeline-stage-source");
+    const decoderStage = screen.getByTestId("pipeline-stage-decoder");
+    const processingStage = screen.getByTestId("pipeline-stage-processing");
+    const outputStage = screen.getByTestId("pipeline-stage-output");
+
+    expect(sourceStage.textContent).toContain("1. Source");
+    expect(sourceStage.textContent).toContain("Local FLAC Library");
+    expect(sourceStage.textContent).toContain("Offline");
+
+    expect(decoderStage.textContent).toContain("2. Decoder");
+    expect(decoderStage.textContent).toContain("FLAC");
+    expect(decoderStage.textContent).toContain("VBR");
+    expect(decoderStage.textContent).toContain("96 kHz · 24-bit · Stereo");
+
+    expect(processingStage.textContent).toContain("3. Processing");
+    expect(processingStage.textContent).toContain("Bit-Transparent");
+
+    expect(outputStage.textContent).toContain("4. Output");
+    expect(outputStage.textContent).toContain("External USB DAC");
+    expect(outputStage.textContent).toContain("alsa");
+    expect(outputStage.textContent).toContain("Exclusive");
+    expect(screen.getByTestId("pipeline-rate-badge").textContent).toBe("Native Rate");
+
+    // Close modal, then verify opening from ImmersiveLyricsView with Resampled + Active DSP state
+    useSonataStore.setState({
+      activeModal: null,
+      immersiveOpen: true,
+      immersiveTab: "lyrics",
+      snapshot: {
+        ...baseSnap,
+        bit_transparent_dsp: false,
+        playback_speed: 1.0,
+        skip_silence: false,
+        config: {
+          ...baseSnap.config,
+          eq_enabled: true,
+          eq_bands_db: [4.5, 2.5, 0, 0.5, 1.0],
+          normalization_mode: "dynamic",
+          audio_device: "auto",
+          audio_exclusive: true,
+        },
+        audio_pipeline: {
+          source_label: "YouTube Music Stream",
+          delivery: "stream",
+          codec: "Opus",
+          bitrate_kbps: 160,
+          input_sample_rate_hz: 44100,
+          input_bit_depth: 16,
+          input_channels: 2,
+          output_sample_rate_hz: 48000,
+          output_bit_depth: 32,
+          output_channels: 2,
+          resampled: true,
+          current_ao: "pipewire",
+          configured_device: "auto",
+          active_device: "auto",
+          device_fallback_active: false,
+          audio_exclusive: true,
+          exclusive_supported: false,
+        },
+      },
+    });
+
+    rerender(
+      <>
+        <ImmersiveLyricsView />
+        <Modals />
+      </>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Stats for Nerds" }));
+    expect(useSonataStore.getState().activeModal).toEqual({ type: "audioPipeline" });
+
+    expect(screen.getByTestId("pipeline-stage-source").textContent).toContain("Live Stream");
+    expect(screen.getByTestId("pipeline-stage-decoder").textContent).toContain("160 kbps");
+    expect(screen.getByTestId("pipeline-stage-processing").textContent).toContain("EQ");
+    expect(screen.getByTestId("pipeline-stage-processing").textContent).toContain("Dynamic");
+    expect(screen.getByTestId("pipeline-stage-output").textContent).toContain("Shared");
+    expect(screen.getByTestId("pipeline-stage-output").textContent).toContain(
+      "Exclusive mode requires a direct ALSA, WASAPI, or CoreAudio output device",
+    );
+    expect(screen.getByTestId("pipeline-rate-badge").textContent).toBe(
+      "Resampled (44.1 -> 48 kHz)",
+    );
   });
 });

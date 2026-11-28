@@ -40,7 +40,8 @@ export type ActiveModal =
   | { type: "addToPlaylist"; track: Track }
   | { type: "editPlaylist"; playlistId: string; currentTitle: string }
   | { type: "sleepTimer" }
-  | { type: "serverEditor"; profile?: ServerProfile };
+  | { type: "serverEditor"; profile?: ServerProfile }
+  | { type: "audioPipeline" };
 
 export interface NavHistoryEntry {
   key: string;

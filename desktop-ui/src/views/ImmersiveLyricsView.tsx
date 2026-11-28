@@ -1,4 +1,5 @@
 import {
+  Activity,
   Check,
   Disc3,
   Globe,
@@ -178,6 +179,7 @@ export function ImmersiveLyricsView() {
   const tab = useSonataStore((s) => s.immersiveTab);
   const setTab = useSonataStore((s) => s.setImmersiveTab);
   const setImmersiveOpen = useSonataStore((s) => s.setImmersiveOpen);
+  const setModal = useSonataStore((s) => s.setModal);
   const dispatch = useSonataStore((s) => s.dispatch);
   const setVolumeOptimistic = useSonataStore((s) => s.setVolumeOptimistic);
 
@@ -264,7 +266,7 @@ export function ImmersiveLyricsView() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !useSonataStore.getState().activeModal) {
         void closeFullscreen();
       } else if (e.key === "F11") {
         e.preventDefault();
@@ -299,6 +301,22 @@ export function ImmersiveLyricsView() {
           `,
         }}
       />
+
+      {/* Compact top-right audio pipeline trigger */}
+      <div
+        className="absolute top-4 right-6 z-20 flex items-center gap-2"
+        onDoubleClick={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          onClick={() => setModal({ type: "audioPipeline" })}
+          title={t.statsForNerds}
+          aria-label={t.statsForNerds}
+          className="flex size-9 items-center justify-center rounded-xl border border-white/12 bg-black/40 text-white/75 hover:bg-white/14 hover:text-white transition-colors"
+        >
+          <Activity className="size-4" />
+        </button>
+      </div>
 
       {/* Main balanced 50/50 stage */}
       <div

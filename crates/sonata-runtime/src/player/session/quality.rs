@@ -5,13 +5,14 @@
 //! 2. **Hi-Fi Upgrades**: spawns generation-scoped upgrade resolution tasks against the active
 //!    `PlaybackStreamSource` once playback starts.
 
-use super::{InternalResult, SessionActor, SessionEvent};
+use super::{AudioPipelineTelemetry, InternalResult, SessionActor, SessionEvent};
 use crate::player::mpv::{
-    compute_bitrate_kbps_from_bytes, format_measured_audio_badge, normalize_audio_codec_label,
+    audio_backend_supports_exclusive, compute_bitrate_kbps_from_bytes, format_measured_audio_badge,
+    normalize_audio_codec_label, resolve_effective_audio_device,
 };
 use sonata_core::player::PlaybackGeneration;
 use sonata_core::providers::hifi::{extract_badge_kbps, ResolvedStream};
-use sonata_core::providers::ProviderSource;
+use sonata_core::providers::{ProviderSource, Track};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -19,13 +20,47 @@ use std::sync::Arc;
 pub(super) struct AudioQualityTracker {
     pub track_id: String,
     pub base_badge: String,
+    pub source_label: String,
+    pub delivery: String,
     pub local_file_bytes: Option<u64>,
     pub codec: Option<String>,
     pub live_bitrate_bps: Option<u64>,
     pub stabilized_live_kbps: Option<u32>,
     pub sample_rate_hz: Option<u32>,
     pub bit_depth: Option<u8>,
+    pub channels: Option<u32>,
     pub last_emitted_badge: Option<String>,
+}
+
+pub(super) fn classify_stream_delivery(stream: &ResolvedStream) -> &'static str {
+    let trimmed = stream.url.trim();
+    if trimmed.is_empty() || trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return "stream";
+    }
+    if trimmed.ends_with(".v3.audio") || stream.badge.to_ascii_lowercase().contains("cached") {
+        return "cached";
+    }
+    "offline"
+}
+
+pub(super) fn source_label_for_track(track: &Track, stream: &ResolvedStream) -> String {
+    match track.source_tag() {
+        "LOC" => "Local".to_string(),
+        "JIO" => "JioSaavn".to_string(),
+        "JFN" => "Jellyfin".to_string(),
+        "SUB" => "Subsonic".to_string(),
+        "DAV" => "WebDAV".to_string(),
+        "SMB" => "SMB".to_string(),
+        "SPF" => {
+            if stream.badge.to_ascii_lowercase().contains("jiosaavn") {
+                "JioSaavn".to_string()
+            } else {
+                "Spotify".to_string()
+            }
+        }
+        "YTM" => "YouTube Music".to_string(),
+        other => other.to_string(),
+    }
 }
 
 fn local_path_from_stream_url(url: &str) -> Option<PathBuf> {
@@ -42,11 +77,18 @@ impl SessionActor {
         &mut self,
         generation: PlaybackGeneration,
         track_id: &str,
+        track: Option<&Track>,
         stream: &ResolvedStream,
     ) {
+        let source_label = track
+            .map(|t| source_label_for_track(t, stream))
+            .unwrap_or_default();
+        let delivery = classify_stream_delivery(stream).to_string();
         self.audio_quality = AudioQualityTracker {
             track_id: track_id.to_string(),
             base_badge: stream.badge.clone(),
+            source_label,
+            delivery,
             ..AudioQualityTracker::default()
         };
         if let Some(local_path) = local_path_from_stream_url(&stream.url) {
@@ -75,6 +117,101 @@ impl SessionActor {
         }
     }
 
+    pub(super) fn current_measured_kbps(&self) -> Option<u32> {
+        let fallback_kbps = extract_badge_kbps(&self.audio_quality.base_badge);
+        let local_kbps = self
+            .audio_quality
+            .local_file_bytes
+            .and_then(|bytes| compute_bitrate_kbps_from_bytes(bytes, self.playback.duration_secs));
+        self.audio_quality
+            .stabilized_live_kbps
+            .or(local_kbps)
+            .or(fallback_kbps)
+    }
+
+    pub(super) fn build_audio_pipeline_telemetry(&self) -> AudioPipelineTelemetry {
+        let codec = self
+            .audio_quality
+            .codec
+            .as_deref()
+            .map(normalize_audio_codec_label);
+        let bitrate_kbps = if self.audio_quality.track_id.is_empty() {
+            None
+        } else {
+            self.current_measured_kbps()
+        };
+        let input_sample_rate_hz = self.audio_quality.sample_rate_hz;
+        let output_sample_rate_hz = self.output_sample_rate_hz;
+        let resampled = matches!(
+            (input_sample_rate_hz, output_sample_rate_hz),
+            (Some(in_hz), Some(out_hz)) if in_hz > 0 && out_hz > 0 && in_hz != out_hz
+        );
+        let exclusive_supported =
+            audio_backend_supports_exclusive(&self.active_audio_device, self.current_ao.as_deref());
+        let delivery = if self.audio_quality.delivery.is_empty() {
+            "stream".to_string()
+        } else {
+            self.audio_quality.delivery.clone()
+        };
+        AudioPipelineTelemetry {
+            source_label: self.audio_quality.source_label.clone(),
+            delivery,
+            codec,
+            bitrate_kbps,
+            input_sample_rate_hz,
+            input_bit_depth: self.audio_quality.bit_depth,
+            input_channels: self.audio_quality.channels,
+            output_sample_rate_hz,
+            output_bit_depth: self.output_bit_depth,
+            output_channels: self.output_channels,
+            resampled,
+            current_ao: self.current_ao.clone(),
+            configured_device: self.configured_audio_device.clone(),
+            active_device: self.active_audio_device.clone(),
+            device_fallback_active: self.device_fallback_active,
+            audio_exclusive: self.audio_exclusive,
+            exclusive_supported,
+        }
+    }
+
+    pub(super) async fn maybe_emit_audio_pipeline(&mut self) {
+        let telemetry = self.build_audio_pipeline_telemetry();
+        if self.last_emitted_pipeline.as_ref() == Some(&telemetry) {
+            return;
+        }
+        self.last_emitted_pipeline = Some(telemetry.clone());
+        self.emit(SessionEvent::AudioPipelineUpdated(telemetry))
+            .await;
+    }
+
+    pub(super) async fn reconcile_audio_devices(&mut self, force_emit: bool) {
+        let (effective, fallback) = resolve_effective_audio_device(
+            &self.configured_audio_device,
+            &self.available_audio_devices,
+        );
+        if effective != self.active_audio_device {
+            self.driver.set_audio_device(&effective);
+        }
+        self.active_audio_device = effective;
+        self.device_fallback_active = fallback;
+
+        let snapshot = (
+            self.available_audio_devices.clone(),
+            self.active_audio_device.clone(),
+            self.device_fallback_active,
+        );
+        if force_emit || self.last_emitted_devices.as_ref() != Some(&snapshot) {
+            self.last_emitted_devices = Some(snapshot);
+            self.emit(SessionEvent::AudioDevicesUpdated {
+                devices: self.available_audio_devices.clone(),
+                active_device: self.active_audio_device.clone(),
+                fallback_active: self.device_fallback_active,
+            })
+            .await;
+        }
+        self.maybe_emit_audio_pipeline().await;
+    }
+
     pub(super) async fn refresh_measured_audio_quality(&mut self) {
         if self.audio_quality.track_id.is_empty() || self.playback.loading_track {
             return;
@@ -101,51 +238,42 @@ impl SessionActor {
                 }
             }
         }
-        let local_kbps = self
-            .audio_quality
-            .local_file_bytes
-            .and_then(|bytes| compute_bitrate_kbps_from_bytes(bytes, self.playback.duration_secs));
-        let measured_kbps = self
-            .audio_quality
-            .stabilized_live_kbps
-            .or(local_kbps)
-            .or(fallback_kbps);
+        let measured_kbps = self.current_measured_kbps();
 
-        let Some(badge) = format_measured_audio_badge(
+        if let Some(badge) = format_measured_audio_badge(
             self.audio_quality.codec.as_deref(),
             measured_kbps,
             self.audio_quality.bit_depth,
             self.audio_quality.sample_rate_hz,
             Some(&self.audio_quality.base_badge),
-        ) else {
-            return;
-        };
+        ) {
+            if self.audio_quality.last_emitted_badge.as_deref() != Some(badge.as_str()) {
+                self.audio_quality.last_emitted_badge = Some(badge.clone());
+                self.playback.stream_badge = badge.clone();
 
-        if self.audio_quality.last_emitted_badge.as_deref() == Some(badge.as_str()) {
-            return;
+                let codec = self
+                    .audio_quality
+                    .codec
+                    .as_deref()
+                    .map(normalize_audio_codec_label);
+                let track_id = self.audio_quality.track_id.clone();
+                let sample_rate_hz = self.audio_quality.sample_rate_hz;
+                let bit_depth = self.audio_quality.bit_depth;
+
+                self.emit(SessionEvent::AudioQualityUpdated {
+                    generation: self.generation,
+                    track_id,
+                    badge,
+                    codec,
+                    bitrate_kbps: measured_kbps,
+                    sample_rate_hz,
+                    bit_depth,
+                })
+                .await;
+            }
         }
-        self.audio_quality.last_emitted_badge = Some(badge.clone());
-        self.playback.stream_badge = badge.clone();
 
-        let codec = self
-            .audio_quality
-            .codec
-            .as_deref()
-            .map(normalize_audio_codec_label);
-        let track_id = self.audio_quality.track_id.clone();
-        let sample_rate_hz = self.audio_quality.sample_rate_hz;
-        let bit_depth = self.audio_quality.bit_depth;
-
-        self.emit(SessionEvent::AudioQualityUpdated {
-            generation: self.generation,
-            track_id,
-            badge,
-            codec,
-            bitrate_kbps: measured_kbps,
-            sample_rate_hz,
-            bit_depth,
-        })
-        .await;
+        self.maybe_emit_audio_pipeline().await;
     }
 
     pub(super) async fn start_hifi_upgrade(&mut self) {

@@ -35,18 +35,23 @@ use sonata_core::scrobble::{ScrobbleClient, ScrobbleConfig, ScrobbleTracker};
 use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow};
 use sonata_core::updater::UpdateCheckResult;
 use sonata_runtime::auth::extract_browser_cookies;
-use sonata_runtime::config::{sanitize_crossfade_secs, AppConfig};
+use sonata_runtime::config::{sanitize_audio_device, sanitize_crossfade_secs, AppConfig};
 use sonata_runtime::connect::{
     ConnectHandle, ConnectServerConfig, PairedDeviceInfo, PendingPairRequest,
 };
 use sonata_runtime::hyprland;
 use sonata_runtime::player::{
-    MpvEvent, PlaybackAudioDriver, PlaybackSession, PlaybackSessionConfig, PlaybackSessionHandle,
-    PlaybackStreamSource, SessionCommand, SessionEvent, SessionPolicy,
+    AudioOutputDevice, AudioPipelineTelemetry, MpvEvent, PlaybackAudioDriver, PlaybackSession,
+    PlaybackSessionConfig, PlaybackSessionHandle, PlaybackStreamSource, SessionCommand,
+    SessionEvent, SessionPolicy,
 };
 use sonata_runtime::process::LinuxStreamResolver;
 use std::collections::VecDeque;
 use std::sync::atomic::AtomicU64;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
@@ -151,6 +156,9 @@ pub struct App {
     pub skip_silence: bool,
     pub video_mode: bool,
     pub sleep_timer_deadline: Option<Instant>,
+    pub audio_devices: Vec<AudioOutputDevice>,
+    pub audio_pipeline: AudioPipelineTelemetry,
+    pub audio_pipeline_opened_from_settings: bool,
     pub translated_lyrics: Option<Vec<String>>,
     pub romanized_lyrics: Option<Vec<String>>,
     pub server_client: sonata_core::providers::servers::ServerClient,
@@ -196,6 +204,21 @@ pub struct App {
     pub connect_error: Option<String>,
     pub pending_connect_seek: Option<(String, f64)>,
     pub last_connect_publish: Instant,
+    #[cfg(test)]
+    pub(crate) suppress_config_save: bool,
+    #[cfg(test)]
+    pub(crate) config_save_count: AtomicUsize,
+    #[cfg(test)]
+    pub(crate) test_temp_root: Option<std::path::PathBuf>,
+}
+
+#[cfg(test)]
+impl Drop for App {
+    fn drop(&mut self) {
+        if let Some(root) = self.test_temp_root.take() {
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
 }
 
 pub struct TuiListenSession {
@@ -233,13 +256,63 @@ impl App {
         driver: Arc<dyn PlaybackAudioDriver>,
         mpv_rx: mpsc::Receiver<MpvEvent>,
     ) -> (Self, mpsc::Receiver<SessionEvent>) {
-        let themes = Theme::load_for_tui(&AppConfig::themes_dir());
+        Self::new_with_paths(config, picker, tx, driver, mpv_rx, linux_core_paths(), true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_for_test(
+        mut config: AppConfig,
+    ) -> (
+        Self,
+        mpsc::Receiver<SessionEvent>,
+        mpsc::UnboundedReceiver<AppEvent>,
+    ) {
+        static TEST_SEQ: AtomicUsize = AtomicUsize::new(0);
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let temp_root =
+            std::env::temp_dir().join(format!("sonata-tui-test-{}-{seq}", std::process::id()));
+        let _ = std::fs::create_dir_all(&temp_root);
+        config.downloads_dir = Some(temp_root.join("downloads"));
+        config.suppress_image_warning = true;
+        config.discord_rpc_enabled = false;
+        config.local_music_enabled = false;
+        let paths = CorePaths::for_app_roots(temp_root.join("cfg"), temp_root.join("cache"));
+        let (app_tx, app_rx) = mpsc::unbounded_channel();
+        let (_mpv_tx, mpv_rx) = mpsc::channel(8);
+        let (mut app, session_rx) = Self::new_with_paths(
+            config,
+            Picker::halfblocks(),
+            app_tx,
+            Arc::new(sonata_runtime::player::NoopAudioDriver),
+            mpv_rx,
+            paths,
+            false,
+        );
+        app.suppress_config_save = true;
+        app.test_temp_root = Some(temp_root);
+        (app, session_rx, app_rx)
+    }
+
+    fn new_with_paths(
+        config: AppConfig,
+        picker: Picker,
+        tx: mpsc::UnboundedSender<AppEvent>,
+        driver: Arc<dyn PlaybackAudioDriver>,
+        mpv_rx: mpsc::Receiver<MpvEvent>,
+        paths: CorePaths,
+        enable_integrations: bool,
+    ) -> (Self, mpsc::Receiver<SessionEvent>) {
+        let themes = Theme::load_for_tui(&paths.themes_dir());
         let base_theme = themes
             .iter()
             .find(|t| t.name.eq_ignore_ascii_case(&config.theme))
             .cloned()
             .unwrap_or_else(Theme::catppuccin_mocha);
-        let hyprland_window = hyprland::find_terminal_window_address();
+        let hyprland_window = if enable_integrations {
+            hyprland::find_terminal_window_address()
+        } else {
+            None
+        };
 
         let show_warning =
             picker.protocol_type() == ProtocolType::Halfblocks && !config.suppress_image_warning;
@@ -250,15 +323,26 @@ impl App {
         };
 
         let http = build_http_client();
-        let paths = linux_core_paths();
         let cache_limit_bytes = Arc::new(AtomicU64::new(config.cache_limit_bytes()));
         let cookies = ExtractedCookies::default();
         let cache_db = CacheDb::open_with_paths(&paths, config.cache_limit_gb > 0);
         let download_store =
             sonata_runtime::downloads::DownloadStore::open(config.effective_downloads_dir()).ok();
-        let discord_rpc =
-            sonata_runtime::discord::DiscordRpcHandle::spawn(Self::discord_config_from(&config));
-        let mpris_tx = crate::mpris::spawn_mpris(tx.clone());
+        let discord_cfg = if enable_integrations {
+            Self::discord_config_from(&config)
+        } else {
+            sonata_runtime::discord::DiscordConfig {
+                enabled: false,
+                ..sonata_runtime::discord::DiscordConfig::default()
+            }
+        };
+        let discord_rpc = sonata_runtime::discord::DiscordRpcHandle::spawn(discord_cfg);
+        let mpris_tx = if enable_integrations {
+            crate::mpris::spawn_mpris(tx.clone())
+        } else {
+            let (mpris_tx, _mpris_rx) = mpsc::unbounded_channel();
+            mpris_tx
+        };
         let server_client = sonata_core::providers::servers::ServerClient::new(http.clone());
         let server_profiles =
             sonata_core::providers::servers::load_server_profiles(&paths).unwrap_or_default();
@@ -291,12 +375,21 @@ impl App {
         playback.shuffle = config.shuffle;
         playback.repeat = config.repeat_mode;
 
+        let initial_audio_device = sanitize_audio_device(&config.audio_device);
+        let initial_audio_exclusive = config.audio_exclusive;
+
         let mut session_cfg = PlaybackSessionConfig::for_client("tui");
         session_cfg.initial_volume = config.volume;
         session_cfg.initial_shuffle = config.shuffle;
         session_cfg.initial_repeat = config.repeat_mode;
         session_cfg.initial_gapless = config.gapless_enabled;
         session_cfg.initial_crossfade_secs = sanitize_crossfade_secs(config.crossfade_secs);
+        session_cfg.initial_eq_enabled = config.eq_enabled;
+        session_cfg.initial_eq_bands_db =
+            sonata_runtime::config::sanitize_eq_bands(config.eq_bands_db);
+        session_cfg.initial_normalization_mode = config.normalization_mode;
+        session_cfg.initial_audio_device = initial_audio_device.clone();
+        session_cfg.initial_audio_exclusive = initial_audio_exclusive;
         session_cfg.policy = SessionPolicy {
             hifi_substitution: config.hifi_substitution,
             jiosaavn_enabled: config.effective_jiosaavn_enabled(),
@@ -425,6 +518,18 @@ impl App {
             skip_silence: initial_skip_silence,
             video_mode: false,
             sleep_timer_deadline: None,
+            audio_devices: Vec::new(),
+            audio_pipeline: AudioPipelineTelemetry {
+                configured_device: initial_audio_device.clone(),
+                active_device: initial_audio_device.clone(),
+                audio_exclusive: initial_audio_exclusive,
+                exclusive_supported: sonata_runtime::player::mpv::audio_backend_supports_exclusive(
+                    &initial_audio_device,
+                    None,
+                ),
+                ..Default::default()
+            },
+            audio_pipeline_opened_from_settings: false,
             translated_lyrics: None,
             romanized_lyrics: None,
             server_client,
@@ -468,6 +573,12 @@ impl App {
             connect_error: None,
             pending_connect_seek: None,
             last_connect_publish: Instant::now(),
+            #[cfg(test)]
+            suppress_config_save: false,
+            #[cfg(test)]
+            config_save_count: AtomicUsize::new(0),
+            #[cfg(test)]
+            test_temp_root: None,
         };
         app.rebuild_sidebar();
         app.refresh_downloads();
@@ -1176,6 +1287,13 @@ impl App {
     }
 
     pub fn save_config_async(&self) {
+        #[cfg(test)]
+        {
+            self.config_save_count.fetch_add(1, Ordering::Relaxed);
+            if self.suppress_config_save {
+                return;
+            }
+        }
         let cfg = self.config.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn_blocking(move || {

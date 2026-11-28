@@ -25,6 +25,195 @@ pub const DEFAULT_PLAYBACK_SPEED: f64 = 1.0;
 pub const DEFAULT_VIDEO_QUALITY: &str = "Auto";
 pub const MAX_CROSSFADE_SECS: u8 = 12;
 pub const DEFAULT_CONNECT_DEVICE_NAME: &str = "Sonata Linux";
+pub const DEFAULT_AUDIO_DEVICE: &str = "auto";
+pub const EQ_BAND_COUNT: usize = 5;
+pub const EQ_BAND_FREQUENCIES_HZ: [u32; EQ_BAND_COUNT] = [60, 230, 910, 3600, 14000];
+pub const EQ_BAND_LABELS: [&str; EQ_BAND_COUNT] =
+    ["60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz"];
+pub const EQ_MIN_DB: f32 = -12.0;
+pub const EQ_MAX_DB: f32 = 12.0;
+pub const EQ_STEP_DB: f32 = 0.5;
+
+/// Audio loudness normalization mode shared across Sonata desktop and TUI clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum NormalizationMode {
+    #[default]
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "replaygain_track")]
+    ReplayGainTrack,
+    #[serde(rename = "replaygain_album")]
+    ReplayGainAlbum,
+    #[serde(rename = "dynamic")]
+    Dynamic,
+}
+
+impl NormalizationMode {
+    /// Cycles forward through the four normalization modes.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::ReplayGainTrack,
+            Self::ReplayGainTrack => Self::ReplayGainAlbum,
+            Self::ReplayGainAlbum => Self::Dynamic,
+            Self::Dynamic => Self::Off,
+        }
+    }
+
+    /// Cycles backward through the four normalization modes.
+    pub fn prev(self) -> Self {
+        match self {
+            Self::Off => Self::Dynamic,
+            Self::ReplayGainTrack => Self::Off,
+            Self::ReplayGainAlbum => Self::ReplayGainTrack,
+            Self::Dynamic => Self::ReplayGainAlbum,
+        }
+    }
+
+    /// Returns the English display label for this normalization mode.
+    pub fn label(self) -> &'static str {
+        self.label_for(AppLanguage::En)
+    }
+
+    /// Returns the localized display label for this normalization mode.
+    pub fn label_for(self, lang: AppLanguage) -> &'static str {
+        let s = crate::i18n::strings(lang);
+        match self {
+            Self::Off => s.norm_off,
+            Self::ReplayGainTrack => s.norm_replaygain_track,
+            Self::ReplayGainAlbum => s.norm_replaygain_album,
+            Self::Dynamic => s.norm_dynamic,
+        }
+    }
+}
+
+/// Built-in 5-band equalizer curves matching Sonata's Android DSP presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum EqPreset {
+    #[default]
+    Flat,
+    BassBoost,
+    Vocal,
+    Acoustic,
+    Electronic,
+    LateNight,
+    Custom,
+}
+
+impl EqPreset {
+    /// Ordered list of built-in selectable equalizer presets.
+    pub const BUILTIN: [Self; 6] = [
+        Self::Flat,
+        Self::BassBoost,
+        Self::Vocal,
+        Self::Acoustic,
+        Self::Electronic,
+        Self::LateNight,
+    ];
+
+    /// Returns the 5-band dB curve for built-in presets, or `None` for [`Self::Custom`].
+    pub fn bands_db(self) -> Option<[f32; EQ_BAND_COUNT]> {
+        match self {
+            Self::Flat => Some([0.0, 0.0, 0.0, 0.0, 0.0]),
+            Self::BassBoost => Some([4.5, 2.5, 0.0, 0.5, 1.0]),
+            Self::Vocal => Some([-1.5, 1.0, 3.5, 2.5, 0.5]),
+            Self::Acoustic => Some([2.0, 1.0, 1.5, 2.0, 2.5]),
+            Self::Electronic => Some([4.0, 2.0, -0.5, 2.0, 3.5]),
+            Self::LateNight => Some([2.5, 1.0, 0.0, -1.0, -2.5]),
+            Self::Custom => None,
+        }
+    }
+
+    /// Cycles forward through built-in presets (jumping from `Custom` to `Flat`).
+    pub fn next_builtin(self) -> Self {
+        match self {
+            Self::Flat => Self::BassBoost,
+            Self::BassBoost => Self::Vocal,
+            Self::Vocal => Self::Acoustic,
+            Self::Acoustic => Self::Electronic,
+            Self::Electronic => Self::LateNight,
+            Self::LateNight | Self::Custom => Self::Flat,
+        }
+    }
+
+    /// Cycles backward through built-in presets (jumping from `Custom` to `LateNight`).
+    pub fn prev_builtin(self) -> Self {
+        match self {
+            Self::Flat => Self::LateNight,
+            Self::BassBoost => Self::Flat,
+            Self::Vocal => Self::BassBoost,
+            Self::Acoustic => Self::Vocal,
+            Self::Electronic => Self::Acoustic,
+            Self::LateNight | Self::Custom => Self::Electronic,
+        }
+    }
+
+    /// Returns the English display label for this equalizer preset.
+    pub fn label(self) -> &'static str {
+        self.label_for(AppLanguage::En)
+    }
+
+    /// Returns the localized display label for this equalizer preset.
+    pub fn label_for(self, lang: AppLanguage) -> &'static str {
+        let s = crate::i18n::strings(lang);
+        match self {
+            Self::Flat => s.eq_preset_flat,
+            Self::BassBoost => s.eq_preset_bass_boost,
+            Self::Vocal => s.eq_preset_vocal,
+            Self::Acoustic => s.eq_preset_acoustic,
+            Self::Electronic => s.eq_preset_electronic,
+            Self::LateNight => s.eq_preset_late_night,
+            Self::Custom => s.eq_preset_custom,
+        }
+    }
+}
+
+/// Replaces non-finite band gains with `0.0` and clamps each band into `[-12.0, 12.0]` dB.
+pub fn sanitize_eq_bands(bands: [f32; EQ_BAND_COUNT]) -> [f32; EQ_BAND_COUNT] {
+    bands.map(|gain| {
+        if !gain.is_finite() {
+            return 0.0;
+        }
+        let clamped = gain.clamp(EQ_MIN_DB, EQ_MAX_DB);
+        if clamped == 0.0 {
+            0.0
+        } else {
+            clamped
+        }
+    })
+}
+
+/// Returns `true` when every equalizer band is effectively flat (`|gain| < 0.05` dB).
+pub fn eq_bands_are_flat(bands: &[f32; EQ_BAND_COUNT]) -> bool {
+    bands.iter().all(|gain| gain.abs() < 0.05)
+}
+
+/// Returns the negative headroom trim (`-max(0.0, max_band_db)`) preventing positive EQ clipping.
+pub fn eq_headroom_trim_db(bands: &[f32; EQ_BAND_COUNT]) -> f32 {
+    let sanitized = sanitize_eq_bands(*bands);
+    let max_boost = sanitized.into_iter().fold(0.0_f32, f32::max);
+    if max_boost <= 0.0 {
+        0.0
+    } else {
+        -max_boost
+    }
+}
+
+/// Matches a 5-band gain curve against the built-in presets, returning [`EqPreset::Custom`] otherwise.
+pub fn detect_eq_preset(bands: &[f32; EQ_BAND_COUNT]) -> EqPreset {
+    let sanitized = sanitize_eq_bands(*bands);
+    for preset in EqPreset::BUILTIN {
+        if let Some(curve) = preset.bands_db() {
+            if sanitized
+                .iter()
+                .zip(curve.iter())
+                .all(|(a, b)| (a - b).abs() < 0.05)
+            {
+                return preset;
+            }
+        }
+    }
+    EqPreset::Custom
+}
 
 fn default_true() -> bool {
     true
@@ -44,6 +233,20 @@ fn default_video_quality() -> String {
 
 fn default_connect_device_name() -> String {
     DEFAULT_CONNECT_DEVICE_NAME.to_string()
+}
+
+fn default_audio_device() -> String {
+    DEFAULT_AUDIO_DEVICE.to_string()
+}
+
+/// Trims an audio device identifier and falls back to [`DEFAULT_AUDIO_DEVICE`] (`"auto"`) when empty.
+pub fn sanitize_audio_device(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        DEFAULT_AUDIO_DEVICE.to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// Clamps crossfade duration into the supported `[0, 12]` seconds range.
@@ -320,6 +523,21 @@ pub struct AppConfig {
     /// Display name advertised by this Linux instance over Sonata Connect.
     #[serde(default = "default_connect_device_name")]
     pub connect_device_name: String,
+    /// Whether the 5-band parametric equalizer is enabled.
+    #[serde(default)]
+    pub eq_enabled: bool,
+    /// 5-band equalizer gains in dB (`60 Hz`, `230 Hz`, `910 Hz`, `3.6 kHz`, `14 kHz`).
+    #[serde(default)]
+    pub eq_bands_db: [f32; EQ_BAND_COUNT],
+    /// Audio loudness normalization mode (`Off`, `ReplayGainTrack`, `ReplayGainAlbum`, `Dynamic`).
+    #[serde(default)]
+    pub normalization_mode: NormalizationMode,
+    /// Selected `mpv` audio output device identifier (defaults to `"auto"`).
+    #[serde(default = "default_audio_device")]
+    pub audio_device: String,
+    /// Whether exclusive hardware audio mode (`--audio-exclusive=yes`) is requested.
+    #[serde(default)]
+    pub audio_exclusive: bool,
 }
 
 impl Default for AppConfig {
@@ -365,6 +583,11 @@ impl Default for AppConfig {
             crossfade_secs: 0,
             connect_enabled: false,
             connect_device_name: DEFAULT_CONNECT_DEVICE_NAME.to_string(),
+            eq_enabled: false,
+            eq_bands_db: [0.0; EQ_BAND_COUNT],
+            normalization_mode: NormalizationMode::Off,
+            audio_device: default_audio_device(),
+            audio_exclusive: false,
         }
     }
 }
@@ -573,6 +796,8 @@ error = "#f38ba8"
                 cfg.cache_limit_gb = cfg.cache_limit_gb.min(MAX_CACHE_LIMIT_GB);
                 cfg.playback_speed = sanitize_playback_speed(cfg.playback_speed);
                 cfg.crossfade_secs = sanitize_crossfade_secs(cfg.crossfade_secs);
+                cfg.eq_bands_db = sanitize_eq_bands(cfg.eq_bands_db);
+                cfg.audio_device = sanitize_audio_device(&cfg.audio_device);
                 if cfg.video_quality.trim().is_empty() {
                     cfg.video_quality = default_video_quality();
                 }
@@ -600,6 +825,8 @@ error = "#f38ba8"
         persisted.cache_limit_gb = persisted.cache_limit_gb.min(MAX_CACHE_LIMIT_GB);
         persisted.playback_speed = sanitize_playback_speed(persisted.playback_speed);
         persisted.crossfade_secs = sanitize_crossfade_secs(persisted.crossfade_secs);
+        persisted.eq_bands_db = sanitize_eq_bands(persisted.eq_bands_db);
+        persisted.audio_device = sanitize_audio_device(&persisted.audio_device);
         if persisted.video_quality.trim().is_empty() {
             persisted.video_quality = default_video_quality();
         }
@@ -951,5 +1178,133 @@ mod tests {
             & 0o777;
         assert_eq!(dir_mode, 0o700);
         assert_eq!(file_mode, 0o600);
+    }
+
+    #[test]
+    fn eq_constants_presets_helpers_and_config_roundtrip() {
+        use super::{
+            detect_eq_preset, eq_bands_are_flat, eq_headroom_trim_db, sanitize_eq_bands, EqPreset,
+            NormalizationMode, EQ_BAND_COUNT, EQ_BAND_FREQUENCIES_HZ, EQ_BAND_LABELS, EQ_MAX_DB,
+            EQ_MIN_DB, EQ_STEP_DB,
+        };
+
+        assert_eq!(EQ_BAND_COUNT, 5);
+        assert_eq!(EQ_BAND_FREQUENCIES_HZ, [60, 230, 910, 3600, 14000]);
+        assert_eq!(
+            EQ_BAND_LABELS,
+            ["60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz"]
+        );
+        assert!((EQ_MIN_DB - (-12.0)).abs() < 1e-6);
+        assert!((EQ_MAX_DB - 12.0).abs() < 1e-6);
+        assert!((EQ_STEP_DB - 0.5).abs() < 1e-6);
+
+        assert_eq!(
+            sanitize_eq_bands([f32::NAN, f32::INFINITY, -25.0, 25.0, -0.0]),
+            [0.0, 0.0, -12.0, 12.0, 0.0]
+        );
+        assert!(eq_bands_are_flat(&[0.0, 0.04, -0.04, 0.0, 0.0]));
+        assert!(!eq_bands_are_flat(&[0.0, 0.05, 0.0, 0.0, 0.0]));
+        assert!(!eq_bands_are_flat(&[f32::NAN, 0.0, 0.0, 0.0, 0.0]));
+
+        assert_eq!(eq_headroom_trim_db(&[0.0, 0.0, 0.0, 0.0, 0.0]), 0.0);
+        assert_eq!(eq_headroom_trim_db(&[-4.0, -1.5, -2.0, -3.0, -6.0]), 0.0);
+        assert_eq!(eq_headroom_trim_db(&[4.5, 2.5, 0.0, 0.5, 1.0]), -4.5);
+        assert_eq!(eq_headroom_trim_db(&[20.0, 0.0, 0.0, 0.0, 0.0]), -12.0);
+
+        for preset in EqPreset::BUILTIN {
+            let curve = preset.bands_db().expect("builtin preset has curve");
+            assert_eq!(detect_eq_preset(&curve), preset);
+        }
+        assert_eq!(
+            detect_eq_preset(&[1.0, 0.0, 0.0, 0.0, 0.0]),
+            EqPreset::Custom
+        );
+        assert_eq!(EqPreset::Custom.bands_db(), None);
+
+        // AppConfig defaults and legacy TOML compatibility
+        let default_cfg = AppConfig::default();
+        assert!(!default_cfg.eq_enabled);
+        assert_eq!(default_cfg.eq_bands_db, [0.0; 5]);
+        assert_eq!(default_cfg.normalization_mode, NormalizationMode::Off);
+
+        let legacy: AppConfig = toml::from_str("").expect("legacy empty config should parse");
+        assert!(!legacy.eq_enabled);
+        assert_eq!(legacy.eq_bands_db, [0.0; 5]);
+        assert_eq!(legacy.normalization_mode, NormalizationMode::Off);
+
+        // Serialization format + roundtrip + sanitization on save & load
+        let dir = TempTestDir::new("cfg_eq_norm_roundtrip");
+        let cfg_path = dir.path().join("config.toml");
+        let custom = AppConfig {
+            eq_enabled: true,
+            eq_bands_db: [15.0, -18.0, f32::NAN, 2.5, 1.0],
+            normalization_mode: NormalizationMode::ReplayGainAlbum,
+            ..AppConfig::default()
+        };
+        custom.save_to(&cfg_path).expect("save eq config");
+        let saved_toml = std::fs::read_to_string(&cfg_path).expect("read saved config");
+        assert!(saved_toml.contains("normalization_mode = \"replaygain_album\""));
+
+        let reloaded = AppConfig::load_from(&cfg_path);
+        assert!(reloaded.eq_enabled);
+        assert_eq!(reloaded.eq_bands_db, [12.0, -12.0, 0.0, 2.5, 1.0]);
+        assert_eq!(
+            reloaded.normalization_mode,
+            NormalizationMode::ReplayGainAlbum
+        );
+
+        let dynamic_cfg: AppConfig =
+            toml::from_str("normalization_mode = \"dynamic\"\n").expect("parse dynamic");
+        assert_eq!(dynamic_cfg.normalization_mode, NormalizationMode::Dynamic);
+        let track_cfg: AppConfig =
+            toml::from_str("normalization_mode = \"replaygain_track\"\n").expect("parse track");
+        assert_eq!(
+            track_cfg.normalization_mode,
+            NormalizationMode::ReplayGainTrack
+        );
+    }
+
+    #[test]
+    fn audio_device_and_exclusive_defaults_sanitize_and_roundtrip() {
+        use super::{sanitize_audio_device, DEFAULT_AUDIO_DEVICE};
+
+        assert_eq!(DEFAULT_AUDIO_DEVICE, "auto");
+        assert_eq!(sanitize_audio_device(""), "auto");
+        assert_eq!(sanitize_audio_device("   \t\n "), "auto");
+        assert_eq!(
+            sanitize_audio_device("  alsa/front:CARD=PCH,DEV=0  "),
+            "alsa/front:CARD=PCH,DEV=0"
+        );
+
+        let default_cfg = AppConfig::default();
+        assert_eq!(default_cfg.audio_device, "auto");
+        assert!(!default_cfg.audio_exclusive);
+
+        let legacy: AppConfig = toml::from_str("").expect("legacy empty config should parse");
+        assert_eq!(legacy.audio_device, "auto");
+        assert!(!legacy.audio_exclusive);
+
+        let dir = TempTestDir::new("cfg_audio_output_roundtrip");
+        let cfg_path = dir.path().join("config.toml");
+
+        let custom = AppConfig {
+            audio_device: "  alsa/hdmi:CARD=PCH,DEV=0  ".to_string(),
+            audio_exclusive: true,
+            ..AppConfig::default()
+        };
+        custom.save_to(&cfg_path).expect("save audio output config");
+        let saved_toml = std::fs::read_to_string(&cfg_path).expect("read saved config");
+        assert!(saved_toml.contains("audio_device = \"alsa/hdmi:CARD=PCH,DEV=0\""));
+        assert!(saved_toml.contains("audio_exclusive = true"));
+
+        let reloaded = AppConfig::load_from(&cfg_path);
+        assert_eq!(reloaded.audio_device, "alsa/hdmi:CARD=PCH,DEV=0");
+        assert!(reloaded.audio_exclusive);
+
+        let blank_device_path = dir.path().join("blank_audio_device.toml");
+        std::fs::write(&blank_device_path, "audio_device = \"   \"\n")
+            .expect("write blank audio_device");
+        let sanitized = AppConfig::load_from(&blank_device_path);
+        assert_eq!(sanitized.audio_device, "auto");
     }
 }

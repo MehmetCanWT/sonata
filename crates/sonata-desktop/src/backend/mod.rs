@@ -46,7 +46,10 @@ use sonata_core::redaction::sensitive_text;
 use sonata_core::scrobble::{ScrobbleClient, ScrobbleConfig, ScrobbleTracker};
 use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow};
 use sonata_runtime::auth::{list_supported_browsers, BrowserOption};
-use sonata_runtime::config::{sanitize_crossfade_secs, AppConfig};
+use sonata_runtime::config::{
+    detect_eq_preset, sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands,
+    sanitize_playback_speed, AppConfig, NormalizationMode, DEFAULT_AUDIO_DEVICE, EQ_BAND_COUNT,
+};
 use sonata_runtime::connect::{
     ConnectHandle, ConnectServerConfig, PairedDeviceInfo, PendingPairRequest,
 };
@@ -54,9 +57,11 @@ use sonata_runtime::discord::{DiscordRpcHandle, DiscordRpcStatus};
 use sonata_runtime::downloads::{DownloadStore, DownloadedCollection, DownloadedTrack};
 use sonata_runtime::hyprland;
 use sonata_runtime::media;
+use sonata_runtime::player::mpv::{audio_backend_supports_exclusive, is_bit_transparent_dsp};
 use sonata_runtime::player::{
-    MpvController, NoopAudioDriver, PlaybackAudioDriver, PlaybackSession, PlaybackSessionConfig,
-    PlaybackSessionHandle, PlaybackStreamSource, SessionCommand, SessionPolicy,
+    AudioOutputDevice, AudioPipelineTelemetry, MpvController, NoopAudioDriver, PlaybackAudioDriver,
+    PlaybackSession, PlaybackSessionConfig, PlaybackSessionHandle, PlaybackStreamSource,
+    SessionCommand, SessionPolicy,
 };
 use sonata_runtime::process::LinuxStreamResolver;
 use std::collections::{HashMap, HashSet};
@@ -147,8 +152,90 @@ pub(crate) fn upsert_server_profile(profiles: &mut Vec<ServerProfile>, profile: 
     }
 }
 
+pub(crate) fn compute_bit_transparent_dsp(
+    config: &AppConfig,
+    video_mode: bool,
+    playback_speed: f64,
+) -> bool {
+    is_bit_transparent_dsp(
+        config.skip_silence,
+        video_mode,
+        config.eq_enabled,
+        &config.eq_bands_db,
+        config.normalization_mode,
+        playback_speed,
+        sanitize_crossfade_secs(config.crossfade_secs),
+    )
+}
+
+pub(crate) fn apply_equalizer_state(
+    config: &mut AppConfig,
+    config_dirty: &mut bool,
+    status_line: &mut String,
+    lang: sonata_runtime::i18n::AppLanguage,
+    enabled: bool,
+    bands_db: [f32; EQ_BAND_COUNT],
+    persist: bool,
+) -> [f32; EQ_BAND_COUNT] {
+    let sanitized = sanitize_eq_bands(bands_db);
+    config.eq_enabled = enabled;
+    config.eq_bands_db = sanitized;
+    if persist {
+        *config_dirty = true;
+        let s = sonata_runtime::i18n::strings(lang);
+        *status_line = if enabled {
+            format!(
+                "{}: {}",
+                s.equalizer,
+                detect_eq_preset(&sanitized).label_for(lang)
+            )
+        } else {
+            format!("{}: {}", s.equalizer, s.disabled)
+        };
+    }
+    sanitized
+}
+
+pub(crate) fn apply_normalization_state(
+    config: &mut AppConfig,
+    config_dirty: &mut bool,
+    status_line: &mut String,
+    lang: sonata_runtime::i18n::AppLanguage,
+    mode: NormalizationMode,
+) {
+    config.normalization_mode = mode;
+    *config_dirty = true;
+    let s = sonata_runtime::i18n::strings(lang);
+    *status_line = format!("{}: {}", s.normalization, mode.label_for(lang));
+}
+
+pub(crate) fn default_audio_devices_for(
+    lang: sonata_runtime::i18n::AppLanguage,
+) -> Vec<AudioOutputDevice> {
+    let s = sonata_runtime::i18n::strings(lang);
+    vec![AudioOutputDevice {
+        name: DEFAULT_AUDIO_DEVICE.to_string(),
+        description: s.output_device_auto.to_string(),
+    }]
+}
+
+pub(crate) fn initial_audio_pipeline(config: &AppConfig) -> AudioPipelineTelemetry {
+    let configured_device = sanitize_audio_device(&config.audio_device);
+    AudioPipelineTelemetry {
+        source_label: String::new(),
+        delivery: "stream".to_string(),
+        configured_device: configured_device.clone(),
+        active_device: configured_device.clone(),
+        audio_exclusive: config.audio_exclusive,
+        exclusive_supported: audio_backend_supports_exclusive(&configured_device, None),
+        ..AudioPipelineTelemetry::default()
+    }
+}
+
 pub fn spawn_backend(win_tx: mpsc::UnboundedSender<UiWindowCmd>) -> anyhow::Result<BackendHandle> {
-    let config = AppConfig::load();
+    let mut config = AppConfig::load();
+    config.eq_bands_db = sanitize_eq_bands(config.eq_bands_db);
+    config.audio_device = sanitize_audio_device(&config.audio_device);
     let paths = linux_core_paths();
     let available_browsers = list_supported_browsers();
 
@@ -219,6 +306,12 @@ pub fn spawn_backend(win_tx: mpsc::UnboundedSender<UiWindowCmd>) -> anyhow::Resu
         s.loading_ytm_home.to_string()
     };
 
+    let initial_bit_transparent_dsp = compute_bit_transparent_dsp(
+        &config,
+        false,
+        sanitize_playback_speed(config.playback_speed),
+    );
+
     let initial_snapshot = Arc::new(DesktopSnapshot {
         config: config.clone(),
         active_nav: initial_nav,
@@ -286,6 +379,9 @@ pub fn spawn_backend(win_tx: mpsc::UnboundedSender<UiWindowCmd>) -> anyhow::Resu
         loading_track: false,
         playback_speed: config.playback_speed,
         skip_silence: config.skip_silence,
+        bit_transparent_dsp: initial_bit_transparent_dsp,
+        audio_devices: default_audio_devices_for(config.language),
+        audio_pipeline: initial_audio_pipeline(&config),
         sleep_timer_remaining_secs: None,
         video_mode: false,
         video_loading: false,
@@ -488,6 +584,9 @@ struct BackendEngine {
     pub(super) last_lyrics_export_key: Option<String>,
     pub(super) playback_speed: f64,
     pub(super) skip_silence: bool,
+    pub(super) bit_transparent_dsp: bool,
+    pub(super) audio_devices: Vec<AudioOutputDevice>,
+    pub(super) audio_pipeline: AudioPipelineTelemetry,
     pub(super) sleep_timer_deadline: Option<Instant>,
     pub(super) video_mode: bool,
     pub(super) video_loading: bool,
@@ -593,6 +692,8 @@ async fn run_backend_loop(
         config.language
     };
     config.language = initial_lang;
+    config.eq_bands_db = sanitize_eq_bands(config.eq_bands_db);
+    config.audio_device = sanitize_audio_device(&config.audio_device);
     let ytm = YtMusicClient::new(http.clone(), cookies.clone()).with_language(initial_lang.code());
     let mut resolver = LinuxStreamResolver::with_profile(
         http.clone(),
@@ -630,6 +731,11 @@ async fn run_backend_loop(
     session_cfg.initial_repeat = config.repeat_mode;
     session_cfg.initial_gapless = config.gapless_enabled;
     session_cfg.initial_crossfade_secs = sanitize_crossfade_secs(config.crossfade_secs);
+    session_cfg.initial_eq_enabled = config.eq_enabled;
+    session_cfg.initial_eq_bands_db = sanitize_eq_bands(config.eq_bands_db);
+    session_cfg.initial_normalization_mode = config.normalization_mode;
+    session_cfg.initial_audio_device = config.audio_device.clone();
+    session_cfg.initial_audio_exclusive = config.audio_exclusive;
     session_cfg.policy = SessionPolicy {
         hifi_substitution: config.hifi_substitution,
         jiosaavn_enabled: config.effective_jiosaavn_enabled(),
@@ -655,6 +761,7 @@ async fn run_backend_loop(
 
     let initial_speed = sonata_runtime::config::sanitize_playback_speed(config.playback_speed);
     let initial_skip_silence = config.skip_silence;
+    let initial_bit_transparent_dsp = compute_bit_transparent_dsp(&config, false, initial_speed);
     if (initial_speed - sonata_runtime::config::DEFAULT_PLAYBACK_SPEED).abs() > 1e-6 {
         let _ = session
             .send(SessionCommand::SetPlaybackSpeed(initial_speed))
@@ -675,6 +782,8 @@ async fn run_backend_loop(
     } else {
         NavTarget::Home
     };
+    let initial_audio_devices = default_audio_devices_for(initial_lang);
+    let initial_audio_pipeline = initial_audio_pipeline(&config);
     let mut engine = BackendEngine {
         config,
         paths,
@@ -777,6 +886,9 @@ async fn run_backend_loop(
         last_lyrics_export_key: None,
         playback_speed: initial_speed,
         skip_silence: initial_skip_silence,
+        bit_transparent_dsp: initial_bit_transparent_dsp,
+        audio_devices: initial_audio_devices,
+        audio_pipeline: initial_audio_pipeline,
         sleep_timer_deadline: None,
         video_mode: false,
         video_loading: false,
@@ -974,6 +1086,11 @@ impl BackendEngine {
                 db.put_library(source, &playlists);
             });
         }
+    }
+
+    pub(super) fn refresh_bit_transparent_dsp(&mut self) {
+        self.bit_transparent_dsp =
+            compute_bit_transparent_dsp(&self.config, self.video_mode, self.playback_speed);
     }
 
     fn session_policy(&self) -> SessionPolicy {
@@ -1645,6 +1762,7 @@ impl BackendEngine {
                 let sanitized = sonata_runtime::config::sanitize_playback_speed(speed);
                 self.playback_speed = sanitized;
                 self.config.playback_speed = sanitized;
+                self.refresh_bit_transparent_dsp();
                 self.save_config_async();
                 let _ = self
                     .session
@@ -1657,6 +1775,7 @@ impl BackendEngine {
             BackendCmd::ToggleSkipSilence => {
                 self.config.skip_silence = !self.config.skip_silence;
                 self.skip_silence = self.config.skip_silence && !self.video_mode;
+                self.refresh_bit_transparent_dsp();
                 self.save_config_async();
                 let _ = self
                     .session
@@ -1958,6 +2077,7 @@ impl BackendEngine {
             BackendCmd::SetCrossfade(secs) => {
                 let clamped = sanitize_crossfade_secs(secs);
                 self.config.crossfade_secs = clamped;
+                self.refresh_bit_transparent_dsp();
                 self.save_config_async();
                 let _ = self
                     .session
@@ -1969,6 +2089,82 @@ impl BackendEngine {
                 } else {
                     format!("{}: {clamped}s", s.crossfade)
                 };
+            }
+            BackendCmd::SetEqualizer {
+                enabled,
+                bands_db,
+                persist,
+            } => {
+                let sanitized = apply_equalizer_state(
+                    &mut self.config,
+                    &mut self.config_dirty,
+                    &mut self.status_line,
+                    self.ytm_language,
+                    enabled,
+                    bands_db,
+                    persist,
+                );
+                self.refresh_bit_transparent_dsp();
+                let _ = self
+                    .session
+                    .send(SessionCommand::SetEqualizer {
+                        enabled,
+                        bands_db: sanitized,
+                    })
+                    .await;
+            }
+            BackendCmd::SetNormalizationMode(mode) => {
+                apply_normalization_state(
+                    &mut self.config,
+                    &mut self.config_dirty,
+                    &mut self.status_line,
+                    self.ytm_language,
+                    mode,
+                );
+                self.refresh_bit_transparent_dsp();
+                let _ = self
+                    .session
+                    .send(SessionCommand::SetNormalizationMode(mode))
+                    .await;
+            }
+            BackendCmd::SetAudioDevice { device } => {
+                let sanitized = sanitize_audio_device(&device);
+                self.config.audio_device = sanitized.clone();
+                self.audio_pipeline.configured_device = sanitized.clone();
+                self.save_config_async();
+                let _ = self
+                    .session
+                    .send(SessionCommand::SetAudioDevice(sanitized.clone()))
+                    .await;
+                let s = sonata_runtime::i18n::strings(self.config.language);
+                let label = if sanitized == DEFAULT_AUDIO_DEVICE {
+                    s.output_device_auto
+                } else {
+                    self.audio_devices
+                        .iter()
+                        .find(|d| d.name == sanitized)
+                        .map(|d| d.description.as_str())
+                        .unwrap_or(sanitized.as_str())
+                };
+                self.status_line = format!("{}: {}", s.output_device, label);
+            }
+            BackendCmd::SetAudioExclusive { enabled } => {
+                self.config.audio_exclusive = enabled;
+                self.audio_pipeline.audio_exclusive = enabled;
+                self.save_config_async();
+                let _ = self
+                    .session
+                    .send(SessionCommand::SetAudioExclusive(enabled))
+                    .await;
+                let s = sonata_runtime::i18n::strings(self.config.language);
+                self.status_line = format!(
+                    "{}: {}",
+                    s.exclusive_mode,
+                    if enabled { s.enabled } else { s.disabled }
+                );
+            }
+            BackendCmd::RefreshAudioDevices => {
+                let _ = self.session.send(SessionCommand::RefreshAudioDevices).await;
             }
             BackendCmd::SaveScrobbleConfig {
                 lastfm_enabled,
@@ -3104,6 +3300,7 @@ impl BackendEngine {
     async fn publish(&mut self, notify_integrations: bool) {
         self.export_now_playing();
         self.publish_connect_snapshot();
+        self.refresh_bit_transparent_dsp();
         if self.config_dirty {
             self.config_dirty = false;
             self.save_config_async();
@@ -3187,6 +3384,9 @@ impl BackendEngine {
             loading_track: self.playback.loading_track,
             playback_speed: self.playback_speed,
             skip_silence: self.skip_silence,
+            bit_transparent_dsp: self.bit_transparent_dsp,
+            audio_devices: self.audio_devices.clone(),
+            audio_pipeline: self.audio_pipeline.clone(),
             sleep_timer_remaining_secs: self.remaining_sleep_secs(),
             video_mode: self.video_mode,
             video_loading: self.video_loading,
@@ -3416,6 +3616,9 @@ mod tests {
             loading_track: false,
             playback_speed: 1.0,
             skip_silence: false,
+            bit_transparent_dsp: true,
+            audio_devices: Vec::new(),
+            audio_pipeline: AudioPipelineTelemetry::default(),
             sleep_timer_remaining_secs: None,
             video_mode: false,
             video_loading: false,
@@ -3560,5 +3763,82 @@ mod tests {
 
         upsert_server_profile(&mut profiles, sample_server_profile("s3", "Server 3", true));
         assert_eq!(profiles.len(), 3);
+    }
+
+    #[test]
+    fn equalizer_and_normalization_updates_respect_persist_and_sanitization() {
+        let mut cfg = AppConfig::default();
+        let mut dirty = false;
+        let mut status = "Ready".to_string();
+
+        let live_bands = apply_equalizer_state(
+            &mut cfg,
+            &mut dirty,
+            &mut status,
+            sonata_runtime::i18n::AppLanguage::En,
+            true,
+            [18.0, -15.0, f32::NAN, 1.5, 0.0],
+            false,
+        );
+        assert!(cfg.eq_enabled);
+        assert_eq!(live_bands, [12.0, -12.0, 0.0, 1.5, 0.0]);
+        assert_eq!(cfg.eq_bands_db, [12.0, -12.0, 0.0, 1.5, 0.0]);
+        assert!(
+            !dirty,
+            "live slider drag (persist: false) must not mark config dirty"
+        );
+        assert_eq!(status, "Ready");
+
+        let committed_bands = apply_equalizer_state(
+            &mut cfg,
+            &mut dirty,
+            &mut status,
+            sonata_runtime::i18n::AppLanguage::En,
+            true,
+            [4.5, 2.5, 0.0, 0.5, 1.0],
+            true,
+        );
+        assert_eq!(committed_bands, [4.5, 2.5, 0.0, 0.5, 1.0]);
+        assert!(dirty, "persist: true must mark config dirty");
+        assert!(status.contains("Equalizer"));
+        assert!(status.contains("Bass Boost"));
+
+        dirty = false;
+        apply_normalization_state(
+            &mut cfg,
+            &mut dirty,
+            &mut status,
+            sonata_runtime::i18n::AppLanguage::En,
+            NormalizationMode::Dynamic,
+        );
+        assert_eq!(cfg.normalization_mode, NormalizationMode::Dynamic);
+        assert!(dirty);
+        assert!(status.contains("Dynamic"));
+    }
+
+    #[test]
+    fn bit_transparent_dsp_tracks_video_mode_and_active_stages() {
+        let mut cfg = AppConfig::default();
+        assert!(compute_bit_transparent_dsp(&cfg, false, 1.0));
+        assert!(compute_bit_transparent_dsp(&cfg, true, 1.0));
+
+        // Video mode bypasses Skip Silence only.
+        cfg.skip_silence = true;
+        assert!(!compute_bit_transparent_dsp(&cfg, false, 1.0));
+        assert!(compute_bit_transparent_dsp(&cfg, true, 1.0));
+
+        // EQ with non-flat bands remains active in Video Mode.
+        cfg.eq_enabled = true;
+        cfg.eq_bands_db = [2.0, 0.0, 0.0, 0.0, 0.0];
+        assert!(!compute_bit_transparent_dsp(&cfg, true, 1.0));
+
+        // Flat EQ curve does not break bit transparency.
+        cfg.eq_bands_db = [0.0; EQ_BAND_COUNT];
+        assert!(compute_bit_transparent_dsp(&cfg, true, 1.0));
+        assert!(!compute_bit_transparent_dsp(&cfg, false, 1.0));
+
+        // Normalization remains active in Video Mode.
+        cfg.normalization_mode = NormalizationMode::ReplayGainTrack;
+        assert!(!compute_bit_transparent_dsp(&cfg, true, 1.0));
     }
 }

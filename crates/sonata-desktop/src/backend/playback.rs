@@ -415,6 +415,7 @@ impl BackendEngine {
                 if self.video_mode {
                     self.video_mode = false;
                     self.skip_silence = self.config.skip_silence;
+                    self.refresh_bit_transparent_dsp();
                     let _ = self
                         .session
                         .send(SessionCommand::SetVideoMode {
@@ -775,6 +776,8 @@ impl BackendEngine {
                 self.playback.loading_track = false;
                 self.upgrading_quality = false;
                 self.video_mode = false;
+                self.skip_silence = self.config.skip_silence;
+                self.refresh_bit_transparent_dsp();
                 self.video_loading = false;
                 self.music_video_candidate = None;
                 self.resolved_music_video = None;
@@ -822,12 +825,36 @@ impl BackendEngine {
                 self.playback_speed = playback_speed;
                 self.skip_silence = skip_silence;
                 self.video_mode = video_mode;
+                self.refresh_bit_transparent_dsp();
                 self.sleep_timer_deadline = sleep_timer_remaining_secs
                     .filter(|&s| s > 0)
                     .map(|secs| Instant::now() + Duration::from_secs(secs));
                 self.sync_discord_rpc();
             }
             SessionEvent::PrecacheUpdated { .. } => {}
+            SessionEvent::AudioDevicesUpdated {
+                devices,
+                active_device,
+                fallback_active,
+            } => {
+                let prev_fallback = self.audio_pipeline.device_fallback_active;
+                self.audio_devices = devices;
+                self.audio_pipeline.active_device = active_device;
+                self.audio_pipeline.device_fallback_active = fallback_active;
+                self.notify_audio_fallback_if_new(prev_fallback);
+            }
+            SessionEvent::AudioPipelineUpdated(telemetry) => {
+                let prev_fallback = self.audio_pipeline.device_fallback_active;
+                self.audio_pipeline = telemetry;
+                self.notify_audio_fallback_if_new(prev_fallback);
+            }
+        }
+    }
+
+    fn notify_audio_fallback_if_new(&mut self, prev_fallback: bool) {
+        if self.audio_pipeline.device_fallback_active && !prev_fallback {
+            let s = sonata_runtime::i18n::strings(self.config.language);
+            self.status_line = s.output_device_fallback_notice.to_string();
         }
     }
 
@@ -902,6 +929,7 @@ impl BackendEngine {
             self.video_mode = false;
             self.video_loading = false;
             self.skip_silence = self.config.skip_silence;
+            self.refresh_bit_transparent_dsp();
             self.playback.position_secs = music_pos;
             if let Some(ref backup) = self.audio_stream_badge_backup {
                 self.playback.stream_badge = backup.clone();
@@ -1024,6 +1052,7 @@ impl BackendEngine {
         self.video_mode = true;
         self.video_loading = false;
         self.skip_silence = false;
+        self.refresh_bit_transparent_dsp();
         self.playback.position_secs = seek_secs;
         let q_label = if stream.quality_label.trim().is_empty() {
             format!("{}p", stream.height)
@@ -1490,6 +1519,23 @@ impl BackendEngine {
         let motion_art_path_str = motion_art_path.map(|p| p.to_string_lossy().into_owned());
         let motion_art_url = motion_art_path.and_then(|p| media::path_to_file_url(p));
 
+        let audio_device = if self.audio_pipeline.active_device.is_empty() {
+            sonata_runtime::config::sanitize_audio_device(&self.config.audio_device)
+        } else {
+            self.audio_pipeline.active_device.clone()
+        };
+        let audio_telemetry = media::NowPlayingAudioTelemetry {
+            audio_device,
+            current_ao: self.audio_pipeline.current_ao.clone(),
+            audio_exclusive: self.audio_pipeline.audio_exclusive,
+            bit_transparent_dsp: self.bit_transparent_dsp,
+            input_sample_rate_hz: self.audio_pipeline.input_sample_rate_hz,
+            output_sample_rate_hz: self.audio_pipeline.output_sample_rate_hz,
+            input_bit_depth: self.audio_pipeline.input_bit_depth,
+            output_bit_depth: self.audio_pipeline.output_bit_depth,
+            resampled: self.audio_pipeline.resampled,
+        };
+
         let export = media::NowPlayingExport::build(media::NowPlayingInput {
             client: "desktop",
             status,
@@ -1506,7 +1552,8 @@ impl BackendEngine {
             motion_art_path: motion_art_path_str.as_deref(),
             motion_art_url: motion_art_url.as_deref(),
             ambient_rgb: Some(self.ambient_rgb),
-        });
+        })
+        .with_audio(Some(audio_telemetry.clone()));
 
         let lyrics_key = format!(
             "{track_id}|{}|{}|{:?}|{}|{}",
@@ -1546,6 +1593,7 @@ impl BackendEngine {
             motion_art_path: motion_art_path_str,
             pos_secs,
             dur_secs,
+            audio: Some(audio_telemetry),
         };
         if self.last_exported_state.as_ref() == Some(&fingerprint) {
             return;
@@ -1684,5 +1732,79 @@ mod tests {
         // Second segment: music 40s -> video 60s
         assert!((map_music_to_video_secs(40.0, &segments) - 60.0).abs() < 1e-3);
         assert!((map_video_to_music_secs(60.0, &segments) - 40.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn now_playing_audio_telemetry_serializes_and_changes_export_fingerprint() {
+        let audio_a = media::NowPlayingAudioTelemetry {
+            audio_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+            current_ao: Some("alsa".to_string()),
+            audio_exclusive: true,
+            bit_transparent_dsp: true,
+            input_sample_rate_hz: Some(96_000),
+            output_sample_rate_hz: Some(96_000),
+            input_bit_depth: Some(24),
+            output_bit_depth: Some(24),
+            resampled: false,
+        };
+        let mut audio_b = audio_a.clone();
+        audio_b.resampled = true;
+        audio_b.output_sample_rate_hz = Some(48_000);
+
+        let fp_a = ExportFingerprint {
+            track_id: "test-track-1".to_string(),
+            status: "Playing".to_string(),
+            lyric: None,
+            lyric_index: None,
+            lyric_word_index: None,
+            lyrics_state: "Idle".to_string(),
+            has_translation: false,
+            has_romanization: false,
+            art_path: None,
+            motion_art_path: None,
+            pos_secs: 10,
+            dur_secs: 180,
+            audio: Some(audio_a.clone()),
+        };
+        let fp_b = ExportFingerprint {
+            audio: Some(audio_b),
+            ..fp_a.clone()
+        };
+        assert_ne!(fp_a, fp_b);
+
+        let export = media::NowPlayingExport::build(media::NowPlayingInput {
+            client: "desktop",
+            status: "Playing",
+            track: None,
+            quality: "FLAC",
+            position_secs: 10.0,
+            duration_secs: 180.0,
+            lyrics: &LyricsState::Idle,
+            lyric_position_secs: 10.0,
+            translated_lyrics: None,
+            romanized_lyrics: None,
+            art_path: None,
+            art_url: None,
+            motion_art_path: None,
+            motion_art_url: None,
+            ambient_rgb: None,
+        })
+        .with_audio(Some(audio_a));
+        let json = serde_json::to_value(&export).expect("serialize NowPlayingExport");
+        assert_eq!(
+            json["audio"]["audio_device"],
+            serde_json::json!("alsa/hw:CARD=DAC,DEV=0")
+        );
+        assert_eq!(json["audio"]["current_ao"], serde_json::json!("alsa"));
+        assert_eq!(json["audio"]["audio_exclusive"], serde_json::json!(true));
+        assert_eq!(
+            json["audio"]["bit_transparent_dsp"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            json["audio"]["input_sample_rate_hz"],
+            serde_json::json!(96_000)
+        );
+        assert_eq!(json["audio"]["resampled"], serde_json::json!(false));
     }
 }

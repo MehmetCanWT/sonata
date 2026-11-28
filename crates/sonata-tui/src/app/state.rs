@@ -524,6 +524,10 @@ pub enum ActiveModal {
     LastFmConfig(LastFmFormState),
     ListenBrainzConfig(ListenBrainzFormState),
     ConnectManager(usize),
+    Equalizer {
+        selected_band: usize,
+    },
+    AudioPipeline,
     Help,
 }
 
@@ -866,6 +870,7 @@ pub struct ExportFingerprint {
     pub(super) motion_art_path: Option<String>,
     pub(super) pos_secs: u64,
     pub(super) dur_secs: u64,
+    pub(super) audio: Option<sonata_runtime::media::NowPlayingAudioTelemetry>,
 }
 
 impl App {

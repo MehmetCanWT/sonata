@@ -25,11 +25,15 @@ use sonata_core::providers::{Playlist, ProviderSource, Track};
 use sonata_core::stats::{StatsSummary, StatsWindow};
 use sonata_core::updater::UpdateCheckResult;
 use sonata_runtime::auth::BrowserOption;
-use sonata_runtime::config::{AppConfig, ProviderMode};
+use sonata_runtime::config::{
+    sanitize_audio_device, sanitize_eq_bands, AppConfig, NormalizationMode, ProviderMode,
+    EQ_BAND_COUNT,
+};
 use sonata_runtime::connect::{PairedDeviceInfo, PendingPairRequest};
 use sonata_runtime::discord::DiscordRpcStatus;
 use sonata_runtime::downloads::{DownloadedCollection, DownloadedTrack};
 use sonata_runtime::i18n::AppLanguage;
+use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -656,6 +660,72 @@ impl From<&UpdateCheckResult> for UiUpdateCheckDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct AudioOutputDeviceDto {
+    pub name: String,
+    pub description: String,
+}
+
+impl From<&AudioOutputDevice> for AudioOutputDeviceDto {
+    fn from(d: &AudioOutputDevice) -> Self {
+        Self {
+            name: d.name.clone(),
+            description: d.description.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AudioPipelineDto {
+    pub source_label: String,
+    pub delivery: String,
+    pub codec: Option<String>,
+    pub bitrate_kbps: Option<u32>,
+    pub input_sample_rate_hz: Option<u32>,
+    pub input_bit_depth: Option<u8>,
+    pub input_channels: Option<u32>,
+    pub output_sample_rate_hz: Option<u32>,
+    pub output_bit_depth: Option<u8>,
+    pub output_channels: Option<u32>,
+    pub resampled: bool,
+    pub current_ao: Option<String>,
+    pub configured_device: String,
+    pub active_device: String,
+    pub device_fallback_active: bool,
+    pub audio_exclusive: bool,
+    pub exclusive_supported: bool,
+}
+
+impl From<&AudioPipelineTelemetry> for AudioPipelineDto {
+    fn from(p: &AudioPipelineTelemetry) -> Self {
+        let delivery = match p.delivery.as_str() {
+            "offline" => "offline",
+            "cached" => "cached",
+            _ => "stream",
+        }
+        .to_string();
+        Self {
+            source_label: p.source_label.clone(),
+            delivery,
+            codec: p.codec.clone(),
+            bitrate_kbps: p.bitrate_kbps,
+            input_sample_rate_hz: p.input_sample_rate_hz,
+            input_bit_depth: p.input_bit_depth,
+            input_channels: p.input_channels,
+            output_sample_rate_hz: p.output_sample_rate_hz,
+            output_bit_depth: p.output_bit_depth,
+            output_channels: p.output_channels,
+            resampled: p.resampled,
+            current_ao: p.current_ao.clone(),
+            configured_device: p.configured_device.clone(),
+            active_device: p.active_device.clone(),
+            device_fallback_active: p.device_fallback_active,
+            audio_exclusive: p.audio_exclusive,
+            exclusive_supported: p.exclusive_supported,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct UiConfigDto {
     pub language: AppLanguage,
     pub volume: u8,
@@ -684,8 +754,25 @@ pub struct UiConfigDto {
     pub local_music_dirs: Vec<String>,
     pub gapless_enabled: bool,
     pub crossfade_secs: u8,
+    pub eq_enabled: bool,
+    pub eq_bands_db: [f32; EQ_BAND_COUNT],
+    pub normalization_mode: NormalizationMode,
+    pub audio_device: String,
+    pub audio_exclusive: bool,
     pub connect_enabled: bool,
     pub connect_device_name: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn sanitize_eq_bands_slice(bands: &[f32]) -> [f32; EQ_BAND_COUNT] {
+    let mut fixed = [0.0_f32; EQ_BAND_COUNT];
+    for (dst, src) in fixed.iter_mut().zip(bands.iter().copied()) {
+        *dst = src;
+    }
+    sanitize_eq_bands(fixed)
 }
 
 impl From<&AppConfig> for UiConfigDto {
@@ -725,6 +812,11 @@ impl From<&AppConfig> for UiConfigDto {
                 .collect(),
             gapless_enabled: c.gapless_enabled,
             crossfade_secs: c.crossfade_secs,
+            eq_enabled: c.eq_enabled,
+            eq_bands_db: sanitize_eq_bands(c.eq_bands_db),
+            normalization_mode: c.normalization_mode,
+            audio_device: sanitize_audio_device(&c.audio_device),
+            audio_exclusive: c.audio_exclusive,
             connect_enabled: c.connect_enabled,
             connect_device_name: c.connect_device_name.clone(),
         }
@@ -799,6 +891,9 @@ pub struct UiSnapshotDto {
     pub loading_track: bool,
     pub playback_speed: f64,
     pub skip_silence: bool,
+    pub bit_transparent_dsp: bool,
+    pub audio_devices: Vec<AudioOutputDeviceDto>,
+    pub audio_pipeline: AudioPipelineDto,
     pub sleep_timer_remaining_secs: Option<u64>,
     pub video_mode: bool,
     pub video_loading: bool,
@@ -953,6 +1048,13 @@ impl From<&DesktopSnapshot> for UiSnapshotDto {
             loading_track: s.loading_track,
             playback_speed: s.playback_speed,
             skip_silence: s.skip_silence,
+            bit_transparent_dsp: s.bit_transparent_dsp,
+            audio_devices: s
+                .audio_devices
+                .iter()
+                .map(AudioOutputDeviceDto::from)
+                .collect(),
+            audio_pipeline: AudioPipelineDto::from(&s.audio_pipeline),
             sleep_timer_remaining_secs: s.sleep_timer_remaining_secs,
             video_mode: s.video_mode,
             video_loading: s.video_loading,
@@ -1305,6 +1407,22 @@ pub enum BackendCmdDto {
     SetCrossfade {
         secs: u8,
     },
+    SetEqualizer {
+        enabled: bool,
+        bands_db: Vec<f32>,
+        #[serde(default = "default_true")]
+        persist: bool,
+    },
+    SetNormalizationMode {
+        mode: NormalizationMode,
+    },
+    SetAudioDevice {
+        device: String,
+    },
+    SetAudioExclusive {
+        enabled: bool,
+    },
+    RefreshAudioDevices,
     SaveScrobbleConfig {
         lastfm_enabled: bool,
         lastfm_api_key: String,
@@ -1585,6 +1703,19 @@ impl From<BackendCmdDto> for BackendCmd {
             BackendCmdDto::SetUiCompact { compact } => Self::SetUiCompact(compact),
             BackendCmdDto::ToggleGapless => Self::ToggleGapless,
             BackendCmdDto::SetCrossfade { secs } => Self::SetCrossfade(secs),
+            BackendCmdDto::SetEqualizer {
+                enabled,
+                bands_db,
+                persist,
+            } => Self::SetEqualizer {
+                enabled,
+                bands_db: sanitize_eq_bands_slice(&bands_db),
+                persist,
+            },
+            BackendCmdDto::SetNormalizationMode { mode } => Self::SetNormalizationMode(mode),
+            BackendCmdDto::SetAudioDevice { device } => Self::SetAudioDevice { device },
+            BackendCmdDto::SetAudioExclusive { enabled } => Self::SetAudioExclusive { enabled },
+            BackendCmdDto::RefreshAudioDevices => Self::RefreshAudioDevices,
             BackendCmdDto::SaveScrobbleConfig {
                 lastfm_enabled,
                 lastfm_api_key,
@@ -1676,6 +1807,7 @@ fn snapshot_structure_fingerprint(snap: &DesktopSnapshot) -> u64 {
     snap.upgrading_quality.hash(&mut h);
     snap.playback_speed.to_bits().hash(&mut h);
     snap.skip_silence.hash(&mut h);
+    snap.bit_transparent_dsp.hash(&mut h);
     snap.sleep_timer_remaining_secs.hash(&mut h);
     snap.art_path.hash(&mut h);
     snap.motion_cover_path.hash(&mut h);
@@ -1686,6 +1818,35 @@ fn snapshot_structure_fingerprint(snap: &DesktopSnapshot) -> u64 {
     snap.config.jiosaavn_enabled.hash(&mut h);
     snap.config.gapless_enabled.hash(&mut h);
     snap.config.crossfade_secs.hash(&mut h);
+    snap.config.eq_enabled.hash(&mut h);
+    for band in sanitize_eq_bands(snap.config.eq_bands_db) {
+        band.to_bits().hash(&mut h);
+    }
+    format!("{:?}", snap.config.normalization_mode).hash(&mut h);
+    sanitize_audio_device(&snap.config.audio_device).hash(&mut h);
+    snap.config.audio_exclusive.hash(&mut h);
+    snap.audio_devices.len().hash(&mut h);
+    for dev in &snap.audio_devices {
+        dev.name.hash(&mut h);
+        dev.description.hash(&mut h);
+    }
+    snap.audio_pipeline.source_label.hash(&mut h);
+    snap.audio_pipeline.delivery.hash(&mut h);
+    snap.audio_pipeline.codec.hash(&mut h);
+    snap.audio_pipeline.bitrate_kbps.hash(&mut h);
+    snap.audio_pipeline.input_sample_rate_hz.hash(&mut h);
+    snap.audio_pipeline.input_bit_depth.hash(&mut h);
+    snap.audio_pipeline.input_channels.hash(&mut h);
+    snap.audio_pipeline.output_sample_rate_hz.hash(&mut h);
+    snap.audio_pipeline.output_bit_depth.hash(&mut h);
+    snap.audio_pipeline.output_channels.hash(&mut h);
+    snap.audio_pipeline.resampled.hash(&mut h);
+    snap.audio_pipeline.current_ao.hash(&mut h);
+    snap.audio_pipeline.configured_device.hash(&mut h);
+    snap.audio_pipeline.active_device.hash(&mut h);
+    snap.audio_pipeline.device_fallback_active.hash(&mut h);
+    snap.audio_pipeline.audio_exclusive.hash(&mut h);
+    snap.audio_pipeline.exclusive_supported.hash(&mut h);
     snap.config.personal_only_mode.hash(&mut h);
     snap.config.motion_covers.hash(&mut h);
     snap.config.reduce_motion.hash(&mut h);
@@ -2121,5 +2282,397 @@ mod tests {
         assert!(!overlap_dtos[0].background);
         assert!(overlap_dtos[1].background);
         assert_eq!(overlap_dtos[1].speaker.as_deref(), Some("Counter"));
+    }
+
+    fn sample_desktop_snapshot() -> DesktopSnapshot {
+        use sonata_core::providers::local::LocalScanResult;
+        use sonata_core::providers::ytmusic::RichSearchResult;
+        use sonata_core::stats::{StatsSummary, StatsWindow};
+        use sonata_runtime::discord::DiscordRpcStatus;
+        use std::collections::HashSet;
+
+        DesktopSnapshot {
+            config: AppConfig::default(),
+            active_nav: NavTarget::Home,
+            status_line: String::new(),
+            available_browsers: Vec::new(),
+            signed_in_browser: None,
+            user_profile: None,
+            user_avatar_path: None,
+            signing_in: false,
+            sign_in_error: None,
+            ytm_playlists: Vec::new(),
+            library_albums: Vec::new(),
+            library_artists: Vec::new(),
+            library_extras_loading: false,
+            home_chips: Vec::new(),
+            active_home_chip: None,
+            home_shelves: Vec::new(),
+            home_loading: false,
+            home_error: None,
+            explore_shelves: Vec::new(),
+            mood_tiles: Vec::new(),
+            explore_loading: false,
+            mood_page_title: String::new(),
+            mood_page_shelves: Vec::new(),
+            mood_page_loading: false,
+            shelf_detail: None,
+            radio_shelves: Vec::new(),
+            radio_loading: false,
+            history_tracks: Vec::new(),
+            history_loading: false,
+            last_played_tracks: Vec::new(),
+            recent_searches: Vec::new(),
+            search_suggestions: Vec::new(),
+            search_query: String::new(),
+            search_results: Vec::new(),
+            search_rich: RichSearchResult::default(),
+            search_loading: false,
+            playlist_id: None,
+            playlist_heading: String::new(),
+            playlist_subtitle: String::new(),
+            playlist_cover_url: None,
+            playlist_editable: false,
+            playlist_tracks: Vec::new(),
+            playlist_loading: false,
+            album_detail: None,
+            album_loading: false,
+            album_error: None,
+            artist_page: None,
+            artist_banner_url: None,
+            artist_loading: false,
+            artist_error: None,
+            liked_track_ids: HashSet::new(),
+            queue: Vec::new(),
+            current_index: None,
+            paused: true,
+            muted: false,
+            position_secs: 0.0,
+            duration_secs: 0.0,
+            volume: 80,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            autoplay: true,
+            stream_badge: String::new(),
+            upgrading_quality: false,
+            loading_track: false,
+            playback_speed: 1.0,
+            skip_silence: false,
+            bit_transparent_dsp: true,
+            audio_devices: vec![AudioOutputDevice {
+                name: "auto".to_string(),
+                description: "Auto".to_string(),
+            }],
+            audio_pipeline: AudioPipelineTelemetry {
+                delivery: "stream".to_string(),
+                configured_device: "auto".to_string(),
+                active_device: "auto".to_string(),
+                exclusive_supported: true,
+                ..AudioPipelineTelemetry::default()
+            },
+            sleep_timer_remaining_secs: None,
+            video_mode: false,
+            video_loading: false,
+            music_video_candidate: None,
+            available_video_qualities: Vec::new(),
+            lyrics: LyricsState::Idle,
+            translated_lyrics: None,
+            romanized_lyrics: None,
+            art_path: None,
+            motion_cover_path: None,
+            ambient_rgb: (0, 0, 0),
+            spotify_notice: None,
+            update_info: None,
+            checking_updates: false,
+            downloaded_tracks: Vec::new(),
+            downloaded_collections: Vec::new(),
+            downloaded_track_ids: HashSet::new(),
+            downloading_track_ids: HashSet::new(),
+            downloads_total_bytes: 0,
+            discord_status: DiscordRpcStatus::Disconnected,
+            server_profiles: Vec::new(),
+            server_statuses: HashMap::new(),
+            server_health: HashMap::new(),
+            server_speed_tests: HashMap::new(),
+            server_speed_testing: HashSet::new(),
+            active_server_id: None,
+            server_libraries: Vec::new(),
+            server_artists: Vec::new(),
+            server_albums: Vec::new(),
+            server_playlists: Vec::new(),
+            server_tracks: Vec::new(),
+            server_current_folder: None,
+            server_loading: false,
+            server_test_result: None,
+            local_scan: LocalScanResult::default(),
+            local_scanning: false,
+            personal_playlists: Vec::new(),
+            scrobble_status: Default::default(),
+            stats_window: StatsWindow::Week,
+            stats_summary: StatsSummary::default(),
+            stats_loading: false,
+            connect_running: false,
+            connect_http_port: None,
+            connect_pin: None,
+            connect_paired_devices: Vec::new(),
+            connect_pending_pair: None,
+            connect_error: None,
+        }
+    }
+
+    #[test]
+    fn set_equalizer_dto_deserializes_persist_default_and_explicit_false() {
+        let default_persist_json =
+            r#"{"type":"SetEqualizer","enabled":true,"bands_db":[15.0,-20.0,0.5,1.5]}"#;
+        let dto: BackendCmdDto =
+            serde_json::from_str(default_persist_json).expect("deserialize SetEqualizer");
+        match BackendCmd::from(dto) {
+            BackendCmd::SetEqualizer {
+                enabled,
+                bands_db,
+                persist,
+            } => {
+                assert!(enabled);
+                assert!(persist);
+                assert_eq!(bands_db, [12.0, -12.0, 0.5, 1.5, 0.0]);
+            }
+            other => panic!("unexpected cmd: {other:?}"),
+        }
+
+        let live_drag_json = r#"{"type":"SetEqualizer","enabled":true,"bands_db":[1.0,2.0,3.0,4.0,5.0,99.0],"persist":false}"#;
+        let dto: BackendCmdDto =
+            serde_json::from_str(live_drag_json).expect("deserialize live drag SetEqualizer");
+        match BackendCmd::from(dto) {
+            BackendCmd::SetEqualizer {
+                enabled,
+                bands_db,
+                persist,
+            } => {
+                assert!(enabled);
+                assert!(!persist);
+                assert_eq!(bands_db, [1.0, 2.0, 3.0, 4.0, 5.0]);
+            }
+            other => panic!("unexpected cmd: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn set_normalization_mode_dto_deserializes_all_modes() {
+        let cases = [
+            (
+                r#"{"type":"SetNormalizationMode","mode":"off"}"#,
+                NormalizationMode::Off,
+            ),
+            (
+                r#"{"type":"SetNormalizationMode","mode":"replaygain_track"}"#,
+                NormalizationMode::ReplayGainTrack,
+            ),
+            (
+                r#"{"type":"SetNormalizationMode","mode":"replaygain_album"}"#,
+                NormalizationMode::ReplayGainAlbum,
+            ),
+            (
+                r#"{"type":"SetNormalizationMode","mode":"dynamic"}"#,
+                NormalizationMode::Dynamic,
+            ),
+        ];
+        for (raw, expected) in cases {
+            let dto: BackendCmdDto = serde_json::from_str(raw).expect("deserialize norm mode");
+            assert!(
+                matches!(BackendCmd::from(dto), BackendCmd::SetNormalizationMode(m) if m == expected)
+            );
+        }
+    }
+
+    #[test]
+    fn ui_config_and_snapshot_dto_serialize_dsp_fields() {
+        let mut snap = sample_desktop_snapshot();
+        snap.config.eq_enabled = true;
+        snap.config.eq_bands_db = [4.5, 2.5, 0.0, 0.5, 1.0];
+        snap.config.normalization_mode = NormalizationMode::ReplayGainAlbum;
+        snap.bit_transparent_dsp = false;
+
+        let config_json =
+            serde_json::to_value(UiConfigDto::from(&snap.config)).expect("serialize UiConfigDto");
+        assert_eq!(config_json["eq_enabled"], serde_json::json!(true));
+        assert_eq!(
+            config_json["eq_bands_db"],
+            serde_json::json!([4.5, 2.5, 0.0, 0.5, 1.0])
+        );
+        assert_eq!(
+            config_json["normalization_mode"],
+            serde_json::json!("replaygain_album")
+        );
+
+        let snap_json =
+            serde_json::to_value(UiSnapshotDto::from(&snap)).expect("serialize UiSnapshotDto");
+        assert_eq!(snap_json["bit_transparent_dsp"], serde_json::json!(false));
+        assert_eq!(snap_json["config"]["eq_enabled"], serde_json::json!(true));
+        assert_eq!(
+            snap_json["config"]["normalization_mode"],
+            serde_json::json!("replaygain_album")
+        );
+    }
+
+    #[test]
+    fn snapshot_structure_fingerprint_tracks_dsp_fields() {
+        let base = sample_desktop_snapshot();
+        let base_hash = snapshot_structure_fingerprint(&base);
+
+        let mut bit_changed = base.clone();
+        bit_changed.bit_transparent_dsp = false;
+        assert_ne!(base_hash, snapshot_structure_fingerprint(&bit_changed));
+
+        let mut eq_enabled_changed = base.clone();
+        eq_enabled_changed.config.eq_enabled = true;
+        assert_ne!(
+            base_hash,
+            snapshot_structure_fingerprint(&eq_enabled_changed)
+        );
+
+        let mut eq_bands_changed = base.clone();
+        eq_bands_changed.config.eq_bands_db = [1.5, 0.0, 0.0, 0.0, 0.0];
+        assert_ne!(base_hash, snapshot_structure_fingerprint(&eq_bands_changed));
+
+        let mut norm_changed = base.clone();
+        norm_changed.config.normalization_mode = NormalizationMode::Dynamic;
+        assert_ne!(base_hash, snapshot_structure_fingerprint(&norm_changed));
+
+        let mut device_changed = base.clone();
+        device_changed.config.audio_device = "alsa/hw:CARD=DAC,DEV=0".to_string();
+        assert_ne!(base_hash, snapshot_structure_fingerprint(&device_changed));
+
+        let mut exclusive_changed = base.clone();
+        exclusive_changed.config.audio_exclusive = true;
+        assert_ne!(
+            base_hash,
+            snapshot_structure_fingerprint(&exclusive_changed)
+        );
+
+        let mut devices_list_changed = base.clone();
+        devices_list_changed.audio_devices.push(AudioOutputDevice {
+            name: "pipewire/alsa_output.pci".to_string(),
+            description: "Built-in Audio".to_string(),
+        });
+        assert_ne!(
+            base_hash,
+            snapshot_structure_fingerprint(&devices_list_changed)
+        );
+
+        let mut pipeline_rate_changed = base.clone();
+        pipeline_rate_changed.audio_pipeline.output_sample_rate_hz = Some(96_000);
+        assert_ne!(
+            base_hash,
+            snapshot_structure_fingerprint(&pipeline_rate_changed)
+        );
+
+        let mut pipeline_fallback_changed = base;
+        pipeline_fallback_changed
+            .audio_pipeline
+            .device_fallback_active = true;
+        assert_ne!(
+            base_hash,
+            snapshot_structure_fingerprint(&pipeline_fallback_changed)
+        );
+    }
+
+    #[test]
+    fn audio_device_and_exclusive_cmd_dtos_deserialize_and_map() {
+        let dev_dto: BackendCmdDto =
+            serde_json::from_str(r#"{"type":"SetAudioDevice","device":"pipewire/sink-1"}"#)
+                .expect("deserialize SetAudioDevice");
+        assert!(matches!(
+            BackendCmd::from(dev_dto),
+            BackendCmd::SetAudioDevice { device } if device == "pipewire/sink-1"
+        ));
+
+        let excl_dto: BackendCmdDto =
+            serde_json::from_str(r#"{"type":"SetAudioExclusive","enabled":true}"#)
+                .expect("deserialize SetAudioExclusive");
+        assert!(matches!(
+            BackendCmd::from(excl_dto),
+            BackendCmd::SetAudioExclusive { enabled: true }
+        ));
+
+        let refresh_dto: BackendCmdDto = serde_json::from_str(r#"{"type":"RefreshAudioDevices"}"#)
+            .expect("deserialize RefreshAudioDevices");
+        assert!(matches!(
+            BackendCmd::from(refresh_dto),
+            BackendCmd::RefreshAudioDevices
+        ));
+    }
+
+    #[test]
+    fn audio_pipeline_and_device_dtos_serialize_expected_contract() {
+        let mut snap = sample_desktop_snapshot();
+        snap.config.audio_device = "alsa/hw:CARD=DAC,DEV=0".to_string();
+        snap.config.audio_exclusive = true;
+        snap.audio_devices = vec![
+            AudioOutputDevice {
+                name: "auto".to_string(),
+                description: "Auto".to_string(),
+            },
+            AudioOutputDevice {
+                name: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+                description: "USB DAC".to_string(),
+            },
+        ];
+        snap.audio_pipeline = AudioPipelineTelemetry {
+            source_label: "Jellyfin".to_string(),
+            delivery: "cached".to_string(),
+            codec: Some("FLAC".to_string()),
+            bitrate_kbps: Some(1411),
+            input_sample_rate_hz: Some(44_100),
+            input_bit_depth: Some(16),
+            input_channels: Some(2),
+            output_sample_rate_hz: Some(48_000),
+            output_bit_depth: Some(24),
+            output_channels: Some(2),
+            resampled: true,
+            current_ao: Some("alsa".to_string()),
+            configured_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+            active_device: "auto".to_string(),
+            device_fallback_active: true,
+            audio_exclusive: true,
+            exclusive_supported: true,
+        };
+
+        let dto_json =
+            serde_json::to_value(UiSnapshotDto::from(&snap)).expect("serialize UiSnapshotDto");
+        assert_eq!(
+            dto_json["config"]["audio_device"],
+            serde_json::json!("alsa/hw:CARD=DAC,DEV=0")
+        );
+        assert_eq!(
+            dto_json["config"]["audio_exclusive"],
+            serde_json::json!(true)
+        );
+        assert_eq!(dto_json["audio_devices"].as_array().map(Vec::len), Some(2));
+        assert_eq!(
+            dto_json["audio_devices"][1]["description"],
+            serde_json::json!("USB DAC")
+        );
+
+        let pipe = &dto_json["audio_pipeline"];
+        assert_eq!(pipe["source_label"], serde_json::json!("Jellyfin"));
+        assert_eq!(pipe["delivery"], serde_json::json!("cached"));
+        assert_eq!(pipe["codec"], serde_json::json!("FLAC"));
+        assert_eq!(pipe["bitrate_kbps"], serde_json::json!(1411));
+        assert_eq!(pipe["input_sample_rate_hz"], serde_json::json!(44_100));
+        assert_eq!(pipe["input_bit_depth"], serde_json::json!(16));
+        assert_eq!(pipe["input_channels"], serde_json::json!(2));
+        assert_eq!(pipe["output_sample_rate_hz"], serde_json::json!(48_000));
+        assert_eq!(pipe["output_bit_depth"], serde_json::json!(24));
+        assert_eq!(pipe["output_channels"], serde_json::json!(2));
+        assert_eq!(pipe["resampled"], serde_json::json!(true));
+        assert_eq!(pipe["current_ao"], serde_json::json!("alsa"));
+        assert_eq!(
+            pipe["configured_device"],
+            serde_json::json!("alsa/hw:CARD=DAC,DEV=0")
+        );
+        assert_eq!(pipe["active_device"], serde_json::json!("auto"));
+        assert_eq!(pipe["device_fallback_active"], serde_json::json!(true));
+        assert_eq!(pipe["audio_exclusive"], serde_json::json!(true));
+        assert_eq!(pipe["exclusive_supported"], serde_json::json!(true));
     }
 }

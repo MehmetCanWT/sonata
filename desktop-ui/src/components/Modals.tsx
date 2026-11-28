@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -15,9 +16,241 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { getStrings } from "@/lib/i18n";
+import {
+  formatAudioFormatSummary,
+  formatSampleRateNumber,
+  getActiveDspStages,
+  normalizeEqBands,
+  resolveDeviceDisplayName,
+} from "@/lib/audioPipeline";
+import { getStrings, type UiStrings } from "@/lib/i18n";
 import { useSonataStore } from "@/store/useSonataStore";
-import type { ServerKind } from "@/types/sonata";
+import type { ServerKind, UiSnapshotDto } from "@/types/sonata";
+
+function PipelineStageRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-center justify-between gap-3 text-xs">
+      <span className="text-[var(--ink-muted)] shrink-0">{label}</span>
+      <span className="font-medium text-[var(--ink-primary)] text-right truncate tabular-nums">
+        {value}
+      </span>
+    </div>
+  );
+}
+
+function AudioPipelineModalContent({
+  snapshot,
+  t,
+}: {
+  snapshot: UiSnapshotDto;
+  t: UiStrings;
+}) {
+  const pipeline = snapshot.audio_pipeline;
+  const isExclusiveActive = pipeline.audio_exclusive && pipeline.exclusive_supported;
+  const activeDspStages = getActiveDspStages(
+    t,
+    snapshot.config.eq_enabled,
+    normalizeEqBands(snapshot.config.eq_bands_db),
+    snapshot.config.normalization_mode,
+    snapshot.skip_silence,
+    snapshot.video_mode,
+    snapshot.config.crossfade_secs,
+    snapshot.playback_speed,
+  );
+
+  const deliveryLabel =
+    pipeline.delivery === "offline"
+      ? t.pipelineDeliveryOffline
+      : pipeline.delivery === "cached"
+        ? t.pipelineDeliveryCached
+        : t.pipelineDeliveryStream;
+
+  const bitrateLabel =
+    pipeline.bitrate_kbps != null ? `${pipeline.bitrate_kbps} kbps` : t.pipelineVbr;
+
+  const inputFormat = formatAudioFormatSummary(
+    pipeline.input_sample_rate_hz,
+    pipeline.input_bit_depth,
+    pipeline.input_channels,
+    t,
+  );
+  const outputFormat = formatAudioFormatSummary(
+    pipeline.output_sample_rate_hz,
+    pipeline.output_bit_depth,
+    pipeline.output_channels,
+    t,
+  );
+
+  const inKhz = formatSampleRateNumber(pipeline.input_sample_rate_hz);
+  const outKhz = formatSampleRateNumber(pipeline.output_sample_rate_hz);
+  const rateIndicator = pipeline.resampled
+    ? inKhz && outKhz
+      ? `${t.pipelineResampled} (${inKhz} -> ${outKhz} kHz)`
+      : t.pipelineResampled
+    : t.pipelineNativeRate;
+
+  const deviceLabel = resolveDeviceDisplayName(
+    pipeline.active_device || snapshot.config.audio_device,
+    snapshot.audio_devices,
+    t,
+  );
+  const showExclusiveUnsupported =
+    (pipeline.audio_exclusive || snapshot.config.audio_exclusive) &&
+    !pipeline.exclusive_supported;
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>{t.audioPipelineTitle}</DialogTitle>
+        <DialogDescription>{t.audioPipelineSubtitle}</DialogDescription>
+        <div className="flex flex-wrap items-center gap-1.5 pt-2">
+          {snapshot.bit_transparent_dsp ? (
+            <Badge className="border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 normal-case tracking-normal">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400" aria-hidden="true" />
+              {t.bitTransparent}
+            </Badge>
+          ) : (
+            <Badge className="border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--ink-primary)] normal-case tracking-normal">
+              {t.dspActiveBadge}
+            </Badge>
+          )}
+          <Badge
+            className={
+              isExclusiveActive
+                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 normal-case tracking-normal"
+                : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] normal-case tracking-normal"
+            }
+          >
+            {isExclusiveActive ? t.pipelineExclusive : t.pipelineShared}
+          </Badge>
+        </div>
+      </DialogHeader>
+
+      <div className="space-y-2.5 max-h-[65vh] overflow-y-auto sonata-scroll pr-0.5">
+        {/* 1. Source */}
+        <div
+          data-testid="pipeline-stage-source"
+          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+              {t.pipelineStageSource}
+            </span>
+            <Badge className="normal-case tracking-normal text-[var(--ink-primary)]">
+              {deliveryLabel}
+            </Badge>
+          </div>
+          <PipelineStageRow
+            label={t.pipelineSourceField}
+            value={pipeline.source_label.trim() || t.pipelineUnknown}
+          />
+        </div>
+
+        {/* 2. Decoder */}
+        <div
+          data-testid="pipeline-stage-decoder"
+          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+              {t.pipelineStageDecoder}
+            </span>
+            <Badge className="normal-case tracking-normal tabular-nums text-[var(--ink-primary)]">
+              {bitrateLabel}
+            </Badge>
+          </div>
+          <PipelineStageRow
+            label={t.pipelineCodecField}
+            value={pipeline.codec?.trim() || t.pipelineUnknown}
+          />
+          <PipelineStageRow label={t.pipelineInputFormatField} value={inputFormat} />
+        </div>
+
+        {/* 3. Processing (DSP) */}
+        <div
+          data-testid="pipeline-stage-processing"
+          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+              {t.pipelineStageProcessing}
+            </span>
+            <Badge
+              className={
+                snapshot.bit_transparent_dsp
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 normal-case tracking-normal"
+                  : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-primary)] normal-case tracking-normal"
+              }
+            >
+              {snapshot.bit_transparent_dsp ? t.bitTransparent : t.dspActiveBadge}
+            </Badge>
+          </div>
+          {!snapshot.bit_transparent_dsp && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-[var(--ink-muted)]">{t.pipelineDspStagesField}</span>
+              <div className="flex flex-wrap justify-end gap-1.5">
+                {activeDspStages.length > 0 ? (
+                  activeDspStages.map((stage) => (
+                    <Badge
+                      key={stage}
+                      className="border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-primary)] normal-case tracking-normal"
+                    >
+                      {stage}
+                    </Badge>
+                  ))
+                ) : (
+                  <span className="font-medium text-[var(--ink-primary)]">{t.dspActiveBadge}</span>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 4. Hardware Output */}
+        <div
+          data-testid="pipeline-stage-output"
+          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+              {t.pipelineStageOutput}
+            </span>
+            <Badge
+              data-testid="pipeline-rate-badge"
+              className={
+                pipeline.resampled
+                  ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 normal-case tracking-normal tabular-nums"
+                  : "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 normal-case tracking-normal"
+              }
+            >
+              {rateIndicator}
+            </Badge>
+          </div>
+          <PipelineStageRow label={t.pipelineDeviceField} value={deviceLabel} />
+          <PipelineStageRow
+            label={t.pipelineDriverField}
+            value={pipeline.current_ao?.trim() || t.pipelineUnknown}
+          />
+          <PipelineStageRow
+            label={t.pipelineModeField}
+            value={isExclusiveActive ? t.pipelineExclusive : t.pipelineShared}
+          />
+          <PipelineStageRow label={t.pipelineOutputFormatField} value={outputFormat} />
+          {pipeline.device_fallback_active && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-200">
+              {t.audioDeviceFallbackNotice} {deviceLabel}
+            </div>
+          )}
+          {showExclusiveUnsupported && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-200">
+              {t.exclusiveModeUnsupportedNotice}
+            </div>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
 
 export function Modals() {
   const snapshot = useSonataStore((s) => s.snapshot);
@@ -41,7 +274,7 @@ export function Modals() {
 
   return (
     <Dialog open={true} onOpenChange={(open) => !open && setModal(null)}>
-      <DialogContent>
+      <DialogContent className={activeModal.type === "audioPipeline" ? "max-w-xl" : undefined}>
         {activeModal.type === "login" && (
           <>
             <DialogHeader>
@@ -283,6 +516,10 @@ export function Modals() {
               </div>
             </form>
           </>
+        )}
+
+        {activeModal.type === "audioPipeline" && (
+          <AudioPipelineModalContent snapshot={snapshot} t={t} />
         )}
       </DialogContent>
     </Dialog>

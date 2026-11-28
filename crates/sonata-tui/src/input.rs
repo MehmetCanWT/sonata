@@ -4,8 +4,16 @@
 //! 2. **Pane & Playback Controls**: Dispatches focus switching, list navigation, search input, and playback shortcuts.
 
 use crate::app::{ActiveModal, App, FocusPane, SplitTarget};
+use crate::ui::modals::{
+    SETTINGS_ROW_AUDIO_DEVICE, SETTINGS_ROW_AUDIO_EXCLUSIVE, SETTINGS_ROW_AUDIO_PIPELINE,
+    SETTINGS_ROW_CONNECT, SETTINGS_ROW_CONNECT_NAME, SETTINGS_ROW_COUNT,
+    SETTINGS_ROW_DOWNLOADS_DIR, SETTINGS_ROW_EQUALIZER, SETTINGS_ROW_LASTFM,
+    SETTINGS_ROW_LISTENBRAINZ, SETTINGS_ROW_LOCAL_MUSIC, SETTINGS_ROW_NORMALIZATION,
+    SETTINGS_ROW_SERVERS,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
+use sonata_runtime::config::{EQ_BAND_COUNT, EQ_STEP_DB};
 use std::time::{Duration, Instant};
 
 pub fn handle_key(app: &mut App, key: KeyEvent) {
@@ -79,7 +87,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             return;
         }
         ActiveModal::Settings(sel) => {
-            let n = crate::ui::modals::SETTINGS_ROW_COUNT;
+            let n = SETTINGS_ROW_COUNT;
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('S') => {
                     app.modal = ActiveModal::None;
@@ -88,17 +96,24 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                     app.check_for_updates();
                 }
                 KeyCode::Char('r') => {
-                    app.refresh_account();
+                    if *sel == SETTINGS_ROW_AUDIO_DEVICE {
+                        app.refresh_audio_devices();
+                    } else {
+                        app.refresh_account();
+                    }
                 }
                 KeyCode::Down | KeyCode::Char('j') => *sel = (*sel + 1) % n,
                 KeyCode::Up | KeyCode::Char('k') => *sel = (*sel + n - 1) % n,
+                KeyCode::Enter if *sel == SETTINGS_ROW_EQUALIZER => {
+                    app.modal = ActiveModal::Equalizer { selected_band: 0 };
+                }
                 KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter | KeyCode::Char(' ') => {
                     match *sel {
                         0 => app.toggle_personal_only_mode(),
                         1 => app.toggle_jiosaavn(),
                         2 => app.toggle_attribute_personal_to_ytm(),
-                        3 => app.modal = ActiveModal::LocalMusicManager(0),
-                        4 => app.modal = ActiveModal::ServerManager(0),
+                        SETTINGS_ROW_LOCAL_MUSIC => app.modal = ActiveModal::LocalMusicManager(0),
+                        SETTINGS_ROW_SERVERS => app.modal = ActiveModal::ServerManager(0),
                         5 => app.cycle_provider_mode(true),
                         6 => app.toggle_hifi_substitution(),
                         7 => app.toggle_autoplay(),
@@ -107,16 +122,24 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                         10 => app.toggle_gapless(),
                         11 => app.step_crossfade(true),
                         12 => app.cycle_sleep_timer(true),
-                        13 => app.toggle_lyrics_translate(),
-                        14 => app.toggle_lyrics_romanize(),
-                        15 => app.cycle_language(true),
-                        16 => app.cycle_theme(true),
-                        17 => app.toggle_motion_covers(),
-                        18 => app.toggle_transparent_bg(),
-                        19 => app.cycle_hyprland_opacity(true),
-                        20 => app.step_cache_limit(true),
-                        21 => app.step_downloads_limit(true),
-                        22 => {
+                        SETTINGS_ROW_NORMALIZATION => app.step_normalization_mode(true),
+                        SETTINGS_ROW_EQUALIZER => app.toggle_equalizer(),
+                        SETTINGS_ROW_AUDIO_DEVICE => app.step_audio_device(true),
+                        SETTINGS_ROW_AUDIO_EXCLUSIVE => app.toggle_audio_exclusive(),
+                        SETTINGS_ROW_AUDIO_PIPELINE => {
+                            app.audio_pipeline_opened_from_settings = true;
+                            app.modal = ActiveModal::AudioPipeline;
+                        }
+                        18 => app.toggle_lyrics_translate(),
+                        19 => app.toggle_lyrics_romanize(),
+                        20 => app.cycle_language(true),
+                        21 => app.cycle_theme(true),
+                        22 => app.toggle_motion_covers(),
+                        23 => app.toggle_transparent_bg(),
+                        24 => app.cycle_hyprland_opacity(true),
+                        25 => app.step_cache_limit(true),
+                        26 => app.step_downloads_limit(true),
+                        SETTINGS_ROW_DOWNLOADS_DIR => {
                             let s = sonata_runtime::i18n::strings(app.config.language);
                             let buf = app
                                 .config
@@ -131,31 +154,31 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                                 target: crate::app::TextInputTarget::DownloadsDir,
                             };
                         }
-                        23 => app.clear_all_downloads(),
-                        24 => app.toggle_discord_rpc(),
-                        25 => {
+                        28 => app.clear_all_downloads(),
+                        29 => app.toggle_discord_rpc(),
+                        SETTINGS_ROW_LASTFM => {
                             app.modal = ActiveModal::LastFmConfig(
                                 crate::app::LastFmFormState::from_config(&app.scrobble_config),
                             );
                         }
-                        26 => {
+                        SETTINGS_ROW_LISTENBRAINZ => {
                             app.modal = ActiveModal::ListenBrainzConfig(
                                 crate::app::ListenBrainzFormState::from_config(
                                     &app.scrobble_config,
                                 ),
                             );
                         }
-                        27 => {
+                        32 => {
                             app.refresh_listening_stats(app.stats_window);
                             app.modal = ActiveModal::ListeningStats(crate::app::StatsModalState {
                                 tab: 0,
                                 selected: 0,
                             });
                         }
-                        28 => {
+                        SETTINGS_ROW_CONNECT => {
                             app.modal = ActiveModal::ConnectManager(0);
                         }
-                        29 => {
+                        SETTINGS_ROW_CONNECT_NAME => {
                             let s = sonata_runtime::i18n::strings(app.config.language);
                             let buf = app.config.effective_connect_device_name().to_string();
                             app.modal = ActiveModal::TextInput {
@@ -165,8 +188,8 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                                 target: crate::app::TextInputTarget::ConnectDeviceName,
                             };
                         }
-                        30 => app.refresh_account(),
-                        31 => app.check_for_updates(),
+                        35 => app.refresh_account(),
+                        36 => app.check_for_updates(),
                         _ => {}
                     }
                 }
@@ -174,7 +197,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                     0 => app.toggle_personal_only_mode(),
                     1 => app.toggle_jiosaavn(),
                     2 => app.toggle_attribute_personal_to_ytm(),
-                    3 => app.toggle_local_music_enabled(),
+                    SETTINGS_ROW_LOCAL_MUSIC => app.toggle_local_music_enabled(),
                     5 => app.cycle_provider_mode(false),
                     6 => app.toggle_hifi_substitution(),
                     7 => app.toggle_autoplay(),
@@ -183,19 +206,23 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                     10 => app.toggle_gapless(),
                     11 => app.step_crossfade(false),
                     12 => app.cycle_sleep_timer(false),
-                    13 => app.toggle_lyrics_translate(),
-                    14 => app.toggle_lyrics_romanize(),
-                    15 => app.cycle_language(false),
-                    16 => app.cycle_theme(false),
-                    17 => app.toggle_motion_covers(),
-                    18 => app.toggle_transparent_bg(),
-                    19 => app.cycle_hyprland_opacity(false),
-                    20 => app.step_cache_limit(false),
-                    21 => app.step_downloads_limit(false),
-                    24 => app.toggle_discord_rpc(),
-                    25 => app.toggle_lastfm_enabled(),
-                    26 => app.toggle_listenbrainz_enabled(),
-                    28 => app.toggle_connect(),
+                    SETTINGS_ROW_NORMALIZATION => app.step_normalization_mode(false),
+                    SETTINGS_ROW_EQUALIZER => app.toggle_equalizer(),
+                    SETTINGS_ROW_AUDIO_DEVICE => app.step_audio_device(false),
+                    SETTINGS_ROW_AUDIO_EXCLUSIVE => app.toggle_audio_exclusive(),
+                    18 => app.toggle_lyrics_translate(),
+                    19 => app.toggle_lyrics_romanize(),
+                    20 => app.cycle_language(false),
+                    21 => app.cycle_theme(false),
+                    22 => app.toggle_motion_covers(),
+                    23 => app.toggle_transparent_bg(),
+                    24 => app.cycle_hyprland_opacity(false),
+                    25 => app.step_cache_limit(false),
+                    26 => app.step_downloads_limit(false),
+                    29 => app.toggle_discord_rpc(),
+                    SETTINGS_ROW_LASTFM => app.toggle_lastfm_enabled(),
+                    SETTINGS_ROW_LISTENBRAINZ => app.toggle_listenbrainz_enabled(),
+                    SETTINGS_ROW_CONNECT => app.toggle_connect(),
                     _ => {}
                 },
                 _ => {}
@@ -284,11 +311,15 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             match key.code {
                 KeyCode::Esc => {
                     app.modal = match target {
-                        crate::app::TextInputTarget::DownloadsDir => ActiveModal::Settings(22),
+                        crate::app::TextInputTarget::DownloadsDir => {
+                            ActiveModal::Settings(SETTINGS_ROW_DOWNLOADS_DIR)
+                        }
                         crate::app::TextInputTarget::LocalMusicDir => {
                             ActiveModal::LocalMusicManager(0)
                         }
-                        crate::app::TextInputTarget::ConnectDeviceName => ActiveModal::Settings(29),
+                        crate::app::TextInputTarget::ConnectDeviceName => {
+                            ActiveModal::Settings(SETTINGS_ROW_CONNECT_NAME)
+                        }
                     };
                 }
                 KeyCode::Backspace => {
@@ -304,7 +335,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                                 Some(std::path::PathBuf::from(val))
                             };
                             app.set_downloads_dir(dir);
-                            ActiveModal::Settings(22)
+                            ActiveModal::Settings(SETTINGS_ROW_DOWNLOADS_DIR)
                         }
                         crate::app::TextInputTarget::LocalMusicDir => {
                             if !val.is_empty() {
@@ -314,7 +345,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                         }
                         crate::app::TextInputTarget::ConnectDeviceName => {
                             app.set_connect_device_name(&val);
-                            ActiveModal::Settings(29)
+                            ActiveModal::Settings(SETTINGS_ROW_CONNECT_NAME)
                         }
                     };
                 }
@@ -326,7 +357,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         ActiveModal::LocalMusicManager(sel) => {
             let count = app.config.effective_local_music_dirs().len();
             match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => app.modal = ActiveModal::Settings(3),
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    app.modal = ActiveModal::Settings(SETTINGS_ROW_LOCAL_MUSIC);
+                }
                 KeyCode::Down | KeyCode::Char('j') if count > 0 => *sel = (*sel + 1) % count,
                 KeyCode::Up | KeyCode::Char('k') if count > 0 => *sel = (*sel + count - 1) % count,
                 KeyCode::Enter | KeyCode::Char(' ') => app.toggle_local_music_enabled(),
@@ -357,7 +390,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         ActiveModal::ServerManager(sel) => {
             let count = app.server_profiles.len();
             match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => app.modal = ActiveModal::Settings(4),
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    app.modal = ActiveModal::Settings(SETTINGS_ROW_SERVERS);
+                }
                 KeyCode::Down | KeyCode::Char('j') if count > 0 => *sel = (*sel + 1) % count,
                 KeyCode::Up | KeyCode::Char('k') if count > 0 => *sel = (*sel + count - 1) % count,
                 KeyCode::Char('a') => {
@@ -640,7 +675,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         ActiveModal::LastFmConfig(form) => {
             use crate::app::LastFmField;
             match key.code {
-                KeyCode::Esc => app.modal = ActiveModal::Settings(25),
+                KeyCode::Esc => app.modal = ActiveModal::Settings(SETTINGS_ROW_LASTFM),
                 KeyCode::Tab | KeyCode::Down => form.focused = form.focused.next(),
                 KeyCode::BackTab | KeyCode::Up => form.focused = form.focused.prev(),
                 KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
@@ -650,7 +685,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 }
                 KeyCode::Enter => {
                     let snapshot = form.clone();
-                    app.modal = ActiveModal::Settings(25);
+                    app.modal = ActiveModal::Settings(SETTINGS_ROW_LASTFM);
                     app.save_lastfm_form(&snapshot);
                 }
                 KeyCode::Backspace => match form.focused {
@@ -682,7 +717,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         ActiveModal::ListenBrainzConfig(form) => {
             use crate::app::ListenBrainzField;
             match key.code {
-                KeyCode::Esc => app.modal = ActiveModal::Settings(26),
+                KeyCode::Esc => app.modal = ActiveModal::Settings(SETTINGS_ROW_LISTENBRAINZ),
                 KeyCode::Tab | KeyCode::Down => form.focused = form.focused.next(),
                 KeyCode::BackTab | KeyCode::Up => form.focused = form.focused.prev(),
                 KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
@@ -692,7 +727,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 }
                 KeyCode::Enter => {
                     let snapshot = form.clone();
-                    app.modal = ActiveModal::Settings(26);
+                    app.modal = ActiveModal::Settings(SETTINGS_ROW_LISTENBRAINZ);
                     app.save_listenbrainz_form(&snapshot);
                 }
                 KeyCode::Backspace => match form.focused {
@@ -729,7 +764,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             }
             let count = app.connect_paired_devices.len();
             match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => app.modal = ActiveModal::Settings(28),
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    app.modal = ActiveModal::Settings(SETTINGS_ROW_CONNECT);
+                }
                 KeyCode::Down | KeyCode::Char('j') if count > 0 => *sel = (*sel + 1) % count,
                 KeyCode::Up | KeyCode::Char('k') if count > 0 => *sel = (*sel + count - 1) % count,
                 KeyCode::Char('t') | KeyCode::Char(' ') => app.toggle_connect(),
@@ -754,6 +791,60 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                     } else {
                         idx.min(next_len - 1)
                     });
+                }
+                _ => {}
+            }
+            return;
+        }
+        ActiveModal::Equalizer { selected_band } => {
+            let band = *selected_band;
+            match key.code {
+                KeyCode::Left | KeyCode::Char('h') => {
+                    *selected_band = (band + EQ_BAND_COUNT - 1) % EQ_BAND_COUNT;
+                }
+                KeyCode::Right | KeyCode::Char('l') => {
+                    *selected_band = (band + 1) % EQ_BAND_COUNT;
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    app.adjust_eq_band(band, EQ_STEP_DB);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    app.adjust_eq_band(band, -EQ_STEP_DB);
+                }
+                KeyCode::Char(' ') => app.toggle_equalizer(),
+                KeyCode::Char('p') => app.cycle_eq_preset(true),
+                KeyCode::Char('P') => app.cycle_eq_preset(false),
+                KeyCode::Char('n') => app.step_normalization_mode(true),
+                KeyCode::Char('N') => app.step_normalization_mode(false),
+                KeyCode::Char('r') | KeyCode::Char('R') => app.reset_eq_flat(),
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('A') | KeyCode::Enter => {
+                    app.flush_config();
+                    app.modal = ActiveModal::None;
+                }
+                _ => {}
+            }
+            return;
+        }
+        ActiveModal::AudioPipeline => {
+            match key.code {
+                KeyCode::Char('r') | KeyCode::Char('R') => {
+                    app.refresh_audio_devices();
+                }
+                KeyCode::Char('o') | KeyCode::Char('O') => {
+                    app.audio_pipeline_opened_from_settings = false;
+                    app.modal = ActiveModal::Settings(SETTINGS_ROW_AUDIO_DEVICE);
+                }
+                KeyCode::Char('A') => {
+                    app.audio_pipeline_opened_from_settings = false;
+                    app.modal = ActiveModal::Equalizer { selected_band: 0 };
+                }
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('I') | KeyCode::Enter => {
+                    app.modal = if app.audio_pipeline_opened_from_settings {
+                        ActiveModal::Settings(SETTINGS_ROW_AUDIO_PIPELINE)
+                    } else {
+                        ActiveModal::None
+                    };
+                    app.audio_pipeline_opened_from_settings = false;
                 }
                 _ => {}
             }
@@ -877,6 +968,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             };
         }
         KeyCode::Char('S') => app.modal = ActiveModal::Settings(0),
+        KeyCode::Char('A') => app.modal = ActiveModal::Equalizer { selected_band: 0 },
+        KeyCode::Char('I') => {
+            app.audio_pipeline_opened_from_settings = false;
+            app.modal = ActiveModal::AudioPipeline;
+        }
         KeyCode::Char('W') => {
             app.refresh_listening_stats(app.stats_window);
             app.modal = ActiveModal::ListeningStats(crate::app::StatsModalState {
@@ -900,6 +996,7 @@ pub fn handle_mouse(app: &mut App, mouse: MouseEvent) {
         };
         let theme_count = app.themes.len();
         let writable_count = app.playlist_add_targets_for_selected().len();
+        let mut eq_scroll_band: Option<usize> = None;
         match &mut app.modal {
             ActiveModal::ThemePicker(sel, _) if theme_count > 0 => {
                 let next = ((*sel as isize + delta).rem_euclid(theme_count as isize)) as usize;
@@ -907,13 +1004,19 @@ pub fn handle_mouse(app: &mut App, mouse: MouseEvent) {
                 app.apply_theme_by_index(next);
             }
             ActiveModal::Settings(sel) => {
-                let n = crate::ui::modals::SETTINGS_ROW_COUNT as isize;
+                let n = SETTINGS_ROW_COUNT as isize;
                 *sel = ((*sel as isize + delta).rem_euclid(n)) as usize;
             }
             ActiveModal::AddToPlaylist(sel) if writable_count > 0 => {
                 *sel = ((*sel as isize + delta).rem_euclid(writable_count as isize)) as usize;
             }
+            ActiveModal::Equalizer { selected_band } => {
+                eq_scroll_band = Some(*selected_band);
+            }
             _ => {}
+        }
+        if let Some(band) = eq_scroll_band {
+            app.adjust_eq_band(band, if delta < 0 { EQ_STEP_DB } else { -EQ_STEP_DB });
         }
         return;
     }
@@ -1129,5 +1232,224 @@ fn jump_cursor(app: &mut App, top: bool) {
             app.track_table_state.select(Some(idx));
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::handle_key;
+    use crate::app::{ActiveModal, App};
+    use crate::ui::modals::{
+        SETTINGS_ROW_AUDIO_DEVICE, SETTINGS_ROW_AUDIO_EXCLUSIVE, SETTINGS_ROW_AUDIO_PIPELINE,
+        SETTINGS_ROW_CONNECT, SETTINGS_ROW_CONNECT_NAME, SETTINGS_ROW_DOWNLOADS_DIR,
+        SETTINGS_ROW_EQUALIZER, SETTINGS_ROW_LASTFM, SETTINGS_ROW_LISTENBRAINZ,
+        SETTINGS_ROW_LOCAL_MUSIC, SETTINGS_ROW_NORMALIZATION, SETTINGS_ROW_SERVERS,
+    };
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use sonata_runtime::config::{AppConfig, EqPreset, NormalizationMode, EQ_MAX_DB, EQ_MIN_DB};
+    use sonata_runtime::player::{AudioOutputDevice, SessionCommand};
+    use std::sync::atomic::Ordering;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[tokio::test]
+    async fn equalizer_modal_keybindings_and_deferred_save() {
+        let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
+        app.pending_session_cmds.clear();
+
+        // 'A' opens Equalizer modal on band 0.
+        handle_key(&mut app, key(KeyCode::Char('A')));
+        assert_eq!(app.modal, ActiveModal::Equalizer { selected_band: 0 });
+
+        // Left wraps 0 -> 4, Right wraps 4 -> 0, Right advances 0 -> 1.
+        handle_key(&mut app, key(KeyCode::Left));
+        assert_eq!(app.modal, ActiveModal::Equalizer { selected_band: 4 });
+        handle_key(&mut app, key(KeyCode::Right));
+        assert_eq!(app.modal, ActiveModal::Equalizer { selected_band: 0 });
+        handle_key(&mut app, key(KeyCode::Char('l')));
+        assert_eq!(app.modal, ActiveModal::Equalizer { selected_band: 1 });
+
+        // Up/Down adjusts selected band by ±0.5 dB without flushing config to disk on each step.
+        let saves_before = app.config_save_count.load(Ordering::Relaxed);
+        handle_key(&mut app, key(KeyCode::Up));
+        handle_key(&mut app, key(KeyCode::Char('k')));
+        assert_eq!(app.config.eq_bands_db[1], 1.0);
+        assert!(app.config_dirty);
+        assert_eq!(app.config_save_count.load(Ordering::Relaxed), saves_before);
+        assert!(app.pending_session_cmds.iter().any(|cmd| matches!(
+            cmd,
+            SessionCommand::SetEqualizer { bands_db, .. } if (bands_db[1] - 1.0).abs() < 1e-4
+        )));
+
+        handle_key(&mut app, key(KeyCode::Down));
+        assert_eq!(app.config.eq_bands_db[1], 0.5);
+
+        // Clamping at EQ_MAX_DB and EQ_MIN_DB.
+        app.config.eq_bands_db[1] = EQ_MAX_DB;
+        handle_key(&mut app, key(KeyCode::Up));
+        assert_eq!(app.config.eq_bands_db[1], EQ_MAX_DB);
+        app.config.eq_bands_db[1] = EQ_MIN_DB;
+        handle_key(&mut app, key(KeyCode::Down));
+        assert_eq!(app.config.eq_bands_db[1], EQ_MIN_DB);
+
+        // Space toggles EQ enabled and persists.
+        handle_key(&mut app, key(KeyCode::Char(' ')));
+        assert!(app.config.eq_enabled);
+        assert!(!app.config_dirty);
+        assert!(app.config_save_count.load(Ordering::Relaxed) > saves_before);
+
+        // p / P cycles built-in presets.
+        app.config.eq_bands_db = [0.0; 5];
+        handle_key(&mut app, key(KeyCode::Char('p')));
+        assert_eq!(
+            app.config.eq_bands_db,
+            EqPreset::BassBoost.bands_db().unwrap()
+        );
+        handle_key(&mut app, key(KeyCode::Char('P')));
+        assert_eq!(app.config.eq_bands_db, EqPreset::Flat.bands_db().unwrap());
+
+        // n / N cycles normalization mode.
+        handle_key(&mut app, key(KeyCode::Char('n')));
+        assert_eq!(
+            app.config.normalization_mode,
+            NormalizationMode::ReplayGainTrack
+        );
+        handle_key(&mut app, key(KeyCode::Char('N')));
+        assert_eq!(app.config.normalization_mode, NormalizationMode::Off);
+
+        // r resets bands to Flat.
+        handle_key(&mut app, key(KeyCode::Char('p')));
+        assert_ne!(app.config.eq_bands_db, [0.0; 5]);
+        handle_key(&mut app, key(KeyCode::Char('r')));
+        assert_eq!(app.config.eq_bands_db, [0.0; 5]);
+
+        // Live adjust then Esc flushes dirty config and closes modal.
+        let saves_before_close = app.config_save_count.load(Ordering::Relaxed);
+        handle_key(&mut app, key(KeyCode::Up));
+        assert!(app.config_dirty);
+        handle_key(&mut app, key(KeyCode::Esc));
+        assert_eq!(app.modal, ActiveModal::None);
+        assert!(!app.config_dirty);
+        assert_eq!(
+            app.config_save_count.load(Ordering::Relaxed),
+            saves_before_close + 1
+        );
+    }
+
+    #[tokio::test]
+    async fn settings_rows_handle_normalization_equalizer_and_submodal_indices() {
+        let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
+
+        // Normalization row cycles forward/backward with Right/Enter/Left.
+        app.modal = ActiveModal::Settings(SETTINGS_ROW_NORMALIZATION);
+        handle_key(&mut app, key(KeyCode::Right));
+        assert_eq!(
+            app.config.normalization_mode,
+            NormalizationMode::ReplayGainTrack
+        );
+        handle_key(&mut app, key(KeyCode::Enter));
+        assert_eq!(
+            app.config.normalization_mode,
+            NormalizationMode::ReplayGainAlbum
+        );
+        handle_key(&mut app, key(KeyCode::Left));
+        assert_eq!(
+            app.config.normalization_mode,
+            NormalizationMode::ReplayGainTrack
+        );
+
+        // Equalizer row toggles EQ on Left/Right and opens Equalizer modal on Enter.
+        app.modal = ActiveModal::Settings(SETTINGS_ROW_EQUALIZER);
+        assert!(!app.config.eq_enabled);
+        handle_key(&mut app, key(KeyCode::Right));
+        assert!(app.config.eq_enabled);
+        handle_key(&mut app, key(KeyCode::Left));
+        assert!(!app.config.eq_enabled);
+        handle_key(&mut app, key(KeyCode::Enter));
+        assert_eq!(app.modal, ActiveModal::Equalizer { selected_band: 0 });
+
+        // Verify shifted sub-modal return indices stay aligned.
+        for (row, expected_modal_check) in [
+            (SETTINGS_ROW_LOCAL_MUSIC, true),
+            (SETTINGS_ROW_SERVERS, true),
+            (SETTINGS_ROW_AUDIO_PIPELINE, true),
+            (SETTINGS_ROW_DOWNLOADS_DIR, true),
+            (SETTINGS_ROW_LASTFM, true),
+            (SETTINGS_ROW_LISTENBRAINZ, true),
+            (SETTINGS_ROW_CONNECT, true),
+            (SETTINGS_ROW_CONNECT_NAME, true),
+        ] {
+            assert!(expected_modal_check);
+            app.modal = ActiveModal::Settings(row);
+            handle_key(&mut app, key(KeyCode::Enter));
+            assert_ne!(app.modal, ActiveModal::Settings(row));
+            handle_key(&mut app, key(KeyCode::Esc));
+            assert_eq!(app.modal, ActiveModal::Settings(row));
+        }
+    }
+
+    #[tokio::test]
+    async fn audio_pipeline_modal_keybind_and_settings_audio_rows() {
+        let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
+        app.pending_session_cmds.clear();
+        app.audio_devices = vec![
+            AudioOutputDevice {
+                name: "auto".to_string(),
+                description: "Auto".to_string(),
+            },
+            AudioOutputDevice {
+                name: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+                description: "USB DAC".to_string(),
+            },
+        ];
+
+        // Global 'I' opens AudioPipeline modal and 'r' refreshes devices.
+        handle_key(&mut app, key(KeyCode::Char('I')));
+        assert_eq!(app.modal, ActiveModal::AudioPipeline);
+        handle_key(&mut app, key(KeyCode::Char('r')));
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::RefreshAudioDevices)
+        ));
+
+        // 'o' jumps directly to Settings Audio Output Device row.
+        handle_key(&mut app, key(KeyCode::Char('o')));
+        assert_eq!(app.modal, ActiveModal::Settings(SETTINGS_ROW_AUDIO_DEVICE));
+
+        // Right/Left cycles audio device; 'r' on device row refreshes devices.
+        handle_key(&mut app, key(KeyCode::Right));
+        assert_eq!(app.config.audio_device, "alsa/hw:CARD=DAC,DEV=0");
+        app.pending_session_cmds.clear();
+        handle_key(&mut app, key(KeyCode::Char('r')));
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::RefreshAudioDevices)
+        ));
+        handle_key(&mut app, key(KeyCode::Left));
+        assert_eq!(app.config.audio_device, "auto");
+
+        // Exclusive mode row toggles on Enter/Right/Left.
+        app.modal = ActiveModal::Settings(SETTINGS_ROW_AUDIO_EXCLUSIVE);
+        assert!(!app.config.audio_exclusive);
+        handle_key(&mut app, key(KeyCode::Enter));
+        assert!(app.config.audio_exclusive);
+        handle_key(&mut app, key(KeyCode::Left));
+        assert!(!app.config.audio_exclusive);
+
+        // Close global 'I' with Enter/q/I returns to ActiveModal::None.
+        app.modal = ActiveModal::None;
+        for close_key in [
+            KeyCode::Char('I'),
+            KeyCode::Esc,
+            KeyCode::Char('q'),
+            KeyCode::Enter,
+        ] {
+            handle_key(&mut app, key(KeyCode::Char('I')));
+            assert_eq!(app.modal, ActiveModal::AudioPipeline);
+            handle_key(&mut app, key(close_key));
+            assert_eq!(app.modal, ActiveModal::None);
+        }
     }
 }

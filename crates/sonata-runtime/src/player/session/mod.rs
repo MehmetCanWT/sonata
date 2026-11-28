@@ -22,10 +22,15 @@ pub use controls::{
     MAX_CROSSFADE_SECS, SLEEP_TIMER_FADE_DURATION,
 };
 
-use crate::player::mpv::{MpvController, MpvEvent};
+use crate::config::{
+    sanitize_audio_device, sanitize_eq_bands, NormalizationMode, DEFAULT_AUDIO_DEVICE,
+    EQ_BAND_COUNT,
+};
+use crate::player::mpv::{AudioOutputDevice, MpvController, MpvEvent};
 use crate::process::LinuxStreamResolver;
 use controls::{CrossfadeEntryState, SleepTimerState};
 use quality::AudioQualityTracker;
+use serde::{Deserialize, Serialize};
 use sonata_core::player::coordinator::{PlaybackCommand, PlaybackCoordinator, PlaybackTransition};
 use sonata_core::player::{
     NextTrackPrecache, PlaybackGeneration, PlaybackState, PlaybackTask, PlaybackTaskSet,
@@ -82,6 +87,28 @@ impl SessionPolicy {
     }
 }
 
+/// Live input/output audio pipeline telemetry ("Stats for Nerds") emitted by [`PlaybackSession`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AudioPipelineTelemetry {
+    pub source_label: String,
+    pub delivery: String,
+    pub codec: Option<String>,
+    pub bitrate_kbps: Option<u32>,
+    pub input_sample_rate_hz: Option<u32>,
+    pub input_bit_depth: Option<u8>,
+    pub input_channels: Option<u32>,
+    pub output_sample_rate_hz: Option<u32>,
+    pub output_bit_depth: Option<u8>,
+    pub output_channels: Option<u32>,
+    pub resampled: bool,
+    pub current_ao: Option<String>,
+    pub configured_device: String,
+    pub active_device: String,
+    pub device_fallback_active: bool,
+    pub audio_exclusive: bool,
+    pub exclusive_supported: bool,
+}
+
 /// Configuration for spawning a [`PlaybackSession`].
 #[derive(Debug, Clone)]
 pub struct PlaybackSessionConfig {
@@ -92,6 +119,11 @@ pub struct PlaybackSessionConfig {
     pub initial_repeat: RepeatMode,
     pub initial_gapless: bool,
     pub initial_crossfade_secs: u8,
+    pub initial_eq_enabled: bool,
+    pub initial_eq_bands_db: [f32; EQ_BAND_COUNT],
+    pub initial_normalization_mode: NormalizationMode,
+    pub initial_audio_device: String,
+    pub initial_audio_exclusive: bool,
     pub policy: SessionPolicy,
     pub stale_error_grace: Duration,
     pub shutdown_timeout: Duration,
@@ -109,6 +141,11 @@ impl PlaybackSessionConfig {
             initial_repeat: RepeatMode::Off,
             initial_gapless: true,
             initial_crossfade_secs: 0,
+            initial_eq_enabled: false,
+            initial_eq_bands_db: [0.0; EQ_BAND_COUNT],
+            initial_normalization_mode: NormalizationMode::Off,
+            initial_audio_device: DEFAULT_AUDIO_DEVICE.to_string(),
+            initial_audio_exclusive: false,
             policy: SessionPolicy {
                 hifi_substitution: true,
                 jiosaavn_enabled: false,
@@ -181,6 +218,11 @@ pub trait PlaybackAudioDriver: Send + Sync + 'static {
     fn set_speed(&self, _speed: f64) {}
     fn set_skip_silence(&self, _enabled: bool) {}
     fn set_gapless(&self, _enabled: bool) {}
+    fn set_equalizer(&self, _enabled: bool, _bands_db: [f32; EQ_BAND_COUNT]) {}
+    fn set_normalization_mode(&self, _mode: NormalizationMode) {}
+    fn set_audio_device(&self, _device: &str) {}
+    fn set_audio_exclusive(&self, _enabled: bool) {}
+    fn refresh_audio_devices(&self) {}
     fn set_video_mode(
         &self,
         _enabled: bool,
@@ -228,6 +270,26 @@ impl PlaybackAudioDriver for MpvController {
 
     fn set_gapless(&self, enabled: bool) {
         MpvController::set_gapless(self, enabled);
+    }
+
+    fn set_equalizer(&self, enabled: bool, bands_db: [f32; EQ_BAND_COUNT]) {
+        MpvController::set_equalizer(self, enabled, bands_db);
+    }
+
+    fn set_normalization_mode(&self, mode: NormalizationMode) {
+        MpvController::set_normalization_mode(self, mode);
+    }
+
+    fn set_audio_device(&self, device: &str) {
+        MpvController::set_audio_device(self, device);
+    }
+
+    fn set_audio_exclusive(&self, enabled: bool) {
+        MpvController::set_audio_exclusive(self, enabled);
+    }
+
+    fn refresh_audio_devices(&self) {
+        MpvController::refresh_audio_devices(self);
     }
 
     fn set_video_mode(
@@ -406,6 +468,19 @@ pub enum SessionCommand {
     SetGapless(bool),
     /// Sets smooth audio crossfade ramp duration (`0..=12` seconds; automatically bypassed in Video mode).
     SetCrossfade(u8),
+    /// Configures the 5-band parametric equalizer (`60 Hz`, `230 Hz`, `910 Hz`, `3.6 kHz`, `14 kHz`).
+    SetEqualizer {
+        enabled: bool,
+        bands_db: [f32; EQ_BAND_COUNT],
+    },
+    /// Configures audio loudness normalization (`Off`, `ReplayGainTrack`, `ReplayGainAlbum`, or `Dynamic`).
+    SetNormalizationMode(NormalizationMode),
+    /// Selects the active `mpv` audio output device (or `"auto"`).
+    SetAudioDevice(String),
+    /// Enables or disables `mpv` exclusive hardware audio mode.
+    SetAudioExclusive(bool),
+    /// Requests a live refresh of the `mpv` audio output device list.
+    RefreshAudioDevices,
     /// Arms or cancels a sleep timer (`Some(secs)` fades volume smoothly over 5 seconds before pausing and restoring volume).
     SetSleepTimer(Option<u64>),
     /// Switches between audio-only (`--no-video`) and video (`--vid=auto`) playback, preserving position and headers.
@@ -553,6 +628,12 @@ pub enum SessionEvent {
         next_track_id: String,
         notice: PrecacheNotice,
     },
+    AudioDevicesUpdated {
+        devices: Vec<AudioOutputDevice>,
+        active_device: String,
+        fallback_active: bool,
+    },
+    AudioPipelineUpdated(AudioPipelineTelemetry),
 }
 
 /// Cloneable client handle for commanding a running [`PlaybackSession`] and reading coalesced progress.
@@ -701,6 +782,20 @@ struct SessionActor {
     skip_silence_pref: bool,
     gapless_enabled: bool,
     crossfade_secs: u8,
+    eq_enabled: bool,
+    eq_bands_db: [f32; EQ_BAND_COUNT],
+    normalization_mode: NormalizationMode,
+    configured_audio_device: String,
+    active_audio_device: String,
+    device_fallback_active: bool,
+    audio_exclusive: bool,
+    available_audio_devices: Vec<AudioOutputDevice>,
+    current_ao: Option<String>,
+    output_sample_rate_hz: Option<u32>,
+    output_bit_depth: Option<u8>,
+    output_channels: Option<u32>,
+    last_emitted_devices: Option<(Vec<AudioOutputDevice>, String, bool)>,
+    last_emitted_pipeline: Option<AudioPipelineTelemetry>,
     crossfade_exit_active: bool,
     crossfade_pending_entry: bool,
     crossfade_last_exit_vol: Option<u8>,
@@ -740,7 +835,16 @@ impl SessionActor {
         let muted = config.initial_muted;
         let gapless_enabled = config.initial_gapless;
         let crossfade_secs = clamp_crossfade_secs(config.initial_crossfade_secs);
+        let eq_enabled = config.initial_eq_enabled;
+        let eq_bands_db = sanitize_eq_bands(config.initial_eq_bands_db);
+        let normalization_mode = config.initial_normalization_mode;
+        let configured_audio_device = sanitize_audio_device(&config.initial_audio_device);
+        let audio_exclusive = config.initial_audio_exclusive;
         driver.set_gapless(gapless_enabled);
+        driver.set_equalizer(eq_enabled, eq_bands_db);
+        driver.set_normalization_mode(normalization_mode);
+        driver.set_audio_device(&configured_audio_device);
+        driver.set_audio_exclusive(audio_exclusive);
         if muted {
             driver.set_volume(0);
         }
@@ -760,6 +864,20 @@ impl SessionActor {
             skip_silence_pref: false,
             gapless_enabled,
             crossfade_secs,
+            eq_enabled,
+            eq_bands_db,
+            normalization_mode,
+            configured_audio_device: configured_audio_device.clone(),
+            active_audio_device: configured_audio_device,
+            device_fallback_active: false,
+            audio_exclusive,
+            available_audio_devices: Vec::new(),
+            current_ao: None,
+            output_sample_rate_hz: None,
+            output_bit_depth: None,
+            output_channels: None,
+            last_emitted_devices: None,
+            last_emitted_pipeline: None,
             crossfade_exit_active: false,
             crossfade_pending_entry: false,
             crossfade_last_exit_vol: None,
@@ -839,6 +957,8 @@ impl SessionActor {
                 if matches!(
                     event,
                     SessionEvent::AudioQualityUpdated { .. }
+                        | SessionEvent::AudioDevicesUpdated { .. }
+                        | SessionEvent::AudioPipelineUpdated(_)
                         | SessionEvent::PrecacheUpdated { .. }
                         | SessionEvent::DurationChanged { .. }
                         | SessionEvent::Seeked { .. }
@@ -1176,6 +1296,28 @@ impl SessionActor {
             SessionCommand::SetCrossfade(secs) => {
                 self.set_crossfade(secs);
             }
+            SessionCommand::SetEqualizer { enabled, bands_db } => {
+                let sanitized = sanitize_eq_bands(bands_db);
+                self.eq_enabled = enabled;
+                self.eq_bands_db = sanitized;
+                self.driver.set_equalizer(enabled, sanitized);
+            }
+            SessionCommand::SetNormalizationMode(mode) => {
+                self.normalization_mode = mode;
+                self.driver.set_normalization_mode(mode);
+            }
+            SessionCommand::SetAudioDevice(device) => {
+                self.configured_audio_device = sanitize_audio_device(&device);
+                self.reconcile_audio_devices(true).await;
+            }
+            SessionCommand::SetAudioExclusive(enabled) => {
+                self.audio_exclusive = enabled;
+                self.driver.set_audio_exclusive(enabled);
+                self.maybe_emit_audio_pipeline().await;
+            }
+            SessionCommand::RefreshAudioDevices => {
+                self.driver.refresh_audio_devices();
+            }
             SessionCommand::SetSleepTimer(seconds) => {
                 self.set_sleep_timer(seconds).await;
             }
@@ -1236,6 +1378,7 @@ impl SessionActor {
         self.pos_anchor = None;
         self.driver.stop();
         self.publish_progress();
+        self.maybe_emit_audio_pipeline().await;
         self.emit(SessionEvent::Stopped {
             generation: self.generation,
         })
@@ -1411,7 +1554,7 @@ impl SessionActor {
         self.playback.stream_badge = stream.badge.clone();
         self.pos_anchor = None;
         self.stream_loaded_at = Some(Instant::now());
-        self.begin_audio_quality_tracking(generation, &track_id, &stream);
+        self.begin_audio_quality_tracking(generation, &track_id, Some(&track), &stream);
         if resume_at >= 0.05 {
             self.driver.load_stream_at(&stream, resume_at);
         } else {
@@ -1419,6 +1562,7 @@ impl SessionActor {
         }
         self.driver.set_paused(false);
         self.publish_progress();
+        self.maybe_emit_audio_pipeline().await;
         self.emit(SessionEvent::StreamLoaded {
             generation,
             track_id,
@@ -1514,8 +1658,14 @@ impl SessionActor {
                 // Hold the interpolated clock at `resume_at` while mpv re-buffers the upgraded stream;
                 // the next mpv Position or PlaybackStarted event re-anchors smoothly without drifting ahead.
                 self.pos_anchor = None;
+                let current_track = self.playback.current_track().cloned();
                 self.playback.stream_badge = stream.badge.clone();
-                self.begin_audio_quality_tracking(generation, &track_id, &stream);
+                self.begin_audio_quality_tracking(
+                    generation,
+                    &track_id,
+                    current_track.as_ref(),
+                    &stream,
+                );
                 tracing::info!(
                     event = "quality_upgraded",
                     client = self.config.client_name,
@@ -1528,6 +1678,7 @@ impl SessionActor {
                 self.driver.load_stream_at(&stream, resume_at);
                 self.driver.set_paused(was_paused);
                 self.publish_progress();
+                self.maybe_emit_audio_pipeline().await;
                 self.emit(SessionEvent::StreamUpgraded {
                     generation,
                     track_id,
@@ -1891,13 +2042,38 @@ impl SessionActor {
                     Some(p) => {
                         self.audio_quality.sample_rate_hz = p.sample_rate_hz;
                         self.audio_quality.bit_depth = p.bit_depth;
+                        self.audio_quality.channels = p.channels;
                     }
                     None => {
                         self.audio_quality.sample_rate_hz = None;
                         self.audio_quality.bit_depth = None;
+                        self.audio_quality.channels = None;
                     }
                 }
                 self.refresh_measured_audio_quality().await;
+            }
+            MpvEvent::AudioOutParams(params) => {
+                match params {
+                    Some(p) => {
+                        self.output_sample_rate_hz = p.sample_rate_hz;
+                        self.output_bit_depth = p.bit_depth;
+                        self.output_channels = p.channels;
+                    }
+                    None => {
+                        self.output_sample_rate_hz = None;
+                        self.output_bit_depth = None;
+                        self.output_channels = None;
+                    }
+                }
+                self.maybe_emit_audio_pipeline().await;
+            }
+            MpvEvent::AudioDevices(devices) => {
+                self.available_audio_devices = devices;
+                self.reconcile_audio_devices(false).await;
+            }
+            MpvEvent::CurrentAo(ao) => {
+                self.current_ao = ao;
+                self.maybe_emit_audio_pipeline().await;
             }
             MpvEvent::FileSize(bytes) => {
                 if self.playback.loading_track || self.playback.current_track().is_none() {
@@ -1971,9 +2147,16 @@ impl SessionActor {
                 self.pos_anchor = None;
                 self.playback.stream_badge = stream.badge.clone();
                 self.stream_loaded_at = Some(Instant::now());
-                self.begin_audio_quality_tracking(self.generation, &track_id, &stream);
+                let current_track = self.playback.current_track().cloned();
+                self.begin_audio_quality_tracking(
+                    self.generation,
+                    &track_id,
+                    current_track.as_ref(),
+                    &stream,
+                );
                 self.driver.load_stream_at(&stream, resume_at);
                 self.publish_progress();
+                self.maybe_emit_audio_pipeline().await;
                 self.emit(SessionEvent::UpgradeFallback {
                     generation: self.generation,
                     track_id,

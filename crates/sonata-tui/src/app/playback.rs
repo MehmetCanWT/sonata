@@ -15,9 +15,12 @@ use sonata_core::player::RepeatMode;
 use sonata_core::providers::Track;
 use sonata_core::redaction::sensitive_text;
 use sonata_core::scrobble::{should_scrobble, ScrobbleTrack, ScrobbleTracker};
-use sonata_runtime::config::{sanitize_crossfade_secs, AppConfig, MAX_CROSSFADE_SECS};
+use sonata_runtime::config::{
+    detect_eq_preset, sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands, AppConfig,
+    DEFAULT_AUDIO_DEVICE, EQ_BAND_COUNT, EQ_MAX_DB, EQ_MIN_DB, MAX_CROSSFADE_SECS,
+};
 use sonata_runtime::media;
-use sonata_runtime::player::{SessionCommand, SessionEvent};
+use sonata_runtime::player::{mpv::audio_backend_supports_exclusive, SessionCommand, SessionEvent};
 use std::io::Write;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -316,6 +319,96 @@ impl App {
         } else {
             format!("{}: {next}s", s.crossfade)
         };
+    }
+
+    pub fn set_equalizer(&mut self, enabled: bool, bands_db: [f32; EQ_BAND_COUNT], persist: bool) {
+        let sanitized = sanitize_eq_bands(bands_db);
+        self.config.eq_enabled = enabled;
+        self.config.eq_bands_db = sanitized;
+        if persist {
+            self.config_dirty = false;
+            self.save_config_async();
+        } else {
+            self.config_dirty = true;
+        }
+        self.enqueue_session_cmd(SessionCommand::SetEqualizer {
+            enabled,
+            bands_db: sanitized,
+        });
+    }
+
+    pub fn toggle_equalizer(&mut self) {
+        let next_enabled = !self.config.eq_enabled;
+        self.set_equalizer(next_enabled, self.config.eq_bands_db, true);
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        self.status_line = format!(
+            "{}: {}",
+            s.equalizer,
+            if next_enabled { s.enabled } else { s.disabled }
+        );
+    }
+
+    pub fn adjust_eq_band(&mut self, band: usize, delta_db: f32) {
+        if band >= EQ_BAND_COUNT || !delta_db.is_finite() {
+            return;
+        }
+        let mut bands = sanitize_eq_bands(self.config.eq_bands_db);
+        bands[band] = (bands[band] + delta_db).clamp(EQ_MIN_DB, EQ_MAX_DB);
+        self.set_equalizer(self.config.eq_enabled, bands, false);
+    }
+
+    pub fn cycle_eq_preset(&mut self, forward: bool) {
+        let current = detect_eq_preset(&self.config.eq_bands_db);
+        let next = if forward {
+            current.next_builtin()
+        } else {
+            current.prev_builtin()
+        };
+        let bands = next.bands_db().unwrap_or([0.0; EQ_BAND_COUNT]);
+        self.set_equalizer(self.config.eq_enabled, bands, true);
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        self.status_line = format!("{}: {}", s.equalizer, next.label_for(self.config.language));
+    }
+
+    pub fn reset_eq_flat(&mut self) {
+        let bands = [0.0; EQ_BAND_COUNT];
+        self.set_equalizer(self.config.eq_enabled, bands, true);
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        self.status_line = format!("{}: {}", s.equalizer, s.eq_preset_flat);
+    }
+
+    pub fn step_normalization_mode(&mut self, forward: bool) {
+        let next = if forward {
+            self.config.normalization_mode.next()
+        } else {
+            self.config.normalization_mode.prev()
+        };
+        self.config.normalization_mode = next;
+        self.save_config_async();
+        self.enqueue_session_cmd(SessionCommand::SetNormalizationMode(next));
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        self.status_line = format!(
+            "{}: {}",
+            s.normalization,
+            next.label_for(self.config.language)
+        );
+    }
+
+    pub fn is_bit_transparent_dsp(&self) -> bool {
+        let crossfade = if self.video_mode {
+            0
+        } else {
+            sanitize_crossfade_secs(self.config.crossfade_secs)
+        };
+        sonata_runtime::player::mpv::is_bit_transparent_dsp(
+            self.config.skip_silence,
+            self.video_mode,
+            self.config.eq_enabled,
+            &self.config.eq_bands_db,
+            self.config.normalization_mode,
+            self.playback_speed,
+            crossfade,
+        )
     }
 
     pub fn handle_session_event(&mut self, event: SessionEvent) {
@@ -723,6 +816,131 @@ impl App {
                 self.sync_discord_rpc();
             }
             SessionEvent::PrecacheUpdated { .. } => {}
+            SessionEvent::AudioDevicesUpdated {
+                devices,
+                active_device,
+                fallback_active,
+            } => {
+                let was_fallback = self.audio_pipeline.device_fallback_active;
+                self.audio_devices = devices;
+                self.audio_pipeline.active_device = active_device;
+                self.audio_pipeline.device_fallback_active = fallback_active;
+                if fallback_active
+                    && !was_fallback
+                    && self.config.audio_device != DEFAULT_AUDIO_DEVICE
+                {
+                    let s = sonata_runtime::i18n::strings(self.config.language);
+                    self.status_line = s.output_device_fallback_notice.to_string();
+                }
+            }
+            SessionEvent::AudioPipelineUpdated(telemetry) => {
+                let was_fallback = self.audio_pipeline.device_fallback_active;
+                let became_fallback = telemetry.device_fallback_active && !was_fallback;
+                self.audio_pipeline = telemetry;
+                if became_fallback && self.config.audio_device != DEFAULT_AUDIO_DEVICE {
+                    let s = sonata_runtime::i18n::strings(self.config.language);
+                    self.status_line = s.output_device_fallback_notice.to_string();
+                }
+            }
+        }
+    }
+
+    pub fn step_audio_device(&mut self, forward: bool) {
+        if self.audio_devices.is_empty() {
+            self.enqueue_session_cmd(SessionCommand::RefreshAudioDevices);
+            let s = sonata_runtime::i18n::strings(self.config.language);
+            let label = if sanitize_audio_device(&self.config.audio_device) == DEFAULT_AUDIO_DEVICE
+            {
+                s.output_device_auto.to_string()
+            } else {
+                crate::ui::sanitize_tui_text(&self.config.audio_device)
+            };
+            self.status_line = format!("{}: {label}", s.output_device);
+            return;
+        }
+        let cur_idx = self
+            .audio_devices
+            .iter()
+            .position(|d| d.name == self.config.audio_device);
+        let len = self.audio_devices.len();
+        let next_idx = match cur_idx {
+            Some(idx) => {
+                if forward {
+                    (idx + 1) % len
+                } else {
+                    (idx + len - 1) % len
+                }
+            }
+            None => {
+                if forward {
+                    0
+                } else {
+                    len - 1
+                }
+            }
+        };
+        let next_dev = self.audio_devices[next_idx].clone();
+        let sanitized = sanitize_audio_device(&next_dev.name);
+        self.config.audio_device = sanitized.clone();
+        self.audio_pipeline.configured_device = sanitized.clone();
+        self.audio_pipeline.active_device = sanitized.clone();
+        self.audio_pipeline.device_fallback_active = false;
+        self.audio_pipeline.exclusive_supported =
+            audio_backend_supports_exclusive(&sanitized, self.audio_pipeline.current_ao.as_deref());
+        self.save_config_async();
+        self.enqueue_session_cmd(SessionCommand::SetAudioDevice(sanitized));
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        let label = if next_dev.name == DEFAULT_AUDIO_DEVICE {
+            s.output_device_auto.to_string()
+        } else {
+            crate::ui::sanitize_tui_text(&next_dev.description)
+        };
+        self.status_line = format!("{}: {label}", s.output_device);
+    }
+
+    pub fn refresh_audio_devices(&mut self) {
+        self.enqueue_session_cmd(SessionCommand::RefreshAudioDevices);
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        self.status_line = format!("{}: {}", s.output_device, s.refresh);
+    }
+
+    pub fn toggle_audio_exclusive(&mut self) {
+        let next = !self.config.audio_exclusive;
+        self.config.audio_exclusive = next;
+        self.audio_pipeline.audio_exclusive = next;
+        self.save_config_async();
+        self.enqueue_session_cmd(SessionCommand::SetAudioExclusive(next));
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        self.status_line = if next && !self.audio_pipeline.exclusive_supported {
+            format!(
+                "{}: {} — {}",
+                s.exclusive_mode, s.enabled, s.exclusive_unsupported_notice
+            )
+        } else {
+            format!(
+                "{}: {}",
+                s.exclusive_mode,
+                if next { s.enabled } else { s.disabled }
+            )
+        };
+    }
+
+    pub fn now_playing_audio_telemetry(&self) -> media::NowPlayingAudioTelemetry {
+        let audio_device = if self.audio_pipeline.active_device.trim().is_empty() {
+            sanitize_audio_device(&self.config.audio_device)
+        } else {
+            self.audio_pipeline.active_device.clone()
+        };
+        media::NowPlayingAudioTelemetry {
+            audio_device,
+            current_ao: self.audio_pipeline.current_ao.clone(),
+            audio_exclusive: self.config.audio_exclusive,
+            bit_transparent_dsp: self.is_bit_transparent_dsp(),
+            input_sample_rate_hz: self.audio_pipeline.input_sample_rate_hz,
+            output_sample_rate_hz: self.audio_pipeline.output_sample_rate_hz,
+            input_bit_depth: self.audio_pipeline.input_bit_depth,
+            output_bit_depth: self.audio_pipeline.output_bit_depth,
+            resampled: self.audio_pipeline.resampled,
         }
     }
 
@@ -1392,6 +1610,7 @@ impl App {
             _ => None,
         };
 
+        let audio_telemetry = Some(self.now_playing_audio_telemetry());
         let export = media::NowPlayingExport::build(media::NowPlayingInput {
             client: "tui",
             status,
@@ -1408,7 +1627,8 @@ impl App {
             motion_art_path: motion_art_path_str.as_deref(),
             motion_art_url: motion_art_url.as_deref(),
             ambient_rgb,
-        });
+        })
+        .with_audio(audio_telemetry.clone());
 
         let lyrics_key = format!(
             "{track_id}|{}|{}|{:?}|{}|{}",
@@ -1448,6 +1668,7 @@ impl App {
             motion_art_path: motion_art_path_str,
             pos_secs,
             dur_secs,
+            audio: audio_telemetry,
         };
         if self.last_exported_state.as_ref() == Some(&fingerprint) {
             return;
@@ -1615,5 +1836,165 @@ mod tests {
         assert_eq!(next_sleep_preset(None, false), Some(3600));
         assert_eq!(format_sleep_countdown(905), "15:05");
         assert_eq!(format_sleep_countdown(3661), "1:01:01");
+    }
+
+    #[tokio::test]
+    async fn equalizer_and_normalization_helpers_update_state_and_enqueue_commands() {
+        let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
+        app.pending_session_cmds.clear();
+
+        assert!(app.is_bit_transparent_dsp());
+        app.toggle_equalizer();
+        assert!(app.config.eq_enabled);
+        // Enabled flat EQ is still bit-transparent.
+        assert!(app.is_bit_transparent_dsp());
+
+        app.adjust_eq_band(0, 2.5);
+        assert!(!app.is_bit_transparent_dsp());
+        assert!(app.config_dirty);
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::SetEqualizer {
+                enabled: true,
+                bands_db,
+            }) if (bands_db[0] - 2.5).abs() < 1e-4
+        ));
+
+        app.reset_eq_flat();
+        assert_eq!(app.config.eq_bands_db, [0.0; EQ_BAND_COUNT]);
+        assert!(!app.config_dirty);
+        assert!(app.is_bit_transparent_dsp());
+
+        app.step_normalization_mode(true);
+        assert_eq!(
+            app.config.normalization_mode,
+            sonata_runtime::config::NormalizationMode::ReplayGainTrack
+        );
+        assert!(!app.is_bit_transparent_dsp());
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::SetNormalizationMode(
+                sonata_runtime::config::NormalizationMode::ReplayGainTrack
+            ))
+        ));
+    }
+
+    #[tokio::test]
+    async fn audio_device_exclusive_fallback_and_now_playing_telemetry() {
+        use sonata_core::lyrics::LyricsState;
+        use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry};
+
+        let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
+        app.pending_session_cmds.clear();
+        app.audio_devices = vec![
+            AudioOutputDevice {
+                name: "auto".to_string(),
+                description: "Autoselect device".to_string(),
+            },
+            AudioOutputDevice {
+                name: "pipewire/alsa_output.pci".to_string(),
+                description: "PipeWire Built-in Audio".to_string(),
+            },
+            AudioOutputDevice {
+                name: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+                description: "USB Audio DAC".to_string(),
+            },
+        ];
+
+        // Forward cycling: auto -> pipewire -> alsa -> auto
+        app.step_audio_device(true);
+        assert_eq!(app.config.audio_device, "pipewire/alsa_output.pci");
+        assert!(!app.audio_pipeline.exclusive_supported);
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::SetAudioDevice(dev)) if dev == "pipewire/alsa_output.pci"
+        ));
+
+        app.step_audio_device(true);
+        assert_eq!(app.config.audio_device, "alsa/hw:CARD=DAC,DEV=0");
+        assert!(app.audio_pipeline.exclusive_supported);
+
+        // Backward cycling: alsa -> pipewire
+        app.step_audio_device(false);
+        assert_eq!(app.config.audio_device, "pipewire/alsa_output.pci");
+
+        // Exclusive toggle on PipeWire surfaces unsupported notice in status_line.
+        app.toggle_audio_exclusive();
+        assert!(app.config.audio_exclusive);
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::SetAudioExclusive(true))
+        ));
+        let s = sonata_runtime::i18n::strings(app.config.language);
+        assert!(app.status_line.contains(s.exclusive_unsupported_notice));
+
+        // Refresh enqueues RefreshAudioDevices.
+        app.refresh_audio_devices();
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::RefreshAudioDevices)
+        ));
+
+        // Unplugged device fallback surfaces localized fallback notice without mutating config.
+        app.config.audio_device = "alsa/hw:CARD=DAC,DEV=0".to_string();
+        app.handle_session_event(SessionEvent::AudioDevicesUpdated {
+            devices: app.audio_devices[..2].to_vec(),
+            active_device: "auto".to_string(),
+            fallback_active: true,
+        });
+        assert_eq!(app.config.audio_device, "alsa/hw:CARD=DAC,DEV=0");
+        assert!(app.audio_pipeline.device_fallback_active);
+        assert_eq!(app.status_line, s.output_device_fallback_notice);
+
+        // NowPlayingAudioTelemetry reflects active pipeline + DSP state.
+        app.handle_session_event(SessionEvent::AudioPipelineUpdated(AudioPipelineTelemetry {
+            source_label: "Jellyfin".to_string(),
+            delivery: "stream".to_string(),
+            codec: Some("FLAC".to_string()),
+            bitrate_kbps: Some(920),
+            input_sample_rate_hz: Some(44100),
+            input_bit_depth: Some(16),
+            input_channels: Some(2),
+            output_sample_rate_hz: Some(48000),
+            output_bit_depth: Some(24),
+            output_channels: Some(2),
+            resampled: true,
+            current_ao: Some("pipewire".to_string()),
+            configured_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+            active_device: "auto".to_string(),
+            device_fallback_active: true,
+            audio_exclusive: true,
+            exclusive_supported: false,
+        }));
+        let audio = app.now_playing_audio_telemetry();
+        assert_eq!(audio.audio_device, "auto");
+        assert_eq!(audio.current_ao.as_deref(), Some("pipewire"));
+        assert!(audio.audio_exclusive);
+        assert!(audio.bit_transparent_dsp);
+        assert_eq!(audio.input_sample_rate_hz, Some(44100));
+        assert_eq!(audio.output_sample_rate_hz, Some(48000));
+        assert!(audio.resampled);
+
+        let exported = media::NowPlayingExport::build(media::NowPlayingInput {
+            client: "tui",
+            status: "Playing",
+            track: None,
+            quality: "FLAC",
+            position_secs: 1.0,
+            duration_secs: 100.0,
+            lyrics: &LyricsState::Idle,
+            lyric_position_secs: 1.0,
+            translated_lyrics: None,
+            romanized_lyrics: None,
+            art_path: None,
+            art_url: None,
+            motion_art_path: None,
+            motion_art_url: None,
+            ambient_rgb: None,
+        })
+        .with_audio(Some(audio));
+        let json = serde_json::to_value(&exported).expect("serialize export");
+        assert_eq!(json["audio"]["audio_device"], "auto");
+        assert_eq!(json["audio"]["resampled"], true);
     }
 }

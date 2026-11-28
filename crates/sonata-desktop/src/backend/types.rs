@@ -23,11 +23,13 @@ use sonata_core::providers::{Playlist, ProviderSource, Track};
 use sonata_core::stats::{StatsSummary, StatsWindow};
 use sonata_core::updater::UpdateCheckResult;
 use sonata_runtime::auth::BrowserOption;
-use sonata_runtime::config::AppConfig;
+use sonata_runtime::config::{AppConfig, NormalizationMode, EQ_BAND_COUNT};
 use sonata_runtime::connect::{PairedDeviceInfo, PendingPairRequest};
 use sonata_runtime::discord::DiscordRpcStatus;
 use sonata_runtime::downloads::{DownloadCollectionRef, DownloadedCollection, DownloadedTrack};
 use sonata_runtime::i18n::AppLanguage;
+use sonata_runtime::media::NowPlayingAudioTelemetry;
+use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -244,6 +246,19 @@ pub enum BackendCmd {
     SetUiCompact(bool),
     ToggleGapless,
     SetCrossfade(u8),
+    SetEqualizer {
+        enabled: bool,
+        bands_db: [f32; EQ_BAND_COUNT],
+        persist: bool,
+    },
+    SetNormalizationMode(NormalizationMode),
+    SetAudioDevice {
+        device: String,
+    },
+    SetAudioExclusive {
+        enabled: bool,
+    },
+    RefreshAudioDevices,
     SaveScrobbleConfig {
         lastfm_enabled: bool,
         lastfm_api_key: String,
@@ -349,6 +364,9 @@ pub struct DesktopSnapshot {
     pub loading_track: bool,
     pub playback_speed: f64,
     pub skip_silence: bool,
+    pub bit_transparent_dsp: bool,
+    pub audio_devices: Vec<AudioOutputDevice>,
+    pub audio_pipeline: AudioPipelineTelemetry,
     pub sleep_timer_remaining_secs: Option<u64>,
     pub video_mode: bool,
     pub video_loading: bool,
@@ -966,6 +984,7 @@ pub(super) struct ExportFingerprint {
     pub(super) motion_art_path: Option<String>,
     pub(super) pos_secs: u64,
     pub(super) dur_secs: u64,
+    pub(super) audio: Option<NowPlayingAudioTelemetry>,
 }
 
 #[cfg(test)]

@@ -307,6 +307,11 @@ fn test_config() -> PlaybackSessionConfig {
         initial_repeat: RepeatMode::Off,
         initial_gapless: true,
         initial_crossfade_secs: 0,
+        initial_eq_enabled: false,
+        initial_eq_bands_db: [0.0; 5],
+        initial_normalization_mode: sonata_runtime::config::NormalizationMode::Off,
+        initial_audio_device: sonata_runtime::config::DEFAULT_AUDIO_DEVICE.to_string(),
+        initial_audio_exclusive: false,
         policy: SessionPolicy {
             hifi_substitution: true,
             jiosaavn_enabled: false,

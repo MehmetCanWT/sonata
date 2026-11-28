@@ -8,11 +8,11 @@
 
 use super::{
     clamp_crossfade_secs, compute_crossfade_entry_volume, compute_crossfade_exit_volume,
-    PlaybackAudioDriver, PlaybackSession, PlaybackSessionConfig, PlaybackStreamSource,
-    SessionCommand, SessionEvent, SessionPolicy,
+    AudioPipelineTelemetry, PlaybackAudioDriver, PlaybackSession, PlaybackSessionConfig,
+    PlaybackStreamSource, SessionCommand, SessionEvent, SessionPolicy,
 };
 use crate::downloads::test_support::TempTestDir;
-use crate::player::mpv::{MpvAudioParams, MpvEvent};
+use crate::player::mpv::{AudioOutputDevice, MpvAudioParams, MpvEvent};
 use sonata_core::player::RepeatMode;
 use sonata_core::providers::hifi::ResolvedStream;
 use sonata_core::providers::{ProviderSource, Track};
@@ -33,6 +33,14 @@ enum TestDriverCall {
     Speed(f64),
     SkipSilence(bool),
     Gapless(bool),
+    Equalizer {
+        enabled: bool,
+        bands_db: [f32; 5],
+    },
+    NormalizationMode(crate::config::NormalizationMode),
+    AudioDevice(String),
+    AudioExclusive(bool),
+    RefreshAudioDevices,
     VideoMode {
         enabled: bool,
         url: Option<String>,
@@ -115,6 +123,41 @@ impl PlaybackAudioDriver for RecordingDriver {
             .lock()
             .expect("driver lock")
             .push(TestDriverCall::Gapless(enabled));
+    }
+
+    fn set_equalizer(&self, enabled: bool, bands_db: [f32; 5]) {
+        self.calls
+            .lock()
+            .expect("driver lock")
+            .push(TestDriverCall::Equalizer { enabled, bands_db });
+    }
+
+    fn set_normalization_mode(&self, mode: crate::config::NormalizationMode) {
+        self.calls
+            .lock()
+            .expect("driver lock")
+            .push(TestDriverCall::NormalizationMode(mode));
+    }
+
+    fn set_audio_device(&self, device: &str) {
+        self.calls
+            .lock()
+            .expect("driver lock")
+            .push(TestDriverCall::AudioDevice(device.to_string()));
+    }
+
+    fn set_audio_exclusive(&self, enabled: bool) {
+        self.calls
+            .lock()
+            .expect("driver lock")
+            .push(TestDriverCall::AudioExclusive(enabled));
+    }
+
+    fn refresh_audio_devices(&self) {
+        self.calls
+            .lock()
+            .expect("driver lock")
+            .push(TestDriverCall::RefreshAudioDevices);
     }
 
     fn set_video_mode(
@@ -210,6 +253,11 @@ fn fast_test_config() -> PlaybackSessionConfig {
         initial_repeat: RepeatMode::Off,
         initial_gapless: true,
         initial_crossfade_secs: 0,
+        initial_eq_enabled: false,
+        initial_eq_bands_db: [0.0; 5],
+        initial_normalization_mode: crate::config::NormalizationMode::Off,
+        initial_audio_device: crate::config::DEFAULT_AUDIO_DEVICE.to_string(),
+        initial_audio_exclusive: false,
         policy: SessionPolicy {
             hifi_substitution: false,
             jiosaavn_enabled: false,
@@ -290,6 +338,7 @@ async fn emits_measured_audio_quality_for_live_and_local_flac_streams() {
             sample_rate_hz: Some(44100),
             bit_depth: Some(16),
             format: Some("s16".to_string()),
+            channels: Some(2),
         })))
         .await
         .unwrap();
@@ -322,6 +371,7 @@ async fn emits_measured_audio_quality_for_live_and_local_flac_streams() {
             sample_rate_hz: Some(96000),
             bit_depth: Some(24),
             format: Some("s24".to_string()),
+            channels: Some(2),
         })))
         .await
         .unwrap();
@@ -1257,4 +1307,306 @@ async fn full_event_channel_does_not_stall_session_actor() {
         .await
         .expect("session actor must shut down without stalling on full event channel");
     assert!(report.tasks_joined_cleanly);
+}
+
+#[tokio::test]
+async fn pushes_initial_and_updated_equalizer_and_normalization_to_driver() {
+    use crate::config::NormalizationMode;
+
+    let driver = Arc::new(RecordingDriver::default());
+    let source = Arc::new(StaticSource {
+        stream: ResolvedStream {
+            url: "https://example.com/audio.webm".to_string(),
+            badge: "OPUS 256kbps".to_string(),
+            headers: Vec::new(),
+        },
+    });
+    let mut cfg = fast_test_config();
+    cfg.initial_eq_enabled = true;
+    cfg.initial_eq_bands_db = [15.0, 2.5, 0.0, -20.0, f32::NAN];
+    cfg.initial_normalization_mode = NormalizationMode::ReplayGainTrack;
+
+    let (_mpv_tx, mpv_rx) = mpsc::channel(16);
+    let session = PlaybackSession::spawn(
+        cfg,
+        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
+        source,
+        mpv_rx,
+    );
+
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let startup_calls = driver.calls();
+    assert!(startup_calls.contains(&TestDriverCall::Equalizer {
+        enabled: true,
+        bands_db: [12.0, 2.5, 0.0, -12.0, 0.0],
+    }));
+    assert!(startup_calls.contains(&TestDriverCall::NormalizationMode(
+        NormalizationMode::ReplayGainTrack
+    )));
+
+    session
+        .handle
+        .send(SessionCommand::SetEqualizer {
+            enabled: true,
+            bands_db: [4.5, 2.5, 0.0, 0.5, 1.0],
+        })
+        .await
+        .unwrap();
+    session
+        .handle
+        .send(SessionCommand::SetNormalizationMode(
+            NormalizationMode::Dynamic,
+        ))
+        .await
+        .unwrap();
+
+    session.handle.shutdown().await;
+
+    let calls = driver.calls();
+    assert!(calls.contains(&TestDriverCall::Equalizer {
+        enabled: true,
+        bands_db: [4.5, 2.5, 0.0, 0.5, 1.0],
+    }));
+    assert!(calls.contains(&TestDriverCall::NormalizationMode(
+        NormalizationMode::Dynamic
+    )));
+}
+
+#[tokio::test]
+async fn tracks_audio_devices_fallback_exclusive_and_pipeline_telemetry() {
+    let dir = TempTestDir::new("session_pipeline_telemetry");
+    let cached_path = dir.path().join("track-1.v3.audio");
+    std::fs::write(&cached_path, vec![0u8; 32_768]).expect("write cached audio");
+
+    let driver = Arc::new(RecordingDriver::default());
+    let source = Arc::new(StaticSource {
+        stream: ResolvedStream {
+            url: cached_path.to_string_lossy().into_owned(),
+            badge: "FLAC · Cached".to_string(),
+            headers: Vec::new(),
+        },
+    });
+    let mut cfg = fast_test_config();
+    cfg.initial_audio_device = "alsa/hw:CARD=USB_DAC,DEV=0".to_string();
+    cfg.initial_audio_exclusive = true;
+
+    let (mpv_tx, mpv_rx) = mpsc::channel(32);
+    let mut session = PlaybackSession::spawn(
+        cfg,
+        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
+        source,
+        mpv_rx,
+    );
+
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let startup_calls = driver.calls();
+    assert!(startup_calls.contains(&TestDriverCall::AudioDevice(
+        "alsa/hw:CARD=USB_DAC,DEV=0".to_string()
+    )));
+    assert!(startup_calls.contains(&TestDriverCall::AudioExclusive(true)));
+
+    // 1. Device list arrives WITHOUT the configured USB DAC -> fallback to "auto" while preserving configured_device
+    let partial_devices = vec![
+        AudioOutputDevice {
+            name: "auto".to_string(),
+            description: "Auto".to_string(),
+        },
+        AudioOutputDevice {
+            name: "pipewire/built-in".to_string(),
+            description: "Built-in Audio".to_string(),
+        },
+    ];
+    mpv_tx
+        .send(MpvEvent::AudioDevices(partial_devices.clone()))
+        .await
+        .unwrap();
+    mpv_tx
+        .send(MpvEvent::CurrentAo(Some("pipewire".to_string())))
+        .await
+        .unwrap();
+
+    recv_event_matching(&mut session.events, |e| {
+        matches!(
+            e,
+            SessionEvent::AudioDevicesUpdated {
+                active_device,
+                fallback_active: true,
+                ..
+            } if active_device == "auto"
+        )
+    })
+    .await;
+
+    let fallback_pipeline = recv_event_matching(&mut session.events, |e| {
+        matches!(
+            e,
+            SessionEvent::AudioPipelineUpdated(AudioPipelineTelemetry {
+                device_fallback_active: true,
+                exclusive_supported: false,
+                ..
+            })
+        )
+    })
+    .await;
+    if let SessionEvent::AudioPipelineUpdated(p) = fallback_pipeline {
+        assert_eq!(p.configured_device, "alsa/hw:CARD=USB_DAC,DEV=0");
+        assert_eq!(p.active_device, "auto");
+        assert!(p.audio_exclusive);
+        assert_eq!(p.current_ao.as_deref(), Some("pipewire"));
+    }
+
+    // 2. Refresh devices and plug USB DAC back in -> restores configured device automatically
+    session
+        .handle
+        .send(SessionCommand::RefreshAudioDevices)
+        .await
+        .unwrap();
+    let full_devices = vec![
+        AudioOutputDevice {
+            name: "auto".to_string(),
+            description: "Auto".to_string(),
+        },
+        AudioOutputDevice {
+            name: "pipewire".to_string(),
+            description: "PipeWire".to_string(),
+        },
+        AudioOutputDevice {
+            name: "alsa/hw:CARD=USB_DAC,DEV=0".to_string(),
+            description: "USB DAC".to_string(),
+        },
+    ];
+    mpv_tx
+        .send(MpvEvent::AudioDevices(full_devices.clone()))
+        .await
+        .unwrap();
+    mpv_tx
+        .send(MpvEvent::CurrentAo(Some("alsa".to_string())))
+        .await
+        .unwrap();
+
+    recv_event_matching(&mut session.events, |e| {
+        matches!(
+            e,
+            SessionEvent::AudioDevicesUpdated {
+                active_device,
+                fallback_active: false,
+                ..
+            } if active_device == "alsa/hw:CARD=USB_DAC,DEV=0"
+        )
+    })
+    .await;
+
+    // 3. Play track and check cached delivery + resampled detection (44.1 kHz -> 48 kHz vs 44.1 kHz -> 44.1 kHz)
+    session
+        .handle
+        .send(SessionCommand::PlayQueue {
+            tracks: vec![make_track("pipe-1", 120)],
+            start_index: 0,
+            push_history: false,
+        })
+        .await
+        .unwrap();
+    recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::StreamLoaded { .. })
+    })
+    .await;
+
+    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    mpv_tx
+        .send(MpvEvent::AudioCodec(Some("flac".to_string())))
+        .await
+        .unwrap();
+    mpv_tx
+        .send(MpvEvent::AudioBitrate(Some(880_000)))
+        .await
+        .unwrap();
+    mpv_tx
+        .send(MpvEvent::AudioParams(Some(MpvAudioParams {
+            sample_rate_hz: Some(44100),
+            bit_depth: Some(16),
+            format: Some("s16".to_string()),
+            channels: Some(2),
+        })))
+        .await
+        .unwrap();
+    mpv_tx
+        .send(MpvEvent::AudioOutParams(Some(MpvAudioParams {
+            sample_rate_hz: Some(48000),
+            bit_depth: Some(32),
+            format: Some("s32".to_string()),
+            channels: Some(2),
+        })))
+        .await
+        .unwrap();
+
+    let resampled_ev = recv_event_matching(&mut session.events, |e| {
+        matches!(
+            e,
+            SessionEvent::AudioPipelineUpdated(p)
+                if p.resampled
+                    && p.input_sample_rate_hz == Some(44100)
+                    && p.output_sample_rate_hz == Some(48000)
+        )
+    })
+    .await;
+    if let SessionEvent::AudioPipelineUpdated(p) = resampled_ev {
+        assert_eq!(p.source_label, "YouTube Music");
+        assert_eq!(p.delivery, "cached");
+        assert_eq!(p.codec.as_deref(), Some("FLAC"));
+        assert_eq!(p.bitrate_kbps, Some(880));
+        assert_eq!(p.input_bit_depth, Some(16));
+        assert_eq!(p.input_channels, Some(2));
+        assert_eq!(p.output_bit_depth, Some(32));
+        assert_eq!(p.output_channels, Some(2));
+        assert!(p.exclusive_supported);
+    }
+
+    // Matching output rate clears resampled flag
+    mpv_tx
+        .send(MpvEvent::AudioOutParams(Some(MpvAudioParams {
+            sample_rate_hz: Some(44100),
+            bit_depth: Some(24),
+            format: Some("s24".to_string()),
+            channels: Some(2),
+        })))
+        .await
+        .unwrap();
+    recv_event_matching(&mut session.events, |e| {
+        matches!(
+            e,
+            SessionEvent::AudioPipelineUpdated(p)
+                if !p.resampled
+                    && p.input_sample_rate_hz == Some(44100)
+                    && p.output_sample_rate_hz == Some(44100)
+        )
+    })
+    .await;
+
+    // 4. Switch device and toggle exclusive via SessionCommand
+    session
+        .handle
+        .send(SessionCommand::SetAudioDevice("pipewire".to_string()))
+        .await
+        .unwrap();
+    session
+        .handle
+        .send(SessionCommand::SetAudioExclusive(false))
+        .await
+        .unwrap();
+    recv_event_matching(&mut session.events, |e| {
+        matches!(
+            e,
+            SessionEvent::AudioPipelineUpdated(p)
+                if p.active_device == "pipewire" && !p.audio_exclusive && !p.exclusive_supported
+        )
+    })
+    .await;
+
+    session.handle.shutdown().await;
+
+    let calls = driver.calls();
+    assert!(calls.contains(&TestDriverCall::RefreshAudioDevices));
+    assert!(calls.contains(&TestDriverCall::AudioDevice("auto".to_string())));
+    assert!(calls.contains(&TestDriverCall::AudioDevice("pipewire".to_string())));
+    assert!(calls.contains(&TestDriverCall::AudioExclusive(false)));
 }

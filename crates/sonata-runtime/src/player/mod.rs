@@ -8,9 +8,10 @@
 pub mod mpv;
 pub mod session;
 
-pub use mpv::{MpvController, MpvEvent};
+pub use mpv::{AudioOutputDevice, MpvAudioParams, MpvController, MpvEvent};
 pub use session::{
-    NoopAudioDriver, PlaybackAudioDriver, PlaybackProgress, PlaybackSession, PlaybackSessionConfig,
-    PlaybackSessionHandle, PlaybackStreamSource, PrecacheNotice, SessionClosed, SessionCommand,
-    SessionEvent, SessionPolicy, ShutdownReport, SESSION_COMMAND_CAPACITY, SESSION_EVENT_CAPACITY,
+    AudioPipelineTelemetry, NoopAudioDriver, PlaybackAudioDriver, PlaybackProgress,
+    PlaybackSession, PlaybackSessionConfig, PlaybackSessionHandle, PlaybackStreamSource,
+    PrecacheNotice, SessionClosed, SessionCommand, SessionEvent, SessionPolicy, ShutdownReport,
+    SESSION_COMMAND_CAPACITY, SESSION_EVENT_CAPACITY,
 };

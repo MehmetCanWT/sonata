@@ -1,5 +1,5 @@
-import { ExternalLink, RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Activity, ExternalLink, RefreshCw, RotateCcw } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,10 +12,79 @@ import {
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
+import {
+  EQ_BAND_LABELS,
+  EQ_MAX_DB,
+  EQ_MIN_DB,
+  EQ_STEP_DB,
+  getActiveDspStages,
+  normalizeEqBands,
+  resolveDeviceDisplayName,
+} from "@/lib/audioPipeline";
 import { getStrings } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useSonataStore } from "@/store/useSonataStore";
-import type { AppLanguage, ThemeModePref } from "@/types/sonata";
+import type {
+  AppLanguage,
+  AudioOutputDeviceDto,
+  NormalizationMode,
+  ThemeModePref,
+} from "@/types/sonata";
+
+const EQ_DRAG_THROTTLE_MS = 50;
+
+type EqPresetKey =
+  | "flat"
+  | "bass_boost"
+  | "vocal"
+  | "acoustic"
+  | "electronic"
+  | "late_night";
+
+const EQ_PRESETS: ReadonlyArray<{
+  key: EqPresetKey;
+  labelKey:
+    | "eqPresetFlat"
+    | "eqPresetBassBoost"
+    | "eqPresetVocal"
+    | "eqPresetAcoustic"
+    | "eqPresetElectronic"
+    | "eqPresetLateNight";
+  bands: readonly [number, number, number, number, number];
+}> = [
+  { key: "flat", labelKey: "eqPresetFlat", bands: [0, 0, 0, 0, 0] },
+  { key: "bass_boost", labelKey: "eqPresetBassBoost", bands: [4.5, 2.5, 0, 0.5, 1.0] },
+  { key: "vocal", labelKey: "eqPresetVocal", bands: [-1.5, 1.0, 3.5, 2.5, 0.5] },
+  { key: "acoustic", labelKey: "eqPresetAcoustic", bands: [2.0, 1.0, 1.5, 2.0, 2.5] },
+  { key: "electronic", labelKey: "eqPresetElectronic", bands: [4.0, 2.0, -0.5, 2.0, 3.5] },
+  { key: "late_night", labelKey: "eqPresetLateNight", bands: [2.5, 1.0, 0, -1.0, -2.5] },
+];
+
+const NORMALIZATION_MODES: ReadonlyArray<{
+  mode: NormalizationMode;
+  labelKey:
+    | "normModeOff"
+    | "normModeReplayGainTrack"
+    | "normModeReplayGainAlbum"
+    | "normModeDynamic";
+}> = [
+  { mode: "off", labelKey: "normModeOff" },
+  { mode: "replaygain_track", labelKey: "normModeReplayGainTrack" },
+  { mode: "replaygain_album", labelKey: "normModeReplayGainAlbum" },
+  { mode: "dynamic", labelKey: "normModeDynamic" },
+];
+
+function detectEqPreset(bands: readonly number[]): EqPresetKey | "custom" {
+  const match = EQ_PRESETS.find((preset) =>
+    preset.bands.every((target, idx) => Math.abs((bands[idx] ?? 0) - target) < 0.05),
+  );
+  return match ? match.key : "custom";
+}
+
+function formatDb(db: number): string {
+  const safe = Math.abs(db) < 0.05 ? 0 : db;
+  return safe > 0 ? `+${safe.toFixed(1)} dB` : `${safe.toFixed(1)} dB`;
+}
 
 export function isSafeReleaseUrl(raw?: string | null): boolean {
   if (!raw) return false;
@@ -61,12 +130,160 @@ export function SettingsView() {
   const dispatch = useSonataStore((s) => s.dispatch);
 
   const [connectName, setConnectName] = useState(snapshot.config.connect_device_name);
+  const [draftEqEnabled, setDraftEqEnabled] = useState(snapshot.config.eq_enabled);
+  const [draftEqBands, setDraftEqBands] = useState<number[]>(() =>
+    normalizeEqBands(snapshot.config.eq_bands_db),
+  );
+
+  const isDraggingEqRef = useRef(false);
+  const eqThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const eqLastDispatchAtRef = useRef(0);
+  const eqPendingBandsRef = useRef<number[] | null>(null);
+  const draftEqEnabledRef = useRef(draftEqEnabled);
+  const draftEqBandsRef = useRef(draftEqBands);
+
+  draftEqEnabledRef.current = draftEqEnabled;
+  draftEqBandsRef.current = draftEqBands;
 
   useEffect(() => {
     setConnectName(snapshot.config.connect_device_name);
   }, [snapshot.config.connect_device_name]);
 
+  useEffect(() => {
+    if (!isDraggingEqRef.current) {
+      setDraftEqEnabled(snapshot.config.eq_enabled);
+      setDraftEqBands(normalizeEqBands(snapshot.config.eq_bands_db));
+    }
+  }, [snapshot.config.eq_enabled, snapshot.config.eq_bands_db]);
+
+  useEffect(() => {
+    return () => {
+      if (eqThrottleTimerRef.current !== null) {
+        clearTimeout(eqThrottleTimerRef.current);
+      }
+    };
+  }, []);
+
+  const clearEqThrottleTimer = () => {
+    if (eqThrottleTimerRef.current !== null) {
+      clearTimeout(eqThrottleTimerRef.current);
+      eqThrottleTimerRef.current = null;
+    }
+    eqPendingBandsRef.current = null;
+  };
+
+  const handleEqToggle = (enabled: boolean) => {
+    clearEqThrottleTimer();
+    isDraggingEqRef.current = false;
+    setDraftEqEnabled(enabled);
+    draftEqEnabledRef.current = enabled;
+    void dispatch({
+      type: "SetEqualizer",
+      enabled,
+      bands_db: draftEqBandsRef.current,
+      persist: true,
+    });
+  };
+
+  const handleEqPresetOrReset = (bands: readonly number[]) => {
+    clearEqThrottleTimer();
+    isDraggingEqRef.current = false;
+    const nextBands = normalizeEqBands(bands);
+    setDraftEqBands(nextBands);
+    draftEqBandsRef.current = nextBands;
+    void dispatch({
+      type: "SetEqualizer",
+      enabled: draftEqEnabledRef.current,
+      bands_db: nextBands,
+      persist: true,
+    });
+  };
+
+  const handleEqBandChange = (bandIndex: number, db: number) => {
+    isDraggingEqRef.current = true;
+    const nextBands = draftEqBandsRef.current.map((val, idx) =>
+      idx === bandIndex ? db : val,
+    );
+    setDraftEqBands(nextBands);
+    draftEqBandsRef.current = nextBands;
+
+    const now = Date.now();
+    const elapsed = now - eqLastDispatchAtRef.current;
+    if (elapsed >= EQ_DRAG_THROTTLE_MS) {
+      clearEqThrottleTimer();
+      eqLastDispatchAtRef.current = now;
+      void dispatch({
+        type: "SetEqualizer",
+        enabled: draftEqEnabledRef.current,
+        bands_db: nextBands,
+        persist: false,
+      });
+    } else {
+      eqPendingBandsRef.current = nextBands;
+      if (eqThrottleTimerRef.current === null) {
+        eqThrottleTimerRef.current = setTimeout(() => {
+          eqThrottleTimerRef.current = null;
+          const pending = eqPendingBandsRef.current;
+          eqPendingBandsRef.current = null;
+          if (pending) {
+            eqLastDispatchAtRef.current = Date.now();
+            void dispatch({
+              type: "SetEqualizer",
+              enabled: draftEqEnabledRef.current,
+              bands_db: pending,
+              persist: false,
+            });
+          }
+        }, EQ_DRAG_THROTTLE_MS - elapsed);
+      }
+    }
+  };
+
+  const handleEqBandCommit = (bandIndex: number, db: number) => {
+    clearEqThrottleTimer();
+    isDraggingEqRef.current = false;
+    const nextBands = draftEqBandsRef.current.map((val, idx) =>
+      idx === bandIndex ? db : val,
+    );
+    setDraftEqBands(nextBands);
+    draftEqBandsRef.current = nextBands;
+    void dispatch({
+      type: "SetEqualizer",
+      enabled: draftEqEnabledRef.current,
+      bands_db: nextBands,
+      persist: true,
+    });
+  };
+
   const t = getStrings(snapshot.config.language);
+  const activePreset = detectEqPreset(draftEqBands);
+  const maxPositiveBoost = Math.max(0, ...draftEqBands);
+  const activeDspStages = getActiveDspStages(
+    t,
+    snapshot.config.eq_enabled,
+    normalizeEqBands(snapshot.config.eq_bands_db),
+    snapshot.config.normalization_mode,
+    snapshot.skip_silence,
+    snapshot.video_mode,
+    snapshot.config.crossfade_secs,
+    snapshot.playback_speed,
+  );
+  const configuredDevice = snapshot.config.audio_device || "auto";
+  const outputDevices: AudioOutputDeviceDto[] = [];
+  const seenDevices = new Set<string>();
+  const pushDevice = (name: string, description: string) => {
+    if (!name || seenDevices.has(name)) return;
+    seenDevices.add(name);
+    outputDevices.push({ name, description });
+  };
+  pushDevice("auto", t.audioOutputAuto);
+  for (const dev of snapshot.audio_devices) {
+    if (dev.name === "auto") continue;
+    pushDevice(dev.name, dev.description || dev.name);
+  }
+  if (configuredDevice !== "auto" && !seenDevices.has(configuredDevice)) {
+    pushDevice(configuredDevice, configuredDevice);
+  }
 
   return (
     <div className="sonata-scroll h-full overflow-y-auto px-5 @md:px-8 pt-5 pb-36">
@@ -213,6 +430,265 @@ export function SettingsView() {
               onCheckedChange={() => void dispatch({ type: "ToggleSkipSilence" })}
             />
           </SettingRow>
+
+          <div className="border-b border-[var(--border-hairline)]">
+            <div className="flex flex-col @sm:flex-row @sm:items-center justify-between gap-3 py-3">
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-[var(--ink-primary)]">
+                  {t.audioOutputDevice}
+                </div>
+                <div className="text-xs text-[var(--ink-secondary)] mt-0.5">
+                  {t.audioOutputDeviceDesc}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <Select
+                  value={configuredDevice}
+                  onValueChange={(device) => void dispatch({ type: "SetAudioDevice", device })}
+                >
+                  <SelectTrigger aria-label={t.audioOutputDevice} className="w-52 @md:w-60">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {outputDevices.map((dev) => (
+                      <SelectItem key={dev.name} value={dev.name}>
+                        {dev.description}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  aria-label={t.refreshDevices}
+                  title={t.refreshDevices}
+                  onClick={() => void dispatch({ type: "RefreshAudioDevices" })}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span className="hidden @sm:inline">{t.refreshDevices}</span>
+                </Button>
+              </div>
+            </div>
+            {snapshot.audio_pipeline.device_fallback_active && (
+              <div
+                data-testid="audio-device-fallback-warning"
+                role="status"
+                className="mb-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-200"
+              >
+                {t.audioDeviceFallbackNotice}{" "}
+                <span className="font-semibold">
+                  {resolveDeviceDisplayName(
+                    snapshot.audio_pipeline.active_device,
+                    snapshot.audio_devices,
+                    t,
+                  )}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div className="border-b border-[var(--border-hairline)]">
+            <div className="flex flex-col @sm:flex-row @sm:items-center justify-between gap-3 py-3">
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-[var(--ink-primary)]">
+                  {t.exclusiveMode}
+                </div>
+                <div className="text-xs text-[var(--ink-secondary)] mt-0.5">
+                  {t.exclusiveModeDesc}
+                </div>
+              </div>
+              <div className="shrink-0">
+                <Switch
+                  aria-label={t.exclusiveMode}
+                  checked={snapshot.config.audio_exclusive}
+                  onCheckedChange={(enabled) =>
+                    void dispatch({ type: "SetAudioExclusive", enabled })
+                  }
+                />
+              </div>
+            </div>
+            {snapshot.config.audio_exclusive && !snapshot.audio_pipeline.exclusive_supported && (
+              <div
+                data-testid="exclusive-unsupported-warning"
+                role="status"
+                className="mb-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-200"
+              >
+                {t.exclusiveModeUnsupportedNotice}
+              </div>
+            )}
+          </div>
+
+          <SettingRow label={t.signalPath} description={t.signalPathDesc}>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                data-testid="signal-path-pill"
+                onClick={() => setModal({ type: "audioPipeline" })}
+                className="flex flex-wrap items-center justify-end gap-1.5 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              >
+                {snapshot.bit_transparent_dsp ? (
+                  <Badge className="border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 normal-case tracking-normal hover:bg-emerald-500/15">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400" aria-hidden="true" />
+                    {t.bitTransparent}
+                  </Badge>
+                ) : activeDspStages.length > 0 ? (
+                  activeDspStages.map((stage) => (
+                    <Badge
+                      key={stage}
+                      className="border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-primary)] normal-case tracking-normal hover:bg-[var(--bg-hover)]"
+                    >
+                      {stage}
+                    </Badge>
+                  ))
+                ) : (
+                  <Badge className="border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-primary)] normal-case tracking-normal hover:bg-[var(--bg-hover)]">
+                    {t.activeDspLabel}
+                  </Badge>
+                )}
+              </button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => setModal({ type: "audioPipeline" })}
+              >
+                <Activity className="h-3.5 w-3.5" />
+                {t.statsForNerds}
+              </Button>
+            </div>
+          </SettingRow>
+
+          <div className="py-3 border-b border-[var(--border-hairline)] space-y-2.5">
+            <div>
+              <div className="text-sm font-medium text-[var(--ink-primary)]">
+                {t.audioNormalization}
+              </div>
+              <div className="text-xs text-[var(--ink-secondary)] mt-0.5">
+                {t.audioNormalizationDesc}
+              </div>
+            </div>
+            <div
+              role="group"
+              aria-label={t.audioNormalization}
+              className="flex flex-wrap gap-2"
+            >
+              {NORMALIZATION_MODES.map(({ mode, labelKey }) => {
+                const active = snapshot.config.normalization_mode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => void dispatch({ type: "SetNormalizationMode", mode })}
+                    className={cn(
+                      "rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer",
+                      active
+                        ? "border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--ink-primary)]"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]",
+                    )}
+                  >
+                    {t[labelKey]}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="py-3 border-b border-[var(--border-hairline)] space-y-3">
+            <div className="flex flex-col @sm:flex-row @sm:items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-medium text-[var(--ink-primary)]">
+                    {t.equalizer}
+                  </span>
+                  {activePreset === "custom" && (
+                    <Badge className="normal-case tracking-normal">
+                      {t.eqPresetCustom}
+                    </Badge>
+                  )}
+                  {maxPositiveBoost > 0.05 && (
+                    <Badge className="normal-case tracking-normal text-[var(--ink-secondary)]">
+                      {t.eqHeadroomTrim}: -{maxPositiveBoost.toFixed(1)} dB
+                    </Badge>
+                  )}
+                </div>
+                <div className="text-xs text-[var(--ink-secondary)] mt-0.5">
+                  {t.equalizerDesc}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => handleEqPresetOrReset(EQ_PRESETS[0].bands)}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  {t.eqReset}
+                </Button>
+                <Switch
+                  aria-label={t.equalizer}
+                  checked={draftEqEnabled}
+                  onCheckedChange={handleEqToggle}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label={t.equalizer}>
+              {EQ_PRESETS.map((preset) => {
+                const selected = activePreset === preset.key;
+                return (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => handleEqPresetOrReset(preset.bands)}
+                    className={cn(
+                      "rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer",
+                      selected
+                        ? "border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--ink-primary)]"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]",
+                    )}
+                  >
+                    {t[preset.labelKey]}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              className={cn(
+                "rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-2.5 space-y-2.5 transition-opacity",
+                !draftEqEnabled && "opacity-65",
+              )}
+            >
+              {EQ_BAND_LABELS.map((bandLabel, index) => {
+                const db = draftEqBands[index] ?? 0;
+                return (
+                  <div key={bandLabel} className="flex items-center gap-3">
+                    <span className="w-14 shrink-0 text-xs font-medium text-[var(--ink-secondary)] tabular-nums">
+                      {bandLabel}
+                    </span>
+                    <div className="flex-1">
+                      <Slider
+                        aria-label={bandLabel}
+                        value={[db]}
+                        min={EQ_MIN_DB}
+                        max={EQ_MAX_DB}
+                        step={EQ_STEP_DB}
+                        onValueChange={([val]) => handleEqBandChange(index, val)}
+                        onValueCommit={([val]) => handleEqBandCommit(index, val)}
+                      />
+                    </div>
+                    <span className="w-16 shrink-0 text-right text-xs font-medium text-[var(--ink-primary)] tabular-nums">
+                      {formatDb(db)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
 
           <SettingRow
             label={t.personalOnlyMode}

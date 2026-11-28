@@ -1,7 +1,8 @@
 //! Modal dialogs and popups for the Sonata terminal UI.
 //!
 //! 1. **Settings Modal (`render_settings`)**: Displays aligned, non-truncated preference rows with keyboard/mouse selectors and a compact footer hint.
-//! 2. **Library & Theme Modals**: Renders theme picker, Spotify playlist import, playlist creation/addition, image protocol warning, and keybindings help.
+//! 2. **Audio Equalizer & Pipeline (`render_equalizer`, `render_audio_pipeline`)**: Renders the 5-band parametric equalizer and the 4-stage "Stats for Nerds" audio signal-path inspector.
+//! 3. **Library & Theme Modals**: Renders theme picker, Spotify playlist import, playlist creation/addition, image protocol warning, and keybindings help.
 
 use crate::app::{
     format_tui_health_badge_for, format_tui_speed_badge_for, ActiveModal, App, LastFmField,
@@ -19,8 +20,13 @@ use ratatui::Frame;
 use sonata_core::providers::servers::ServerKind;
 use sonata_core::stats::StatsWindow;
 use sonata_core::updater::CURRENT_VERSION;
-use sonata_runtime::config::{sanitize_crossfade_secs, AppConfig};
+use sonata_runtime::config::{
+    detect_eq_preset, eq_bands_are_flat, eq_headroom_trim_db, sanitize_audio_device,
+    sanitize_crossfade_secs, sanitize_eq_bands, AppConfig, NormalizationMode, DEFAULT_AUDIO_DEVICE,
+    EQ_BAND_COUNT, EQ_BAND_LABELS, EQ_MAX_DB,
+};
 use sonata_runtime::hyprland;
+use sonata_runtime::player::mpv::is_effective_eq_active;
 
 pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
     match &app.modal {
@@ -51,6 +57,10 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
         ActiveModal::ConnectManager(selected) => {
             render_connect_manager(frame, area, app, *selected)
         }
+        ActiveModal::Equalizer { selected_band } => {
+            render_equalizer(frame, area, app, *selected_band)
+        }
+        ActiveModal::AudioPipeline => render_audio_pipeline(frame, area, app),
         ActiveModal::Help => render_help(frame, area, app),
     }
 
@@ -78,7 +88,19 @@ pub fn sized_popup(min_w: u16, max_w: u16, target_h: u16, area: Rect) -> Rect {
     }
 }
 
-pub const SETTINGS_ROW_COUNT: usize = 32;
+pub const SETTINGS_ROW_LOCAL_MUSIC: usize = 3;
+pub const SETTINGS_ROW_SERVERS: usize = 4;
+pub const SETTINGS_ROW_NORMALIZATION: usize = 13;
+pub const SETTINGS_ROW_EQUALIZER: usize = 14;
+pub const SETTINGS_ROW_AUDIO_DEVICE: usize = 15;
+pub const SETTINGS_ROW_AUDIO_EXCLUSIVE: usize = 16;
+pub const SETTINGS_ROW_AUDIO_PIPELINE: usize = 17;
+pub const SETTINGS_ROW_DOWNLOADS_DIR: usize = 27;
+pub const SETTINGS_ROW_LASTFM: usize = 30;
+pub const SETTINGS_ROW_LISTENBRAINZ: usize = 31;
+pub const SETTINGS_ROW_CONNECT: usize = 33;
+pub const SETTINGS_ROW_CONNECT_NAME: usize = 34;
+pub const SETTINGS_ROW_COUNT: usize = 37;
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn settings_popup_rect(area: Rect, row_count: usize) -> Rect {
@@ -397,7 +419,7 @@ fn render_local_music_manager(frame: &mut Frame<'_>, area: Rect, app: &App, sele
     frame.render_widget(hint, chunks[1]);
 }
 
-enum SettingValueKind {
+pub(crate) enum SettingValueKind {
     Toggle(bool, &'static str, &'static str),
     Text(String),
     OpacityBar(f32, bool),
@@ -405,17 +427,16 @@ enum SettingValueKind {
     UpdateBadge(String, bool),
 }
 
-struct SettingEntry {
-    section: Option<&'static str>,
-    label: &'static str,
-    description: &'static str,
-    value: SettingValueKind,
-    adjustable: bool,
+pub(crate) struct SettingEntry {
+    pub(crate) section: Option<&'static str>,
+    pub(crate) label: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) value: SettingValueKind,
+    pub(crate) adjustable: bool,
 }
 
-fn render_settings(frame: &mut Frame<'_>, area: Rect, app: &App, selected: usize) {
+pub(crate) fn build_settings_entries(app: &App) -> Vec<SettingEntry> {
     let s = sonata_runtime::i18n::strings(app.config.language);
-    let selected = selected.min(SETTINGS_ROW_COUNT - 1);
     let transparent = app.effective_transparent_bg();
     let on_hyprland = hyprland::is_hyprland();
     let opacity = app.effective_hyprland_opacity();
@@ -468,8 +489,54 @@ fn render_settings(frame: &mut Frame<'_>, area: Rect, app: &App, selected: usize
     } else {
         s.enabled_320k
     };
+    let eq_preset_label = detect_eq_preset(&app.config.eq_bands_db).label_for(app.config.language);
+    let eq_summary = format!(
+        "{} · {}",
+        if app.config.eq_enabled {
+            s.on_label
+        } else {
+            s.off
+        },
+        eq_preset_label
+    );
+    let device_display = audio_device_display_name(app, s);
+    let device_value = if app.audio_pipeline.device_fallback_active {
+        format!("⚠ {device_display} → {}", s.output_device_auto)
+    } else {
+        device_display
+    };
+    let device_desc = if app.audio_pipeline.device_fallback_active {
+        s.output_device_fallback_notice
+    } else {
+        s.output_device_desc
+    };
+    let exclusive_unsupported =
+        app.config.audio_exclusive && !app.audio_pipeline.exclusive_supported;
+    let exclusive_value = if exclusive_unsupported {
+        SettingValueKind::Text(format!("● {} · {}", s.enabled, s.output_shared))
+    } else {
+        SettingValueKind::Toggle(app.config.audio_exclusive, s.enabled, s.disabled)
+    };
+    let exclusive_desc = if exclusive_unsupported {
+        s.exclusive_unsupported_notice
+    } else {
+        s.exclusive_mode_desc
+    };
+    let pipeline_summary = format!(
+        "{} · {}",
+        if app.is_bit_transparent_dsp() {
+            s.bit_transparent
+        } else {
+            s.active_dsp
+        },
+        if app.config.audio_exclusive && app.audio_pipeline.exclusive_supported {
+            s.output_exclusive
+        } else {
+            s.output_shared
+        }
+    );
 
-    let entries = [
+    vec![
         SettingEntry {
             section: Some(s.sources),
             label: s.personal_only_mode,
@@ -580,6 +647,46 @@ fn render_settings(frame: &mut Frame<'_>, area: Rect, app: &App, selected: usize
                 Some(secs) => crate::app::playback::format_sleep_countdown(secs),
                 None => s.off.to_string(),
             }),
+            adjustable: true,
+        },
+        SettingEntry {
+            section: None,
+            label: s.normalization,
+            description: s.normalization_desc,
+            value: SettingValueKind::Text(
+                app.config
+                    .normalization_mode
+                    .label_for(app.config.language)
+                    .to_string(),
+            ),
+            adjustable: true,
+        },
+        SettingEntry {
+            section: None,
+            label: s.equalizer_title,
+            description: s.equalizer_desc,
+            value: SettingValueKind::Text(eq_summary),
+            adjustable: true,
+        },
+        SettingEntry {
+            section: None,
+            label: s.output_device,
+            description: device_desc,
+            value: SettingValueKind::Text(device_value),
+            adjustable: true,
+        },
+        SettingEntry {
+            section: None,
+            label: s.exclusive_mode,
+            description: exclusive_desc,
+            value: exclusive_value,
+            adjustable: true,
+        },
+        SettingEntry {
+            section: None,
+            label: s.audio_pipeline_title,
+            description: s.tui_audio_pipeline_hints,
+            value: SettingValueKind::Text(pipeline_summary),
             adjustable: true,
         },
         SettingEntry {
@@ -753,7 +860,13 @@ fn render_settings(frame: &mut Frame<'_>, area: Rect, app: &App, selected: usize
             value: SettingValueKind::UpdateBadge(update_label, has_update),
             adjustable: true,
         },
-    ];
+    ]
+}
+
+fn render_settings(frame: &mut Frame<'_>, area: Rect, app: &App, selected: usize) {
+    let s = sonata_runtime::i18n::strings(app.config.language);
+    let selected = selected.min(SETTINGS_ROW_COUNT - 1);
+    let entries = build_settings_entries(app);
 
     // Total inner rows: 3 section headers + 11 items + 2 spacers + divider + description + footer.
     let target_h = (entries.len() as u16 + 11).min(area.height);
@@ -1043,9 +1156,33 @@ fn render_settings(frame: &mut Frame<'_>, area: Rect, app: &App, selected: usize
     );
 }
 
+fn localized_help_lines(lang: sonata_runtime::i18n::AppLanguage) -> Vec<String> {
+    let s = sonata_runtime::i18n::strings(lang);
+    let eq_label = format!("{}:", s.equalizer);
+    let eq_pad = 13usize.saturating_sub(eq_label.chars().count()).max(1);
+    let eq_line = format!(
+        "{eq_label}{}A             {} / {}",
+        " ".repeat(eq_pad),
+        s.equalizer_title,
+        s.normalization
+    );
+    let pipe_label = format!("{}:", s.signal_path);
+    let pipe_pad = 13usize.saturating_sub(pipe_label.chars().count()).max(1);
+    let pipe_line = format!(
+        "{pipe_label}{}I             {}",
+        " ".repeat(pipe_pad),
+        s.audio_pipeline_title
+    );
+    let mut lines: Vec<String> = s.tui_help_lines.iter().map(|l| (*l).to_string()).collect();
+    let insert_idx = lines.len().saturating_sub(1);
+    lines.insert(insert_idx, eq_line);
+    lines.insert(insert_idx + 1, pipe_line);
+    lines
+}
+
 fn render_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let s = sonata_runtime::i18n::strings(app.config.language);
-    let lines = s.tui_help_lines;
+    let lines = localized_help_lines(app.config.language);
 
     let max_line_w = lines
         .iter()
@@ -1068,6 +1205,683 @@ fn render_help(frame: &mut Frame<'_>, area: Rect, app: &App) {
                 .style(Style::default().bg(app.theme.surface).fg(app.theme.fg)),
         );
     frame.render_widget(p, popup);
+}
+
+fn render_equalizer(frame: &mut Frame<'_>, area: Rect, app: &App, selected_band: usize) {
+    let s = sonata_runtime::i18n::strings(app.config.language);
+    let selected = selected_band.min(EQ_BAND_COUNT - 1);
+    let bands = sanitize_eq_bands(app.config.eq_bands_db);
+    let preset = detect_eq_preset(&bands);
+    let headroom = eq_headroom_trim_db(&bands);
+    let bit_transparent = app.is_bit_transparent_dsp();
+    let is_flat = eq_bands_are_flat(&bands);
+
+    let hint_rows = if area.width >= s.tui_equalizer_hints.chars().count() as u16 + 6 {
+        1
+    } else {
+        2
+    };
+    let popup = sized_popup(54, 80, 21 + hint_rows, area);
+    frame.render_widget(Clear, popup);
+
+    let block = Block::default()
+        .title(s.tui_equalizer_title)
+        .title_alignment(Alignment::Center)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(app.theme.accent))
+        .style(Style::default().bg(app.theme.surface).fg(app.theme.fg));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    if inner.height < 6 || inner.width < 20 {
+        return;
+    }
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(2),
+            Constraint::Length(1),
+            Constraint::Min(5),
+            Constraint::Length(1),
+            Constraint::Length(hint_rows),
+        ])
+        .split(inner);
+
+    let state_badge = if app.config.eq_enabled {
+        format!("● {}", s.on_upper)
+    } else {
+        format!("○ {}", s.off_upper)
+    };
+    let state_style = if app.config.eq_enabled {
+        Style::default()
+            .fg(app.theme.success)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(app.theme.muted)
+    };
+    let preset_text = if !app.config.eq_enabled && is_flat {
+        s.tui_equalizer_bypassed_flat
+    } else {
+        preset.label_for(app.config.language)
+    };
+    let mut header_row_1 = vec![
+        Span::styled(state_badge, state_style),
+        Span::styled("  ·  ", Style::default().fg(app.theme.border)),
+        Span::styled(
+            format!("{}: ", s.eq_preset),
+            Style::default().fg(app.theme.muted),
+        ),
+        Span::styled(
+            preset_text,
+            Style::default()
+                .fg(app.theme.accent)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if headroom < -0.05 {
+        header_row_1.push(Span::styled("  ·  ", Style::default().fg(app.theme.border)));
+        header_row_1.push(Span::styled(
+            format!("{}: ", s.eq_headroom_trim),
+            Style::default().fg(app.theme.muted),
+        ));
+        header_row_1.push(Span::styled(
+            format!("{headroom:.1} dB"),
+            Style::default()
+                .fg(app.theme.warning)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+
+    let path_label = if bit_transparent {
+        s.bit_transparent
+    } else {
+        s.active_dsp
+    };
+    let path_style = if bit_transparent {
+        Style::default()
+            .fg(app.theme.success)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default()
+            .fg(app.theme.accent)
+            .add_modifier(Modifier::BOLD)
+    };
+    let header_row_2 = vec![
+        Span::styled(
+            format!("{}: ", s.normalization),
+            Style::default().fg(app.theme.muted),
+        ),
+        Span::styled(
+            app.config.normalization_mode.label_for(app.config.language),
+            Style::default()
+                .fg(app.theme.fg)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("  ·  ", Style::default().fg(app.theme.border)),
+        Span::styled(
+            format!("{}: ", s.signal_path),
+            Style::default().fg(app.theme.muted),
+        ),
+        Span::styled(path_label, path_style),
+    ];
+
+    frame.render_widget(
+        Paragraph::new(vec![Line::from(header_row_1), Line::from(header_row_2)])
+            .alignment(Alignment::Center),
+        chunks[0],
+    );
+
+    let rule = "─".repeat(inner.width.saturating_sub(2) as usize);
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            rule.clone(),
+            Style::default().fg(app.theme.border),
+        ))
+        .alignment(Alignment::Center),
+        chunks[1],
+    );
+
+    let show_scale = chunks[2].width >= 60;
+    let meter_area = if show_scale {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(6), Constraint::Min(30)])
+            .split(chunks[2]);
+        let scale_h = cols[0].height.saturating_sub(2) as usize;
+        let mid_row = scale_h / 2;
+        let mut scale_lines = Vec::with_capacity(cols[0].height as usize);
+        scale_lines.push(Line::raw(""));
+        for r in 0..scale_h {
+            let txt = if r == 0 {
+                "+12dB"
+            } else if r == mid_row {
+                "  0dB"
+            } else if r + 1 == scale_h {
+                "-12dB"
+            } else {
+                ""
+            };
+            scale_lines.push(Line::from(Span::styled(
+                txt,
+                Style::default().fg(app.theme.muted),
+            )));
+        }
+        scale_lines.push(Line::raw(""));
+        frame.render_widget(Paragraph::new(scale_lines), cols[0]);
+        cols[1]
+    } else {
+        chunks[2]
+    };
+
+    let band_cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Fill(1); EQ_BAND_COUNT])
+        .split(meter_area);
+
+    for (i, &col_rect) in band_cols.iter().enumerate() {
+        let gain = bands[i];
+        let is_selected = i == selected;
+        let col_bg = if is_selected {
+            app.theme.highlight_bg
+        } else {
+            app.theme.surface
+        };
+        frame.render_widget(
+            Block::default().style(Style::default().bg(col_bg)),
+            col_rect,
+        );
+
+        let meter_h = col_rect.height.saturating_sub(2) as usize;
+        let mid_row = meter_h / 2;
+        let above_rows = mid_row;
+        let below_rows = meter_h.saturating_sub(mid_row + 1);
+
+        let filled_above = if gain > 0.05 && above_rows > 0 {
+            (((gain / EQ_MAX_DB) * above_rows as f32).round() as usize).clamp(1, above_rows)
+        } else {
+            0
+        };
+        let filled_below = if gain < -0.05 && below_rows > 0 {
+            ((((-gain) / EQ_MAX_DB) * below_rows as f32).round() as usize).clamp(1, below_rows)
+        } else {
+            0
+        };
+
+        let active_bar_color = if !app.config.eq_enabled {
+            app.theme.muted
+        } else if is_selected {
+            app.theme.accent
+        } else if gain >= 0.0 {
+            app.theme.success
+        } else {
+            app.theme.warning
+        };
+
+        let db_text = if col_rect.width >= 9 {
+            format!("{gain:+.1} dB")
+        } else {
+            format!("{gain:+.1}")
+        };
+        let db_style = Style::default()
+            .bg(col_bg)
+            .fg(if is_selected {
+                app.theme.accent
+            } else if gain.abs() >= 0.05 && app.config.eq_enabled {
+                app.theme.fg
+            } else {
+                app.theme.muted
+            })
+            .add_modifier(if is_selected {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            });
+
+        let mut band_lines = Vec::with_capacity(col_rect.height as usize);
+        band_lines.push(Line::from(Span::styled(db_text, db_style)));
+
+        for r in 0..meter_h {
+            if r == mid_row {
+                let zero_color = if gain.abs() < 0.05 {
+                    if is_selected {
+                        app.theme.accent
+                    } else {
+                        app.theme.muted
+                    }
+                } else {
+                    active_bar_color
+                };
+                band_lines.push(Line::from(Span::styled(
+                    "━━━",
+                    Style::default().bg(col_bg).fg(zero_color),
+                )));
+            } else if r < mid_row {
+                let is_filled = filled_above > 0 && r >= mid_row - filled_above;
+                if is_filled {
+                    band_lines.push(Line::from(Span::styled(
+                        "███",
+                        Style::default().bg(col_bg).fg(active_bar_color),
+                    )));
+                } else {
+                    band_lines.push(Line::from(Span::styled(
+                        "│",
+                        Style::default().bg(col_bg).fg(app.theme.border),
+                    )));
+                }
+            } else {
+                let dist = r - mid_row;
+                let is_filled = filled_below > 0 && dist <= filled_below;
+                if is_filled {
+                    band_lines.push(Line::from(Span::styled(
+                        "███",
+                        Style::default().bg(col_bg).fg(active_bar_color),
+                    )));
+                } else {
+                    band_lines.push(Line::from(Span::styled(
+                        "│",
+                        Style::default().bg(col_bg).fg(app.theme.border),
+                    )));
+                }
+            }
+        }
+
+        let freq_label = if is_selected && col_rect.width >= EQ_BAND_LABELS[i].len() as u16 + 2 {
+            format!("▸ {}", EQ_BAND_LABELS[i])
+        } else {
+            EQ_BAND_LABELS[i].to_string()
+        };
+        let freq_style = Style::default()
+            .bg(col_bg)
+            .fg(if is_selected {
+                app.theme.highlight_fg
+            } else {
+                app.theme.muted
+            })
+            .add_modifier(if is_selected {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            });
+        band_lines.push(Line::from(Span::styled(freq_label, freq_style)));
+
+        frame.render_widget(
+            Paragraph::new(band_lines).alignment(Alignment::Center),
+            col_rect,
+        );
+    }
+
+    frame.render_widget(
+        Paragraph::new(Span::styled(rule, Style::default().fg(app.theme.border)))
+            .alignment(Alignment::Center),
+        chunks[3],
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            s.tui_equalizer_hints,
+            Style::default().fg(app.theme.muted),
+        ))
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true }),
+        chunks[4],
+    );
+}
+
+fn audio_device_display_name(app: &App, s: &sonata_runtime::i18n::UiStrings) -> String {
+    let configured = sanitize_audio_device(&app.config.audio_device);
+    if configured == DEFAULT_AUDIO_DEVICE {
+        return s.output_device_auto.to_string();
+    }
+    app.audio_devices
+        .iter()
+        .find(|d| d.name == configured)
+        .map(|d| crate::ui::sanitize_tui_text(&d.description))
+        .unwrap_or_else(|| crate::ui::sanitize_tui_text(&configured))
+}
+
+fn format_sample_rate_khz(hz: Option<u32>, unknown: &str) -> String {
+    match hz {
+        Some(rate) if rate > 0 => {
+            if rate % 1000 == 0 {
+                format!("{} kHz", rate / 1000)
+            } else {
+                format!("{:.1} kHz", rate as f64 / 1000.0)
+            }
+        }
+        _ => unknown.to_string(),
+    }
+}
+
+fn format_bit_depth(depth: Option<u8>, unknown: &str) -> String {
+    match depth {
+        Some(bits) if bits > 0 => format!("{bits}-bit"),
+        _ => unknown.to_string(),
+    }
+}
+
+fn format_channels(channels: Option<u32>, s: &sonata_runtime::i18n::UiStrings) -> String {
+    match channels {
+        Some(1) => s.channels_mono.to_string(),
+        Some(2) => s.channels_stereo.to_string(),
+        Some(6) => s.channels_5_1.to_string(),
+        Some(8) => s.channels_7_1.to_string(),
+        Some(n) if n > 0 => format!("{n} {}", s.channels_suffix),
+        _ => s.unknown_label.to_string(),
+    }
+}
+
+fn active_dsp_stages(app: &App, s: &sonata_runtime::i18n::UiStrings) -> Vec<String> {
+    let mut stages = Vec::new();
+    let bands = sanitize_eq_bands(app.config.eq_bands_db);
+    if is_effective_eq_active(app.config.eq_enabled, &bands) {
+        stages.push(format!(
+            "{} ({})",
+            s.dsp_stage_eq,
+            detect_eq_preset(&bands).label_for(app.config.language)
+        ));
+    }
+    match app.config.normalization_mode {
+        NormalizationMode::Off => {}
+        NormalizationMode::ReplayGainTrack | NormalizationMode::ReplayGainAlbum => {
+            stages.push(format!(
+                "{} ({})",
+                s.dsp_stage_replaygain,
+                app.config.normalization_mode.label_for(app.config.language)
+            ));
+        }
+        NormalizationMode::Dynamic => {
+            stages.push(s.dsp_stage_dynamic.to_string());
+        }
+    }
+    if app.config.skip_silence && !app.video_mode {
+        stages.push(s.dsp_stage_skip_silence.to_string());
+    }
+    let crossfade = if app.video_mode {
+        0
+    } else {
+        sanitize_crossfade_secs(app.config.crossfade_secs)
+    };
+    if crossfade > 0 {
+        stages.push(format!("{} ({crossfade}s)", s.dsp_stage_crossfade));
+    }
+    if (app.playback_speed - 1.0).abs() >= 0.01 {
+        stages.push(format!(
+            "{} ({:.2}x)",
+            s.dsp_stage_speed, app.playback_speed
+        ));
+    }
+    stages
+}
+
+fn render_audio_pipeline(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let s = sonata_runtime::i18n::strings(app.config.language);
+    let telemetry = &app.audio_pipeline;
+    let bit_transparent = app.is_bit_transparent_dsp();
+    let exclusive_active = app.config.audio_exclusive && telemetry.exclusive_supported;
+    let show_fallback = telemetry.device_fallback_active;
+    let show_exclusive_note = app.config.audio_exclusive && !telemetry.exclusive_supported;
+
+    let extra_notice_rows = u16::from(show_fallback) + u16::from(show_exclusive_note);
+    let hint_rows = if area.width >= s.tui_audio_pipeline_hints.chars().count() as u16 + 6 {
+        1
+    } else {
+        2
+    };
+    let target_h = (17 + extra_notice_rows + hint_rows).min(area.height);
+    let popup = sized_popup(54, 86, target_h, area);
+    frame.render_widget(Clear, popup);
+
+    let block = Block::default()
+        .title(s.tui_audio_pipeline_title)
+        .title_alignment(Alignment::Center)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(app.theme.accent))
+        .style(Style::default().bg(app.theme.surface).fg(app.theme.fg));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    if inner.height < 6 || inner.width < 20 {
+        return;
+    }
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(4),
+            Constraint::Length(1),
+            Constraint::Length(hint_rows),
+        ])
+        .split(inner);
+
+    let path_label = if bit_transparent {
+        s.bit_transparent
+    } else {
+        s.active_dsp
+    };
+    let path_style = Style::default()
+        .fg(if bit_transparent {
+            app.theme.success
+        } else {
+            app.theme.accent
+        })
+        .add_modifier(Modifier::BOLD);
+    let mode_label = if exclusive_active {
+        s.output_exclusive
+    } else {
+        s.output_shared
+    };
+    let mode_style = Style::default()
+        .fg(if exclusive_active {
+            app.theme.success
+        } else {
+            app.theme.muted
+        })
+        .add_modifier(Modifier::BOLD);
+
+    let header = Line::from(vec![
+        Span::styled(
+            format!("{}: ", s.signal_path),
+            Style::default().fg(app.theme.muted),
+        ),
+        Span::styled(path_label, path_style),
+        Span::styled("  ·  ", Style::default().fg(app.theme.border)),
+        Span::styled(mode_label, mode_style),
+    ]);
+    frame.render_widget(
+        Paragraph::new(header).alignment(Alignment::Center),
+        chunks[0],
+    );
+
+    let rule = "─".repeat(inner.width.saturating_sub(2) as usize);
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            rule.clone(),
+            Style::default().fg(app.theme.border),
+        ))
+        .alignment(Alignment::Center),
+        chunks[1],
+    );
+
+    let delivery_badge = match telemetry.delivery.as_str() {
+        "offline" => s.delivery_offline,
+        "cached" => s.delivery_cached,
+        "stream" => s.delivery_stream,
+        _ if app.playback.current_track().is_some() => s.delivery_stream,
+        _ => s.idle,
+    };
+    let source_text = if !telemetry.source_label.trim().is_empty() {
+        crate::ui::sanitize_tui_text(&telemetry.source_label)
+    } else if let Some(track) = app.playback.current_track() {
+        crate::app::tui_track_source_tag(track).to_string()
+    } else {
+        s.idle.to_string()
+    };
+
+    let codec_text = telemetry
+        .codec
+        .as_deref()
+        .filter(|c| !c.trim().is_empty())
+        .map(crate::ui::sanitize_tui_text)
+        .unwrap_or_else(|| s.unknown_label.to_string());
+    let bitrate_text = match telemetry.bitrate_kbps {
+        Some(kbps) if kbps > 0 => format!("{kbps} kbps"),
+        _ if telemetry.codec.is_some() || app.playback.current_track().is_some() => {
+            "VBR".to_string()
+        }
+        _ => "-".to_string(),
+    };
+    let in_rate = format_sample_rate_khz(telemetry.input_sample_rate_hz, s.unknown_label);
+    let in_depth = format_bit_depth(telemetry.input_bit_depth, s.unknown_label);
+    let in_ch = format_channels(telemetry.input_channels, s);
+
+    let dsp_stages = active_dsp_stages(app, s);
+    let dsp_text = if bit_transparent || dsp_stages.is_empty() {
+        s.bit_transparent.to_string()
+    } else {
+        dsp_stages.join(" · ")
+    };
+
+    let device_name = audio_device_display_name(app, s);
+    let ao_name = telemetry
+        .current_ao
+        .as_deref()
+        .filter(|ao| !ao.trim().is_empty())
+        .map(crate::ui::sanitize_tui_text)
+        .unwrap_or_else(|| s.unknown_label.to_string());
+    let out_rate = format_sample_rate_khz(telemetry.output_sample_rate_hz, s.unknown_label);
+    let out_depth = format_bit_depth(telemetry.output_bit_depth, s.unknown_label);
+    let out_ch = format_channels(telemetry.output_channels, s);
+    let (rate_badge, rate_color) = if telemetry.resampled {
+        (
+            format!("{} ({in_rate} → {out_rate})", s.rate_resampled),
+            app.theme.warning,
+        )
+    } else {
+        (s.rate_native.to_string(), app.theme.success)
+    };
+
+    let stage_hdr = |idx: &str, title: &str| {
+        Line::from(vec![
+            Span::styled(
+                format!(" {idx}  "),
+                Style::default()
+                    .fg(app.theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                title.to_string(),
+                Style::default()
+                    .fg(app.theme.fg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])
+    };
+
+    let mut body_lines = vec![
+        stage_hdr("1.", s.pipeline_stage_source),
+        Line::from(vec![
+            Span::raw("     "),
+            Span::styled(
+                source_text,
+                Style::default()
+                    .fg(app.theme.fg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  ·  ", Style::default().fg(app.theme.border)),
+            Span::styled(delivery_badge, Style::default().fg(app.theme.accent)),
+        ]),
+        stage_hdr("2.", s.pipeline_stage_decoder),
+        Line::from(vec![
+            Span::raw("     "),
+            Span::styled(
+                format!("{codec_text} · {bitrate_text}"),
+                Style::default().fg(app.theme.fg),
+            ),
+            Span::styled("  ·  ", Style::default().fg(app.theme.border)),
+            Span::styled(
+                format!("{in_rate} / {in_depth} / {in_ch}"),
+                Style::default().fg(app.theme.muted),
+            ),
+        ]),
+        stage_hdr("3.", s.pipeline_stage_processing),
+        Line::from(vec![
+            Span::raw("     "),
+            Span::styled(
+                dsp_text,
+                Style::default()
+                    .fg(if bit_transparent {
+                        app.theme.success
+                    } else {
+                        app.theme.accent
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        stage_hdr("4.", s.pipeline_stage_output),
+        Line::from(vec![
+            Span::raw("     "),
+            Span::styled(device_name, Style::default().fg(app.theme.fg)),
+            Span::styled("  ·  ", Style::default().fg(app.theme.border)),
+            Span::styled(ao_name, Style::default().fg(app.theme.muted)),
+            Span::styled("  ·  ", Style::default().fg(app.theme.border)),
+            Span::styled(mode_label, mode_style),
+        ]),
+        Line::from(vec![
+            Span::raw("     "),
+            Span::styled(
+                format!("{out_rate} / {out_depth} / {out_ch}"),
+                Style::default().fg(app.theme.muted),
+            ),
+            Span::styled("  ·  ", Style::default().fg(app.theme.border)),
+            Span::styled(
+                rate_badge,
+                Style::default().fg(rate_color).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+    ];
+
+    if show_fallback {
+        body_lines.push(Line::from(vec![
+            Span::raw("     "),
+            Span::styled(
+                format!("⚠ {}", s.output_device_fallback_notice),
+                Style::default().fg(app.theme.warning),
+            ),
+        ]));
+    }
+    if show_exclusive_note {
+        body_lines.push(Line::from(vec![
+            Span::raw("     "),
+            Span::styled(
+                format!("ℹ {}", s.exclusive_unsupported_notice),
+                Style::default().fg(app.theme.warning),
+            ),
+        ]));
+    }
+
+    frame.render_widget(
+        Paragraph::new(body_lines).wrap(Wrap { trim: false }),
+        chunks[2],
+    );
+
+    frame.render_widget(
+        Paragraph::new(Span::styled(rule, Style::default().fg(app.theme.border)))
+            .alignment(Alignment::Center),
+        chunks[3],
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            s.tui_audio_pipeline_hints,
+            Style::default().fg(app.theme.muted),
+        ))
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true }),
+        chunks[4],
+    );
 }
 
 fn render_text_input(
@@ -2013,5 +2827,219 @@ mod tests {
         let help = sized_popup(44, 96, 19, tiny);
         assert!(help.width <= tiny.width);
         assert!(help.height <= tiny.height);
+    }
+
+    #[tokio::test]
+    async fn settings_row_count_matches_built_entries_and_includes_dsp_rows() {
+        use super::{
+            build_settings_entries, SettingValueKind, SETTINGS_ROW_AUDIO_DEVICE,
+            SETTINGS_ROW_AUDIO_EXCLUSIVE, SETTINGS_ROW_AUDIO_PIPELINE, SETTINGS_ROW_COUNT,
+            SETTINGS_ROW_EQUALIZER, SETTINGS_ROW_NORMALIZATION,
+        };
+        use sonata_runtime::config::{AppConfig, EqPreset, NormalizationMode};
+        use sonata_runtime::i18n::AppLanguage;
+
+        let cfg = AppConfig {
+            eq_enabled: true,
+            eq_bands_db: EqPreset::BassBoost.bands_db().unwrap(),
+            normalization_mode: NormalizationMode::Dynamic,
+            audio_device: "pipewire".to_string(),
+            audio_exclusive: true,
+            ..Default::default()
+        };
+        let (mut app, _srx, _arx) = crate::app::App::new_for_test(cfg);
+        app.audio_pipeline.device_fallback_active = true;
+        app.audio_pipeline.exclusive_supported = false;
+
+        let entries = build_settings_entries(&app);
+        assert_eq!(entries.len(), SETTINGS_ROW_COUNT);
+        let s = sonata_runtime::i18n::strings(AppLanguage::En);
+        assert_eq!(entries[SETTINGS_ROW_NORMALIZATION].label, s.normalization);
+        assert_eq!(entries[SETTINGS_ROW_EQUALIZER].label, s.equalizer_title);
+        assert_eq!(entries[SETTINGS_ROW_AUDIO_DEVICE].label, s.output_device);
+        assert_eq!(
+            entries[SETTINGS_ROW_AUDIO_DEVICE].description,
+            s.output_device_fallback_notice
+        );
+        assert_eq!(
+            entries[SETTINGS_ROW_AUDIO_EXCLUSIVE].label,
+            s.exclusive_mode
+        );
+        assert_eq!(
+            entries[SETTINGS_ROW_AUDIO_EXCLUSIVE].description,
+            s.exclusive_unsupported_notice
+        );
+        assert!(matches!(
+            &entries[SETTINGS_ROW_AUDIO_EXCLUSIVE].value,
+            SettingValueKind::Text(txt) if txt.contains(s.enabled) && txt.contains(s.output_shared)
+        ));
+        assert_eq!(
+            entries[SETTINGS_ROW_AUDIO_PIPELINE].label,
+            s.audio_pipeline_title
+        );
+    }
+
+    #[tokio::test]
+    async fn equalizer_and_help_modals_render_cleanly_in_test_backend() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+        use sonata_runtime::config::{AppConfig, EqPreset, NormalizationMode, EQ_BAND_LABELS};
+
+        let cfg = AppConfig {
+            eq_enabled: true,
+            eq_bands_db: EqPreset::BassBoost.bands_db().unwrap(),
+            normalization_mode: NormalizationMode::ReplayGainTrack,
+            ..Default::default()
+        };
+        let (mut app, _srx, _arx) = crate::app::App::new_for_test(cfg);
+        app.modal = crate::app::ActiveModal::Equalizer { selected_band: 2 };
+
+        let mut term = Terminal::new(TestBackend::new(90, 30)).expect("terminal");
+        term.draw(|f| super::render(f, f.area(), &app))
+            .expect("draw eq");
+        let screen: String = (0..30)
+            .map(|y| {
+                (0..90)
+                    .map(|x| term.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("5-Band Equalizer"));
+        assert!(screen.contains("Bass Boost"));
+        assert!(screen.contains("-4.5 dB"));
+        for lbl in EQ_BAND_LABELS {
+            assert!(screen.contains(lbl), "missing band label {lbl}");
+        }
+
+        // Tiny terminal does not panic.
+        let mut tiny_term = Terminal::new(TestBackend::new(28, 8)).expect("tiny terminal");
+        tiny_term
+            .draw(|f| super::render(f, f.area(), &app))
+            .expect("draw tiny eq");
+
+        // Help modal documents 'A' for Equalizer and 'I' for Audio Pipeline.
+        app.modal = crate::app::ActiveModal::Help;
+        term.draw(|f| super::render(f, f.area(), &app))
+            .expect("draw help");
+        let help_screen: String = (0..30)
+            .map(|y| {
+                (0..90)
+                    .map(|x| term.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(help_screen.contains("Equalizer:"));
+        assert!(help_screen.contains("5-Band Equalizer"));
+        assert!(help_screen.contains("Signal Path:"));
+        assert!(help_screen.contains("Audio Pipeline (Stats for Nerds)"));
+    }
+
+    #[tokio::test]
+    async fn audio_pipeline_modal_renders_four_stages_for_bit_transparent_and_dsp_modes() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+        use sonata_runtime::config::{AppConfig, EqPreset, NormalizationMode};
+        use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry};
+
+        let render_screen = |app: &crate::app::App, w: u16, h: u16| -> String {
+            let mut term = Terminal::new(TestBackend::new(w, h)).expect("terminal");
+            term.draw(|f| super::render(f, f.area(), app))
+                .expect("draw pipeline");
+            (0..h)
+                .map(|y| {
+                    (0..w)
+                        .map(|x| term.backend().buffer()[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        // Case 1: Bit-Transparent + Exclusive + Native Rate + Cached FLAC
+        let cfg_bt = AppConfig {
+            audio_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+            audio_exclusive: true,
+            ..Default::default()
+        };
+        let (mut app, _srx, _arx) = crate::app::App::new_for_test(cfg_bt);
+        app.audio_devices = vec![AudioOutputDevice {
+            name: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+            description: "USB Hi-Fi DAC".to_string(),
+        }];
+        app.audio_pipeline = AudioPipelineTelemetry {
+            source_label: "Local".to_string(),
+            delivery: "cached".to_string(),
+            codec: Some("FLAC".to_string()),
+            bitrate_kbps: Some(1411),
+            input_sample_rate_hz: Some(96000),
+            input_bit_depth: Some(24),
+            input_channels: Some(2),
+            output_sample_rate_hz: Some(96000),
+            output_bit_depth: Some(24),
+            output_channels: Some(2),
+            resampled: false,
+            current_ao: Some("alsa".to_string()),
+            configured_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+            active_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+            device_fallback_active: false,
+            audio_exclusive: true,
+            exclusive_supported: true,
+        };
+        app.modal = crate::app::ActiveModal::AudioPipeline;
+
+        let bt_screen = render_screen(&app, 96, 32);
+        assert!(bt_screen.contains("Audio Pipeline (Stats for Nerds"));
+        assert!(bt_screen.contains("1.  Source"));
+        assert!(bt_screen.contains("2.  Decoder"));
+        assert!(bt_screen.contains("3.  Processing"));
+        assert!(bt_screen.contains("4.  Output"));
+        assert!(bt_screen.contains("Bit-Transparent"));
+        assert!(bt_screen.contains("Exclusive"));
+        assert!(bt_screen.contains("Cached"));
+        assert!(bt_screen.contains("FLAC · 1411 kbps"));
+        assert!(bt_screen.contains("96 kHz / 24-bit / Stereo"));
+        assert!(bt_screen.contains("USB Hi-Fi DAC"));
+        assert!(bt_screen.contains("Native Rate"));
+
+        // Case 2: Active DSP + Shared + Resampled + VBR + Fallback + Exclusive Unsupported
+        app.config.eq_enabled = true;
+        app.config.eq_bands_db = EqPreset::BassBoost.bands_db().unwrap();
+        app.config.normalization_mode = NormalizationMode::Dynamic;
+        app.playback_speed = 1.25;
+        app.audio_pipeline = AudioPipelineTelemetry {
+            source_label: "YouTube Music".to_string(),
+            delivery: "stream".to_string(),
+            codec: Some("OPUS".to_string()),
+            bitrate_kbps: None,
+            input_sample_rate_hz: Some(44100),
+            input_bit_depth: Some(16),
+            input_channels: Some(2),
+            output_sample_rate_hz: Some(48000),
+            output_bit_depth: Some(32),
+            output_channels: Some(2),
+            resampled: true,
+            current_ao: Some("pipewire".to_string()),
+            configured_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+            active_device: "auto".to_string(),
+            device_fallback_active: true,
+            audio_exclusive: true,
+            exclusive_supported: false,
+        };
+        let dsp_screen = render_screen(&app, 96, 32);
+        assert!(dsp_screen.contains("Active DSP"));
+        assert!(dsp_screen.contains("Shared"));
+        assert!(dsp_screen.contains("Live Stream"));
+        assert!(dsp_screen.contains("OPUS · VBR"));
+        assert!(dsp_screen.contains("5-Band EQ (Bass Boost)"));
+        assert!(dsp_screen.contains("Dynamic Loudnorm"));
+        assert!(dsp_screen.contains("Speed (1.25x)"));
+        assert!(dsp_screen.contains("Resampled (44.1 kHz → 48 kHz)"));
+        assert!(dsp_screen.contains("Selected output device is unavailable"));
+        assert!(dsp_screen.contains("Exclusive mode requires a direct ALSA"));
+
+        // Tiny terminal does not panic.
+        let _ = render_screen(&app, 28, 8);
     }
 }

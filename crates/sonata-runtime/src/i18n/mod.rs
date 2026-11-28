@@ -645,6 +645,71 @@ pub struct UiStrings {
     pub removed_server_profile: &'static str,
     pub removed_music_server_profile: &'static str,
     pub connected_label: &'static str,
+
+    // Equalizer, Normalization & Signal Path DSP
+    pub equalizer: &'static str,
+    pub equalizer_title: &'static str,
+    pub equalizer_desc: &'static str,
+    pub eq_preset: &'static str,
+    pub eq_preset_flat: &'static str,
+    pub eq_preset_bass_boost: &'static str,
+    pub eq_preset_vocal: &'static str,
+    pub eq_preset_acoustic: &'static str,
+    pub eq_preset_electronic: &'static str,
+    pub eq_preset_late_night: &'static str,
+    pub eq_preset_custom: &'static str,
+    pub eq_headroom_trim: &'static str,
+    pub eq_reset: &'static str,
+    pub normalization: &'static str,
+    pub normalization_desc: &'static str,
+    pub norm_off: &'static str,
+    pub norm_replaygain_track: &'static str,
+    pub norm_replaygain_album: &'static str,
+    pub norm_dynamic: &'static str,
+    pub signal_path: &'static str,
+    pub bit_transparent: &'static str,
+    pub active_dsp: &'static str,
+    pub dsp_stage_eq: &'static str,
+    pub dsp_stage_replaygain: &'static str,
+    pub dsp_stage_dynamic: &'static str,
+    pub dsp_stage_skip_silence: &'static str,
+    pub dsp_stage_crossfade: &'static str,
+    pub dsp_stage_speed: &'static str,
+    pub tui_equalizer_title: &'static str,
+    pub tui_equalizer_hints: &'static str,
+    pub tui_equalizer_bypassed_flat: &'static str,
+
+    // Audio Output Device, Exclusive Mode & Stats for Nerds Pipeline
+    pub output_device: &'static str,
+    pub output_device_desc: &'static str,
+    pub output_device_auto: &'static str,
+    pub output_device_fallback_notice: &'static str,
+    pub exclusive_mode: &'static str,
+    pub exclusive_mode_desc: &'static str,
+    pub exclusive_unsupported_notice: &'static str,
+    pub audio_pipeline_title: &'static str,
+    pub audio_pipeline_short: &'static str,
+    pub pipeline_stage_source: &'static str,
+    pub pipeline_stage_decoder: &'static str,
+    pub pipeline_stage_processing: &'static str,
+    pub pipeline_stage_output: &'static str,
+    pub rate_native: &'static str,
+    pub rate_resampled: &'static str,
+    pub output_exclusive: &'static str,
+    pub output_shared: &'static str,
+    pub delivery_offline: &'static str,
+    pub delivery_cached: &'static str,
+    pub delivery_stream: &'static str,
+    pub channels_mono: &'static str,
+    pub channels_stereo: &'static str,
+    pub channels_5_1: &'static str,
+    pub channels_7_1: &'static str,
+    pub channels_suffix: &'static str,
+    pub unknown_label: &'static str,
+    pub tui_audio_device_title: &'static str,
+    pub tui_audio_device_hints: &'static str,
+    pub tui_audio_pipeline_title: &'static str,
+    pub tui_audio_pipeline_hints: &'static str,
 }
 
 /// Translates common YouTube Music mood and genre chip/tile titles into `Tr` / `Ru`.
@@ -1608,5 +1673,92 @@ mod tests {
             repeat_mode_label(AppLanguage::Ru, sonata_core::player::RepeatMode::All),
             "Все"
         );
+    }
+
+    #[test]
+    fn equalizer_normalization_and_signal_path_strings_cover_en_tr_ru() {
+        for lang in [AppLanguage::En, AppLanguage::Tr, AppLanguage::Ru] {
+            let s = strings(lang);
+            assert!(!s.equalizer.is_empty());
+            assert!(!s.equalizer_title.is_empty());
+            assert!(!s.equalizer_desc.is_empty());
+            assert!(!s.eq_preset.is_empty());
+            assert!(!s.eq_preset_flat.is_empty());
+            assert!(!s.eq_preset_bass_boost.is_empty());
+            assert!(!s.eq_preset_vocal.is_empty());
+            assert!(!s.eq_preset_acoustic.is_empty());
+            assert!(!s.eq_preset_electronic.is_empty());
+            assert!(!s.eq_preset_late_night.is_empty());
+            assert!(!s.eq_preset_custom.is_empty());
+            assert!(!s.eq_headroom_trim.is_empty());
+            assert!(!s.eq_reset.is_empty());
+            assert!(!s.normalization.is_empty());
+            assert!(!s.normalization_desc.is_empty());
+            assert!(!s.norm_off.is_empty());
+            assert!(!s.norm_replaygain_track.is_empty());
+            assert!(!s.norm_replaygain_album.is_empty());
+            assert!(!s.norm_dynamic.is_empty());
+            assert!(!s.signal_path.is_empty());
+            assert!(!s.bit_transparent.is_empty());
+            assert!(!s.active_dsp.is_empty());
+            assert!(!s.dsp_stage_eq.is_empty());
+            assert!(!s.dsp_stage_replaygain.is_empty());
+            assert!(!s.dsp_stage_dynamic.is_empty());
+            assert!(!s.dsp_stage_skip_silence.is_empty());
+            assert!(!s.dsp_stage_crossfade.is_empty());
+            assert!(!s.dsp_stage_speed.is_empty());
+            assert!(!s.tui_equalizer_title.is_empty());
+            assert!(!s.tui_equalizer_hints.is_empty());
+            assert!(!s.tui_equalizer_bypassed_flat.is_empty());
+        }
+        assert_eq!(strings(AppLanguage::En).eq_preset_bass_boost, "Bass Boost");
+        assert_eq!(
+            strings(AppLanguage::Tr).eq_preset_bass_boost,
+            "Bas Güçlendirme"
+        );
+        assert_eq!(
+            strings(AppLanguage::Ru).eq_preset_bass_boost,
+            "Усиление баса"
+        );
+        assert_eq!(strings(AppLanguage::En).bit_transparent, "Bit-Transparent");
+        assert_eq!(strings(AppLanguage::Tr).bit_transparent, "Bit Şeffaf");
+        assert_eq!(strings(AppLanguage::Ru).bit_transparent, "Bit-прозрачный");
+    }
+
+    #[test]
+    fn audio_output_and_pipeline_strings_cover_en_tr_ru() {
+        for lang in [AppLanguage::En, AppLanguage::Tr, AppLanguage::Ru] {
+            let s = strings(lang);
+            assert!(!s.output_device.is_empty());
+            assert!(!s.output_device_desc.is_empty());
+            assert!(!s.output_device_auto.is_empty());
+            assert!(!s.output_device_fallback_notice.is_empty());
+            assert!(!s.exclusive_mode.is_empty());
+            assert!(!s.exclusive_mode_desc.is_empty());
+            assert!(!s.exclusive_unsupported_notice.is_empty());
+            assert!(!s.audio_pipeline_title.is_empty());
+            assert!(!s.audio_pipeline_short.is_empty());
+            assert!(!s.pipeline_stage_source.is_empty());
+            assert!(!s.pipeline_stage_decoder.is_empty());
+            assert!(!s.pipeline_stage_processing.is_empty());
+            assert!(!s.pipeline_stage_output.is_empty());
+            assert!(!s.rate_native.is_empty());
+            assert!(!s.rate_resampled.is_empty());
+            assert!(!s.output_exclusive.is_empty());
+            assert!(!s.output_shared.is_empty());
+            assert!(!s.delivery_offline.is_empty());
+            assert!(!s.delivery_cached.is_empty());
+            assert!(!s.delivery_stream.is_empty());
+            assert!(!s.channels_mono.is_empty());
+            assert!(!s.channels_stereo.is_empty());
+            assert!(!s.channels_5_1.is_empty());
+            assert!(!s.channels_7_1.is_empty());
+            assert!(!s.channels_suffix.is_empty());
+            assert!(!s.unknown_label.is_empty());
+            assert!(!s.tui_audio_device_title.is_empty());
+            assert!(!s.tui_audio_device_hints.is_empty());
+            assert!(!s.tui_audio_pipeline_title.is_empty());
+            assert!(!s.tui_audio_pipeline_hints.is_empty());
+        }
     }
 }

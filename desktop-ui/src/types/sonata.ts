@@ -2,10 +2,37 @@ export type PlatformKind = "macos" | "windows" | "linux";
 export type AppLanguage = "en" | "tr" | "ru";
 export type ThemeModePref = "system" | "dark" | "light";
 export type RepeatMode = "Off" | "All" | "One";
+export type NormalizationMode = "off" | "replaygain_track" | "replaygain_album" | "dynamic";
 export type ProviderSource = "YouTubeMusic" | "Spotify";
 export type ProviderMode = "both" | "you_tube_music" | "spotify";
 export type ServerKind = "Jellyfin" | "Subsonic" | "Smb" | "WebDav";
 export type StatsWindow = "Week" | "Month" | "AllTime";
+export type AudioDeliveryKind = "offline" | "cached" | "stream";
+
+export interface AudioOutputDeviceDto {
+  name: string;
+  description: string;
+}
+
+export interface AudioPipelineDto {
+  source_label: string;
+  delivery: AudioDeliveryKind;
+  codec: string | null;
+  bitrate_kbps: number | null;
+  input_sample_rate_hz: number | null;
+  input_bit_depth: number | null;
+  input_channels: number | null;
+  output_sample_rate_hz: number | null;
+  output_bit_depth: number | null;
+  output_channels: number | null;
+  resampled: boolean;
+  current_ao: string | null;
+  configured_device: string;
+  active_device: string;
+  device_fallback_active: boolean;
+  audio_exclusive: boolean;
+  exclusive_supported: boolean;
+}
 
 export interface Track {
   id: string;
@@ -284,9 +311,16 @@ export interface DesktopConfigDto {
   local_music_dirs: string[];
   gapless_enabled: boolean;
   crossfade_secs: number;
+  eq_enabled: boolean;
+  eq_bands_db: number[];
+  normalization_mode: NormalizationMode;
+  audio_device: string;
+  audio_exclusive: boolean;
   connect_enabled: boolean;
   connect_device_name: string;
 }
+
+export type UiConfigDto = DesktopConfigDto;
 
 export interface DesktopSettingsDto {
   language: AppLanguage;
@@ -371,6 +405,9 @@ export interface UiSnapshotDto {
   loading_track: boolean;
   playback_speed: number;
   skip_silence: boolean;
+  bit_transparent_dsp: boolean;
+  audio_devices: AudioOutputDeviceDto[];
+  audio_pipeline: AudioPipelineDto;
   sleep_timer_remaining_secs?: number | null;
   video_mode: boolean;
   video_loading: boolean;
@@ -542,6 +579,11 @@ export type BackendCmdDto =
   | { type: "SelectServer"; server_id: string }
   | { type: "ToggleGapless" }
   | { type: "SetCrossfade"; secs: number }
+  | { type: "SetEqualizer"; enabled: boolean; bands_db: number[]; persist?: boolean }
+  | { type: "SetNormalizationMode"; mode: NormalizationMode }
+  | { type: "SetAudioDevice"; device: string }
+  | { type: "SetAudioExclusive"; enabled: boolean }
+  | { type: "RefreshAudioDevices" }
   | {
       type: "SaveScrobbleConfig";
       lastfm_enabled: boolean;

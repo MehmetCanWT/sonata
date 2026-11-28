@@ -140,9 +140,34 @@ Top-level flat fields (`status`, `title`, `artist`, `text`, `alt`, `class`, `too
       "translation": null,
       "romanization": null
     }
+  },
+  "audio": {
+    "audio_device": "alsa/hw:CARD=DAC,DEV=0",
+    "current_ao": "alsa",
+    "audio_exclusive": true,
+    "bit_transparent_dsp": true,
+    "input_sample_rate_hz": 44100,
+    "output_sample_rate_hz": 44100,
+    "input_bit_depth": 16,
+    "output_bit_depth": 16,
+    "resampled": false
   }
 }
 ```
+
+The optional `audio` object (omitted when unavailable) exposes live output and signal-path telemetry:
+
+| Field | Type | Description |
+|---|---|---|
+| `audio_device` | String | Active `mpv` audio output device identifier (e.g. `"auto"`, `"pipewire/..."`, `"alsa/hw:..."`) |
+| `current_ao` | String \| null | Active `mpv` audio output driver reported by `current-ao` (e.g. `"pipewire"`, `"pulse"`, `"alsa"`, `"coreaudio"`, `"wasapi"`) |
+| `audio_exclusive` | Boolean | Whether exclusive hardware audio mode (`--audio-exclusive=yes`) is enabled |
+| `bit_transparent_dsp` | Boolean | `true` when no Sonata DSP stage (EQ, normalization, skip silence, crossfade, non-1x speed) modifies the audio stream |
+| `input_sample_rate_hz` | Integer \| null | Decoded input stream sample rate in Hz |
+| `output_sample_rate_hz` | Integer \| null | Active audio output device sample rate in Hz (`audio-out-params`) |
+| `input_bit_depth` | Integer \| null | Decoded input sample bit depth |
+| `output_bit_depth` | Integer \| null | Active audio output device sample bit depth |
+| `resampled` | Boolean | `true` when both input and output sample rates are known (`> 0`) and differ |
 
 ### `$XDG_RUNTIME_DIR/sonata/lyrics.json` Schema
 

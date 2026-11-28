@@ -1,21 +1,29 @@
 //! mpv process management and IPC control for Sonata bit-perfect playback.
 //!
-//! 1. **Process Spawn**: starts a headless `mpv` (`--no-config`, `--idle`, direct PipeWire/PulseAudio/ALSA output, gapless, `--ytdl=no`) with a
-//!    per-process JSON IPC socket in the runtime directory and configurable audio/video options.
+//! 1. **Process Spawn**: starts a headless `mpv` (`--no-config`, `--idle`, direct PipeWire/PulseAudio/ALSA/CoreAudio/WASAPI output, gapless, `--ytdl=no`) with a
+//!    per-process JSON IPC socket in the runtime directory and configurable audio device, exclusive mode, and video options.
 //! 2. **Event Stream**: a reader task parses IPC messages into `MpvEvent`s (including live `audio-bitrate`,
-//!    `audio-codec-name`, and `audio-params` telemetry) sent to the front-end; mpv's stderr is forwarded to tracing after redaction.
-//! 3. **Quality Formatting**: `format_measured_audio_badge` and `compute_local_file_bitrate_kbps` turn live
+//!    `audio-codec-name`, `audio-params`, `audio-out-params`, `audio-device-list`, and `current-ao` telemetry) sent to the front-end; mpv's stderr is forwarded to tracing after redaction.
+//! 3. **Output Devices & Exclusive Mode**: filters virtual ALSA plugins, deduplicates `audio-device-list`, resolves unplugged-device fallback to `"auto"`, and gates exclusive mode by backend.
+//! 4. **Quality Formatting**: `format_measured_audio_badge` and `compute_local_file_bitrate_kbps` turn live
 //!    codec, bitrate, bit-depth, and sample-rate telemetry into crisp quality badges.
-//! 4. **Commands & Modes**: `MpvController` exposes load, stop, pause, seek, volume, playback speed (`0.5..=2.0`),
-//!    skip-silence `af` filtering, and video-mode reload (`--vid=auto` / `--no-video`).
-//! 5. **Lifecycle**: `shutdown` and `Drop` terminate the child process and clean up the socket.
+//! 5. **Unified DSP & Commands**: `MpvController` manages load, stop, pause, seek, volume, playback speed (`0.5..=2.0`),
+//!    labeled `af` filter pipelines (5-band peaking EQ with negative headroom trim and live `af-command` updates,
+//!    EBU R128 dynamic loudnorm, and skip-silence), ReplayGain flags, bit-transparent DSP detection, audio device/exclusive switching, and video-mode reload.
+//! 6. **Lifecycle**: `shutdown` and `Drop` terminate the child process and clean up the socket.
 
+use crate::config::{
+    eq_bands_are_flat, eq_headroom_trim_db, sanitize_audio_device, sanitize_eq_bands,
+    NormalizationMode, DEFAULT_AUDIO_DEVICE, EQ_BAND_COUNT, EQ_BAND_FREQUENCIES_HZ,
+};
 use anyhow::{anyhow, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sonata_core::providers::hifi::{extract_badge_kbps, ResolvedStream};
 use sonata_core::redaction::{
     json_payload as sanitize_payload, sensitive_text, stream_url as redact_mpv_url,
 };
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -30,7 +38,9 @@ use tokio::sync::{mpsc, Mutex};
 pub const MIN_MPV_PLAYBACK_SPEED: f64 = 0.5;
 pub const MAX_MPV_PLAYBACK_SPEED: f64 = 2.0;
 pub const SKIP_SILENCE_AF_FILTER: &str =
-    "lavfi=[silenceremove=stop_periods=-1:stop_duration=0.45:stop_threshold=-42dB]";
+    "@sonata_silence:lavfi=[silenceremove=start_periods=1:start_silence=0.15:start_threshold=-45dB:stop_periods=-1:stop_silence=0.35:stop_threshold=-45dB]";
+pub const DYNAMIC_LOUDNORM_AF_FILTER: &str =
+    "@sonata_loudnorm:lavfi=[loudnorm=I=-14:TP=-1.5:LRA=11]";
 
 /// Clamps playback speed to `[0.5, 2.0]`, defaulting non-finite inputs to `1.0`.
 pub fn clamp_playback_speed(speed: f64) -> f64 {
@@ -40,7 +50,7 @@ pub fn clamp_playback_speed(speed: f64) -> f64 {
     speed.clamp(MIN_MPV_PLAYBACK_SPEED, MAX_MPV_PLAYBACK_SPEED)
 }
 
-/// Returns the active `mpv` audio-filter property string for skip-silence (automatically disabled during video playback).
+/// Returns the active `mpv` audio-filter node string for skip-silence (automatically disabled during video playback).
 pub fn skip_silence_af_filter(enabled: bool, video_mode: bool) -> &'static str {
     if enabled && !video_mode {
         SKIP_SILENCE_AF_FILTER
@@ -49,12 +59,349 @@ pub fn skip_silence_af_filter(enabled: bool, video_mode: bool) -> &'static str {
     }
 }
 
-/// Decoded `mpv` `audio-params` property values.
+/// Returns `true` when the 5-band equalizer is enabled and has at least one non-flat band.
+pub fn is_effective_eq_active(eq_enabled: bool, eq_bands_db: &[f32; EQ_BAND_COUNT]) -> bool {
+    if !eq_enabled {
+        return false;
+    }
+    let sanitized = sanitize_eq_bands(*eq_bands_db);
+    !eq_bands_are_flat(&sanitized)
+}
+
+/// Returns `true` when no DSP stage (skip-silence, effective EQ, normalization, non-1x speed, or crossfade) alters the audio stream.
+pub fn is_bit_transparent_dsp(
+    skip_silence: bool,
+    video_mode: bool,
+    eq_enabled: bool,
+    eq_bands_db: &[f32; EQ_BAND_COUNT],
+    normalization_mode: NormalizationMode,
+    speed: f64,
+    crossfade_secs: u8,
+) -> bool {
+    let effective_skip_silence = skip_silence && !video_mode;
+    let effective_eq_active = is_effective_eq_active(eq_enabled, eq_bands_db);
+    !effective_skip_silence
+        && !effective_eq_active
+        && normalization_mode == NormalizationMode::Off
+        && (speed - 1.0).abs() < 0.01
+        && crossfade_secs == 0
+}
+
+/// Maps [`NormalizationMode`] to `mpv`'s `replaygain` property value (`"no"`, `"track"`, or `"album"`).
+pub fn mpv_replaygain_property_value(mode: NormalizationMode) -> &'static str {
+    match mode {
+        NormalizationMode::Off | NormalizationMode::Dynamic => "no",
+        NormalizationMode::ReplayGainTrack => "track",
+        NormalizationMode::ReplayGainAlbum => "album",
+    }
+}
+
+/// Builds the comma-separated labeled `mpv` `af` filter chain combining EQ, dynamic loudnorm, and skip-silence.
+pub fn build_mpv_af_filter(
+    skip_silence: bool,
+    video_mode: bool,
+    eq_enabled: bool,
+    eq_bands_db: &[f32; EQ_BAND_COUNT],
+    normalization_mode: NormalizationMode,
+) -> String {
+    let mut nodes: Vec<String> = Vec::new();
+    let sanitized = sanitize_eq_bands(*eq_bands_db);
+    if eq_enabled && !eq_bands_are_flat(&sanitized) {
+        let trim = eq_headroom_trim_db(&sanitized);
+        let mut eq_chain = Vec::with_capacity(1 + EQ_BAND_COUNT);
+        eq_chain.push(format!("volume@trim={trim:.1}dB"));
+        for (i, (&freq, &db)) in EQ_BAND_FREQUENCIES_HZ
+            .iter()
+            .zip(sanitized.iter())
+            .enumerate()
+        {
+            eq_chain.push(format!("equalizer@eq{i}=f={freq}:t=q:w=1.0:g={db:.1}"));
+        }
+        nodes.push(format!("@sonata_eq:lavfi=[{}]", eq_chain.join(",")));
+    }
+    if normalization_mode == NormalizationMode::Dynamic {
+        nodes.push(DYNAMIC_LOUDNORM_AF_FILTER.to_string());
+    }
+    let silence = skip_silence_af_filter(skip_silence, video_mode);
+    if !silence.is_empty() {
+        nodes.push(silence.to_string());
+    }
+    nodes.join(",")
+}
+
+/// Tracks which labeled audio filter nodes and ReplayGain mode are currently mounted in `mpv`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MpvFilterMountState {
+    pub eq_mounted: bool,
+    pub dynamic_mounted: bool,
+    pub silence_mounted: bool,
+    pub replaygain_mode: NormalizationMode,
+}
+
+impl MpvFilterMountState {
+    /// Computes the mount state matching an `mpv` instance configured with these flags.
+    pub fn from_flags(
+        skip_silence: bool,
+        video_mode: bool,
+        eq_enabled: bool,
+        eq_bands_db: &[f32; EQ_BAND_COUNT],
+        normalization_mode: NormalizationMode,
+    ) -> Self {
+        Self {
+            eq_mounted: is_effective_eq_active(eq_enabled, eq_bands_db),
+            dynamic_mounted: normalization_mode == NormalizationMode::Dynamic,
+            silence_mounted: skip_silence && !video_mode,
+            replaygain_mode: normalization_mode,
+        }
+    }
+}
+
+/// Result of planning an incremental `mpv` DSP update from a prior [`MpvFilterMountState`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MpvFilterUpdatePlan {
+    pub ipc_commands: Vec<Value>,
+    pub next_mount_state: MpvFilterMountState,
+}
+
+/// Computes minimal `mpv` IPC commands for DSP updates:
+/// uses glitch-free 4-arg `af-command` updates targeting named FFmpeg instances inside `@sonata_eq`
+/// when EQ nodes are already mounted and filter topology is unchanged,
+/// otherwise rebuilds `af` via `set_property("af", ...)` and updates `replaygain` on mode changes.
+pub fn plan_mpv_filter_update(
+    prev: MpvFilterMountState,
+    skip_silence: bool,
+    video_mode: bool,
+    eq_enabled: bool,
+    eq_bands_db: &[f32; EQ_BAND_COUNT],
+    normalization_mode: NormalizationMode,
+) -> MpvFilterUpdatePlan {
+    let sanitized = sanitize_eq_bands(*eq_bands_db);
+    let next_mount_state = MpvFilterMountState::from_flags(
+        skip_silence,
+        video_mode,
+        eq_enabled,
+        &sanitized,
+        normalization_mode,
+    );
+    let mut ipc_commands = Vec::new();
+
+    if mpv_replaygain_property_value(prev.replaygain_mode)
+        != mpv_replaygain_property_value(normalization_mode)
+    {
+        ipc_commands.push(json!([
+            "set_property",
+            "replaygain",
+            mpv_replaygain_property_value(normalization_mode)
+        ]));
+    }
+
+    let other_nodes_unchanged = prev.dynamic_mounted == next_mount_state.dynamic_mounted
+        && prev.silence_mounted == next_mount_state.silence_mounted;
+
+    if prev.eq_mounted && next_mount_state.eq_mounted && other_nodes_unchanged {
+        let trim = eq_headroom_trim_db(&sanitized);
+        ipc_commands.push(json!([
+            "af-command",
+            "sonata_eq",
+            "volume",
+            format!("{trim:.1}dB"),
+            "volume@trim"
+        ]));
+        for (i, &db) in sanitized.iter().enumerate() {
+            ipc_commands.push(json!([
+                "af-command",
+                "sonata_eq",
+                "g",
+                format!("{db:.1}"),
+                format!("equalizer@eq{i}")
+            ]));
+        }
+    } else if prev.eq_mounted != next_mount_state.eq_mounted || !other_nodes_unchanged {
+        let spec = build_mpv_af_filter(
+            skip_silence,
+            video_mode,
+            eq_enabled,
+            &sanitized,
+            normalization_mode,
+        );
+        ipc_commands.push(json!(["set_property", "af", spec]));
+    }
+
+    MpvFilterUpdatePlan {
+        ipc_commands,
+        next_mount_state,
+    }
+}
+
+/// Selectable audio output device reported by `mpv`'s `audio-device-list` property.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioOutputDevice {
+    pub name: String,
+    pub description: String,
+}
+
+/// Returns `true` when an `mpv` `audio-device-list` entry represents `"auto"`, a supported
+/// sound-server backend (`pipewire*`, `pulse*`, `coreaudio*`, `wasapi*`), or a real ALSA hardware device,
+/// filtering virtual ALSA plugins/aliases and unsupported legacy backends.
+pub fn is_supported_audio_device_entry(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == DEFAULT_AUDIO_DEVICE {
+        return true;
+    }
+    for prefix in ["pipewire", "pulse", "coreaudio", "wasapi"] {
+        if lower == prefix
+            || lower
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/') || rest.starts_with(':'))
+        {
+            return true;
+        }
+    }
+    if lower == "alsa" {
+        return true;
+    }
+    if let Some(sub) = lower.strip_prefix("alsa/") {
+        let plugin = sub.split(':').next().unwrap_or(sub).trim();
+        const BLOCKED_ALSA_PLUGINS: &[&str] = &[
+            "lavrate",
+            "samplerate",
+            "speexrate",
+            "speex",
+            "upmix",
+            "vdownmix",
+            "jack",
+            "oss",
+            "usbstream",
+            "null",
+            "dmix",
+            "dsnoop",
+            "asym",
+        ];
+        if plugin.is_empty()
+            || BLOCKED_ALSA_PLUGINS.contains(&plugin)
+            || plugin.starts_with("surround")
+        {
+            return false;
+        }
+        return true;
+    }
+    false
+}
+
+/// Parses `mpv`'s `audio-device-list` JSON array, filtering virtual plugins, deduplicating by
+/// device name in first-seen order, and ensuring `"auto"` appears first.
+pub fn parse_audio_device_list(val: &Value) -> Vec<AudioOutputDevice> {
+    let Some(entries) = val.as_array() else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut auto_entry: Option<AudioOutputDevice> = None;
+    let mut others = Vec::new();
+
+    for entry in entries {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        let Some(name) = obj
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if !is_supported_audio_device_entry(name) || !seen.insert(name.to_string()) {
+            continue;
+        }
+        let description = obj
+            .get("description")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(name)
+            .to_string();
+        let item = AudioOutputDevice {
+            name: name.to_string(),
+            description,
+        };
+        if name == DEFAULT_AUDIO_DEVICE {
+            auto_entry = Some(item);
+        } else {
+            others.push(item);
+        }
+    }
+
+    let mut out = Vec::with_capacity(1 + others.len());
+    out.push(auto_entry.unwrap_or_else(|| AudioOutputDevice {
+        name: DEFAULT_AUDIO_DEVICE.to_string(),
+        description: "Auto".to_string(),
+    }));
+    out.extend(others);
+    out
+}
+
+/// Resolves the effective `mpv` audio device from the saved config and current device list,
+/// returning `(effective_device, fallback_active)` without modifying the saved configuration.
+pub fn resolve_effective_audio_device(
+    configured: &str,
+    available: &[AudioOutputDevice],
+) -> (String, bool) {
+    let sanitized = sanitize_audio_device(configured);
+    if sanitized != DEFAULT_AUDIO_DEVICE
+        && !available.is_empty()
+        && !available.iter().any(|d| d.name == sanitized)
+    {
+        (DEFAULT_AUDIO_DEVICE.to_string(), true)
+    } else {
+        (sanitized, false)
+    }
+}
+
+fn is_shared_server_audio_backend(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower == "pipewire"
+        || lower.starts_with("pipewire/")
+        || lower.starts_with("pipewire:")
+        || lower == "pulse"
+        || lower.starts_with("pulse/")
+        || lower.starts_with("pulse:")
+        || lower == "alsa/pipewire"
+        || lower == "alsa/pulse"
+}
+
+fn is_direct_hardware_audio_backend(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower == "alsa"
+        || (lower.starts_with("alsa/") && !is_shared_server_audio_backend(&lower))
+        || lower == "wasapi"
+        || lower.starts_with("wasapi/")
+        || lower == "coreaudio"
+        || lower.starts_with("coreaudio/")
+}
+
+/// Returns `false` when the selected or active backend is a shared sound server (`pipewire` or `pulse`),
+/// and `true` for direct hardware backends (`alsa`, `wasapi`, `coreaudio`) or `auto` when not backed by PipeWire/Pulse.
+pub fn audio_backend_supports_exclusive(selected_device: &str, current_ao: Option<&str>) -> bool {
+    if is_shared_server_audio_backend(selected_device) {
+        return false;
+    }
+    if is_direct_hardware_audio_backend(selected_device) {
+        return true;
+    }
+    !current_ao.is_some_and(is_shared_server_audio_backend)
+}
+
+/// Decoded `mpv` `audio-params` / `audio-out-params` property values.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MpvAudioParams {
     pub sample_rate_hz: Option<u32>,
     pub bit_depth: Option<u8>,
     pub format: Option<String>,
+    pub channels: Option<u32>,
 }
 
 /// Maps an `mpv` `audio-params/format` string (such as `"s16"`, `"s24"`, `"s32"`, `"float"`) to bit depth.
@@ -99,13 +446,25 @@ pub fn parse_mpv_audio_params(data: Option<&Value>) -> Option<MpvAudioParams> {
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let bit_depth = format.as_deref().and_then(bit_depth_from_mpv_format);
-    if sample_rate_hz.is_none() && bit_depth.is_none() && format.is_none() {
+    let channels = obj
+        .get("channel-count")
+        .and_then(|v| {
+            v.as_u64().or_else(|| {
+                v.as_f64()
+                    .filter(|f| f.is_finite() && *f > 0.0)
+                    .map(|f| f.round() as u64)
+            })
+        })
+        .and_then(|c| u32::try_from(c).ok())
+        .filter(|&c| c > 0);
+    if sample_rate_hz.is_none() && bit_depth.is_none() && format.is_none() && channels.is_none() {
         return None;
     }
     Some(MpvAudioParams {
         sample_rate_hz,
         bit_depth,
         format,
+        channels,
     })
 }
 
@@ -250,8 +609,67 @@ pub fn build_mpv_spawn_args_with_gapless(
     gapless_enabled: bool,
     sock_path: &Path,
 ) -> Vec<String> {
+    build_mpv_spawn_args_with_dsp(
+        volume,
+        speed,
+        skip_silence,
+        video_mode,
+        gapless_enabled,
+        false,
+        &[0.0; EQ_BAND_COUNT],
+        NormalizationMode::Off,
+        sock_path,
+    )
+}
+
+/// Builds the `mpv` CLI argument list with explicit gapless, EQ, and loudness normalization flags.
+#[allow(clippy::too_many_arguments)]
+pub fn build_mpv_spawn_args_with_dsp(
+    volume: u8,
+    speed: f64,
+    skip_silence: bool,
+    video_mode: bool,
+    gapless_enabled: bool,
+    eq_enabled: bool,
+    eq_bands_db: &[f32; EQ_BAND_COUNT],
+    normalization_mode: NormalizationMode,
+    sock_path: &Path,
+) -> Vec<String> {
+    build_mpv_spawn_args_with_audio(
+        volume,
+        speed,
+        skip_silence,
+        video_mode,
+        gapless_enabled,
+        eq_enabled,
+        eq_bands_db,
+        normalization_mode,
+        DEFAULT_AUDIO_DEVICE,
+        false,
+        sock_path,
+    )
+}
+
+/// Builds the `mpv` CLI argument list with explicit gapless, DSP, audio output device, and exclusive-mode flags.
+#[allow(clippy::too_many_arguments)]
+pub fn build_mpv_spawn_args_with_audio(
+    volume: u8,
+    speed: f64,
+    skip_silence: bool,
+    video_mode: bool,
+    gapless_enabled: bool,
+    eq_enabled: bool,
+    eq_bands_db: &[f32; EQ_BAND_COUNT],
+    normalization_mode: NormalizationMode,
+    audio_device: &str,
+    audio_exclusive: bool,
+    sock_path: &Path,
+) -> Vec<String> {
     let clamped_speed = clamp_playback_speed(speed);
     let gapless_flag = if gapless_enabled { "yes" } else { "no" };
+    let replaygain_flag = mpv_replaygain_property_value(normalization_mode);
+    let effective_device = sanitize_audio_device(audio_device);
+    let exclusive_flag = if audio_exclusive { "yes" } else { "no" };
     #[cfg(target_os = "macos")]
     let ao_flag = "--ao=coreaudio";
     #[cfg(target_os = "windows")]
@@ -264,7 +682,11 @@ pub fn build_mpv_spawn_args_with_gapless(
         "--no-terminal".to_string(),
         "--msg-level=all=error".to_string(),
         format!("--gapless-audio={gapless_flag}"),
+        format!("--replaygain={replaygain_flag}"),
+        "--replaygain-clip=no".to_string(),
         ao_flag.to_string(),
+        format!("--audio-device={effective_device}"),
+        format!("--audio-exclusive={exclusive_flag}"),
         "--audio-client-name=Sonata".to_string(),
         "--aid=auto".to_string(),
         "--mute=no".to_string(),
@@ -292,7 +714,13 @@ pub fn build_mpv_spawn_args_with_gapless(
         args.push("--no-video".to_string());
         args.push("--audio-display=no".to_string());
     }
-    let af = skip_silence_af_filter(skip_silence, video_mode);
+    let af = build_mpv_af_filter(
+        skip_silence,
+        video_mode,
+        eq_enabled,
+        eq_bands_db,
+        normalization_mode,
+    );
     if !af.is_empty() {
         args.push(format!("--af={af}"));
     }
@@ -310,6 +738,9 @@ pub enum MpvEvent {
     AudioBitrate(Option<u64>),
     AudioCodec(Option<String>),
     AudioParams(Option<MpvAudioParams>),
+    AudioOutParams(Option<MpvAudioParams>),
+    AudioDevices(Vec<AudioOutputDevice>),
+    CurrentAo(Option<String>),
     FileSize(Option<u64>),
 }
 
@@ -402,6 +833,12 @@ struct MpvRuntimeState {
     skip_silence: bool,
     gapless_enabled: bool,
     video_mode: bool,
+    eq_enabled: bool,
+    eq_bands_db: [f32; EQ_BAND_COUNT],
+    normalization_mode: NormalizationMode,
+    audio_device: String,
+    audio_exclusive: bool,
+    filter_mount: MpvFilterMountState,
     alive: bool,
     last_url: Option<String>,
     last_headers: Vec<(String, String)>,
@@ -476,6 +913,12 @@ impl MpvController {
             skip_silence: false,
             gapless_enabled: true,
             video_mode: false,
+            eq_enabled: false,
+            eq_bands_db: [0.0; EQ_BAND_COUNT],
+            normalization_mode: NormalizationMode::Off,
+            audio_device: DEFAULT_AUDIO_DEVICE.to_string(),
+            audio_exclusive: false,
+            filter_mount: MpvFilterMountState::default(),
             alive: true,
             last_url: None,
             last_headers: Vec::new(),
@@ -518,24 +961,52 @@ impl MpvController {
     ) -> Result<Child> {
         let _ = tokio::task::spawn_blocking(mpv_supports_loadfile_insert_index).await;
         remove_ipc_endpoint(sock_path);
-        let (volume, speed, skip_silence, gapless_enabled, video_mode) = {
-            let guard = runtime.lock().expect("mpv runtime lock");
+        let (
+            volume,
+            speed,
+            skip_silence,
+            gapless_enabled,
+            video_mode,
+            eq_enabled,
+            eq_bands_db,
+            normalization_mode,
+            audio_device,
+            audio_exclusive,
+        ) = {
+            let mut guard = runtime.lock().expect("mpv runtime lock");
+            guard.filter_mount = MpvFilterMountState::from_flags(
+                guard.skip_silence,
+                guard.video_mode,
+                guard.eq_enabled,
+                &guard.eq_bands_db,
+                guard.normalization_mode,
+            );
             (
                 guard.volume,
                 guard.speed,
                 guard.skip_silence,
                 guard.gapless_enabled,
                 guard.video_mode,
+                guard.eq_enabled,
+                guard.eq_bands_db,
+                guard.normalization_mode,
+                guard.audio_device.clone(),
+                guard.audio_exclusive,
             )
         };
 
         let mpv_bin = crate::config::resolve_distro_binary("mpv");
-        let args = build_mpv_spawn_args_with_gapless(
+        let args = build_mpv_spawn_args_with_audio(
             volume,
             speed,
             skip_silence,
             video_mode,
             gapless_enabled,
+            eq_enabled,
+            &eq_bands_db,
+            normalization_mode,
+            &audio_device,
+            audio_exclusive,
             sock_path,
         );
         let mut cmd = Command::new(&mpv_bin);
@@ -597,7 +1068,7 @@ impl MpvController {
         };
         let (read_half, mut write_half) = tokio::io::split(stream);
 
-        // Observe playback and audio quality properties before draining queued commands.
+        // Observe playback and audio quality/output properties before draining queued commands.
         let mut req_id: u64 = 1;
         for (id, prop) in [
             (1, "time-pos"),
@@ -607,6 +1078,9 @@ impl MpvController {
             (5, "audio-codec-name"),
             (6, "audio-params"),
             (7, "file-size"),
+            (8, "audio-device-list"),
+            (9, "audio-out-params"),
+            (10, "current-ao"),
         ] {
             let cmd = json!(["observe_property", id, prop]);
             let payload = format!("{}\n", json!({ "command": cmd, "request_id": req_id }));
@@ -617,10 +1091,23 @@ impl MpvController {
         }
         let _ = write_half.flush().await;
 
+        let pending_device_list_reqs: Arc<std::sync::Mutex<HashSet<u64>>> =
+            Arc::new(std::sync::Mutex::new(HashSet::new()));
+        let writer_device_reqs = Arc::clone(&pending_device_list_reqs);
         let writer_handle = tokio::spawn(async move {
             while let Some(command) = cmd_rx.recv().await {
                 let id = req_id;
                 req_id = req_id.wrapping_add(1);
+                let is_device_list_get = command.as_array().is_some_and(|arr| {
+                    arr.len() == 2
+                        && arr[0].as_str() == Some("get_property")
+                        && arr[1].as_str() == Some("audio-device-list")
+                });
+                if is_device_list_get {
+                    if let Ok(mut pending) = writer_device_reqs.lock() {
+                        pending.insert(id);
+                    }
+                }
                 let payload = format!("{}\n", json!({ "command": command, "request_id": id }));
                 if tracing::enabled!(tracing::Level::DEBUG) {
                     let safe_command = sanitize_payload(&json!({ "command": command }));
@@ -647,11 +1134,13 @@ impl MpvController {
 
         let runtime_reader = Arc::clone(runtime);
         let child_reader = Arc::clone(child_slot);
+        let reader_device_reqs = Arc::clone(&pending_device_list_reqs);
         let reader_handle = tokio::spawn(async move {
             run_ipc_reader(
                 read_half,
                 runtime_reader,
                 child_reader,
+                reader_device_reqs,
                 event_tx,
                 ipc_generation,
             )
@@ -815,15 +1304,68 @@ impl MpvController {
         self.send(json!(["set_property", "speed", clamped]));
     }
 
+    fn apply_filter_plan(&self, plan: MpvFilterUpdatePlan) {
+        for cmd in plan.ipc_commands {
+            self.send(cmd);
+        }
+    }
+
     pub fn set_skip_silence(&self, enabled: bool) {
-        let video_mode = if let Ok(mut guard) = self.runtime.lock() {
+        let plan = {
+            let mut guard = self.runtime.lock().expect("mpv runtime lock");
             guard.skip_silence = enabled;
-            guard.video_mode
-        } else {
-            false
+            let plan = plan_mpv_filter_update(
+                guard.filter_mount,
+                guard.skip_silence,
+                guard.video_mode,
+                guard.eq_enabled,
+                &guard.eq_bands_db,
+                guard.normalization_mode,
+            );
+            guard.filter_mount = plan.next_mount_state;
+            plan
         };
-        let filter = skip_silence_af_filter(enabled, video_mode);
-        self.send(json!(["set_property", "af", filter]));
+        self.apply_filter_plan(plan);
+    }
+
+    /// Configures the 5-band parametric equalizer, using glitch-free `af-command` updates when already mounted.
+    pub fn set_equalizer(&self, enabled: bool, bands_db: [f32; EQ_BAND_COUNT]) {
+        let sanitized = sanitize_eq_bands(bands_db);
+        let plan = {
+            let mut guard = self.runtime.lock().expect("mpv runtime lock");
+            guard.eq_enabled = enabled;
+            guard.eq_bands_db = sanitized;
+            let plan = plan_mpv_filter_update(
+                guard.filter_mount,
+                guard.skip_silence,
+                guard.video_mode,
+                guard.eq_enabled,
+                &guard.eq_bands_db,
+                guard.normalization_mode,
+            );
+            guard.filter_mount = plan.next_mount_state;
+            plan
+        };
+        self.apply_filter_plan(plan);
+    }
+
+    /// Configures audio loudness normalization (`Off`, `ReplayGainTrack`, `ReplayGainAlbum`, or `Dynamic`).
+    pub fn set_normalization_mode(&self, mode: NormalizationMode) {
+        let plan = {
+            let mut guard = self.runtime.lock().expect("mpv runtime lock");
+            guard.normalization_mode = mode;
+            let plan = plan_mpv_filter_update(
+                guard.filter_mount,
+                guard.skip_silence,
+                guard.video_mode,
+                guard.eq_enabled,
+                &guard.eq_bands_db,
+                guard.normalization_mode,
+            );
+            guard.filter_mount = plan.next_mount_state;
+            plan
+        };
+        self.apply_filter_plan(plan);
     }
 
     /// Toggles `mpv`'s `gapless-audio` property (`"yes"` or `"no"`).
@@ -836,6 +1378,33 @@ impl MpvController {
             "gapless-audio",
             if enabled { "yes" } else { "no" }
         ]));
+    }
+
+    /// Selects the active `mpv` audio output device (or `"auto"`), persisting it in runtime state for respawns.
+    pub fn set_audio_device(&self, device: &str) {
+        let sanitized = sanitize_audio_device(device);
+        if let Ok(mut guard) = self.runtime.lock() {
+            guard.audio_device = sanitized.clone();
+        }
+        self.send(json!(["set_property", "audio-device", sanitized]));
+    }
+
+    /// Toggles `mpv`'s `audio-exclusive` property (`"yes"` or `"no"`) and reloads the audio output.
+    pub fn set_audio_exclusive(&self, enabled: bool) {
+        if let Ok(mut guard) = self.runtime.lock() {
+            guard.audio_exclusive = enabled;
+        }
+        self.send(json!([
+            "set_property",
+            "audio-exclusive",
+            if enabled { "yes" } else { "no" }
+        ]));
+        self.send(json!(["ao-reload"]));
+    }
+
+    /// Queries `mpv` for the current `audio-device-list` so newly plugged/unplugged devices appear.
+    pub fn refresh_audio_devices(&self) {
+        self.send(json!(["get_property", "audio-device-list"]));
     }
 
     /// Reloads the `mpv` child process with `--vid=auto` or `--no-video`, preserving playback position and headers.
@@ -964,6 +1533,7 @@ async fn run_ipc_reader<R: tokio::io::AsyncRead + Unpin>(
     read_half: R,
     runtime_reader: Arc<std::sync::Mutex<MpvRuntimeState>>,
     child_reader: Arc<Mutex<Option<Child>>>,
+    pending_device_list_reqs: Arc<std::sync::Mutex<HashSet<u64>>>,
     event_tx: mpsc::Sender<MpvEvent>,
     ipc_generation: u64,
 ) {
@@ -971,6 +1541,9 @@ async fn run_ipc_reader<R: tokio::io::AsyncRead + Unpin>(
     let mut last_bitrate_kbps: Option<Option<u32>> = None;
     let mut last_codec: Option<Option<String>> = None;
     let mut last_params: Option<Option<MpvAudioParams>> = None;
+    let mut last_out_params: Option<Option<MpvAudioParams>> = None;
+    let mut last_audio_devices: Option<Vec<AudioOutputDevice>> = None;
+    let mut last_current_ao: Option<Option<String>> = None;
     let mut last_file_size: Option<Option<u64>> = None;
     while let Ok(Some(line)) = lines.next_line().await {
         if runtime_reader
@@ -982,6 +1555,23 @@ async fn run_ipc_reader<R: tokio::io::AsyncRead + Unpin>(
         let Ok(val) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        if val.get("event").is_none() {
+            if let Some(req_id) = val.get("request_id").and_then(|v| v.as_u64()) {
+                let is_device_list_reply = pending_device_list_reqs
+                    .lock()
+                    .is_ok_and(|mut pending| pending.remove(&req_id));
+                if is_device_list_reply
+                    && val.get("error").and_then(|e| e.as_str()) == Some("success")
+                {
+                    let devices = val
+                        .get("data")
+                        .map(parse_audio_device_list)
+                        .unwrap_or_default();
+                    last_audio_devices = Some(devices.clone());
+                    let _ = event_tx.send(MpvEvent::AudioDevices(devices)).await;
+                }
+            }
+        }
         match val.get("event").and_then(|e| e.as_str()) {
             Some("end-file") => {
                 tracing::debug!(
@@ -1050,6 +1640,31 @@ async fn run_ipc_reader<R: tokio::io::AsyncRead + Unpin>(
                         if last_params.as_ref() != Some(&params) {
                             last_params = Some(params.clone());
                             let _ = event_tx.send(MpvEvent::AudioParams(params)).await;
+                        }
+                    }
+                    "audio-out-params" => {
+                        let params = parse_mpv_audio_params(data);
+                        if last_out_params.as_ref() != Some(&params) {
+                            last_out_params = Some(params.clone());
+                            let _ = event_tx.send(MpvEvent::AudioOutParams(params)).await;
+                        }
+                    }
+                    "audio-device-list" => {
+                        let devices = data.map(parse_audio_device_list).unwrap_or_default();
+                        if last_audio_devices.as_ref() != Some(&devices) {
+                            last_audio_devices = Some(devices.clone());
+                            let _ = event_tx.send(MpvEvent::AudioDevices(devices)).await;
+                        }
+                    }
+                    "current-ao" => {
+                        let ao = data
+                            .and_then(|d| d.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        if last_current_ao.as_ref() != Some(&ao) {
+                            last_current_ao = Some(ao.clone());
+                            let _ = event_tx.send(MpvEvent::CurrentAo(ao)).await;
                         }
                     }
                     "file-size" => {
@@ -1252,7 +1867,8 @@ mod tests {
         let parsed = parse_mpv_audio_params(Some(&json!({
             "format": "s24",
             "samplerate": 96000,
-            "channels": "stereo"
+            "channels": "stereo",
+            "channel-count": 2
         })));
         assert_eq!(
             parsed,
@@ -1260,6 +1876,21 @@ mod tests {
                 sample_rate_hz: Some(96000),
                 bit_depth: Some(24),
                 format: Some("s24".to_string()),
+                channels: Some(2),
+            })
+        );
+        let parsed_51 = parse_mpv_audio_params(Some(&json!({
+            "format": "floatp",
+            "samplerate": 48000,
+            "channel-count": 6
+        })));
+        assert_eq!(
+            parsed_51,
+            Some(MpvAudioParams {
+                sample_rate_hz: Some(48000),
+                bit_depth: Some(32),
+                format: Some("floatp".to_string()),
+                channels: Some(6),
             })
         );
         assert_eq!(parse_mpv_audio_params(Some(&json!(null))), None);
@@ -1305,6 +1936,283 @@ mod tests {
             Path::new("/tmp/test.sock"),
         );
         assert!(no_gapless_args.contains(&"--gapless-audio=no".to_string()));
+        assert!(no_gapless_args.contains(&"--replaygain=no".to_string()));
+        assert!(no_gapless_args.contains(&"--replaygain-clip=no".to_string()));
+    }
+
+    #[test]
+    fn builds_unified_dsp_spawn_args_and_detects_bit_transparent_path() {
+        use super::{build_mpv_af_filter, build_mpv_spawn_args_with_dsp, is_bit_transparent_dsp};
+        use crate::config::NormalizationMode;
+
+        assert!(is_bit_transparent_dsp(
+            false,
+            false,
+            false,
+            &[0.0; 5],
+            NormalizationMode::Off,
+            1.0,
+            0
+        ));
+        // Flat EQ stays bit-transparent even when eq_enabled=true
+        assert!(is_bit_transparent_dsp(
+            false,
+            false,
+            true,
+            &[0.0, 0.04, -0.04, 0.0, 0.0],
+            NormalizationMode::Off,
+            1.0,
+            0
+        ));
+        // Video mode bypasses skip_silence so it remains bit-transparent when nothing else is active
+        assert!(is_bit_transparent_dsp(
+            true,
+            true,
+            false,
+            &[0.0; 5],
+            NormalizationMode::Off,
+            1.0,
+            0
+        ));
+        // Any active DSP disables bit-transparent status
+        assert!(!is_bit_transparent_dsp(
+            true,
+            false,
+            false,
+            &[0.0; 5],
+            NormalizationMode::Off,
+            1.0,
+            0
+        ));
+        assert!(!is_bit_transparent_dsp(
+            false,
+            true,
+            true,
+            &[4.5, 0.0, 0.0, 0.0, 0.0],
+            NormalizationMode::Off,
+            1.0,
+            0
+        ));
+        assert!(!is_bit_transparent_dsp(
+            false,
+            false,
+            false,
+            &[0.0; 5],
+            NormalizationMode::ReplayGainTrack,
+            1.0,
+            0
+        ));
+        assert!(!is_bit_transparent_dsp(
+            false,
+            false,
+            false,
+            &[0.0; 5],
+            NormalizationMode::Off,
+            1.25,
+            0
+        ));
+        assert!(!is_bit_transparent_dsp(
+            false,
+            false,
+            false,
+            &[0.0; 5],
+            NormalizationMode::Off,
+            1.0,
+            3
+        ));
+
+        // Flat EQ bypass omits af filter completely
+        assert_eq!(
+            build_mpv_af_filter(
+                false,
+                false,
+                true,
+                &[0.0, 0.0, 0.0, 0.0, 0.0],
+                NormalizationMode::Off
+            ),
+            ""
+        );
+
+        // Video mode bypasses ONLY skip_silence; EQ and Dynamic loudnorm stay active
+        let video_dsp_af = build_mpv_af_filter(
+            true,
+            true,
+            true,
+            &[4.5, 2.5, 0.0, 0.5, 1.0],
+            NormalizationMode::Dynamic,
+        );
+        assert!(video_dsp_af.starts_with(
+            "@sonata_eq:lavfi=[volume@trim=-4.5dB,equalizer@eq0=f=60:t=q:w=1.0:g=4.5,"
+        ));
+        assert!(video_dsp_af.contains("equalizer@eq4=f=14000:t=q:w=1.0:g=1.0]"));
+        assert!(video_dsp_af.contains("@sonata_loudnorm:lavfi=[loudnorm=I=-14:TP=-1.5:LRA=11]"));
+        assert!(!video_dsp_af.contains("@sonata_silence"));
+
+        // Negative-only EQ curve trims 0.0 dB (not positive)
+        let cut_only_af = build_mpv_af_filter(
+            false,
+            false,
+            true,
+            &[-3.0, -1.0, 0.0, 0.0, -2.0],
+            NormalizationMode::Off,
+        );
+        assert!(cut_only_af.starts_with("@sonata_eq:lavfi=[volume@trim=0.0dB,"));
+
+        // ReplayGain spawn args
+        let track_args = build_mpv_spawn_args_with_dsp(
+            80,
+            1.0,
+            false,
+            false,
+            true,
+            false,
+            &[0.0; 5],
+            NormalizationMode::ReplayGainTrack,
+            Path::new("/tmp/test.sock"),
+        );
+        assert!(track_args.contains(&"--replaygain=track".to_string()));
+        assert!(track_args.contains(&"--replaygain-clip=no".to_string()));
+        assert!(!track_args.iter().any(|a| a.starts_with("--af=")));
+
+        let album_args = build_mpv_spawn_args_with_dsp(
+            80,
+            1.0,
+            false,
+            true,
+            true,
+            true,
+            &[4.5, 2.5, 0.0, 0.5, 1.0],
+            NormalizationMode::ReplayGainAlbum,
+            Path::new("/tmp/test.sock"),
+        );
+        assert!(album_args.contains(&"--replaygain=album".to_string()));
+        assert!(album_args.contains(&"--replaygain-clip=no".to_string()));
+        assert!(album_args
+            .iter()
+            .any(|a| a.starts_with("--af=@sonata_eq:lavfi=[volume@trim=-4.5dB,")));
+
+        let dynamic_args = build_mpv_spawn_args_with_dsp(
+            80,
+            1.0,
+            true,
+            false,
+            true,
+            false,
+            &[0.0; 5],
+            NormalizationMode::Dynamic,
+            Path::new("/tmp/test.sock"),
+        );
+        assert!(dynamic_args.contains(&"--replaygain=no".to_string()));
+        assert!(dynamic_args.contains(&"--replaygain-clip=no".to_string()));
+        assert!(dynamic_args.contains(&format!(
+            "--af=@sonata_loudnorm:lavfi=[loudnorm=I=-14:TP=-1.5:LRA=11],{SKIP_SILENCE_AF_FILTER}"
+        )));
+    }
+
+    #[test]
+    fn plans_live_af_commands_vs_topology_rebuilds() {
+        use super::{plan_mpv_filter_update, MpvFilterMountState};
+        use crate::config::NormalizationMode;
+
+        // 1. Mounting EQ from off -> rebuilds unified `af` via set_property
+        let initial = MpvFilterMountState::default();
+        let mount_plan = plan_mpv_filter_update(
+            initial,
+            false,
+            false,
+            true,
+            &[4.0, 0.0, 0.0, 0.0, 0.0],
+            NormalizationMode::Off,
+        );
+        assert!(mount_plan.next_mount_state.eq_mounted);
+        assert_eq!(mount_plan.ipc_commands.len(), 1);
+        assert_eq!(mount_plan.ipc_commands[0][0], "set_property");
+        assert_eq!(mount_plan.ipc_commands[0][1], "af");
+
+        // 2. Dragging slider while EQ already mounted -> 6 glitch-free 4-arg `af-command` updates
+        let drag_plan = plan_mpv_filter_update(
+            mount_plan.next_mount_state,
+            false,
+            false,
+            true,
+            &[6.5, 1.5, 0.0, -1.0, 2.0],
+            NormalizationMode::Off,
+        );
+        assert!(drag_plan.next_mount_state.eq_mounted);
+        assert_eq!(drag_plan.ipc_commands.len(), 6);
+        assert_eq!(
+            drag_plan.ipc_commands[0],
+            json!(["af-command", "sonata_eq", "volume", "-6.5dB", "volume@trim"])
+        );
+        assert_eq!(
+            drag_plan.ipc_commands[1],
+            json!(["af-command", "sonata_eq", "g", "6.5", "equalizer@eq0"])
+        );
+        assert_eq!(
+            drag_plan.ipc_commands[4],
+            json!(["af-command", "sonata_eq", "g", "-1.0", "equalizer@eq3"])
+        );
+
+        // 3. Resetting to flat while enabled -> unmounts EQ via set_property("af", "")
+        let flat_plan = plan_mpv_filter_update(
+            drag_plan.next_mount_state,
+            false,
+            false,
+            true,
+            &[0.0; 5],
+            NormalizationMode::Off,
+        );
+        assert!(!flat_plan.next_mount_state.eq_mounted);
+        assert_eq!(
+            flat_plan.ipc_commands,
+            vec![json!(["set_property", "af", ""])]
+        );
+
+        // 4. Dragging sliders while EQ disabled -> zero IPC commands
+        let disabled_drag = plan_mpv_filter_update(
+            flat_plan.next_mount_state,
+            false,
+            false,
+            false,
+            &[5.0, 0.0, 0.0, 0.0, 0.0],
+            NormalizationMode::Off,
+        );
+        assert!(disabled_drag.ipc_commands.is_empty());
+
+        // 5. Switching normalization Off -> ReplayGainTrack -> Dynamic -> Off
+        let rg_track = plan_mpv_filter_update(
+            mount_plan.next_mount_state,
+            false,
+            false,
+            true,
+            &[4.0, 0.0, 0.0, 0.0, 0.0],
+            NormalizationMode::ReplayGainTrack,
+        );
+        // ReplayGain property changes AND EQ stays mounted -> set_property("replaygain", "track") + 6 af-commands
+        assert_eq!(
+            rg_track.ipc_commands[0],
+            json!(["set_property", "replaygain", "track"])
+        );
+        assert_eq!(rg_track.ipc_commands.len(), 7);
+
+        let dyn_plan = plan_mpv_filter_update(
+            rg_track.next_mount_state,
+            false,
+            false,
+            true,
+            &[4.0, 0.0, 0.0, 0.0, 0.0],
+            NormalizationMode::Dynamic,
+        );
+        assert_eq!(
+            dyn_plan.ipc_commands[0],
+            json!(["set_property", "replaygain", "no"])
+        );
+        assert_eq!(dyn_plan.ipc_commands[1][0], "set_property");
+        assert_eq!(dyn_plan.ipc_commands[1][1], "af");
+        assert!(dyn_plan.ipc_commands[1][2]
+            .as_str()
+            .unwrap()
+            .contains("@sonata_loudnorm:lavfi=[loudnorm=I=-14:TP=-1.5:LRA=11]"));
     }
 
     #[test]
@@ -1417,6 +2325,12 @@ mod tests {
             skip_silence: false,
             gapless_enabled: true,
             video_mode: false,
+            eq_enabled: false,
+            eq_bands_db: [0.0; 5],
+            normalization_mode: crate::config::NormalizationMode::Off,
+            audio_device: crate::config::DEFAULT_AUDIO_DEVICE.to_string(),
+            audio_exclusive: false,
+            filter_mount: super::MpvFilterMountState::default(),
             alive: true,
             last_url: Some("https://example.com/video.mp4".to_string()),
             last_headers: Vec::new(),
@@ -1428,6 +2342,7 @@ mod tests {
             read_half,
             Arc::clone(&runtime),
             Arc::clone(&child_slot),
+            Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             event_tx,
             7,
         ));
@@ -1442,5 +2357,259 @@ mod tests {
             ev,
             MpvEvent::PlaybackError { file: Some(f), .. } if f == "https://example.com/video.mp4"
         ));
+    }
+
+    #[test]
+    fn filters_dedups_and_orders_audio_device_list() {
+        use super::{is_supported_audio_device_entry, parse_audio_device_list, AudioOutputDevice};
+
+        // Supported backends & hardware ALSA devices
+        assert!(is_supported_audio_device_entry("auto"));
+        assert!(is_supported_audio_device_entry("pipewire"));
+        assert!(is_supported_audio_device_entry(
+            "pipewire/alsa_output.pci-0000_00_1f.3.analog-stereo"
+        ));
+        assert!(is_supported_audio_device_entry("pulse"));
+        assert!(is_supported_audio_device_entry("pulse/default"));
+        assert!(is_supported_audio_device_entry("coreaudio/AppleHDA"));
+        assert!(is_supported_audio_device_entry("wasapi/{guid-1234}"));
+        assert!(is_supported_audio_device_entry("alsa"));
+        assert!(is_supported_audio_device_entry("alsa/sysdefault:CARD=PCH"));
+        assert!(is_supported_audio_device_entry("alsa/front:CARD=PCH,DEV=0"));
+        assert!(is_supported_audio_device_entry(
+            "alsa/hdmi:CARD=NVidia,DEV=0"
+        ));
+        assert!(is_supported_audio_device_entry("alsa/hw:CARD=DAC,DEV=0"));
+        assert!(is_supported_audio_device_entry(
+            "alsa/plughw:CARD=DAC,DEV=0"
+        ));
+
+        // Filtered virtual ALSA plugins and unsupported legacy outputs
+        for blocked in [
+            "",
+            "alsa/lavrate",
+            "alsa/samplerate",
+            "alsa/speexrate",
+            "alsa/speex",
+            "alsa/upmix",
+            "alsa/vdownmix",
+            "alsa/surround",
+            "alsa/surround51:CARD=PCH,DEV=0",
+            "alsa/surround71:CARD=PCH,DEV=0",
+            "alsa/jack",
+            "alsa/oss",
+            "alsa/usbstream:CARD=PCH",
+            "alsa/null",
+            "alsa/dmix:CARD=PCH,DEV=0",
+            "alsa/dsnoop:CARD=PCH,DEV=0",
+            "alsa/asym",
+            "jack",
+            "openal",
+            "sdl",
+            "sndio",
+        ] {
+            assert!(
+                !is_supported_audio_device_entry(blocked),
+                "expected {blocked:?} to be filtered"
+            );
+        }
+
+        let raw = json!([
+            { "name": "alsa/lavrate", "description": "Rate Converter" },
+            { "name": "pipewire/usb-dac", "description": "USB DAC" },
+            { "name": "alsa/front:CARD=PCH,DEV=0", "description": "ALC295 Analog" },
+            { "name": "pipewire/usb-dac", "description": "Duplicate USB DAC" },
+            { "name": "alsa/surround51:CARD=PCH,DEV=0", "description": "5.1 Surround" },
+            { "name": "auto", "description": "Autoselect device" },
+            { "name": "jack", "description": "Default (jack)" },
+            { "name": "alsa/hdmi:CARD=NVidia,DEV=0", "description": "HDMI 0" }
+        ]);
+        let parsed = parse_audio_device_list(&raw);
+        assert_eq!(
+            parsed,
+            vec![
+                AudioOutputDevice {
+                    name: "auto".to_string(),
+                    description: "Autoselect device".to_string(),
+                },
+                AudioOutputDevice {
+                    name: "pipewire/usb-dac".to_string(),
+                    description: "USB DAC".to_string(),
+                },
+                AudioOutputDevice {
+                    name: "alsa/front:CARD=PCH,DEV=0".to_string(),
+                    description: "ALC295 Analog".to_string(),
+                },
+                AudioOutputDevice {
+                    name: "alsa/hdmi:CARD=NVidia,DEV=0".to_string(),
+                    description: "HDMI 0".to_string(),
+                },
+            ]
+        );
+
+        // Ensures "auto" is synthesized first when omitted from array
+        let without_auto = parse_audio_device_list(&json!([
+            { "name": "wasapi/speaker", "description": "Speakers" }
+        ]));
+        assert_eq!(without_auto[0].name, "auto");
+        assert_eq!(without_auto[1].name, "wasapi/speaker");
+    }
+
+    #[test]
+    fn resolves_unplugged_device_fallback_exclusive_support_and_spawn_args() {
+        use super::{
+            audio_backend_supports_exclusive, build_mpv_spawn_args_with_audio,
+            resolve_effective_audio_device, AudioOutputDevice,
+        };
+        use crate::config::NormalizationMode;
+
+        let devices = vec![
+            AudioOutputDevice {
+                name: "auto".to_string(),
+                description: "Auto".to_string(),
+            },
+            AudioOutputDevice {
+                name: "alsa/front:CARD=PCH,DEV=0".to_string(),
+                description: "Built-in Analog".to_string(),
+            },
+        ];
+
+        assert_eq!(
+            resolve_effective_audio_device("auto", &devices),
+            ("auto".to_string(), false)
+        );
+        assert_eq!(
+            resolve_effective_audio_device("  ", &devices),
+            ("auto".to_string(), false)
+        );
+        assert_eq!(
+            resolve_effective_audio_device("alsa/front:CARD=PCH,DEV=0", &devices),
+            ("alsa/front:CARD=PCH,DEV=0".to_string(), false)
+        );
+        // Unplugged device falls back to "auto" with fallback_active=true without mutating config
+        assert_eq!(
+            resolve_effective_audio_device("alsa/hw:CARD=USB_DAC,DEV=0", &devices),
+            ("auto".to_string(), true)
+        );
+        // When device list is not yet populated, keep configured device without false fallback
+        assert_eq!(
+            resolve_effective_audio_device("alsa/hw:CARD=USB_DAC,DEV=0", &[]),
+            ("alsa/hw:CARD=USB_DAC,DEV=0".to_string(), false)
+        );
+
+        // Exclusive backend support
+        assert!(!audio_backend_supports_exclusive("pipewire", None));
+        assert!(!audio_backend_supports_exclusive(
+            "pipewire/alsa_output",
+            Some("pipewire")
+        ));
+        assert!(!audio_backend_supports_exclusive("pulse/default", None));
+        assert!(!audio_backend_supports_exclusive("auto", Some("pipewire")));
+        assert!(!audio_backend_supports_exclusive("auto", Some("pulse")));
+        assert!(audio_backend_supports_exclusive("auto", None));
+        assert!(audio_backend_supports_exclusive("auto", Some("alsa")));
+        assert!(audio_backend_supports_exclusive(
+            "alsa/hw:CARD=DAC,DEV=0",
+            None
+        ));
+        assert!(audio_backend_supports_exclusive("wasapi/{id}", None));
+        assert!(audio_backend_supports_exclusive("coreaudio/BuiltIn", None));
+
+        // Spawn args include device and exclusive flag
+        let args = build_mpv_spawn_args_with_audio(
+            90,
+            1.0,
+            false,
+            false,
+            true,
+            false,
+            &[0.0; 5],
+            NormalizationMode::Off,
+            "alsa/hw:CARD=DAC,DEV=0",
+            true,
+            Path::new("/tmp/test.sock"),
+        );
+        assert!(args.contains(&"--audio-device=alsa/hw:CARD=DAC,DEV=0".to_string()));
+        assert!(args.contains(&"--audio-exclusive=yes".to_string()));
+
+        let default_args = build_mpv_spawn_args(85, 1.0, false, false, Path::new("/tmp/test.sock"));
+        assert!(default_args.contains(&"--audio-device=auto".to_string()));
+        assert!(default_args.contains(&"--audio-exclusive=no".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ipc_reader_emits_audio_devices_out_params_and_current_ao() {
+        use super::{run_ipc_reader, AudioOutputDevice, MpvAudioParams, MpvEvent, MpvRuntimeState};
+        use std::collections::HashSet;
+        use std::sync::{Arc, Mutex as StdMutex};
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::UnixStream;
+        use tokio::sync::{mpsc, Mutex};
+
+        let (read_half, mut write_half) = UnixStream::pair().expect("unix stream pair");
+        let child_slot = Arc::new(Mutex::new(None));
+        let runtime = Arc::new(StdMutex::new(MpvRuntimeState {
+            volume: 80,
+            speed: 1.0,
+            skip_silence: false,
+            gapless_enabled: true,
+            video_mode: false,
+            eq_enabled: false,
+            eq_bands_db: [0.0; 5],
+            normalization_mode: crate::config::NormalizationMode::Off,
+            audio_device: crate::config::DEFAULT_AUDIO_DEVICE.to_string(),
+            audio_exclusive: false,
+            filter_mount: super::MpvFilterMountState::default(),
+            alive: true,
+            last_url: None,
+            last_headers: Vec::new(),
+            ipc_generation: 3,
+        }));
+        let pending_reqs = Arc::new(StdMutex::new(HashSet::from([42_u64])));
+        let (event_tx, mut event_rx) = mpsc::channel(16);
+
+        let reader_handle = tokio::spawn(run_ipc_reader(
+            read_half,
+            Arc::clone(&runtime),
+            Arc::clone(&child_slot),
+            Arc::clone(&pending_reqs),
+            event_tx,
+            3,
+        ));
+
+        let payload = concat!(
+            "{\"event\":\"property-change\",\"name\":\"current-ao\",\"data\":\"pipewire\"}\n",
+            "{\"event\":\"property-change\",\"name\":\"audio-out-params\",\"data\":{\"samplerate\":48000,\"format\":\"floatp\",\"channel-count\":2}}\n",
+            "{\"request_id\":42,\"error\":\"success\",\"data\":[{\"name\":\"auto\",\"description\":\"Auto\"},{\"name\":\"alsa/lavrate\",\"description\":\"Skip\"},{\"name\":\"alsa/hw:CARD=DAC,DEV=0\",\"description\":\"USB DAC\"}]}\n"
+        );
+        write_half.write_all(payload.as_bytes()).await.unwrap();
+        drop(write_half);
+        reader_handle.await.unwrap();
+
+        let mut events = Vec::new();
+        while let Some(ev) = event_rx.recv().await {
+            events.push(ev);
+        }
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, MpvEvent::CurrentAo(Some(ao)) if ao == "pipewire")));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            MpvEvent::AudioOutParams(Some(MpvAudioParams {
+                sample_rate_hz: Some(48000),
+                bit_depth: Some(32),
+                channels: Some(2),
+                ..
+            }))
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            MpvEvent::AudioDevices(devs) if devs == &vec![
+                AudioOutputDevice { name: "auto".to_string(), description: "Auto".to_string() },
+                AudioOutputDevice { name: "alsa/hw:CARD=DAC,DEV=0".to_string(), description: "USB DAC".to_string() },
+            ]
+        )));
+        assert!(pending_reqs.lock().unwrap().is_empty());
     }
 }
