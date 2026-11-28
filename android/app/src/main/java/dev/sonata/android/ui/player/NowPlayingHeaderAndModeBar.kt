@@ -72,6 +72,7 @@ import dev.sonata.android.ui.SweptKaraokeLyricText
 import dev.sonata.android.ui.ThinSlider
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.ecosystemStrings
+import dev.sonata.android.ui.lyrics.effectiveLyricsPositionMs
 import dev.sonata.android.ui.sonataThemeAccent
 import kotlinx.coroutines.delay
 import uniffi.sonata_android.AndroidLyricLine
@@ -627,7 +628,7 @@ internal fun CurrentLyricStrip(
     val activeIndex by remember(lyrics, clockMs, effectiveOffsetMs, isSyncedLyrics) {
         derivedStateOf {
             if (!isSyncedLyrics) return@derivedStateOf 0
-            val pos = (clockMs.value - effectiveOffsetMs).coerceAtLeast(0L) + LYRIC_SYNC_LEAD_MS
+            val pos = effectiveLyricsPositionMs(clockMs.value, effectiveOffsetMs) + LYRIC_SYNC_LEAD_MS
             lyrics.indexOfLast { (it.timeSecs * 1000.0).toLong() <= pos }.coerceAtLeast(0)
         }
     }

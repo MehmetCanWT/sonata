@@ -228,6 +228,8 @@ import dev.sonata.android.ui.SonataShimmerHost
 import dev.sonata.android.ui.SonataTheme
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.SonataStrings
+import dev.sonata.android.ui.player.stepTrackLyricOffsetMs
+import dev.sonata.android.ui.player.trackLyricOffsetStorageKey
 import dev.sonata.android.ui.i18n.ecosystemStrings
 import dev.sonata.android.ui.theme.LunariaColors
 import dev.sonata.android.ui.theme.LocalLunariaColors
@@ -1920,7 +1922,7 @@ private fun SonataAppContent(
                     downloads.any { it.videoId == track.id }
                 }
                 val activeTrackDownload = activeDownloads[track.id]
-                val lyricOffsetKey = if (state.videoModeEnabled) "${track.id}:video" else track.id
+                val lyricOffsetKey = trackLyricOffsetStorageKey(track.id, state.videoModeEnabled)
                 var trackLyricOffsetMs by remember(lyricOffsetKey, settings.lyricsOffsetMs) {
                     mutableLongStateOf(vm.getTrackLyricOffsetMs(lyricOffsetKey))
                 }
@@ -1961,7 +1963,7 @@ private fun SonataAppContent(
                         vm.updateSettings { it.copy(lyricsRomanizationEnabled = !it.lyricsRomanizationEnabled) }
                     },
                     onStepLyricOffsetMs = { delta ->
-                        val next = (trackLyricOffsetMs + delta).coerceIn(-30_000L, 30_000L)
+                        val next = stepTrackLyricOffsetMs(trackLyricOffsetMs, delta)
                         trackLyricOffsetMs = next
                         vm.setTrackLyricOffsetMs(lyricOffsetKey, next)
                     },

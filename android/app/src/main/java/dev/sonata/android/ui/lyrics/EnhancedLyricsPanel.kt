@@ -91,6 +91,12 @@ import kotlin.math.roundToInt
 
 private const val INSTRUMENTAL_BREAK_MIN_GAP_MS = 5_000L
 
+internal fun effectiveLyricsPositionMs(positionMs: Long, offsetMs: Long): Long =
+    (positionMs - offsetMs).coerceAtLeast(0L)
+
+internal fun lyricSeekTargetMs(lineStartMs: Long, offsetMs: Long): Long =
+    (lineStartMs + offsetMs).coerceAtLeast(0L)
+
 @Composable
 fun EnhancedLyricsPanel(
     trackId: String,
@@ -178,7 +184,7 @@ fun EnhancedLyricsPanel(
 
     // Offset-adjusted clock state read strictly inside derivedStateOf / draw
     val adjustedClockMs = remember(clockMs, offsetMs) {
-        derivedStateOf { (clockMs.value - offsetMs).coerceAtLeast(0L) }
+        derivedStateOf { effectiveLyricsPositionMs(clockMs.value, offsetMs) }
     }
 
     val activeIndex by remember(lyrics, cleanedLines, adjustedClockMs, isSyncedLyrics) {
@@ -507,7 +513,7 @@ fun EnhancedLyricsPanel(
                                             indication = null,
                                         ) {
                                             autoFollow = true
-                                            onSeekTo((lineStartMs + offsetMs).coerceAtLeast(0L))
+                                            onSeekTo(lyricSeekTargetMs(lineStartMs, offsetMs))
                                         }
                                     } else {
                                         Modifier

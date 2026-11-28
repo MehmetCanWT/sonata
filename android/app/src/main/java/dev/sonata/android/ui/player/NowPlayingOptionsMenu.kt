@@ -16,6 +16,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -523,6 +524,22 @@ private fun PopoverSwitchRow(
     }
 }
 
+internal const val MIN_TRACK_LYRIC_OFFSET_MS = -5_000L
+internal const val MAX_TRACK_LYRIC_OFFSET_MS = 5_000L
+internal const val TRACK_LYRIC_OFFSET_STEP_MS = 100L
+
+internal fun trackLyricOffsetStorageKey(trackId: String, videoMode: Boolean): String =
+    if (videoMode) "$trackId:video" else trackId
+
+internal fun stepTrackLyricOffsetMs(currentMs: Long, deltaMs: Long): Long =
+    (currentMs + deltaMs).coerceIn(MIN_TRACK_LYRIC_OFFSET_MS, MAX_TRACK_LYRIC_OFFSET_MS)
+
+internal fun formatLyricOffsetLabel(offsetMs: Long): String = when {
+    offsetMs == 0L -> "0.0s"
+    offsetMs % 100L == 0L -> String.format(Locale.US, "%+.1fs", offsetMs / 1000.0)
+    else -> String.format(Locale.US, "%+.2fs", offsetMs / 1000.0)
+}
+
 @Composable
 private fun LyricsOffsetStepperRow(
     offsetMs: Long,
@@ -530,10 +547,7 @@ private fun LyricsOffsetStepperRow(
     onReset: () -> Unit,
 ) {
     val themeTokens = LocalLunariaColors.current
-    val formatted = remember(offsetMs) {
-        val secs = offsetMs / 1000f
-        String.format(Locale.US, "%+.2fs", secs)
-    }
+    val formatted = remember(offsetMs) { formatLyricOffsetLabel(offsetMs) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -567,12 +581,18 @@ private fun LyricsOffsetStepperRow(
                     .size(26.dp)
                     .clip(CircleShape)
                     .background(themeTokens.eclipseCard.copy(alpha = 0.72f))
-                    .clickable(enabled = offsetMs > -5000L) { onStep(-250L) },
+                    .clickable(enabled = offsetMs > MIN_TRACK_LYRIC_OFFSET_MS) {
+                        onStep(-TRACK_LYRIC_OFFSET_STEP_MS)
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = "−",
-                    color = if (offsetMs > -5000L) themeTokens.onSurfacePrimary else themeTokens.onSurfaceSecondary.copy(alpha = 0.40f),
+                    color = if (offsetMs > MIN_TRACK_LYRIC_OFFSET_MS) {
+                        themeTokens.onSurfacePrimary
+                    } else {
+                        themeTokens.onSurfaceSecondary.copy(alpha = 0.40f)
+                    },
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                 )
@@ -586,7 +606,10 @@ private fun LyricsOffsetStepperRow(
                 color = if (offsetMs != 0L) themeTokens.petalLavender else themeTokens.onSurfaceSecondary,
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onReset)
+                    .combinedClickable(
+                        onClick = onReset,
+                        onLongClick = onReset,
+                    )
                     .padding(horizontal = 4.dp, vertical = 2.dp),
             )
             Box(
@@ -594,12 +617,18 @@ private fun LyricsOffsetStepperRow(
                     .size(26.dp)
                     .clip(CircleShape)
                     .background(themeTokens.eclipseCard.copy(alpha = 0.72f))
-                    .clickable(enabled = offsetMs < 5000L) { onStep(250L) },
+                    .clickable(enabled = offsetMs < MAX_TRACK_LYRIC_OFFSET_MS) {
+                        onStep(TRACK_LYRIC_OFFSET_STEP_MS)
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = "+",
-                    color = if (offsetMs < 5000L) themeTokens.onSurfacePrimary else themeTokens.onSurfaceSecondary.copy(alpha = 0.40f),
+                    color = if (offsetMs < MAX_TRACK_LYRIC_OFFSET_MS) {
+                        themeTokens.onSurfacePrimary
+                    } else {
+                        themeTokens.onSurfaceSecondary.copy(alpha = 0.40f)
+                    },
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                 )

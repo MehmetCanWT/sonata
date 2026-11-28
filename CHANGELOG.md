@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Persistent Per-Track Lyrics Sync Offset (`sonata-core`, `sonata-runtime`, `sonata-desktop`, `desktop-ui`, `sonata-tui`)**: Added per-track lyrics timing offset persistence in SQLite (`lyrics_offsets` table keyed by `track_id` and `track_id:video`, clamped to `[-5000ms, +5000ms]` in `±100ms` steps, automatic row deletion at `0ms`), Desktop Immersive Lyrics `-100ms` / reset / `+100ms` toolbar pill, TUI Lyrics pane controls (`{`, `}`, `\`) with active offset badge, `lyrics.json`/`now_playing.json` export sync, and `en`/`tr`/`ru` localization.
 - **Custom 5-Band EQ Presets & Automatic Per-Device EQ Switching (`sonata-runtime`, `sonata-desktop`, `desktop-ui`, `sonata-tui`, `android`)**: Added named user-defined 5-band EQ presets (save, apply, delete with reserved built-in name protection and stale device-binding pruning) and automatic per-output-device EQ profile switching (`device_auto_eq_enabled` and `device_eq_profiles` on Desktop/TUI; `AudioDeviceCallback`-backed Bluetooth/USB/Wired/Speaker routing on Android) with deduplicated manual-slider preservation, backup JSON round-trip, and `en`/`tr`/`ru` localization.
 - **macOS Terminal Client Support (`sonata-tui`, `.github/workflows`, `README.md`, `docs`)**: Guarded Linux-only MPRIS items for zero-warning macOS builds, added iTerm2 graphics protocol fallback detection, added macOS `sonata-tui` clippy/test/release checks in CI, and added `sonata-v<version>-macos-arm64.tar.gz` release packaging.
 - **Android 4-Mode Loudness Normalization & ReplayGain Tag Parser (`sonata-core`, `sonata-android`, `android`)**: Added pure-Rust FLAC/ID3v2/Opus/MP4 ReplayGain tag parsing (`read_replaygain_tags` via UniFFI), replaced Android's `LoudnessEnhancer` toggle with a 4-mode `SonataDspAudioProcessor` normalization stage (`Off`, `ReplayGain Track`, `ReplayGain Album`, `Dynamic` targeting `-14 dBFS` RMS with `-50 dBFS` silence gate and `<= 0.98` soft peak limiter), Media3 stream metadata ReplayGain extraction, `AudioPipelineModal` normalization status + live gain readout, legacy preference migration, and `en`/`tr`/`ru` localization.
@@ -16,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Android Per-Track Lyrics Sync Offset Step Alignment (`android`)**: Aligned `LyricsOffsetStepperRow` and `stepTrackLyricOffsetMs` from `±250ms` to `±100ms` (`[-5000ms, +5000ms]`), isolated video-mode storage keys (`trackId:video`), added tap/long-press reset formatting, and unified `effectiveLyricsPositionMs` / `lyricSeekTargetMs` sign math across Desktop, TUI, and Android.
 - **Rust Dependency & Audit Hygiene (`Cargo.toml`, `Cargo.lock`, `.cargo/audit.toml`)**: Dropped `ratatui-image`'s `image-defaults` feature to eliminate unmaintained `paste` (`RUSTSEC-2024-0436`), `ravif`, and `rav1e` from `Cargo.lock`, and documented the remaining upstream transitive Tauri/GTK/`zbus`/`uniffi-bindgen` advisories in `.cargo/audit.toml`.
 
 ### Fixed
