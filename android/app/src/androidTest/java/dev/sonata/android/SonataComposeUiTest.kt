@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -23,6 +24,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.sonata.android.connect.ConnectBeacon
 import dev.sonata.android.connect.ConnectUiState
+import dev.sonata.android.connect.PendingPairState
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.ui.SonataTheme
@@ -212,21 +214,36 @@ class SonataComposeUiTest {
             httpPort = 47890,
             hostAddress = "192.168.1.42",
         )
+        var requestedApprovalBeacon: ConnectBeacon? = null
         var pairedResult: Pair<ConnectBeacon, String>? = null
 
         composeRule.setContent {
-            SonataTheme(darkTheme = true, appLanguage = AppLanguage.ENGLISH) {
-                ConnectSheet(
-                    connectState = ConnectUiState(
+            var connectState by remember {
+                mutableStateOf(
+                    ConnectUiState(
                         enabled = true,
                         deviceName = "Sonata Android",
                         discoveredDevices = listOf(beacon),
                     ),
+                )
+            }
+            SonataTheme(darkTheme = true, appLanguage = AppLanguage.ENGLISH) {
+                ConnectSheet(
+                    connectState = connectState,
                     hasLocalQueue = true,
                     appLanguage = AppLanguage.ENGLISH,
                     onToggleEnabled = {},
                     onDeviceNameChange = {},
                     onRefreshDiscovery = {},
+                    onRequestPairApproval = { target ->
+                        requestedApprovalBeacon = target
+                        connectState = connectState.copy(
+                            pendingPair = PendingPairState(beacon = target, requestId = "test-pair-req-1"),
+                        )
+                    },
+                    onCancelPairing = {
+                        connectState = connectState.copy(pendingPair = null)
+                    },
                     onPairDevice = { target, pin -> pairedResult = target to pin },
                     onConnectPaired = {},
                     onDisconnect = {},
@@ -240,6 +257,10 @@ class SonataComposeUiTest {
 
         composeRule.onNodeWithText("Sonata Living Room").assertIsDisplayed()
         composeRule.onNodeWithText(EnglishEcosystemStrings.connectPairButton).performClick()
+
+        assertEquals(beacon, requestedApprovalBeacon)
+        composeRule.onNodeWithText(EnglishEcosystemStrings.connectWaitingApprovalTitle).assertIsDisplayed()
+        composeRule.onNodeWithText(EnglishEcosystemStrings.connectUsePinFallback).performClick()
 
         // PIN AlertDialog opens with 6-digit input field and Pair confirmation button.
         composeRule.onNodeWithText(EnglishEcosystemStrings.connectPairPinTitle).assertIsDisplayed()
@@ -293,7 +314,7 @@ class SonataComposeUiTest {
 
         // Filter root settings via live search query and verify matching section renders.
         composeRule.onNode(hasSetTextAction()).performTextInput("Crossfade")
-        composeRule.onNodeWithText(EnglishEcosystemStrings.crossfadeTitle)
+        composeRule.onNode(hasText(EnglishEcosystemStrings.crossfadeTitle) and hasSetTextAction().not())
             .performScrollTo()
             .assertIsDisplayed()
         assertEquals(
