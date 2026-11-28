@@ -377,6 +377,13 @@ jobs:
             rm -rf "${DMG_STAGE}"
             test -s "dist/${APP_NAME}-v${DV}-macos-arm64.app.tar.gz"
             test -s "dist/${APP_NAME}-v${DV}-macos-arm64.dmg"
+            cargo build --release --locked -p sonata-tui
+            TUI_TAR_ROOT="sonata-v${DV}-macos-arm64"
+            mkdir -p "${TUI_TAR_ROOT}"
+            cp target/release/sonata LICENSE README.md "${TUI_TAR_ROOT}/"
+            tar -czf "dist/${TUI_TAR_ROOT}.tar.gz" "${TUI_TAR_ROOT}"
+            rm -rf "${TUI_TAR_ROOT}"
+            test -s "dist/sonata-v${DV}-macos-arm64.tar.gz"
           fi
           ls -lh dist/
       - name: Upload cross-platform desktop artifacts
@@ -536,7 +543,8 @@ jobs:
                 "dist/${APP_NAME}-${TAG}-macos-arm64.app.tar.gz" \
                 "dist/sonata-${TAG}-amd64.deb" \
                 "dist/sonata-${TAG}-1.x86_64.rpm" \
-                "dist/sonata-${TAG}-linux-x86_64.tar.gz"; do
+                "dist/sonata-${TAG}-linux-x86_64.tar.gz" \
+                "dist/sonata-${TAG}-macos-arm64.tar.gz"; do
                 if [[ ! -s "${expected}" ]]; then
                   echo "Expected desktop release artifact missing or empty: ${expected}" >&2
                   exit 1

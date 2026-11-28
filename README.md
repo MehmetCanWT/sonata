@@ -46,7 +46,7 @@
 - **Android (Phone &amp; Tablet)** — native Jetpack Compose + Media3 ExoPlayer client backed by async Rust (`sonata-core` via UniFFI), adaptive portrait/landscape split layouts, home-screen widget, and **60 / 90 / 120 Hz** support.
 - **Full YouTube Music Attribution, Playlist Editing & Sync** — reports playback (`report_playback`), playlist metadata &amp; custom cover uploads, and likes across Android, Desktop, and Terminal so Listening History and Replay stay accurate, paired with an in-app **Listening History** view.
 - **Cross-Platform Desktop (`sonata-desktop`)** — Tauri v2 (Linux, macOS, Windows) with a React 19 + TypeScript + Tailwind CSS v4 + shadcn/ui matte obsidian interface, Dark &amp; Light modes, 60 FPS interpolated word-synced immersive lyrics, MPRIS2 / OS media controls (`souvlaki`), System Tray, and `en`/`tr`/`ru` UI localization.
-- **Terminal Client (`sonata`)** — ultra-fast Ratatui TUI with Kitty/Sixel/Halfblock artwork, animated motion covers, 60 FPS character-by-character lyrics with `tachyonfx` transitions, `en`/`tr`/`ru` localization, and responsive Mini Mode.
+- **Terminal Client (`sonata`)** — ultra-fast Ratatui TUI (Linux &amp; macOS) with Kitty/Ghostty/WezTerm/iTerm2/Sixel/Halfblock artwork, animated motion covers, 60 FPS character-by-character lyrics with `tachyonfx` transitions, `en`/`tr`/`ru` localization, and responsive Mini Mode.
 
     </td>
     <td width="50%" valign="top">
@@ -80,7 +80,7 @@
 <table>
   <tr>
     <th width="50%">Desktop (<code>sonata-desktop</code>)</th>
-    <th width="50%">Linux Terminal TUI (<code>sonata</code>)</th>
+    <th width="50%">Terminal TUI (<code>sonata</code> — Linux &amp; macOS)</th>
   </tr>
   <tr>
     <td align="center" width="50%">
@@ -113,7 +113,7 @@
 
 #### Desktop (Linux, macOS, Windows) &amp; Terminal
 - **Linux Packages &amp; AppImage:** Download **`.deb`**, **`.rpm`**, **`.tar.gz`**, or **`Sonata-v1.0.10-x86_64.AppImage`** from [GitHub Releases](https://github.com/MehmetCanWT/sonata/releases/latest) (`--tui` launches the terminal client).
-- **macOS (`arm64`) &amp; Windows (`x64`):** Download **`Sonata-v1.0.10-macos-arm64.dmg`** / **`.app.tar.gz`** or **`Sonata-v1.0.10-windows-x64-setup.exe`** / **`.msi`** / portable **`.exe`** from [GitHub Releases](https://github.com/MehmetCanWT/sonata/releases/latest).
+- **macOS (`arm64`) &amp; Windows (`x64`):** Download Desktop (**`Sonata-v1.0.10-macos-arm64.dmg`** / **`.app.tar.gz`** or **`Sonata-v1.0.10-windows-x64-setup.exe`** / **`.msi`** / portable **`.exe`**) or the macOS Terminal TUI (**`sonata-v1.0.10-macos-arm64.tar.gz`**; install runtime dependencies via `brew install mpv yt-dlp ffmpeg`, with Kitty/Ghostty/WezTerm/iTerm2 artwork support) from [GitHub Releases](https://github.com/MehmetCanWT/sonata/releases/latest).
 - **One-Line Installer:**
   ```sh
   # Terminal client (sonata)
@@ -146,12 +146,12 @@
 | `crates/sonata-runtime` | Shared desktop/TUI runtime adapter (Linux, macOS, Windows) (`mpv` IPC, `PlaybackSession`, browser cookie extraction, `yt-dlp` fast-start/recovery, `ffmpeg` motion decoding, `en`/`tr`/`ru` i18n, XDG TOML config, Hyprland IPC) |
 | `crates/sonata-android` + `android/` | Cancellable async UniFFI Rust bridge (`libsonata_android.so`) + Jetpack Compose / Media3 ExoPlayer Android app (monochrome `Basic` theme across `System`, `Light` &amp; true-black `Dark`, neutral Liquid Glass, `en`/`tr`/`ru` i18n, YTM playlist/cover editor, Android Auto, Sonata Connect, Discord RPC, Scrobbling &amp; Stats, Share Sheet, Widget, in-app APK updater) |
 | `crates/sonata-desktop` + `desktop-ui/` | Cross-platform Tauri v2 desktop client (Linux, macOS, Windows) with React + Tailwind CSS v4 + shadcn/ui matte obsidian UI, MPRIS2 / `souvlaki` media controls &amp; system tray |
-| `crates/sonata-tui` | Ratatui terminal client with Kitty/Sixel/Halfblock artwork, `tachyonfx` transitions &amp; 60 FPS synced lyrics |
+| `crates/sonata-tui` | Ratatui terminal client (Linux &amp; macOS) with Kitty/Ghostty/WezTerm/iTerm2/Sixel/Halfblock artwork, `tachyonfx` transitions &amp; 60 FPS synced lyrics |
 
 ### Build Commands
 
 ```sh
-# Rust workspace (Linux Desktop & TUI)
+# Rust workspace (Desktop & Terminal TUI — Linux / macOS)
 cargo build --release --locked -p sonata-tui -p sonata-desktop
 
 # Android native library + release APK (JDK 21, Android SDK 35, NDK 27.2.12479018, cargo-ndk)
@@ -183,7 +183,7 @@ cd android && ./gradlew testDebugUnitTest --console=plain
 | [Third-Party Integrations](docs/integrations.md) | MPRIS2 `sonata:motionArtUrl`, structured `$XDG_RUNTIME_DIR/sonata/now_playing.json` (`schema_version = 2`) &amp; `lyrics.json` for Waybar / Quickshell / widgets |
 | [Local &amp; Cloud Sources](docs/local-and-cloud-sources.md) | Folder structure, Personal Only Mode, Jellyfin / Subsonic / WebDAV / SMB metadata, `artist.json`/`artist.nfo`, artwork, `.lrc` lyrics &amp; FLAC `kbps` / `itag` badges |
 | [Flatpak &amp; Flathub](docs/flathub.md) | `dev.sonata.Desktop` sandbox permissions, offline `cargo-sources.json` generation &amp; Flathub validation |
-| [Cross-Platform Feature Guide](docs/cross-platform.md) | Feature matrix across Android, Linux Desktop (`sonata-desktop`), and Terminal (`sonata`) |
+| [Cross-Platform Feature Guide](docs/cross-platform.md) | Feature matrix across Android, Desktop (`sonata-desktop` — Linux, macOS, Windows), and Terminal (`sonata` — Linux &amp; macOS) |
 | [Architecture](docs/architecture.md) | Workspace crate boundaries, UniFFI bridge &amp; playback session internals |
 | [Privacy Policy](PRIVACY.md) | Local storage, `0o600`/`0o700` credentials &amp; zero-telemetry guarantees |
 
