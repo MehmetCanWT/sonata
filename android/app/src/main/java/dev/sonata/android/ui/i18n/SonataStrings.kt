@@ -704,6 +704,30 @@ data class EqStrings(
     val eqDeviceKindOther: String,
 )
 
+data class SmartSyncStrings(
+    val hdrSmartOfflineSync: String,
+    val footerSmartOfflineSync: String,
+    val smartOfflineSync: String,
+    val smartOfflineSyncDesc: String,
+    val smartSyncPinnedPlaylists: String,
+    val smartSyncPinnedPlaylistsDesc: String,
+    val smartSyncLikedSongs: String,
+    val smartSyncLikedSongsDesc: String,
+    val smartSyncWifiOnly: String,
+    val smartSyncWifiOnlyDesc: String,
+    val smartSyncStorageLimit: String,
+    val smartSyncStorageUsage: (String, Int) -> String,
+    val smartSyncNow: String,
+    val smartSyncCancel: String,
+    val smartSyncRunning: (Int, Int) -> String,
+    val smartSyncUpToDate: String,
+    val smartSyncPausedWifi: String,
+    val smartSyncLimitReached: (Int) -> String,
+    val smartSyncNoSources: String,
+    val smartSyncFailed: String,
+    val smartSyncCompleted: (Int) -> String,
+)
+
 data class DiscordStrings(
     val catDiscord: String,
     val discordSummary: String,
@@ -765,6 +789,7 @@ data class SonataStrings(
     val settings: SettingsStrings,
     val discord: DiscordStrings,
     val eq: EqStrings,
+    val smartSync: SmartSyncStrings,
     val servers: ServerStrings = EnglishServerStrings,
 ) {
     val tabHome: String get() = common.tabHome
@@ -1285,6 +1310,27 @@ data class SonataStrings(
     val wifiOnlyDownloadsDesc: String get() = settings.wifiOnlyDownloadsDesc
     val autoDownloadLiked: String get() = settings.autoDownloadLiked
     val autoDownloadLikedDesc: String get() = settings.autoDownloadLikedDesc
+    val hdrSmartOfflineSync: String get() = smartSync.hdrSmartOfflineSync
+    val footerSmartOfflineSync: String get() = smartSync.footerSmartOfflineSync
+    val smartOfflineSync: String get() = smartSync.smartOfflineSync
+    val smartOfflineSyncDesc: String get() = smartSync.smartOfflineSyncDesc
+    val smartSyncPinnedPlaylists: String get() = smartSync.smartSyncPinnedPlaylists
+    val smartSyncPinnedPlaylistsDesc: String get() = smartSync.smartSyncPinnedPlaylistsDesc
+    val smartSyncLikedSongs: String get() = smartSync.smartSyncLikedSongs
+    val smartSyncLikedSongsDesc: String get() = smartSync.smartSyncLikedSongsDesc
+    val smartSyncWifiOnly: String get() = smartSync.smartSyncWifiOnly
+    val smartSyncWifiOnlyDesc: String get() = smartSync.smartSyncWifiOnlyDesc
+    val smartSyncStorageLimit: String get() = smartSync.smartSyncStorageLimit
+    fun smartSyncStorageUsage(used: String, limitGb: Int): String = smartSync.smartSyncStorageUsage(used, limitGb)
+    val smartSyncNow: String get() = smartSync.smartSyncNow
+    val smartSyncCancel: String get() = smartSync.smartSyncCancel
+    fun smartSyncRunning(done: Int, total: Int): String = smartSync.smartSyncRunning(done, total)
+    val smartSyncUpToDate: String get() = smartSync.smartSyncUpToDate
+    val smartSyncPausedWifi: String get() = smartSync.smartSyncPausedWifi
+    fun smartSyncLimitReached(limitGb: Int): String = smartSync.smartSyncLimitReached(limitGb)
+    val smartSyncNoSources: String get() = smartSync.smartSyncNoSources
+    val smartSyncFailed: String get() = smartSync.smartSyncFailed
+    fun smartSyncCompleted(count: Int): String = smartSync.smartSyncCompleted(count)
     val hdrVideoDownloads: String get() = settings.hdrVideoDownloads
     val footerVideoDownloads: String get() = settings.footerVideoDownloads
     val downloadVideosIfAvailable: String get() = settings.downloadVideosIfAvailable
@@ -2268,6 +2314,29 @@ val EnglishSonataStrings = SonataStrings(
         eqDeviceKindSpeaker = "Speaker",
         eqDeviceKindOther = "Audio Output",
     ),
+    smartSync = SmartSyncStrings(
+        hdrSmartOfflineSync = "Smart Offline Sync",
+        footerSmartOfflineSync = "Automatically keeps pinned playlists and Liked Songs cached offline within your storage budget. Existing downloads are never deleted.",
+        smartOfflineSync = "Smart Offline Sync",
+        smartOfflineSyncDesc = "Keep selected library sources cached offline automatically",
+        smartSyncPinnedPlaylists = "Sync pinned playlists",
+        smartSyncPinnedPlaylistsDesc = "Download tracks from pinned playlists and albums",
+        smartSyncLikedSongs = "Sync Liked Songs",
+        smartSyncLikedSongsDesc = "Keep your YouTube Music Liked Songs available offline",
+        smartSyncWifiOnly = "Sync on Wi-Fi only",
+        smartSyncWifiOnlyDesc = "Pause background sync on metered mobile networks",
+        smartSyncStorageLimit = "Storage budget",
+        smartSyncStorageUsage = { used, limitGb -> "$used / $limitGb GB" },
+        smartSyncNow = "Sync now",
+        smartSyncCancel = "Cancel sync",
+        smartSyncRunning = { done, total -> if (total > 0) "Syncing $done / $total…" else "Preparing sync…" },
+        smartSyncUpToDate = "Up to date",
+        smartSyncPausedWifi = "Paused on metered network",
+        smartSyncLimitReached = { limitGb -> "$limitGb GB budget reached" },
+        smartSyncNoSources = "Select at least one source",
+        smartSyncFailed = "Sync failed",
+        smartSyncCompleted = { count -> if (count == 1) "Synced 1 track" else "Synced $count tracks" },
+    ),
     servers = EnglishServerStrings,
 )
 
@@ -3031,6 +3100,29 @@ val TurkishSonataStrings = SonataStrings(
         eqDeviceKindWired = "Kablolu",
         eqDeviceKindSpeaker = "Hoparlör",
         eqDeviceKindOther = "Ses Çıkışı",
+    ),
+    smartSync = SmartSyncStrings(
+        hdrSmartOfflineSync = "Akıllı Çevrimdışı Senkronizasyon",
+        footerSmartOfflineSync = "Sabitlenen listeleri ve Beğenilen Şarkıları belirlenen depolama sınırı içinde otomatik olarak önbelleğe alır. Mevcut indirmeler asla silinmez.",
+        smartOfflineSync = "Akıllı Çevrimdışı Senkronizasyon",
+        smartOfflineSyncDesc = "Seçili kitaplık kaynaklarını otomatik olarak çevrimdışı tut",
+        smartSyncPinnedPlaylists = "Sabitlenen listeleri eşitle",
+        smartSyncPinnedPlaylistsDesc = "Sabitlenen çalma listeleri ve albümlerdeki parçaları indir",
+        smartSyncLikedSongs = "Beğenilen Şarkıları eşitle",
+        smartSyncLikedSongsDesc = "YouTube Music Beğenilen Şarkıları çevrimdışı tut",
+        smartSyncWifiOnly = "Yalnızca Wi-Fi ile eşitle",
+        smartSyncWifiOnlyDesc = "Tarifeli mobil ağlarda arka plan eşitlemesini duraklat",
+        smartSyncStorageLimit = "Depolama sınırı",
+        smartSyncStorageUsage = { used, limitGb -> "$used / $limitGb GB" },
+        smartSyncNow = "Şimdi eşitle",
+        smartSyncCancel = "Eşitlemeyi iptal et",
+        smartSyncRunning = { done, total -> if (total > 0) "Eşitleniyor $done / $total…" else "Eşitleme hazırlanıyor…" },
+        smartSyncUpToDate = "Güncel",
+        smartSyncPausedWifi = "Tarifeli ağda duraklatıldı",
+        smartSyncLimitReached = { limitGb -> "$limitGb GB sınırına ulaşıldı" },
+        smartSyncNoSources = "En az bir kaynak seçin",
+        smartSyncFailed = "Eşitleme başarısız",
+        smartSyncCompleted = { count -> "$count parça eşitlendi" },
     ),
     servers = TurkishServerStrings,
 )
@@ -3833,6 +3925,29 @@ val RussianSonataStrings = SonataStrings(
         eqDeviceKindWired = "Проводное",
         eqDeviceKindSpeaker = "Динамик",
         eqDeviceKindOther = "Аудиовыход",
+    ),
+    smartSync = SmartSyncStrings(
+        hdrSmartOfflineSync = "Умная офлайн-синхронизация",
+        footerSmartOfflineSync = "Автоматически сохраняет закреплённые плейлисты и понравившиеся треки в пределах лимита памяти. Существующие загрузки не удаляются.",
+        smartOfflineSync = "Умная офлайн-синхронизация",
+        smartOfflineSyncDesc = "Автоматически поддерживать выбранные источники в офлайне",
+        smartSyncPinnedPlaylists = "Закреплённые плейлисты",
+        smartSyncPinnedPlaylistsDesc = "Скачивать треки из закреплённых плейлистов и альбомов",
+        smartSyncLikedSongs = "Понравившиеся треки",
+        smartSyncLikedSongsDesc = "Сохранять понравившиеся треки YouTube Music офлайн",
+        smartSyncWifiOnly = "Синхронизация только по Wi-Fi",
+        smartSyncWifiOnlyDesc = "Ставить на паузу в мобильных сетях",
+        smartSyncStorageLimit = "Лимит памяти",
+        smartSyncStorageUsage = { used, limitGb -> "$used / $limitGb ГБ" },
+        smartSyncNow = "Синхронизировать",
+        smartSyncCancel = "Отменить",
+        smartSyncRunning = { done, total -> if (total > 0) "Синхронизация $done / $total…" else "Подготовка…" },
+        smartSyncUpToDate = "Актуально",
+        smartSyncPausedWifi = "Пауза: мобильная сеть",
+        smartSyncLimitReached = { limitGb -> "Достигнут лимит $limitGb ГБ" },
+        smartSyncNoSources = "Выберите хотя бы один источник",
+        smartSyncFailed = "Ошибка синхронизации",
+        smartSyncCompleted = { count -> "Синхронизировано: $count" },
     ),
     servers = RussianServerStrings,
 )

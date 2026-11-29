@@ -1760,6 +1760,12 @@ internal fun SonataViewModel.togglePinCollectionImpl(
                 status = statusMsg,
             )
         }
+        if (nowPinned &&
+            settings.value.smartOfflineSyncEnabled &&
+            settings.value.smartSyncPinnedPlaylists
+        ) {
+            triggerSmartOfflineSync(manual = false)
+        }
     }
 }
 

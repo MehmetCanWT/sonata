@@ -149,7 +149,7 @@ class SonataDownloadManager(private val context: Context) {
     fun isOnMeteredNetwork(): Boolean {
         val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return false
-        return cm.isActiveNetworkMetered
+        return runCatching { cm.isActiveNetworkMetered }.getOrDefault(false)
     }
 
     fun isDownloaded(videoId: String): Boolean = localUriFor(videoId) != null

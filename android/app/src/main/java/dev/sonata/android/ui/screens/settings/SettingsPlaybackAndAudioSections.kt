@@ -44,7 +44,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.sonata.android.AudioOutputDeviceInfo
 import dev.sonata.android.PlaybackAudioBridge
+import dev.sonata.android.data.MAX_STORAGE_LIMIT_GB
+import dev.sonata.android.data.MIN_STORAGE_LIMIT_GB
 import dev.sonata.android.data.NormalizationMode
+import dev.sonata.android.data.SmartOfflineSyncPlanner
+import dev.sonata.android.data.SmartSyncStatus
 import dev.sonata.android.data.SonataDownloadManager
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.SonataSettingsState
@@ -56,6 +60,7 @@ import dev.sonata.android.ui.theme.BasicPalette
 import java.util.Locale
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DownloadsCategoryContent(
     settings: SonataSettingsState,
@@ -69,6 +74,9 @@ internal fun DownloadsCategoryContent(
     onUpdateSettings: ((SonataSettingsState) -> SonataSettingsState) -> Unit,
     onOpenChoice: (SettingsChoiceKind) -> Unit,
     onRequestClearAllDownloads: () -> Unit,
+    smartSyncStatus: SmartSyncStatus = SmartSyncStatus(),
+    onTriggerSmartSync: () -> Unit = {},
+    onCancelSmartSync: () -> Unit = {},
 ) {
     val strings = LocalSonataStrings.current
     SettingsGroup(
@@ -124,6 +132,233 @@ internal fun DownloadsCategoryContent(
                     onUpdateSettings { it.copy(autoDownloadLiked = enabled) }
                 },
             )
+        }
+    }
+
+    if (search.matches(
+            "Smart",
+            "Sync",
+            "Akıllı",
+            "Senkronizasyon",
+            "Синхронизация",
+            "Pinned",
+            "Limit",
+            "Liked",
+            "Wi-Fi",
+            "Offline",
+        )
+    ) {
+        Spacer(Modifier.height(14.dp))
+
+        SettingsGroup(
+            cardBg = cardBg,
+            dividerColor = dividerColor,
+            header = strings.hdrSmartOfflineSync,
+            footer = strings.footerSmartOfflineSync,
+            secondaryText = secondaryText,
+        ) {
+            SettingsSwitchRow(
+                title = strings.smartOfflineSync,
+                subtitle = strings.smartOfflineSyncDesc,
+                checked = settings.smartOfflineSyncEnabled,
+                primaryText = primaryText,
+                secondaryText = secondaryText,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings { it.copy(smartOfflineSyncEnabled = enabled) }
+                },
+            )
+            SettingsSwitchRow(
+                title = strings.smartSyncPinnedPlaylists,
+                subtitle = strings.smartSyncPinnedPlaylistsDesc,
+                checked = settings.smartSyncPinnedPlaylists,
+                enabled = settings.smartOfflineSyncEnabled,
+                primaryText = primaryText,
+                secondaryText = secondaryText,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings { it.copy(smartSyncPinnedPlaylists = enabled) }
+                },
+            )
+            SettingsSwitchRow(
+                title = strings.smartSyncLikedSongs,
+                subtitle = strings.smartSyncLikedSongsDesc,
+                checked = settings.smartSyncLikedSongs,
+                enabled = settings.smartOfflineSyncEnabled,
+                primaryText = primaryText,
+                secondaryText = secondaryText,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings { it.copy(smartSyncLikedSongs = enabled) }
+                },
+            )
+            SettingsSwitchRow(
+                title = strings.smartSyncWifiOnly,
+                subtitle = strings.smartSyncWifiOnlyDesc,
+                checked = settings.smartSyncWifiOnly,
+                enabled = settings.smartOfflineSyncEnabled,
+                primaryText = primaryText,
+                secondaryText = secondaryText,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings { it.copy(smartSyncWifiOnly = enabled) }
+                },
+            )
+
+            addRow(dividerStart = ROW_INSET) {
+                val limitGb = settings.smartSyncStorageLimitGb.coerceIn(
+                    MIN_STORAGE_LIMIT_GB,
+                    MAX_STORAGE_LIMIT_GB,
+                )
+                val limitBytes = SmartOfflineSyncPlanner.storageLimitBytesForGb(limitGb).coerceAtLeast(1L)
+                val usedFraction = (downloadStorageStats.downloadedBytes.toFloat() / limitBytes.toFloat())
+                    .coerceIn(0f, 1f)
+                val presetGbs = listOf(1, 2, 4, 8, 16)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = ROW_INSET, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = strings.smartSyncStorageLimit,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = primaryText,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(dividerColor.copy(alpha = 0.7f))
+                                    .clickable(enabled = limitGb > MIN_STORAGE_LIMIT_GB) {
+                                        onUpdateSettings {
+                                            it.copy(
+                                                smartSyncStorageLimitGb = (limitGb - 1).coerceIn(
+                                                    MIN_STORAGE_LIMIT_GB,
+                                                    MAX_STORAGE_LIMIT_GB,
+                                                ),
+                                            )
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "−",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (limitGb > MIN_STORAGE_LIMIT_GB) primaryText else secondaryText.copy(alpha = 0.4f),
+                                )
+                            }
+                            Text(
+                                text = "$limitGb GB",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = primaryText,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(dividerColor.copy(alpha = 0.7f))
+                                    .clickable(enabled = limitGb < MAX_STORAGE_LIMIT_GB) {
+                                        onUpdateSettings {
+                                            it.copy(
+                                                smartSyncStorageLimitGb = (limitGb + 1).coerceIn(
+                                                    MIN_STORAGE_LIMIT_GB,
+                                                    MAX_STORAGE_LIMIT_GB,
+                                                ),
+                                            )
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "+",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (limitGb < MAX_STORAGE_LIMIT_GB) primaryText else secondaryText.copy(alpha = 0.4f),
+                                )
+                            }
+                        }
+                    }
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        presetGbs.forEach { preset ->
+                            val selected = limitGb == preset
+                            EqPresetChip(
+                                label = "$preset GB",
+                                selected = selected,
+                                cardBg = dividerColor.copy(alpha = 0.55f),
+                                primaryText = primaryText,
+                                secondaryText = primaryText,
+                                onClick = {
+                                    onUpdateSettings { it.copy(smartSyncStorageLimitGb = preset) }
+                                },
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(CircleShape)
+                            .background(dividerColor),
+                    ) {
+                        if (usedFraction > 0f) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(usedFraction.coerceAtLeast(0.02f))
+                                    .height(7.dp)
+                                    .clip(CircleShape)
+                                    .background(accentTint),
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = strings.smartSyncStorageUsage(
+                                formatStorageBytes(downloadStorageStats.downloadedBytes),
+                                limitGb,
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = secondaryText,
+                        )
+                        Text(
+                            text = smartSyncStatusLabel(smartSyncStatus, limitGb, strings),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = secondaryText,
+                        )
+                    }
+                }
+            }
+
+            if (settings.smartOfflineSyncEnabled) {
+                val limitGb = settings.smartSyncStorageLimitGb.coerceIn(
+                    MIN_STORAGE_LIMIT_GB,
+                    MAX_STORAGE_LIMIT_GB,
+                )
+                SettingsActionRow(
+                    title = if (smartSyncStatus.isRunning) strings.smartSyncCancel else strings.smartSyncNow,
+                    subtitle = smartSyncStatusLabel(smartSyncStatus, limitGb, strings),
+                    titleColor = if (smartSyncStatus.isRunning) BasicPalette.AccentRed else primaryText,
+                    secondaryText = secondaryText,
+                    onClick = {
+                        if (smartSyncStatus.isRunning) onCancelSmartSync() else onTriggerSmartSync()
+                    },
+                )
+            }
         }
     }
 

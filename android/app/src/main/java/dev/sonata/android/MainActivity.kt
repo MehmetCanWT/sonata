@@ -811,6 +811,7 @@ private fun SonataAppContent(
         val downloads by vm.downloads.collectAsStateWithLifecycle()
         val activeDownloads by vm.activeDownloads.collectAsStateWithLifecycle()
         val downloadsTotalBytes by vm.downloadsTotalBytes.collectAsStateWithLifecycle()
+        val smartSyncStatus by vm.smartSyncStatus.collectAsStateWithLifecycle()
         DownloadsManagerSheet(
             downloads = downloads,
             activeDownloads = activeDownloads,
@@ -833,6 +834,11 @@ private fun SonataAppContent(
             onRemoveDownload = vm::removeDownload,
             onClearAllDownloads = vm::clearAllDownloads,
             onDismiss = { showDownloadsSheet = false },
+            smartSyncEnabled = settings.smartOfflineSyncEnabled,
+            smartSyncStorageLimitGb = settings.smartSyncStorageLimitGb,
+            smartSyncStatus = smartSyncStatus,
+            onTriggerSmartSync = { vm.triggerSmartOfflineSync(manual = true) },
+            onCancelSmartSync = vm::cancelSmartOfflineSync,
         )
     }
 
@@ -1850,6 +1856,7 @@ private fun SonataAppContent(
             val discordConnected by vm.discordConnected.collectAsStateWithLifecycle()
             val discordStatus by vm.discordStatus.collectAsStateWithLifecycle()
             val activeOutputDevice by PlaybackAudioBridge.activeOutputDevice.collectAsStateWithLifecycle()
+            val smartSyncStatus by vm.smartSyncStatus.collectAsStateWithLifecycle()
             SonataSettingsScreen(
                 settings = settings,
                 signedIn = state.signedIn,
@@ -1902,6 +1909,9 @@ private fun SonataAppContent(
                     vm.updateSettings { it.copy(excludeNonMusicAudio = excluded) }
                 },
                 activeOutputDevice = activeOutputDevice,
+                smartSyncStatus = smartSyncStatus,
+                onTriggerSmartSync = { vm.triggerSmartOfflineSync(manual = true) },
+                onCancelSmartSync = vm::cancelSmartOfflineSync,
                 onToggleLocalMusicFolder = { folder ->
                     val normalizedTarget = dev.sonata.android.data.LocalMusicScanner.normalizeFolderPath(folder)
                     val targetKey = normalizedTarget.lowercase(Locale.ROOT)

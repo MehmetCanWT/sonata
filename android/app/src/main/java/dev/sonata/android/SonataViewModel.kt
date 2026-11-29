@@ -48,6 +48,9 @@ import dev.sonata.android.data.LocalMusicScanner
 import dev.sonata.android.data.NormalizationMode
 import dev.sonata.android.data.SmbClient
 import dev.sonata.android.data.SmbProfileRegistry
+import dev.sonata.android.data.SmartOfflineSyncCoordinator
+import dev.sonata.android.data.SmartOfflineSyncScheduler
+import dev.sonata.android.data.SmartSyncStatus
 import dev.sonata.android.data.SonataDownloadManager
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.SonataSettingsState
@@ -586,6 +589,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     val downloads: StateFlow<List<DownloadedTrackRecord>> = downloadManager.downloads
     val activeDownloads: StateFlow<Map<String, ActiveDownload>> = downloadManager.activeDownloads
     val downloadsTotalBytes: StateFlow<Long> = downloadManager.totalBytes
+    val smartSyncStatus: StateFlow<SmartSyncStatus> = SmartOfflineSyncCoordinator.status
 
     internal val _currentCanvas = MutableStateFlow<CanvasMedia?>(null)
     val currentCanvas: StateFlow<CanvasMedia?> = _currentCanvas.asStateFlow()
@@ -1308,6 +1312,20 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             runSuspendCatching { engine.setLanguage(initialLangCode) }
             CanvasResolver.attachGateway(engine)
             engineDeferred.complete(engine)
+            SmartOfflineSyncCoordinator.attachRuntime(
+                context = application,
+                preferences = preferences,
+                downloadManager = downloadManager,
+                engine = engine,
+            )
+            val initialSettings = preferences.state.value
+            SmartOfflineSyncScheduler.syncSchedule(application, initialSettings)
+            if (initialSettings.smartOfflineSyncEnabled) {
+                val lastSyncMs = SmartOfflineSyncCoordinator.lastRunAtMs(application)
+                if (System.currentTimeMillis() - lastSyncMs > 60L * 60L * 1000L) {
+                    triggerSmartOfflineSync(manual = false)
+                }
+            }
 
             // 3. Load lightweight cached auth/profile/playlists (never Home) for instant Library & Profile.
             val installedVer = runCatching {
@@ -2331,8 +2349,21 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     ) = openServerAlbumByIdImpl(albumId, albumTitle, artistName, coverUrl, year)
 
     fun updateSettings(transform: (SonataSettingsState) -> SonataSettingsState) {
+        val oldSettings = preferences.state.value
         preferences.update(transform)
-        applyAudioSettings(preferences.state.value)
+        val newSettings = preferences.state.value
+        applyAudioSettings(newSettings)
+        if (oldSettings.smartOfflineSyncEnabled != newSettings.smartOfflineSyncEnabled ||
+            oldSettings.smartSyncPinnedPlaylists != newSettings.smartSyncPinnedPlaylists ||
+            oldSettings.smartSyncLikedSongs != newSettings.smartSyncLikedSongs ||
+            oldSettings.smartSyncWifiOnly != newSettings.smartSyncWifiOnly ||
+            oldSettings.smartSyncStorageLimitGb != newSettings.smartSyncStorageLimitGb
+        ) {
+            SmartOfflineSyncScheduler.syncSchedule(getApplication(), newSettings)
+            if (!oldSettings.smartOfflineSyncEnabled && newSettings.smartOfflineSyncEnabled) {
+                triggerSmartOfflineSync(manual = false)
+            }
+        }
     }
 
     fun togglePreferHighQuality() {
@@ -2368,6 +2399,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     fun downloadCollection(tracks: List<AndroidTrack>, collectionId: String) =
         downloadCollectionImpl(tracks, collectionId)
 
+    fun triggerSmartOfflineSync(manual: Boolean = true) = triggerSmartOfflineSyncImpl(manual)
+
+    fun cancelSmartOfflineSync() = cancelSmartOfflineSyncImpl()
+
     fun cancelDownload(videoId: String) {
         downloadManager.cancelDownload(videoId)
     }
@@ -2399,7 +2434,9 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     fun importSettingsBackup(json: String): Boolean {
         val ok = preferences.importBackupJson(json)
         if (ok) {
-            applyAudioSettings(preferences.state.value)
+            val restored = preferences.state.value
+            applyAudioSettings(restored)
+            SmartOfflineSyncScheduler.syncSchedule(getApplication(), restored)
         }
         return ok
     }

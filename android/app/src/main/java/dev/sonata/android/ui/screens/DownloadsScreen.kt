@@ -49,13 +49,19 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import java.util.Locale
 import dev.sonata.android.data.ActiveDownload
+import dev.sonata.android.data.DEFAULT_STORAGE_LIMIT_GB
 import dev.sonata.android.data.DownloadedTrackRecord
+import dev.sonata.android.data.MAX_STORAGE_LIMIT_GB
+import dev.sonata.android.data.MIN_STORAGE_LIMIT_GB
+import dev.sonata.android.data.SmartOfflineSyncPlanner
+import dev.sonata.android.data.SmartSyncStatus
 import dev.sonata.android.ui.CircleGlyph
 import dev.sonata.android.ui.PAGE_GUTTER
 import dev.sonata.android.ui.ROW_ART_PX
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.rememberArtworkRequest
+import dev.sonata.android.ui.screens.settings.smartSyncStatusLabel
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.theme.SonataGlassCard
 import dev.sonata.android.ui.theme.sonataGlassSurface
@@ -76,6 +82,11 @@ fun DownloadsManagerSheet(
     onRemoveDownload: (String) -> Unit,
     onClearAllDownloads: () -> Unit,
     onDismiss: () -> Unit,
+    smartSyncEnabled: Boolean = false,
+    smartSyncStorageLimitGb: Int = DEFAULT_STORAGE_LIMIT_GB,
+    smartSyncStatus: SmartSyncStatus = SmartSyncStatus(),
+    onTriggerSmartSync: () -> Unit = {},
+    onCancelSmartSync: () -> Unit = {},
 ) {
     val themeTokens = LocalLunariaColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -196,6 +207,84 @@ fun DownloadsManagerSheet(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            if (smartSyncEnabled) {
+                item(key = "dl_smart_sync_card") {
+                    val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
+                    val clampedLimitGb = smartSyncStorageLimitGb.coerceIn(
+                        MIN_STORAGE_LIMIT_GB,
+                        MAX_STORAGE_LIMIT_GB,
+                    )
+                    val limitBytes = SmartOfflineSyncPlanner.storageLimitBytesForGb(clampedLimitGb)
+                        .coerceAtLeast(1L)
+                    val budgetFraction = (totalBytes.toFloat() / limitBytes.toFloat()).coerceIn(0f, 1f)
+                    SonataGlassCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(themeTokens.cardCornerRadius),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = strings.hdrSmartOfflineSync,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = themeTokens.onSurfacePrimary,
+                                    )
+                                    Text(
+                                        text = smartSyncStatusLabel(smartSyncStatus, clampedLimitGb, strings),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = themeTokens.onSurfaceSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                DownloadToggleChip(
+                                    label = if (smartSyncStatus.isRunning) {
+                                        strings.smartSyncCancel
+                                    } else {
+                                        strings.smartSyncNow
+                                    },
+                                    active = smartSyncStatus.isRunning,
+                                    onClick = {
+                                        if (smartSyncStatus.isRunning) {
+                                            onCancelSmartSync()
+                                        } else {
+                                            onTriggerSmartSync()
+                                        }
+                                    },
+                                    modifier = Modifier.width(128.dp),
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { budgetFraction },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(pillShape),
+                                color = themeTokens.petalLavender,
+                                trackColor = themeTokens.onSurfacePrimary.copy(alpha = 0.14f),
+                            )
+                            Text(
+                                text = strings.smartSyncStorageUsage(
+                                    formatBytes(totalBytes),
+                                    clampedLimitGb,
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = themeTokens.onSurfaceSecondary,
+                            )
                         }
                     }
                 }

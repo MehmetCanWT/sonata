@@ -267,6 +267,11 @@ data class SonataSettingsState(
     val autoDownloadLiked: Boolean = false,
     val downloadVideosIfAvailable: Boolean = false,
     val videoDownloadQuality: VideoDownloadQuality = VideoDownloadQuality.P720,
+    val smartOfflineSyncEnabled: Boolean = false,
+    val smartSyncPinnedPlaylists: Boolean = true,
+    val smartSyncLikedSongs: Boolean = true,
+    val smartSyncWifiOnly: Boolean = true,
+    val smartSyncStorageLimitGb: Int = DEFAULT_STORAGE_LIMIT_GB,
 
     // Miscellaneous
     val hideStatusBarInPlayer: Boolean = false,
@@ -609,212 +614,14 @@ class SonataPreferences(
      * [exportBackupJson]. Returns `true` if the payload was valid and applied.
      */
     fun importBackupJson(json: String): Boolean {
-        return runCatching {
-            val root = JSONObject(json)
-            if (root.optString(BACKUP_KEY_APP) != BACKUP_APP_ID) return false
-            val schema = root.optInt(BACKUP_KEY_SCHEMA, -1)
-            if (schema !in 1..BACKUP_SCHEMA_VERSION) return false
-
-            val settingsObj = root.optJSONObject(BACKUP_KEY_SETTINGS) ?: return false
-            val defaults = SonataSettingsState()
-
-            val parsedBands = settingsObj.optJSONArray(KEY_EQ_BANDS_DB)?.let { array ->
-                List(array.length()) { index -> array.optDouble(index, 0.0).toFloat() }
-            } ?: defaults.eqBandsDb
-            val parsedCustomPresets = parseCustomEqPresets(settingsObj.optJSONArray(KEY_CUSTOM_EQ_PRESETS))
-            val parsedDeviceProfiles = parseDeviceEqProfiles(settingsObj.optJSONObject(KEY_DEVICE_EQ_PROFILES))
-
-            val restored = sanitize(
-                SonataSettingsState(
-                    appLanguage = parseEnum(settingsObj.optString(KEY_APP_LANGUAGE), defaults.appLanguage),
-                    designTheme = parseEnum(settingsObj.optString(KEY_DESIGN_THEME), defaults.designTheme),
-                    themeMode = parseThemeMode(settingsObj.optString(KEY_THEME_MODE), defaults.themeMode),
-                    liquidGlassEnabled = settingsObj.optBoolean(KEY_LIQUID_GLASS_ENABLED, defaults.liquidGlassEnabled),
-                    glassPerformance = settingsObj.optBoolean(KEY_GLASS_PERFORMANCE, defaults.glassPerformance),
-                    reduceDynamicBlur = settingsObj.optBoolean(KEY_REDUCE_DYNAMIC_BLUR, defaults.reduceDynamicBlur),
-                    reduceAnimation = settingsObj.optBoolean(KEY_REDUCE_ANIMATION, defaults.reduceAnimation),
-                    animatedArtwork = settingsObj.optBoolean(KEY_ANIMATED_ARTWORK, defaults.animatedArtwork),
-                    animatedArtworkCellular = settingsObj.optBoolean(
-                        KEY_ANIMATED_ARTWORK_CELLULAR,
-                        defaults.animatedArtworkCellular,
-                    ),
-                    artworkTintedPages = settingsObj.optBoolean(KEY_ARTWORK_TINTED_PAGES, defaults.artworkTintedPages),
-                    fullScreenCoverArt = settingsObj.optBoolean(KEY_FULL_SCREEN_COVER_ART, defaults.fullScreenCoverArt),
-                    fullScreenDetailCover = settingsObj.optBoolean(
-                        KEY_FULL_SCREEN_DETAIL_COVER,
-                        defaults.fullScreenDetailCover,
-                    ),
-                    showTotalDuration = settingsObj.optBoolean(KEY_SHOW_TOTAL_DURATION, defaults.showTotalDuration),
-                    hideLyricsPreview = settingsObj.optBoolean(KEY_HIDE_LYRICS_PREVIEW, defaults.hideLyricsPreview),
-                    playerBackdropMode = parseEnum(
-                        settingsObj.optString(KEY_PLAYER_BACKDROP_MODE),
-                        defaults.playerBackdropMode,
-                    ),
-                    fpsLimit = settingsObj.optInt(KEY_FPS_LIMIT, defaults.fpsLimit),
-
-                    hideRecents = settingsObj.optBoolean(KEY_HIDE_RECENTS, defaults.hideRecents),
-                    hideTopPicks = settingsObj.optBoolean(KEY_HIDE_TOP_PICKS, defaults.hideTopPicks),
-                    hideHomeMoods = settingsObj.optBoolean(KEY_HIDE_HOME_MOODS, defaults.hideHomeMoods),
-                    hideHomeVideos = settingsObj.optBoolean(KEY_HIDE_HOME_VIDEOS, defaults.hideHomeVideos),
-                    squareVideoThumbnails = settingsObj.optBoolean(
-                        KEY_SQUARE_VIDEO_THUMBNAILS,
-                        defaults.squareVideoThumbnails,
-                    ),
-
-                    audioQuality = parseEnum(settingsObj.optString(KEY_AUDIO_QUALITY), defaults.audioQuality),
-                    preferHighQuality = settingsObj.optBoolean(KEY_PREFER_HIGH_QUALITY, defaults.preferHighQuality),
-                    gaplessEnabled = settingsObj.optBoolean(KEY_GAPLESS_ENABLED, defaults.gaplessEnabled),
-                    crossfadeEnabled = settingsObj.optBoolean(KEY_CROSSFADE_ENABLED, defaults.crossfadeEnabled),
-                    crossfadeSeconds = settingsObj.optInt(KEY_CROSSFADE_SECONDS, defaults.crossfadeSeconds),
-                    normalizationMode = NormalizationMode.fromId(
-                        raw = settingsObj.optString(KEY_NORMALIZATION_MODE, "").takeIf { it.isNotBlank() },
-                        legacyEnabled = settingsObj.optBoolean(KEY_LOUDNESS_NORM_ENABLED, false),
-                    ),
-                    skipSilenceEnabled = settingsObj.optBoolean(KEY_SKIP_SILENCE_ENABLED, defaults.skipSilenceEnabled),
-                    sleepTimerFadeOut = settingsObj.optBoolean(KEY_SLEEP_TIMER_FADE_OUT, defaults.sleepTimerFadeOut),
-                    playbackSpeed = settingsObj.optDouble(KEY_PLAYBACK_SPEED, defaults.playbackSpeed.toDouble()).toFloat(),
-                    eqEnabled = settingsObj.optBoolean(KEY_EQ_ENABLED, defaults.eqEnabled),
-                    eqPreset = settingsObj.optString(KEY_EQ_PRESET, defaults.eqPreset).ifBlank { defaults.eqPreset },
-                    eqBandsDb = parsedBands,
-                    customEqPresets = parsedCustomPresets,
-                    deviceAutoEqEnabled = settingsObj.optBoolean(
-                        KEY_DEVICE_AUTO_EQ_ENABLED,
-                        defaults.deviceAutoEqEnabled,
-                    ),
-                    deviceEqProfiles = parsedDeviceProfiles,
-                    autoplayEnabled = settingsObj.optBoolean(KEY_AUTOPLAY_ENABLED, defaults.autoplayEnabled),
-                    shuffleEnabled = settingsObj.optBoolean(KEY_SHUFFLE_ENABLED, defaults.shuffleEnabled),
-                    repeatMode = settingsObj.optInt(KEY_REPEAT_MODE, defaults.repeatMode),
-
-                    lyricsBlurEnabled = settingsObj.optBoolean(KEY_LYRICS_BLUR_ENABLED, defaults.lyricsBlurEnabled),
-                    lyricsTranslationEnabled = settingsObj.optBoolean(
-                        KEY_LYRICS_TRANSLATION_ENABLED,
-                        defaults.lyricsTranslationEnabled,
-                    ),
-                    lyricsTranslationLang = settingsObj.optString(
-                        KEY_LYRICS_TRANSLATION_LANG,
-                        defaults.lyricsTranslationLang,
-                    ).ifBlank { defaults.lyricsTranslationLang },
-                    lyricsRomanizationEnabled = settingsObj.optBoolean(
-                        KEY_LYRICS_ROMANIZATION_ENABLED,
-                        defaults.lyricsRomanizationEnabled,
-                    ),
-                    lyricsOffsetMs = settingsObj.optLong(KEY_LYRICS_OFFSET_MS, defaults.lyricsOffsetMs),
-                    prioritizeWordSync = settingsObj.optBoolean(KEY_PRIORITIZE_WORD_SYNC, defaults.prioritizeWordSync),
-
-                    downloadQuality = parseEnum(settingsObj.optString(KEY_DOWNLOAD_QUALITY), defaults.downloadQuality),
-                    downloadIncludeJioSaavn = settingsObj.optBoolean(
-                        KEY_DOWNLOAD_INCLUDE_JIOSAAVN,
-                        defaults.downloadIncludeJioSaavn,
-                    ),
-                    downloadStorageLocation = parseEnum(
-                        settingsObj.optString(KEY_DOWNLOAD_STORAGE_LOCATION),
-                        if (settingsObj.optBoolean(KEY_EXPORT_DOWNLOADS, defaults.exportDownloads)) {
-                            DownloadStorageLocation.EXTERNAL
-                        } else {
-                            defaults.downloadStorageLocation
-                        },
-                    ),
-                    wifiOnlyDownloads = settingsObj.optBoolean(KEY_WIFI_ONLY_DOWNLOADS, defaults.wifiOnlyDownloads),
-                    exportDownloads = settingsObj.optBoolean(KEY_EXPORT_DOWNLOADS, defaults.exportDownloads),
-                    autoDownloadLiked = settingsObj.optBoolean(KEY_AUTO_DOWNLOAD_LIKED, defaults.autoDownloadLiked),
-                    downloadVideosIfAvailable = settingsObj.optBoolean(
-                        KEY_DOWNLOAD_VIDEOS_IF_AVAILABLE,
-                        defaults.downloadVideosIfAvailable,
-                    ),
-                    videoDownloadQuality = parseEnum(
-                        settingsObj.optString(KEY_VIDEO_DOWNLOAD_QUALITY),
-                        defaults.videoDownloadQuality,
-                    ),
-
-                    hideStatusBarInPlayer = settingsObj.optBoolean(
-                        KEY_HIDE_STATUS_BAR_IN_PLAYER,
-                        defaults.hideStatusBarInPlayer,
-                    ),
-                    hideSongStatus = settingsObj.optBoolean(KEY_HIDE_SONG_STATUS, defaults.hideSongStatus),
-                    stopMusicOnClose = settingsObj.optBoolean(KEY_STOP_MUSIC_ON_CLOSE, defaults.stopMusicOnClose),
-                    showNerdStats = settingsObj.optBoolean(KEY_SHOW_NERD_STATS, defaults.showNerdStats),
-                    jioSaavnEnabled = settingsObj.optBoolean(KEY_JIOSAAVN_ENABLED, defaults.jioSaavnEnabled),
-                    personalOnlyMode = settingsObj.optBoolean(KEY_PERSONAL_ONLY_MODE, defaults.personalOnlyMode),
-                    localMusicEnabled = settingsObj.optBoolean(KEY_LOCAL_MUSIC_ENABLED, defaults.localMusicEnabled),
-                    excludeNonMusicAudio = settingsObj.optBoolean(
-                        KEY_EXCLUDE_NON_MUSIC_AUDIO,
-                        defaults.excludeNonMusicAudio,
-                    ),
-                    localMusicMinDurationSecs = settingsObj.optInt(
-                        KEY_LOCAL_MUSIC_MIN_DURATION_SECS,
-                        defaults.localMusicMinDurationSecs,
-                    ),
-                    localMusicFolders = parseStringSet(settingsObj.optJSONArray(KEY_LOCAL_MUSIC_FOLDERS)),
-                    attributePersonalToYtm = settingsObj.optBoolean(
-                        KEY_ATTRIBUTE_PERSONAL_TO_YTM,
-                        defaults.attributePersonalToYtm,
-                    ),
-                    suppressVideoAudioQualityWarning = settingsObj.optBoolean(
-                        KEY_SUPPRESS_VIDEO_AUDIO_WARNING,
-                        defaults.suppressVideoAudioQualityWarning,
-                    ),
-                    videoQuality = parseEnum(
-                        settingsObj.optString(KEY_VIDEO_QUALITY),
-                        defaults.videoQuality,
-                    ),
-                    discordRpcEnabled = settingsObj.optBoolean(
-                        KEY_DISCORD_RPC_ENABLED,
-                        defaults.discordRpcEnabled,
-                    ),
-                    discordAppId = DiscordApplication.DEFAULT_APP_ID,
-                    discordActivityType = parseEnum(
-                        settingsObj.optString(KEY_DISCORD_ACTIVITY_TYPE),
-                        defaults.discordActivityType,
-                    ),
-                    discordShowTimestamps = settingsObj.optBoolean(
-                        KEY_DISCORD_SHOW_TIMESTAMPS,
-                        defaults.discordShowTimestamps,
-                    ),
-                    discordShowArtwork = settingsObj.optBoolean(
-                        KEY_DISCORD_SHOW_ARTWORK,
-                        defaults.discordShowArtwork,
-                    ),
-                    discordShowButtons = settingsObj.optBoolean(
-                        KEY_DISCORD_SHOW_BUTTONS,
-                        defaults.discordShowButtons,
-                    ),
-                    connectEnabled = settingsObj.optBoolean(KEY_CONNECT_ENABLED, defaults.connectEnabled),
-                    connectDeviceName = settingsObj.optString(
-                        KEY_CONNECT_DEVICE_NAME,
-                        defaults.connectDeviceName,
-                    ),
-                    lastFmEnabled = settingsObj.optBoolean(KEY_LASTFM_ENABLED, defaults.lastFmEnabled),
-                    listenBrainzEnabled = settingsObj.optBoolean(
-                        KEY_LISTENBRAINZ_ENABLED,
-                        defaults.listenBrainzEnabled,
-                    ),
-                ),
-            )
-
-            val restoredOffsets = mutableMapOf<String, Long>()
-            root.optJSONObject(BACKUP_KEY_TRACK_OFFSETS)?.let { offsetsObj ->
-                val keys = offsetsObj.keys()
-                while (keys.hasNext()) {
-                    val trackId = keys.next()
-                    if (trackId.isNotBlank()) {
-                        val value = offsetsObj.optLong(trackId, 0L)
-                            .coerceIn(MIN_LYRIC_OFFSET_MS, MAX_LYRIC_OFFSET_MS)
-                        if (value != 0L) {
-                            restoredOffsets[trackId] = value
-                        }
-                    }
-                }
-            }
-
-            synchronized(lock) {
-                trackOffsetsCache = LinkedHashMap(restoredOffsets)
-                writeState(restored, restoredOffsets)
-                publishStateFlowsLocked(restored)
-                stateLoaded = true
-            }
-            true
-        }.getOrDefault(false)
+        val (restored, restoredOffsets) = parseBackupJson(json) ?: return false
+        synchronized(lock) {
+            trackOffsetsCache = LinkedHashMap(restoredOffsets)
+            writeState(restored, restoredOffsets)
+            publishStateFlowsLocked(restored)
+            stateLoaded = true
+        }
+        return true
     }
 
     private fun readState(): SonataSettingsState {
@@ -924,6 +731,26 @@ class SonataPreferences(
                     prefs.getString(KEY_VIDEO_DOWNLOAD_QUALITY, null),
                     defaults.videoDownloadQuality,
                 ),
+                smartOfflineSyncEnabled = prefs.getBoolean(
+                    KEY_SMART_OFFLINE_SYNC_ENABLED,
+                    defaults.smartOfflineSyncEnabled,
+                ),
+                smartSyncPinnedPlaylists = prefs.getBoolean(
+                    KEY_SMART_SYNC_PINNED_PLAYLISTS,
+                    defaults.smartSyncPinnedPlaylists,
+                ),
+                smartSyncLikedSongs = prefs.getBoolean(
+                    KEY_SMART_SYNC_LIKED_SONGS,
+                    defaults.smartSyncLikedSongs,
+                ),
+                smartSyncWifiOnly = prefs.getBoolean(
+                    KEY_SMART_SYNC_WIFI_ONLY,
+                    defaults.smartSyncWifiOnly,
+                ),
+                smartSyncStorageLimitGb = prefs.getInt(
+                    KEY_SMART_SYNC_STORAGE_LIMIT_GB,
+                    defaults.smartSyncStorageLimitGb,
+                ).coerceIn(MIN_STORAGE_LIMIT_GB, MAX_STORAGE_LIMIT_GB),
 
                 hideStatusBarInPlayer = prefs.getBoolean(
                     KEY_HIDE_STATUS_BAR_IN_PLAYER,
@@ -1033,6 +860,14 @@ class SonataPreferences(
             .putBoolean(KEY_AUTO_DOWNLOAD_LIKED, state.autoDownloadLiked)
             .putBoolean(KEY_DOWNLOAD_VIDEOS_IF_AVAILABLE, state.downloadVideosIfAvailable)
             .putString(KEY_VIDEO_DOWNLOAD_QUALITY, state.videoDownloadQuality.name)
+            .putBoolean(KEY_SMART_OFFLINE_SYNC_ENABLED, state.smartOfflineSyncEnabled)
+            .putBoolean(KEY_SMART_SYNC_PINNED_PLAYLISTS, state.smartSyncPinnedPlaylists)
+            .putBoolean(KEY_SMART_SYNC_LIKED_SONGS, state.smartSyncLikedSongs)
+            .putBoolean(KEY_SMART_SYNC_WIFI_ONLY, state.smartSyncWifiOnly)
+            .putInt(
+                KEY_SMART_SYNC_STORAGE_LIMIT_GB,
+                state.smartSyncStorageLimitGb.coerceIn(MIN_STORAGE_LIMIT_GB, MAX_STORAGE_LIMIT_GB),
+            )
             .putBoolean(KEY_HIDE_STATUS_BAR_IN_PLAYER, state.hideStatusBarInPlayer)
             .putBoolean(KEY_HIDE_SONG_STATUS, state.hideSongStatus)
             .putBoolean(KEY_STOP_MUSIC_ON_CLOSE, state.stopMusicOnClose)
@@ -1092,15 +927,287 @@ class SonataPreferences(
             .apply()
     }
 
-    private inline fun <reified T : Enum<T>> parseEnum(raw: String?, fallback: T): T {
-        if (raw.isNullOrBlank()) return fallback
-        return runCatching { enumValueOf<T>(raw.trim().uppercase()) }.getOrDefault(fallback)
-    }
-
     companion object {
         private const val PREFS_NAME = "sonata_preferences"
         private const val DISCORD_AUTH_PREFS_NAME = "sonata_discord_auth"
         private const val KEY_DISCORD_AUTH_SECRET = "discord_session_credential"
+
+        private inline fun <reified T : Enum<T>> parseEnum(raw: String?, fallback: T): T {
+            if (raw.isNullOrBlank()) return fallback
+            return runCatching { enumValueOf<T>(raw.trim().uppercase()) }.getOrDefault(fallback)
+        }
+
+        internal fun parseBackupJson(json: String): Pair<SonataSettingsState, Map<String, Long>>? {
+            return runCatching {
+                val root = JSONObject(json)
+                if (root.optString(BACKUP_KEY_APP) != BACKUP_APP_ID) return null
+                val schema = root.optInt(BACKUP_KEY_SCHEMA, -1)
+                if (schema !in 1..BACKUP_SCHEMA_VERSION) return null
+
+                val settingsObj = root.optJSONObject(BACKUP_KEY_SETTINGS) ?: return null
+                val defaults = SonataSettingsState()
+
+                val parsedBands = settingsObj.optJSONArray(KEY_EQ_BANDS_DB)?.let { array ->
+                    List(array.length()) { index -> array.optDouble(index, 0.0).toFloat() }
+                } ?: defaults.eqBandsDb
+                val parsedCustomPresets = parseCustomEqPresets(settingsObj.optJSONArray(KEY_CUSTOM_EQ_PRESETS))
+                val parsedDeviceProfiles = parseDeviceEqProfiles(settingsObj.optJSONObject(KEY_DEVICE_EQ_PROFILES))
+
+                val restored = sanitize(
+                    SonataSettingsState(
+                        appLanguage = parseEnum(settingsObj.optString(KEY_APP_LANGUAGE), defaults.appLanguage),
+                        designTheme = parseEnum(settingsObj.optString(KEY_DESIGN_THEME), defaults.designTheme),
+                        themeMode = parseThemeMode(settingsObj.optString(KEY_THEME_MODE), defaults.themeMode),
+                        liquidGlassEnabled = settingsObj.optBoolean(
+                            KEY_LIQUID_GLASS_ENABLED,
+                            defaults.liquidGlassEnabled,
+                        ),
+                        glassPerformance = settingsObj.optBoolean(KEY_GLASS_PERFORMANCE, defaults.glassPerformance),
+                        reduceDynamicBlur = settingsObj.optBoolean(
+                            KEY_REDUCE_DYNAMIC_BLUR,
+                            defaults.reduceDynamicBlur,
+                        ),
+                        reduceAnimation = settingsObj.optBoolean(KEY_REDUCE_ANIMATION, defaults.reduceAnimation),
+                        animatedArtwork = settingsObj.optBoolean(KEY_ANIMATED_ARTWORK, defaults.animatedArtwork),
+                        animatedArtworkCellular = settingsObj.optBoolean(
+                            KEY_ANIMATED_ARTWORK_CELLULAR,
+                            defaults.animatedArtworkCellular,
+                        ),
+                        artworkTintedPages = settingsObj.optBoolean(
+                            KEY_ARTWORK_TINTED_PAGES,
+                            defaults.artworkTintedPages,
+                        ),
+                        fullScreenCoverArt = settingsObj.optBoolean(
+                            KEY_FULL_SCREEN_COVER_ART,
+                            defaults.fullScreenCoverArt,
+                        ),
+                        fullScreenDetailCover = settingsObj.optBoolean(
+                            KEY_FULL_SCREEN_DETAIL_COVER,
+                            defaults.fullScreenDetailCover,
+                        ),
+                        showTotalDuration = settingsObj.optBoolean(
+                            KEY_SHOW_TOTAL_DURATION,
+                            defaults.showTotalDuration,
+                        ),
+                        hideLyricsPreview = settingsObj.optBoolean(
+                            KEY_HIDE_LYRICS_PREVIEW,
+                            defaults.hideLyricsPreview,
+                        ),
+                        playerBackdropMode = parseEnum(
+                            settingsObj.optString(KEY_PLAYER_BACKDROP_MODE),
+                            defaults.playerBackdropMode,
+                        ),
+                        fpsLimit = settingsObj.optInt(KEY_FPS_LIMIT, defaults.fpsLimit),
+
+                        hideRecents = settingsObj.optBoolean(KEY_HIDE_RECENTS, defaults.hideRecents),
+                        hideTopPicks = settingsObj.optBoolean(KEY_HIDE_TOP_PICKS, defaults.hideTopPicks),
+                        hideHomeMoods = settingsObj.optBoolean(KEY_HIDE_HOME_MOODS, defaults.hideHomeMoods),
+                        hideHomeVideos = settingsObj.optBoolean(KEY_HIDE_HOME_VIDEOS, defaults.hideHomeVideos),
+                        squareVideoThumbnails = settingsObj.optBoolean(
+                            KEY_SQUARE_VIDEO_THUMBNAILS,
+                            defaults.squareVideoThumbnails,
+                        ),
+
+                        audioQuality = parseEnum(settingsObj.optString(KEY_AUDIO_QUALITY), defaults.audioQuality),
+                        preferHighQuality = settingsObj.optBoolean(
+                            KEY_PREFER_HIGH_QUALITY,
+                            defaults.preferHighQuality,
+                        ),
+                        gaplessEnabled = settingsObj.optBoolean(KEY_GAPLESS_ENABLED, defaults.gaplessEnabled),
+                        crossfadeEnabled = settingsObj.optBoolean(KEY_CROSSFADE_ENABLED, defaults.crossfadeEnabled),
+                        crossfadeSeconds = settingsObj.optInt(KEY_CROSSFADE_SECONDS, defaults.crossfadeSeconds),
+                        normalizationMode = NormalizationMode.fromId(
+                            raw = settingsObj.optString(KEY_NORMALIZATION_MODE, "").takeIf { it.isNotBlank() },
+                            legacyEnabled = settingsObj.optBoolean(KEY_LOUDNESS_NORM_ENABLED, false),
+                        ),
+                        skipSilenceEnabled = settingsObj.optBoolean(
+                            KEY_SKIP_SILENCE_ENABLED,
+                            defaults.skipSilenceEnabled,
+                        ),
+                        sleepTimerFadeOut = settingsObj.optBoolean(
+                            KEY_SLEEP_TIMER_FADE_OUT,
+                            defaults.sleepTimerFadeOut,
+                        ),
+                        playbackSpeed = settingsObj.optDouble(
+                            KEY_PLAYBACK_SPEED,
+                            defaults.playbackSpeed.toDouble(),
+                        ).toFloat(),
+                        eqEnabled = settingsObj.optBoolean(KEY_EQ_ENABLED, defaults.eqEnabled),
+                        eqPreset = settingsObj.optString(KEY_EQ_PRESET, defaults.eqPreset)
+                            .ifBlank { defaults.eqPreset },
+                        eqBandsDb = parsedBands,
+                        customEqPresets = parsedCustomPresets,
+                        deviceAutoEqEnabled = settingsObj.optBoolean(
+                            KEY_DEVICE_AUTO_EQ_ENABLED,
+                            defaults.deviceAutoEqEnabled,
+                        ),
+                        deviceEqProfiles = parsedDeviceProfiles,
+                        autoplayEnabled = settingsObj.optBoolean(KEY_AUTOPLAY_ENABLED, defaults.autoplayEnabled),
+                        shuffleEnabled = settingsObj.optBoolean(KEY_SHUFFLE_ENABLED, defaults.shuffleEnabled),
+                        repeatMode = settingsObj.optInt(KEY_REPEAT_MODE, defaults.repeatMode),
+
+                        lyricsBlurEnabled = settingsObj.optBoolean(
+                            KEY_LYRICS_BLUR_ENABLED,
+                            defaults.lyricsBlurEnabled,
+                        ),
+                        lyricsTranslationEnabled = settingsObj.optBoolean(
+                            KEY_LYRICS_TRANSLATION_ENABLED,
+                            defaults.lyricsTranslationEnabled,
+                        ),
+                        lyricsTranslationLang = settingsObj.optString(
+                            KEY_LYRICS_TRANSLATION_LANG,
+                            defaults.lyricsTranslationLang,
+                        ).ifBlank { defaults.lyricsTranslationLang },
+                        lyricsRomanizationEnabled = settingsObj.optBoolean(
+                            KEY_LYRICS_ROMANIZATION_ENABLED,
+                            defaults.lyricsRomanizationEnabled,
+                        ),
+                        lyricsOffsetMs = settingsObj.optLong(KEY_LYRICS_OFFSET_MS, defaults.lyricsOffsetMs),
+                        prioritizeWordSync = settingsObj.optBoolean(
+                            KEY_PRIORITIZE_WORD_SYNC,
+                            defaults.prioritizeWordSync,
+                        ),
+
+                        downloadQuality = parseEnum(
+                            settingsObj.optString(KEY_DOWNLOAD_QUALITY),
+                            defaults.downloadQuality,
+                        ),
+                        downloadIncludeJioSaavn = settingsObj.optBoolean(
+                            KEY_DOWNLOAD_INCLUDE_JIOSAAVN,
+                            defaults.downloadIncludeJioSaavn,
+                        ),
+                        downloadStorageLocation = parseEnum(
+                            settingsObj.optString(KEY_DOWNLOAD_STORAGE_LOCATION),
+                            if (settingsObj.optBoolean(KEY_EXPORT_DOWNLOADS, defaults.exportDownloads)) {
+                                DownloadStorageLocation.EXTERNAL
+                            } else {
+                                defaults.downloadStorageLocation
+                            },
+                        ),
+                        wifiOnlyDownloads = settingsObj.optBoolean(
+                            KEY_WIFI_ONLY_DOWNLOADS,
+                            defaults.wifiOnlyDownloads,
+                        ),
+                        exportDownloads = settingsObj.optBoolean(KEY_EXPORT_DOWNLOADS, defaults.exportDownloads),
+                        autoDownloadLiked = settingsObj.optBoolean(
+                            KEY_AUTO_DOWNLOAD_LIKED,
+                            defaults.autoDownloadLiked,
+                        ),
+                        downloadVideosIfAvailable = settingsObj.optBoolean(
+                            KEY_DOWNLOAD_VIDEOS_IF_AVAILABLE,
+                            defaults.downloadVideosIfAvailable,
+                        ),
+                        videoDownloadQuality = parseEnum(
+                            settingsObj.optString(KEY_VIDEO_DOWNLOAD_QUALITY),
+                            defaults.videoDownloadQuality,
+                        ),
+                        smartOfflineSyncEnabled = settingsObj.optBoolean(
+                            KEY_SMART_OFFLINE_SYNC_ENABLED,
+                            defaults.smartOfflineSyncEnabled,
+                        ),
+                        smartSyncPinnedPlaylists = settingsObj.optBoolean(
+                            KEY_SMART_SYNC_PINNED_PLAYLISTS,
+                            defaults.smartSyncPinnedPlaylists,
+                        ),
+                        smartSyncLikedSongs = settingsObj.optBoolean(
+                            KEY_SMART_SYNC_LIKED_SONGS,
+                            defaults.smartSyncLikedSongs,
+                        ),
+                        smartSyncWifiOnly = settingsObj.optBoolean(
+                            KEY_SMART_SYNC_WIFI_ONLY,
+                            defaults.smartSyncWifiOnly,
+                        ),
+                        smartSyncStorageLimitGb = settingsObj.optInt(
+                            KEY_SMART_SYNC_STORAGE_LIMIT_GB,
+                            defaults.smartSyncStorageLimitGb,
+                        ).coerceIn(MIN_STORAGE_LIMIT_GB, MAX_STORAGE_LIMIT_GB),
+
+                        hideStatusBarInPlayer = settingsObj.optBoolean(
+                            KEY_HIDE_STATUS_BAR_IN_PLAYER,
+                            defaults.hideStatusBarInPlayer,
+                        ),
+                        hideSongStatus = settingsObj.optBoolean(KEY_HIDE_SONG_STATUS, defaults.hideSongStatus),
+                        stopMusicOnClose = settingsObj.optBoolean(KEY_STOP_MUSIC_ON_CLOSE, defaults.stopMusicOnClose),
+                        showNerdStats = settingsObj.optBoolean(KEY_SHOW_NERD_STATS, defaults.showNerdStats),
+                        jioSaavnEnabled = settingsObj.optBoolean(KEY_JIOSAAVN_ENABLED, defaults.jioSaavnEnabled),
+                        personalOnlyMode = settingsObj.optBoolean(KEY_PERSONAL_ONLY_MODE, defaults.personalOnlyMode),
+                        localMusicEnabled = settingsObj.optBoolean(
+                            KEY_LOCAL_MUSIC_ENABLED,
+                            defaults.localMusicEnabled,
+                        ),
+                        excludeNonMusicAudio = settingsObj.optBoolean(
+                            KEY_EXCLUDE_NON_MUSIC_AUDIO,
+                            defaults.excludeNonMusicAudio,
+                        ),
+                        localMusicMinDurationSecs = settingsObj.optInt(
+                            KEY_LOCAL_MUSIC_MIN_DURATION_SECS,
+                            defaults.localMusicMinDurationSecs,
+                        ),
+                        localMusicFolders = parseStringSet(settingsObj.optJSONArray(KEY_LOCAL_MUSIC_FOLDERS)),
+                        attributePersonalToYtm = settingsObj.optBoolean(
+                            KEY_ATTRIBUTE_PERSONAL_TO_YTM,
+                            defaults.attributePersonalToYtm,
+                        ),
+                        suppressVideoAudioQualityWarning = settingsObj.optBoolean(
+                            KEY_SUPPRESS_VIDEO_AUDIO_WARNING,
+                            defaults.suppressVideoAudioQualityWarning,
+                        ),
+                        videoQuality = parseEnum(
+                            settingsObj.optString(KEY_VIDEO_QUALITY),
+                            defaults.videoQuality,
+                        ),
+                        discordRpcEnabled = settingsObj.optBoolean(
+                            KEY_DISCORD_RPC_ENABLED,
+                            defaults.discordRpcEnabled,
+                        ),
+                        discordAppId = DiscordApplication.DEFAULT_APP_ID,
+                        discordActivityType = parseEnum(
+                            settingsObj.optString(KEY_DISCORD_ACTIVITY_TYPE),
+                            defaults.discordActivityType,
+                        ),
+                        discordShowTimestamps = settingsObj.optBoolean(
+                            KEY_DISCORD_SHOW_TIMESTAMPS,
+                            defaults.discordShowTimestamps,
+                        ),
+                        discordShowArtwork = settingsObj.optBoolean(
+                            KEY_DISCORD_SHOW_ARTWORK,
+                            defaults.discordShowArtwork,
+                        ),
+                        discordShowButtons = settingsObj.optBoolean(
+                            KEY_DISCORD_SHOW_BUTTONS,
+                            defaults.discordShowButtons,
+                        ),
+                        connectEnabled = settingsObj.optBoolean(KEY_CONNECT_ENABLED, defaults.connectEnabled),
+                        connectDeviceName = settingsObj.optString(
+                            KEY_CONNECT_DEVICE_NAME,
+                            defaults.connectDeviceName,
+                        ),
+                        lastFmEnabled = settingsObj.optBoolean(KEY_LASTFM_ENABLED, defaults.lastFmEnabled),
+                        listenBrainzEnabled = settingsObj.optBoolean(
+                            KEY_LISTENBRAINZ_ENABLED,
+                            defaults.listenBrainzEnabled,
+                        ),
+                    ),
+                )
+
+                val restoredOffsets = mutableMapOf<String, Long>()
+                root.optJSONObject(BACKUP_KEY_TRACK_OFFSETS)?.let { offsetsObj ->
+                    val keys = offsetsObj.keys()
+                    while (keys.hasNext()) {
+                        val trackId = keys.next()
+                        if (trackId.isNotBlank()) {
+                            val value = offsetsObj.optLong(trackId, 0L)
+                                .coerceIn(MIN_LYRIC_OFFSET_MS, MAX_LYRIC_OFFSET_MS)
+                            if (value != 0L) {
+                                restoredOffsets[trackId] = value
+                            }
+                        }
+                    }
+                }
+
+                restored to restoredOffsets
+            }.getOrNull()
+        }
 
         /**
          * Returns `true` when online streaming sources (YouTube Music, JioSaavn) are active.
@@ -1169,6 +1276,10 @@ class SonataPreferences(
                 lyricsOffsetMs = state.lyricsOffsetMs.coerceIn(MIN_LYRIC_OFFSET_MS, MAX_LYRIC_OFFSET_MS),
                 localMusicMinDurationSecs = state.localMusicMinDurationSecs.coerceIn(0, MAX_LOCAL_MIN_DURATION_SEC),
                 localMusicFolders = normalizeLocalMusicFolders(state.localMusicFolders),
+                smartSyncStorageLimitGb = state.smartSyncStorageLimitGb.coerceIn(
+                    MIN_STORAGE_LIMIT_GB,
+                    MAX_STORAGE_LIMIT_GB,
+                ),
                 discordAppId = DiscordApplication.DEFAULT_APP_ID,
                 connectDeviceName = normalizeConnectDeviceName(state.connectDeviceName),
             )
@@ -1544,6 +1655,11 @@ class SonataPreferences(
         private const val KEY_AUTO_DOWNLOAD_LIKED = "auto_download_liked"
         private const val KEY_DOWNLOAD_VIDEOS_IF_AVAILABLE = "download_videos_if_available"
         private const val KEY_VIDEO_DOWNLOAD_QUALITY = "video_download_quality"
+        private const val KEY_SMART_OFFLINE_SYNC_ENABLED = "smart_offline_sync_enabled"
+        private const val KEY_SMART_SYNC_PINNED_PLAYLISTS = "smart_sync_pinned_playlists"
+        private const val KEY_SMART_SYNC_LIKED_SONGS = "smart_sync_liked_songs"
+        private const val KEY_SMART_SYNC_WIFI_ONLY = "smart_sync_wifi_only"
+        private const val KEY_SMART_SYNC_STORAGE_LIMIT_GB = "smart_sync_storage_limit_gb"
 
         private const val KEY_HIDE_STATUS_BAR_IN_PLAYER = "hide_status_bar_in_player"
         private const val KEY_HIDE_SONG_STATUS = "hide_song_status"
@@ -1637,6 +1753,14 @@ class SonataPreferences(
                 put(KEY_AUTO_DOWNLOAD_LIKED, current.autoDownloadLiked)
                 put(KEY_DOWNLOAD_VIDEOS_IF_AVAILABLE, current.downloadVideosIfAvailable)
                 put(KEY_VIDEO_DOWNLOAD_QUALITY, current.videoDownloadQuality.name)
+                put(KEY_SMART_OFFLINE_SYNC_ENABLED, current.smartOfflineSyncEnabled)
+                put(KEY_SMART_SYNC_PINNED_PLAYLISTS, current.smartSyncPinnedPlaylists)
+                put(KEY_SMART_SYNC_LIKED_SONGS, current.smartSyncLikedSongs)
+                put(KEY_SMART_SYNC_WIFI_ONLY, current.smartSyncWifiOnly)
+                put(
+                    KEY_SMART_SYNC_STORAGE_LIMIT_GB,
+                    current.smartSyncStorageLimitGb.coerceIn(MIN_STORAGE_LIMIT_GB, MAX_STORAGE_LIMIT_GB),
+                )
 
                 put(KEY_HIDE_STATUS_BAR_IN_PLAYER, current.hideStatusBarInPlayer)
                 put(KEY_HIDE_SONG_STATUS, current.hideSongStatus)

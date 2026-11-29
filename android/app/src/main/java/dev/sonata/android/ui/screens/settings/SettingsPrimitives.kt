@@ -57,6 +57,8 @@ import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.data.DownloadQualityTier
 import dev.sonata.android.data.DownloadStorageLocation
 import dev.sonata.android.data.PlayerBackdropMode
+import dev.sonata.android.data.SmartSyncStatus
+import dev.sonata.android.data.SmartSyncStopReason
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.VideoDownloadQuality
 import dev.sonata.android.ui.SonataIcons
@@ -778,5 +780,29 @@ internal fun formatDeviceBindingLabel(
         deviceId.startsWith("other:", ignoreCase = true) ->
             deviceId.removePrefix("other:")
         else -> deviceId
+    }
+}
+
+internal fun smartSyncStatusLabel(
+    status: SmartSyncStatus,
+    limitGb: Int,
+    strings: SonataStrings,
+): String {
+    if (status.isRunning) {
+        return strings.smartSyncRunning(status.downloadedThisRun, status.pendingTotal)
+    }
+    return when (status.lastStopReason) {
+        SmartSyncStopReason.METERED_NETWORK -> strings.smartSyncPausedWifi
+        SmartSyncStopReason.STORAGE_LIMIT_REACHED -> strings.smartSyncLimitReached(limitGb)
+        SmartSyncStopReason.NO_SOURCES -> strings.smartSyncNoSources
+        SmartSyncStopReason.ERROR -> strings.smartSyncFailed
+        SmartSyncStopReason.COMPLETED -> if (status.downloadedThisRun > 0) {
+            strings.smartSyncCompleted(status.downloadedThisRun)
+        } else {
+            strings.smartSyncUpToDate
+        }
+        SmartSyncStopReason.CANCELLED,
+        SmartSyncStopReason.DISABLED,
+        null -> strings.smartSyncUpToDate
     }
 }

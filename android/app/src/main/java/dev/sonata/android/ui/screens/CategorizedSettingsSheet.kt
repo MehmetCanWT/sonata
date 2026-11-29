@@ -63,6 +63,7 @@ import dev.sonata.android.AudioOutputDeviceInfo
 import dev.sonata.android.PlaybackAudioBridge
 import dev.sonata.android.connect.ConnectUiState
 import dev.sonata.android.data.LocalAudioTrack
+import dev.sonata.android.data.SmartSyncStatus
 import dev.sonata.android.data.SonataDownloadManager
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.discord.DiscordConsentWarningDialog
@@ -198,6 +199,9 @@ fun SonataSettingsScreen(
     onAddLocalMusicFolder: () -> Unit = {},
     onClearLocalMusicFolders: () -> Unit = {},
     activeOutputDevice: AudioOutputDeviceInfo = PlaybackAudioBridge.activeOutputDevice.value,
+    smartSyncStatus: SmartSyncStatus = SmartSyncStatus(),
+    onTriggerSmartSync: () -> Unit = {},
+    onCancelSmartSync: () -> Unit = {},
 ) {
     val strings = LocalSonataStrings.current
     val srcStrings = remember(settings.appLanguage) { sourcesStrings(settings.appLanguage) }
@@ -652,6 +656,13 @@ fun SonataSettingsScreen(
                                             "Auto-download",
                                             "Liked",
                                             "MB",
+                                            "Smart",
+                                            "Sync",
+                                            "Akıllı",
+                                            "Senkronizasyon",
+                                            "Синхронизация",
+                                            "Pinned",
+                                            "Limit",
                                         )
                                     ) {
                                         matchCount++
@@ -667,6 +678,9 @@ fun SonataSettingsScreen(
                                             onUpdateSettings = onUpdateSettings,
                                             onOpenChoice = { kind -> route = SettingsRoute.Choice(kind, SettingsRoute.Root) },
                                             onRequestClearAllDownloads = { confirmClearDownloads = true },
+                                            smartSyncStatus = smartSyncStatus,
+                                            onTriggerSmartSync = onTriggerSmartSync,
+                                            onCancelSmartSync = onCancelSmartSync,
                                         )
                                         Spacer(Modifier.height(14.dp))
                                     }
@@ -1035,6 +1049,9 @@ fun SonataSettingsScreen(
                                             route = SettingsRoute.Choice(kind, SettingsRoute.Category(activeCategory))
                                         },
                                         onRequestClearAllDownloads = { confirmClearDownloads = true },
+                                        smartSyncStatus = smartSyncStatus,
+                                        onTriggerSmartSync = onTriggerSmartSync,
+                                        onCancelSmartSync = onCancelSmartSync,
                                     )
 
                                     SettingsCategory.PLAYBACK -> PlaybackCategoryContent(

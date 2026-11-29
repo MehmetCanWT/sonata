@@ -18,6 +18,7 @@ import dev.sonata.android.data.DownloadedTrackInput
 import dev.sonata.android.data.DownloadedTrackRecord
 import dev.sonata.android.data.SmbClient
 import dev.sonata.android.data.SmbProfileRegistry
+import dev.sonata.android.data.SmartOfflineSyncCoordinator
 import dev.sonata.android.data.SonataDownloadManager
 import dev.sonata.android.data.SonataEngineGateway
 import dev.sonata.android.data.VideoQualityPreference
@@ -1240,4 +1241,15 @@ internal suspend fun SonataViewModel.resolveOrFetchMusicVideoImpl(videoId: Strin
         resolvedMusicVideoCache[videoId] = SonataViewModel.CachedResolvedMusicVideo(resolved = fetched, cachedAtMs = now)
     }
     return fetched
+}
+
+internal fun SonataViewModel.triggerSmartOfflineSyncImpl(manual: Boolean = true) {
+    viewModelScope.launch(Dispatchers.IO) {
+        requireEngine()
+        SmartOfflineSyncCoordinator.runSync(getApplication(), manual = manual)
+    }
+}
+
+internal fun SonataViewModel.cancelSmartOfflineSyncImpl() {
+    SmartOfflineSyncCoordinator.cancel()
 }
