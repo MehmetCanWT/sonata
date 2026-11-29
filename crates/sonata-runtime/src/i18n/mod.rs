@@ -757,6 +757,23 @@ pub struct UiStrings {
     pub playlist_dedup_none: &'static str,
     pub playlist_dedup_personal_only: &'static str,
     pub tui_help_playlist_io: &'static str,
+
+    // Automix & ONNX Models
+    pub automix: &'static str,
+    pub automix_desc: &'static str,
+    pub automix_models_label: &'static str,
+    pub automix_models_ready: &'static str,
+    pub automix_models_missing: &'static str,
+    pub automix_models_downloading: &'static str,
+    pub automix_download_models: &'static str,
+    pub automix_delete_models: &'static str,
+    pub automix_enabled_notice: &'static str,
+    pub automix_disabled_notice: &'static str,
+    pub automix_models_downloaded_notice: &'static str,
+    pub automix_models_deleted_notice: &'static str,
+    pub automix_models_download_failed: &'static str,
+    pub automix_models_delete_failed: &'static str,
+    pub automix_models_downloading_notice: &'static str,
 }
 
 /// Translates common YouTube Music mood and genre chip/tile titles into `Tr` / `Ru`.
@@ -1854,6 +1871,21 @@ mod tests {
             assert!(!s.playlist_dedup_none.is_empty());
             assert!(!s.playlist_dedup_personal_only.is_empty());
             assert!(!s.tui_help_playlist_io.is_empty());
+            assert!(!s.automix.is_empty());
+            assert!(!s.automix_desc.is_empty());
+            assert!(!s.automix_models_label.is_empty());
+            assert!(!s.automix_models_ready.is_empty());
+            assert!(!s.automix_models_missing.is_empty());
+            assert!(!s.automix_models_downloading.is_empty());
+            assert!(!s.automix_download_models.is_empty());
+            assert!(!s.automix_delete_models.is_empty());
+            assert!(!s.automix_enabled_notice.is_empty());
+            assert!(!s.automix_disabled_notice.is_empty());
+            assert!(!s.automix_models_downloaded_notice.is_empty());
+            assert!(!s.automix_models_deleted_notice.is_empty());
+            assert!(!s.automix_models_download_failed.is_empty());
+            assert!(!s.automix_models_delete_failed.is_empty());
+            assert!(!s.automix_models_downloading_notice.is_empty());
         }
     }
 }

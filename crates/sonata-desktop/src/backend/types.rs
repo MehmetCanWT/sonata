@@ -6,6 +6,7 @@
 //! 4. **Internal Events**: `InternalEvent` and `ExportFingerprint` carry async task completions and deduplicate now-playing exports.
 
 use sonata_core::auth::ExtractedCookies;
+use sonata_core::automix::AutomixModelsStatus;
 use sonata_core::connect::{
     ConnectAudioDevice, ConnectAudioPipeline, ConnectAudioSettings, ConnectStateSnapshot,
 };
@@ -269,6 +270,9 @@ pub enum BackendCmd {
     SetUiCompact(bool),
     ToggleGapless,
     SetCrossfade(u8),
+    ToggleAutomix,
+    DownloadAutomixModels,
+    DeleteAutomixModels,
     SetEqualizer {
         enabled: bool,
         bands_db: [f32; EQ_BAND_COUNT],
@@ -452,6 +456,10 @@ pub struct DesktopSnapshot {
     pub connect_paired_devices: Vec<PairedDeviceInfo>,
     pub connect_pending_pair: Option<PendingPairRequest>,
     pub connect_error: Option<String>,
+    pub automix_models_ready: bool,
+    pub automix_models_downloading: bool,
+    pub automix_models_total_bytes: u64,
+    pub automix_models_error: Option<String>,
 }
 
 /// Active source tab shown in the Desktop Library view.
@@ -920,6 +928,7 @@ pub(super) enum InternalEvent {
         summary: StatsSummary,
     },
     ScrobbleError(Option<String>),
+    AutomixModelsDownloadFinished(Result<AutomixModelsStatus, String>),
     StatusMessage(String),
 }
 
@@ -1705,6 +1714,10 @@ mod tests {
             connect_paired_devices: Vec::new(),
             connect_pending_pair: None,
             connect_error: None,
+            automix_models_ready: false,
+            automix_models_downloading: false,
+            automix_models_total_bytes: 0,
+            automix_models_error: None,
         }
     }
 

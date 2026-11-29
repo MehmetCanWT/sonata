@@ -412,13 +412,31 @@ impl PlaybackAudioDriver for DualDeckMpvDriver {
         stream: &ResolvedStream,
         initial_volume: u8,
     ) -> Pin<Box<dyn Future<Output = std::result::Result<(), String>> + Send + '_>> {
+        self.start_overlap_next_at(stream, initial_volume, 0.0)
+    }
+
+    fn start_overlap_next_at(
+        &self,
+        stream: &ResolvedStream,
+        initial_volume: u8,
+        start_secs: f64,
+    ) -> Pin<Box<dyn Future<Output = std::result::Result<(), String>> + Send + '_>> {
         let stream = stream.clone();
+        let seek_secs = if start_secs.is_finite() && start_secs >= 0.05 {
+            Some(start_secs)
+        } else {
+            None
+        };
         Box::pin(async move {
             let _lock = self.secondary_lifecycle_lock.lock().await;
             let (standby_u8, standby_ctrl) = self.ensure_standby_ready_locked().await?;
             standby_ctrl.set_volume(initial_volume.min(100));
             self.active_deck.store(standby_u8, Ordering::Release);
-            standby_ctrl.load_stream(&stream);
+            if let Some(secs) = seek_secs {
+                standby_ctrl.load_stream_at(&stream, secs);
+            } else {
+                standby_ctrl.load_stream(&stream);
+            }
             Ok(())
         })
     }

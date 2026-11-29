@@ -6,10 +6,10 @@
 use crate::app::{ActiveModal, App, FocusPane, SplitTarget};
 use crate::ui::modals::{
     SETTINGS_ROW_AUDIO_DEVICE, SETTINGS_ROW_AUDIO_EXCLUSIVE, SETTINGS_ROW_AUDIO_PIPELINE,
-    SETTINGS_ROW_CONNECT, SETTINGS_ROW_CONNECT_NAME, SETTINGS_ROW_COUNT,
-    SETTINGS_ROW_DOWNLOADS_DIR, SETTINGS_ROW_EQUALIZER, SETTINGS_ROW_LASTFM,
-    SETTINGS_ROW_LISTENBRAINZ, SETTINGS_ROW_LOCAL_MUSIC, SETTINGS_ROW_NORMALIZATION,
-    SETTINGS_ROW_SERVERS,
+    SETTINGS_ROW_AUTOMIX, SETTINGS_ROW_AUTOMIX_MODELS, SETTINGS_ROW_CONNECT,
+    SETTINGS_ROW_CONNECT_NAME, SETTINGS_ROW_COUNT, SETTINGS_ROW_DOWNLOADS_DIR,
+    SETTINGS_ROW_EQUALIZER, SETTINGS_ROW_LASTFM, SETTINGS_ROW_LISTENBRAINZ,
+    SETTINGS_ROW_LOCAL_MUSIC, SETTINGS_ROW_NORMALIZATION, SETTINGS_ROW_SERVERS,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
@@ -121,7 +121,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                         9 => app.toggle_skip_silence(),
                         10 => app.toggle_gapless(),
                         11 => app.step_crossfade(true),
-                        12 => app.cycle_sleep_timer(true),
+                        SETTINGS_ROW_AUTOMIX => app.toggle_automix(),
+                        SETTINGS_ROW_AUTOMIX_MODELS => app.trigger_automix_models_action(),
+                        14 => app.cycle_sleep_timer(true),
                         SETTINGS_ROW_NORMALIZATION => app.step_normalization_mode(true),
                         SETTINGS_ROW_EQUALIZER => app.toggle_equalizer(),
                         SETTINGS_ROW_AUDIO_DEVICE => app.step_audio_device(true),
@@ -130,15 +132,15 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                             app.audio_pipeline_opened_from_settings = true;
                             app.modal = ActiveModal::AudioPipeline;
                         }
-                        18 => app.toggle_lyrics_translate(),
-                        19 => app.toggle_lyrics_romanize(),
-                        20 => app.cycle_language(true),
-                        21 => app.cycle_theme(true),
-                        22 => app.toggle_motion_covers(),
-                        23 => app.toggle_transparent_bg(),
-                        24 => app.cycle_hyprland_opacity(true),
-                        25 => app.step_cache_limit(true),
-                        26 => app.step_downloads_limit(true),
+                        20 => app.toggle_lyrics_translate(),
+                        21 => app.toggle_lyrics_romanize(),
+                        22 => app.cycle_language(true),
+                        23 => app.cycle_theme(true),
+                        24 => app.toggle_motion_covers(),
+                        25 => app.toggle_transparent_bg(),
+                        26 => app.cycle_hyprland_opacity(true),
+                        27 => app.step_cache_limit(true),
+                        28 => app.step_downloads_limit(true),
                         SETTINGS_ROW_DOWNLOADS_DIR => {
                             let s = sonata_runtime::i18n::strings(app.config.language);
                             let buf = app
@@ -154,8 +156,8 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                                 target: crate::app::TextInputTarget::DownloadsDir,
                             };
                         }
-                        28 => app.clear_all_downloads(),
-                        29 => app.toggle_discord_rpc(),
+                        30 => app.clear_all_downloads(),
+                        31 => app.toggle_discord_rpc(),
                         SETTINGS_ROW_LASTFM => {
                             app.modal = ActiveModal::LastFmConfig(
                                 crate::app::LastFmFormState::from_config(&app.scrobble_config),
@@ -168,7 +170,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                                 ),
                             );
                         }
-                        32 => {
+                        34 => {
                             app.refresh_listening_stats(app.stats_window);
                             app.modal = ActiveModal::ListeningStats(crate::app::StatsModalState {
                                 tab: 0,
@@ -188,8 +190,8 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                                 target: crate::app::TextInputTarget::ConnectDeviceName,
                             };
                         }
-                        35 => app.refresh_account(),
-                        36 => app.check_for_updates(),
+                        37 => app.refresh_account(),
+                        38 => app.check_for_updates(),
                         _ => {}
                     }
                 }
@@ -205,26 +207,30 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                     9 => app.toggle_skip_silence(),
                     10 => app.toggle_gapless(),
                     11 => app.step_crossfade(false),
-                    12 => app.cycle_sleep_timer(false),
+                    SETTINGS_ROW_AUTOMIX => app.toggle_automix(),
+                    14 => app.cycle_sleep_timer(false),
                     SETTINGS_ROW_NORMALIZATION => app.step_normalization_mode(false),
                     SETTINGS_ROW_EQUALIZER => app.toggle_equalizer(),
                     SETTINGS_ROW_AUDIO_DEVICE => app.step_audio_device(false),
                     SETTINGS_ROW_AUDIO_EXCLUSIVE => app.toggle_audio_exclusive(),
-                    18 => app.toggle_lyrics_translate(),
-                    19 => app.toggle_lyrics_romanize(),
-                    20 => app.cycle_language(false),
-                    21 => app.cycle_theme(false),
-                    22 => app.toggle_motion_covers(),
-                    23 => app.toggle_transparent_bg(),
-                    24 => app.cycle_hyprland_opacity(false),
-                    25 => app.step_cache_limit(false),
-                    26 => app.step_downloads_limit(false),
-                    29 => app.toggle_discord_rpc(),
+                    20 => app.toggle_lyrics_translate(),
+                    21 => app.toggle_lyrics_romanize(),
+                    22 => app.cycle_language(false),
+                    23 => app.cycle_theme(false),
+                    24 => app.toggle_motion_covers(),
+                    25 => app.toggle_transparent_bg(),
+                    26 => app.cycle_hyprland_opacity(false),
+                    27 => app.step_cache_limit(false),
+                    28 => app.step_downloads_limit(false),
+                    31 => app.toggle_discord_rpc(),
                     SETTINGS_ROW_LASTFM => app.toggle_lastfm_enabled(),
                     SETTINGS_ROW_LISTENBRAINZ => app.toggle_listenbrainz_enabled(),
                     SETTINGS_ROW_CONNECT => app.toggle_connect(),
                     _ => {}
                 },
+                KeyCode::Char('d') | KeyCode::Delete if *sel == SETTINGS_ROW_AUTOMIX_MODELS => {
+                    app.delete_automix_models();
+                }
                 _ => {}
             }
             return;
@@ -1783,5 +1789,34 @@ https://music.youtube.com/watch?v=test-track-2
         }
         assert_eq!(app.search_query, "uMJU");
         assert_eq!(app.modal, ActiveModal::None);
+    }
+
+    #[tokio::test]
+    async fn settings_automix_rows_toggle_config_and_enqueue_session_command() {
+        use crate::ui::modals::{SETTINGS_ROW_AUTOMIX, SETTINGS_ROW_AUTOMIX_MODELS};
+
+        let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
+        app.pending_session_cmds.clear();
+        assert!(!app.config.automix_enabled);
+
+        app.modal = ActiveModal::Settings(SETTINGS_ROW_AUTOMIX);
+        handle_key(&mut app, key(KeyCode::Enter));
+        assert!(app.config.automix_enabled);
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::SetAutomix(true))
+        ));
+
+        handle_key(&mut app, key(KeyCode::Left));
+        assert!(!app.config.automix_enabled);
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::SetAutomix(false))
+        ));
+
+        app.modal = ActiveModal::Settings(SETTINGS_ROW_AUTOMIX_MODELS);
+        handle_key(&mut app, key(KeyCode::Delete));
+        let s = sonata_runtime::i18n::strings(app.config.language);
+        assert_eq!(app.status_line, s.automix_models_deleted_notice);
     }
 }

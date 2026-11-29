@@ -396,4 +396,13 @@ export const RU: UiStrings = {
   playlistImportReadError: "Не удалось прочитать выбранный файл плейлиста.",
   cmdImportPlaylist: "Импорт плейлиста (M3U8 / JSON)",
   cmdRemoveDuplicates: "Удалить дубликаты",
+
+  automix: "Автомикс (по биту)",
+  automixDesc: "Локальный ONNX-анализ бита и вокала для плавных переходов без наложения голоса.",
+  automixModels: "ONNX-модели автомикса",
+  automixModelsReady: "Готово",
+  automixModelsMissing: "Не загружены",
+  automixModelsDownloading: "Загрузка...",
+  automixDownloadModels: "Скачать модели",
+  automixDeleteModels: "Удалить модели",
 };

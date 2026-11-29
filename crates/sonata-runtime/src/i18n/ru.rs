@@ -721,4 +721,20 @@ pub const RU: UiStrings = UiStrings {
     playlist_dedup_personal_only: "Удаление дубликатов доступно только для личных плейлистов",
     tui_help_playlist_io:
         "Плейлисты:   u             Импорт M3U8/JSON | M/J Экспорт | U Дубликаты",
+
+    automix: "Автомикс (по биту)",
+    automix_desc: "Локальный ONNX-анализ бита и вокала для плавных переходов без наложения голоса.",
+    automix_models_label: "ONNX-модели автомикса",
+    automix_models_ready: "Готово",
+    automix_models_missing: "Не загружены",
+    automix_models_downloading: "Загрузка...",
+    automix_download_models: "Скачать модели",
+    automix_delete_models: "Удалить модели",
+    automix_enabled_notice: "Автомикс включён (при отсутствии анализа используется кроссфейд)",
+    automix_disabled_notice: "Автомикс выключен",
+    automix_models_downloaded_notice: "ONNX-модели автомикса загружены и проверены",
+    automix_models_deleted_notice: "ONNX-модели автомикса удалены",
+    automix_models_download_failed: "Не удалось скачать ONNX-модели автомикса",
+    automix_models_delete_failed: "Не удалось удалить ONNX-модели автомикса",
+    automix_models_downloading_notice: "Загрузка ONNX-моделей автомикса...",
 };

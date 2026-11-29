@@ -689,6 +689,7 @@ pub enum AppEvent {
         summary: StatsSummary,
     },
     ScrobbleError(Option<String>),
+    AutomixModelsDownloadFinished(Result<sonata_core::automix::AutomixModelsStatus, String>),
 }
 
 /// Maps a Sonata track to its canonical short source tag (`LOC`, `SMB`, `JFN`, `SUB`, `DAV`, `JIO`, `SPF`, `YTM`).

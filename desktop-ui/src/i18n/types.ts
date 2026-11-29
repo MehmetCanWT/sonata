@@ -397,4 +397,14 @@ export interface UiStrings {
   playlistImportReadError: string;
   cmdImportPlaylist: string;
   cmdRemoveDuplicates: string;
+
+  // Automix
+  automix: string;
+  automixDesc: string;
+  automixModels: string;
+  automixModelsReady: string;
+  automixModelsMissing: string;
+  automixModelsDownloading: string;
+  automixDownloadModels: string;
+  automixDeleteModels: string;
 }

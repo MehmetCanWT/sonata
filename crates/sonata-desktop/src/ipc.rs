@@ -788,6 +788,7 @@ pub struct UiConfigDto {
     pub local_music_dirs: Vec<String>,
     pub gapless_enabled: bool,
     pub crossfade_secs: u8,
+    pub automix_enabled: bool,
     pub eq_enabled: bool,
     pub eq_bands_db: [f32; EQ_BAND_COUNT],
     pub custom_eq_presets: Vec<CustomEqPresetDto>,
@@ -849,6 +850,7 @@ impl From<&AppConfig> for UiConfigDto {
                 .collect(),
             gapless_enabled: c.gapless_enabled,
             crossfade_secs: c.crossfade_secs,
+            automix_enabled: c.automix_enabled,
             eq_enabled: c.eq_enabled,
             eq_bands_db: sanitize_eq_bands(c.eq_bands_db),
             custom_eq_presets: c
@@ -987,6 +989,10 @@ pub struct UiSnapshotDto {
     pub connect_paired_devices: Vec<PairedDeviceInfo>,
     pub connect_pending_pair: Option<PendingPairRequest>,
     pub connect_error: Option<String>,
+    pub automix_models_ready: bool,
+    pub automix_models_downloading: bool,
+    pub automix_models_total_bytes: u64,
+    pub automix_models_error: Option<String>,
 }
 
 fn sanitize_server_profile(profile: &ServerProfile) -> ServerProfile {
@@ -1172,6 +1178,10 @@ impl From<&DesktopSnapshot> for UiSnapshotDto {
             connect_paired_devices: s.connect_paired_devices.clone(),
             connect_pending_pair: s.connect_pending_pair.clone(),
             connect_error: s.connect_error.clone(),
+            automix_models_ready: s.automix_models_ready,
+            automix_models_downloading: s.automix_models_downloading,
+            automix_models_total_bytes: s.automix_models_total_bytes,
+            automix_models_error: s.automix_models_error.clone(),
         }
     }
 }
@@ -1474,6 +1484,9 @@ pub enum BackendCmdDto {
     SetCrossfade {
         secs: u8,
     },
+    ToggleAutomix,
+    DownloadAutomixModels,
+    DeleteAutomixModels,
     SetEqualizer {
         enabled: bool,
         bands_db: Vec<f32>,
@@ -1808,6 +1821,9 @@ impl From<BackendCmdDto> for BackendCmd {
             BackendCmdDto::SetUiCompact { compact } => Self::SetUiCompact(compact),
             BackendCmdDto::ToggleGapless => Self::ToggleGapless,
             BackendCmdDto::SetCrossfade { secs } => Self::SetCrossfade(secs),
+            BackendCmdDto::ToggleAutomix => Self::ToggleAutomix,
+            BackendCmdDto::DownloadAutomixModels => Self::DownloadAutomixModels,
+            BackendCmdDto::DeleteAutomixModels => Self::DeleteAutomixModels,
             BackendCmdDto::SetEqualizer {
                 enabled,
                 bands_db,
@@ -1934,6 +1950,11 @@ fn snapshot_structure_fingerprint(snap: &DesktopSnapshot) -> u64 {
     snap.config.jiosaavn_enabled.hash(&mut h);
     snap.config.gapless_enabled.hash(&mut h);
     snap.config.crossfade_secs.hash(&mut h);
+    snap.config.automix_enabled.hash(&mut h);
+    snap.automix_models_ready.hash(&mut h);
+    snap.automix_models_downloading.hash(&mut h);
+    snap.automix_models_total_bytes.hash(&mut h);
+    snap.automix_models_error.hash(&mut h);
     snap.config.eq_enabled.hash(&mut h);
     for band in sanitize_eq_bands(snap.config.eq_bands_db) {
         band.to_bits().hash(&mut h);
@@ -2689,6 +2710,10 @@ mod tests {
             connect_paired_devices: Vec::new(),
             connect_pending_pair: None,
             connect_error: None,
+            automix_models_ready: false,
+            automix_models_downloading: false,
+            automix_models_total_bytes: 0,
+            automix_models_error: None,
         }
     }
 
@@ -3180,5 +3205,46 @@ mod tests {
         let err = format_playlist_export("Road Mix".to_string(), vec![], "csv".to_string())
             .expect_err("unsupported format must error");
         assert!(err.contains("csv"));
+    }
+
+    #[test]
+    fn automix_dtos_serialize_defaults_and_track_fingerprint() {
+        let mut snap = sample_desktop_snapshot();
+        assert!(!snap.config.automix_enabled);
+        assert!(!snap.automix_models_ready);
+        assert!(!snap.automix_models_downloading);
+
+        let dto = UiSnapshotDto::from(&snap);
+        let json = serde_json::to_value(&dto).expect("serialize UiSnapshotDto");
+        assert_eq!(json["config"]["automix_enabled"], false);
+        assert_eq!(json["automix_models_ready"], false);
+        assert_eq!(json["automix_models_downloading"], false);
+        assert_eq!(json["automix_models_total_bytes"], 0);
+
+        let fp_before = snapshot_structure_fingerprint(&snap);
+        snap.config.automix_enabled = true;
+        snap.automix_models_ready = true;
+        assert_ne!(snapshot_structure_fingerprint(&snap), fp_before);
+
+        let toggle: BackendCmdDto =
+            serde_json::from_str(r#"{"type":"ToggleAutomix"}"#).expect("ToggleAutomix");
+        assert!(matches!(
+            BackendCmd::from(toggle),
+            BackendCmd::ToggleAutomix
+        ));
+
+        let dl: BackendCmdDto = serde_json::from_str(r#"{"type":"DownloadAutomixModels"}"#)
+            .expect("DownloadAutomixModels");
+        assert!(matches!(
+            BackendCmd::from(dl),
+            BackendCmd::DownloadAutomixModels
+        ));
+
+        let del: BackendCmdDto =
+            serde_json::from_str(r#"{"type":"DeleteAutomixModels"}"#).expect("DeleteAutomixModels");
+        assert!(matches!(
+            BackendCmd::from(del),
+            BackendCmd::DeleteAutomixModels
+        ));
     }
 }

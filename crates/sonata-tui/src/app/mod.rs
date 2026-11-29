@@ -35,6 +35,7 @@ use sonata_core::scrobble::{ScrobbleClient, ScrobbleConfig, ScrobbleTracker};
 use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow};
 use sonata_core::updater::UpdateCheckResult;
 use sonata_runtime::auth::extract_browser_cookies;
+use sonata_runtime::automix::AutomixService;
 use sonata_runtime::config::{
     sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands, AppConfig, EQ_BAND_COUNT,
 };
@@ -210,6 +211,9 @@ pub struct App {
     pub connect_error: Option<String>,
     pub pending_connect_seek: Option<(String, f64)>,
     pub last_connect_publish: Instant,
+    pub automix_service: AutomixService,
+    pub automix_downloading: bool,
+    pub automix_error: Option<String>,
     #[cfg(test)]
     pub(crate) suppress_config_save: bool,
     #[cfg(test)]
@@ -384,12 +388,15 @@ impl App {
         let initial_audio_device = sanitize_audio_device(&config.audio_device);
         let initial_audio_exclusive = config.audio_exclusive;
 
+        let automix_service = AutomixService::new(paths.automix_models_dir(), cache_db.clone());
         let mut session_cfg = PlaybackSessionConfig::for_client("tui");
         session_cfg.initial_volume = config.volume;
         session_cfg.initial_shuffle = config.shuffle;
         session_cfg.initial_repeat = config.repeat_mode;
         session_cfg.initial_gapless = config.gapless_enabled;
         session_cfg.initial_crossfade_secs = sanitize_crossfade_secs(config.crossfade_secs);
+        session_cfg.initial_automix_enabled = config.automix_enabled;
+        session_cfg.set_automix_service(Some(automix_service.clone()));
         session_cfg.initial_eq_enabled = config.eq_enabled;
         session_cfg.initial_eq_bands_db =
             sonata_runtime::config::sanitize_eq_bands(config.eq_bands_db);
@@ -583,6 +590,9 @@ impl App {
             connect_error: None,
             pending_connect_seek: None,
             last_connect_publish: Instant::now(),
+            automix_service,
+            automix_downloading: false,
+            automix_error: None,
             #[cfg(test)]
             suppress_config_save: false,
             #[cfg(test)]
@@ -1044,6 +1054,20 @@ impl App {
             }
             AppEvent::StatusMessage(msg) => {
                 self.status_line = msg;
+            }
+            AppEvent::AutomixModelsDownloadFinished(res) => {
+                self.automix_downloading = false;
+                let s = sonata_runtime::i18n::strings(self.config.language);
+                match res {
+                    Ok(_) => {
+                        self.automix_error = None;
+                        self.status_line = s.automix_models_downloaded_notice.to_string();
+                    }
+                    Err(err) => {
+                        self.automix_error = Some(err.clone());
+                        self.status_line = format!("{}: {err}", s.automix_models_download_failed);
+                    }
+                }
             }
             AppEvent::DownloadsLoaded {
                 tracks,

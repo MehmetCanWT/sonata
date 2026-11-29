@@ -1882,4 +1882,48 @@ describe("Sonata Desktop UI", () => {
       });
     }
   });
+
+  it("defaults automix_enabled to false and dispatches ToggleAutomix, DownloadAutomixModels, and DeleteAutomixModels", () => {
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    const originalDispatch = useSonataStore.getState().dispatch;
+    const baseSnap = createEmptySnapshot();
+
+    expect(baseSnap.config.automix_enabled).toBe(false);
+    expect(baseSnap.automix_models_ready).toBe(false);
+    expect(baseSnap.automix_models_downloading).toBe(false);
+
+    useSonataStore.setState({
+      snapshot: baseSnap,
+      dispatch: dispatchSpy,
+    });
+
+    try {
+      const { rerender } = render(<SettingsView />);
+
+      const automixSwitch = screen.getByRole("switch", { name: "Automix (Beat-Aligned)" });
+      expect(automixSwitch.getAttribute("aria-checked")).toBe("false");
+      fireEvent.click(automixSwitch);
+      expect(dispatchSpy).toHaveBeenCalledWith({ type: "ToggleAutomix" });
+
+      expect(screen.getByTestId("automix-models-status").textContent).toContain("Not downloaded");
+      fireEvent.click(screen.getByRole("button", { name: "Download models" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({ type: "DownloadAutomixModels" });
+
+      useSonataStore.setState({
+        snapshot: {
+          ...baseSnap,
+          automix_models_ready: true,
+          automix_models_total_bytes: 25 * 1024 * 1024,
+          config: { ...baseSnap.config, automix_enabled: true },
+        },
+      });
+      rerender(<SettingsView />);
+
+      expect(screen.getByTestId("automix-models-status").textContent).toContain("Ready");
+      fireEvent.click(screen.getByRole("button", { name: "Delete models" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({ type: "DeleteAutomixModels" });
+    } finally {
+      useSonataStore.setState({ dispatch: originalDispatch });
+    }
+  });
 });

@@ -604,6 +604,9 @@ pub struct AppConfig {
     /// Track transition crossfade duration in seconds (`0..=12`, `0` disables crossfade).
     #[serde(default)]
     pub crossfade_secs: u8,
+    /// Whether beat-aligned ONNX Automix transitions are enabled (defaults to `false`).
+    #[serde(default)]
+    pub automix_enabled: bool,
     /// Whether the Sonata Connect LAN discovery and remote control server is enabled.
     #[serde(default)]
     pub connect_enabled: bool,
@@ -677,6 +680,7 @@ impl Default for AppConfig {
             local_music_dirs: Vec::new(),
             gapless_enabled: true,
             crossfade_secs: 0,
+            automix_enabled: false,
             connect_enabled: false,
             connect_device_name: DEFAULT_CONNECT_DEVICE_NAME.to_string(),
             eq_enabled: false,
@@ -1729,5 +1733,27 @@ mod tests {
         assert!(pruned.set_device_eq_profile("alsa/speakers", Some("Vocal")));
         assert!(pruned.set_device_eq_profile("alsa/speakers", None));
         assert!(!pruned.device_eq_profiles.contains_key("alsa/speakers"));
+    }
+
+    #[test]
+    fn automix_enabled_defaults_false_and_roundtrips() {
+        let default_cfg = AppConfig::default();
+        assert!(!default_cfg.automix_enabled);
+
+        let legacy: AppConfig = toml::from_str("").expect("legacy empty config should parse");
+        assert!(!legacy.automix_enabled);
+
+        let dir = TempTestDir::new("cfg_automix_roundtrip");
+        let cfg_path = dir.path().join("config.toml");
+        let enabled_cfg = AppConfig {
+            automix_enabled: true,
+            ..AppConfig::default()
+        };
+        enabled_cfg.save_to(&cfg_path).expect("save automix config");
+        let saved_toml = std::fs::read_to_string(&cfg_path).expect("read saved config");
+        assert!(saved_toml.contains("automix_enabled = true"));
+
+        let reloaded = AppConfig::load_from(&cfg_path);
+        assert!(reloaded.automix_enabled);
     }
 }

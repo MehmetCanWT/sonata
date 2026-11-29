@@ -331,6 +331,7 @@ export function createEmptySnapshot(): UiSnapshotDto {
       local_music_dirs: [],
       gapless_enabled: true,
       crossfade_secs: 0,
+      automix_enabled: false,
       eq_enabled: false,
       eq_bands_db: [0, 0, 0, 0, 0],
       custom_eq_presets: [],
@@ -463,5 +464,9 @@ export function createEmptySnapshot(): UiSnapshotDto {
     stats_loading: false,
     connect_running: false,
     connect_paired_devices: [],
+    automix_models_ready: false,
+    automix_models_downloading: false,
+    automix_models_total_bytes: 0,
+    automix_models_error: null,
   };
 }

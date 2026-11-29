@@ -441,6 +441,77 @@ export function SettingsView() {
             </div>
           </SettingRow>
 
+          <SettingRow label={t.automix} description={t.automixDesc}>
+            <Switch
+              aria-label={t.automix}
+              checked={snapshot.config.automix_enabled}
+              onCheckedChange={() => void dispatch({ type: "ToggleAutomix" })}
+            />
+          </SettingRow>
+
+          <div className="border-b border-[var(--border-hairline)]">
+            <div className="flex flex-col @sm:flex-row @sm:items-center justify-between gap-3 py-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-medium text-[var(--ink-primary)]">
+                    {t.automixModels}
+                  </span>
+                  <Badge
+                    data-testid="automix-models-status"
+                    className={cn(
+                      "normal-case tracking-normal",
+                      snapshot.automix_models_ready
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                        : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-secondary)]",
+                    )}
+                  >
+                    {snapshot.automix_models_downloading
+                      ? t.automixModelsDownloading
+                      : snapshot.automix_models_ready
+                        ? snapshot.automix_models_total_bytes > 0
+                          ? `${t.automixModelsReady} (${(snapshot.automix_models_total_bytes / (1024 * 1024)).toFixed(1)} MB)`
+                          : t.automixModelsReady
+                        : t.automixModelsMissing}
+                  </Badge>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {!snapshot.automix_models_ready ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={snapshot.automix_models_downloading}
+                    onClick={() => void dispatch({ type: "DownloadAutomixModels" })}
+                  >
+                    {snapshot.automix_models_downloading
+                      ? t.automixModelsDownloading
+                      : t.automixDownloadModels}
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={snapshot.automix_models_downloading}
+                    onClick={() => void dispatch({ type: "DeleteAutomixModels" })}
+                  >
+                    {t.automixDeleteModels}
+                  </Button>
+                )}
+              </div>
+            </div>
+            {snapshot.automix_models_error && (
+              <div
+                data-testid="automix-models-error"
+                role="status"
+                className="mb-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-200"
+              >
+                {snapshot.automix_models_error}
+              </div>
+            )}
+          </div>
+
           <SettingRow
             label={t.playbackSpeed}
             description={`${snapshot.playback_speed.toFixed(2)}x`}

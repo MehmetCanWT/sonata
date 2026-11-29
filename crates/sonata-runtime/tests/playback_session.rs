@@ -307,6 +307,8 @@ fn test_config() -> PlaybackSessionConfig {
         initial_repeat: RepeatMode::Off,
         initial_gapless: true,
         initial_crossfade_secs: 0,
+        initial_automix_enabled: false,
+        automix_service: None,
         initial_eq_enabled: false,
         initial_eq_bands_db: [0.0; 5],
         initial_normalization_mode: sonata_runtime::config::NormalizationMode::Off,

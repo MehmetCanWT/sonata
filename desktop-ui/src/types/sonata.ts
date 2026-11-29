@@ -320,6 +320,7 @@ export interface DesktopConfigDto {
   local_music_dirs: string[];
   gapless_enabled: boolean;
   crossfade_secs: number;
+  automix_enabled: boolean;
   eq_enabled: boolean;
   eq_bands_db: number[];
   custom_eq_presets?: CustomEqPresetDto[];
@@ -464,6 +465,10 @@ export interface UiSnapshotDto {
   connect_paired_devices: PairedDeviceInfo[];
   connect_pending_pair?: PendingPairRequest | null;
   connect_error?: string | null;
+  automix_models_ready: boolean;
+  automix_models_downloading: boolean;
+  automix_models_total_bytes: number;
+  automix_models_error?: string | null;
 }
 
 export type DesktopSnapshotDto = UiSnapshotDto;
@@ -600,6 +605,9 @@ export type BackendCmdDto =
   | { type: "SelectServer"; server_id: string }
   | { type: "ToggleGapless" }
   | { type: "SetCrossfade"; secs: number }
+  | { type: "ToggleAutomix" }
+  | { type: "DownloadAutomixModels" }
+  | { type: "DeleteAutomixModels" }
   | { type: "SetEqualizer"; enabled: boolean; bands_db: number[]; persist?: boolean }
   | { type: "SaveCustomEqPreset"; name: string; bands_db: number[] }
   | { type: "DeleteCustomEqPreset"; name: string }

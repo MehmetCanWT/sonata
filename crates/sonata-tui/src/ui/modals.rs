@@ -91,17 +91,19 @@ pub fn sized_popup(min_w: u16, max_w: u16, target_h: u16, area: Rect) -> Rect {
 
 pub const SETTINGS_ROW_LOCAL_MUSIC: usize = 3;
 pub const SETTINGS_ROW_SERVERS: usize = 4;
-pub const SETTINGS_ROW_NORMALIZATION: usize = 13;
-pub const SETTINGS_ROW_EQUALIZER: usize = 14;
-pub const SETTINGS_ROW_AUDIO_DEVICE: usize = 15;
-pub const SETTINGS_ROW_AUDIO_EXCLUSIVE: usize = 16;
-pub const SETTINGS_ROW_AUDIO_PIPELINE: usize = 17;
-pub const SETTINGS_ROW_DOWNLOADS_DIR: usize = 27;
-pub const SETTINGS_ROW_LASTFM: usize = 30;
-pub const SETTINGS_ROW_LISTENBRAINZ: usize = 31;
-pub const SETTINGS_ROW_CONNECT: usize = 33;
-pub const SETTINGS_ROW_CONNECT_NAME: usize = 34;
-pub const SETTINGS_ROW_COUNT: usize = 37;
+pub const SETTINGS_ROW_AUTOMIX: usize = 12;
+pub const SETTINGS_ROW_AUTOMIX_MODELS: usize = 13;
+pub const SETTINGS_ROW_NORMALIZATION: usize = 15;
+pub const SETTINGS_ROW_EQUALIZER: usize = 16;
+pub const SETTINGS_ROW_AUDIO_DEVICE: usize = 17;
+pub const SETTINGS_ROW_AUDIO_EXCLUSIVE: usize = 18;
+pub const SETTINGS_ROW_AUDIO_PIPELINE: usize = 19;
+pub const SETTINGS_ROW_DOWNLOADS_DIR: usize = 29;
+pub const SETTINGS_ROW_LASTFM: usize = 32;
+pub const SETTINGS_ROW_LISTENBRAINZ: usize = 33;
+pub const SETTINGS_ROW_CONNECT: usize = 35;
+pub const SETTINGS_ROW_CONNECT_NAME: usize = 36;
+pub const SETTINGS_ROW_COUNT: usize = 39;
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn settings_popup_rect(area: Rect, row_count: usize) -> Rect {
@@ -657,6 +659,46 @@ pub(crate) fn build_settings_entries(app: &App) -> Vec<SettingEntry> {
                     s.off.to_string()
                 } else {
                     format!("{secs}s")
+                }
+            }),
+            adjustable: true,
+        },
+        SettingEntry {
+            section: None,
+            label: s.automix,
+            description: s.automix_desc,
+            value: SettingValueKind::Toggle(app.config.automix_enabled, s.enabled, s.disabled),
+            adjustable: true,
+        },
+        SettingEntry {
+            section: None,
+            label: s.automix_models_label,
+            description: {
+                let status = app.automix_service.models_status();
+                if app.automix_downloading || status.downloading {
+                    s.automix_models_downloading_notice
+                } else if status.ready {
+                    s.automix_delete_models
+                } else {
+                    s.automix_download_models
+                }
+            },
+            value: SettingValueKind::Text({
+                let status = app.automix_service.models_status();
+                if app.automix_downloading || status.downloading {
+                    s.automix_models_downloading.to_string()
+                } else if status.ready {
+                    if status.total_bytes > 0 {
+                        format!(
+                            "{} ({:.1} MB)",
+                            s.automix_models_ready,
+                            (status.total_bytes as f64) / (1024.0 * 1024.0)
+                        )
+                    } else {
+                        s.automix_models_ready.to_string()
+                    }
+                } else {
+                    s.automix_models_missing.to_string()
                 }
             }),
             adjustable: true,
@@ -3032,8 +3074,9 @@ mod tests {
     async fn settings_row_count_matches_built_entries_and_includes_dsp_rows() {
         use super::{
             build_settings_entries, SettingValueKind, SETTINGS_ROW_AUDIO_DEVICE,
-            SETTINGS_ROW_AUDIO_EXCLUSIVE, SETTINGS_ROW_AUDIO_PIPELINE, SETTINGS_ROW_COUNT,
-            SETTINGS_ROW_EQUALIZER, SETTINGS_ROW_NORMALIZATION,
+            SETTINGS_ROW_AUDIO_EXCLUSIVE, SETTINGS_ROW_AUDIO_PIPELINE, SETTINGS_ROW_AUTOMIX,
+            SETTINGS_ROW_AUTOMIX_MODELS, SETTINGS_ROW_COUNT, SETTINGS_ROW_EQUALIZER,
+            SETTINGS_ROW_NORMALIZATION,
         };
         use sonata_runtime::config::{AppConfig, EqPreset, NormalizationMode};
         use sonata_runtime::i18n::AppLanguage;
@@ -3053,6 +3096,11 @@ mod tests {
         let entries = build_settings_entries(&app);
         assert_eq!(entries.len(), SETTINGS_ROW_COUNT);
         let s = sonata_runtime::i18n::strings(AppLanguage::En);
+        assert_eq!(entries[SETTINGS_ROW_AUTOMIX].label, s.automix);
+        assert_eq!(
+            entries[SETTINGS_ROW_AUTOMIX_MODELS].label,
+            s.automix_models_label
+        );
         assert_eq!(entries[SETTINGS_ROW_NORMALIZATION].label, s.normalization);
         assert_eq!(entries[SETTINGS_ROW_EQUALIZER].label, s.equalizer_title);
         assert_eq!(entries[SETTINGS_ROW_AUDIO_DEVICE].label, s.output_device);

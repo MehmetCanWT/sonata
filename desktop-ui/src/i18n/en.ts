@@ -396,4 +396,13 @@ export const EN: UiStrings = {
   playlistImportReadError: "Could not read the selected playlist file.",
   cmdImportPlaylist: "Import Playlist (M3U8 / JSON)",
   cmdRemoveDuplicates: "Remove Duplicates",
+
+  automix: "Automix (Beat-Aligned)",
+  automixDesc: "Analyze beats and vocal stems locally via ONNX to cue vocal-free transitions.",
+  automixModels: "Automix ONNX Models",
+  automixModelsReady: "Ready",
+  automixModelsMissing: "Not downloaded",
+  automixModelsDownloading: "Downloading...",
+  automixDownloadModels: "Download models",
+  automixDeleteModels: "Delete models",
 };

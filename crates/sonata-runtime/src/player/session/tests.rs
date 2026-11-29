@@ -53,6 +53,11 @@ enum TestDriverCall {
         url: String,
         initial_volume: u8,
     },
+    StartOverlapNextAt {
+        url: String,
+        initial_volume: u8,
+        start_secs: f64,
+    },
     OutgoingVolume(u8),
     OutgoingPaused(bool),
     StopOutgoing,
@@ -237,6 +242,28 @@ impl PlaybackAudioDriver for RecordingDriver {
         Box::pin(async { Ok(()) })
     }
 
+    fn start_overlap_next_at(
+        &self,
+        stream: &ResolvedStream,
+        initial_volume: u8,
+        start_secs: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+        let mut calls = self.calls.lock().expect("driver lock");
+        if start_secs.is_finite() && start_secs >= 0.05 {
+            calls.push(TestDriverCall::StartOverlapNextAt {
+                url: stream.url.clone(),
+                initial_volume,
+                start_secs,
+            });
+        } else {
+            calls.push(TestDriverCall::StartOverlapNext {
+                url: stream.url.clone(),
+                initial_volume,
+            });
+        }
+        Box::pin(async { Ok(()) })
+    }
+
     fn set_outgoing_volume(&self, volume: u8) {
         self.calls
             .lock()
@@ -336,6 +363,8 @@ fn fast_test_config() -> PlaybackSessionConfig {
         initial_repeat: RepeatMode::Off,
         initial_gapless: true,
         initial_crossfade_secs: 0,
+        initial_automix_enabled: false,
+        automix_service: None,
         initial_eq_enabled: false,
         initial_eq_bands_db: [0.0; 5],
         initial_normalization_mode: crate::config::NormalizationMode::Off,
@@ -2123,6 +2152,185 @@ async fn crossfade_policy_bypasses_exclusive_video_repeat_one_and_same_album() {
         "expected Video Mode to bypass crossfade: {:?}",
         driver.calls()
     );
+
+    session.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn automix_beat_aligned_cueing_and_plain_crossfade_fallback() {
+    use crate::automix::AutomixService;
+    use sonata_core::automix::{TrackAnalysis, AUTOMIX_ANALYSIS_VERSION};
+    use sonata_core::cache::CacheDb;
+
+    let tmp = TempTestDir::new("session_automix_cue");
+    let db = CacheDb::open_at(&tmp.path().join("cache.db")).expect("open cache db");
+    let automix = AutomixService::new(tmp.path().join("models"), Some(db));
+
+    // Outgoing 180s @ 120 BPM: heavy vocals 10..160s, clean outro 160..180s.
+    let mut out_vocals = vec![0.05f32; 180];
+    for v in &mut out_vocals[10..160] {
+        *v = 0.85;
+    }
+    // Incoming 180s @ 120 BPM: vocals 0..4s (forces in_cue >= 4.0s!), clean 4..16s, vocals 16..170s.
+    let mut in_vocals = vec![0.85f32; 180];
+    for v in &mut in_vocals[4..16] {
+        *v = 0.05;
+    }
+
+    let make_analysis = |id: &str, vocal_activity: Vec<f32>, outro: Option<f64>| {
+        let mut beats = Vec::new();
+        let mut downbeats = Vec::new();
+        for i in 0..360 {
+            let t = (i as f64) * 0.5;
+            beats.push(t);
+            if i % 4 == 0 {
+                downbeats.push(t);
+            }
+        }
+        TrackAnalysis {
+            track_id: id.to_string(),
+            analysis_version: AUTOMIX_ANALYSIS_VERSION,
+            duration_secs: 180.0,
+            bpm: Some(120.0),
+            beats,
+            downbeats,
+            vocal_activity,
+            intro_end_secs: Some(16.0),
+            outro_start_secs: outro,
+            loudness_rms_db: -12.0,
+            analyzed_at: 1_700_000_000,
+        }
+    };
+
+    automix
+        .save_analysis(make_analysis("amx-1", out_vocals, Some(160.0)))
+        .await;
+    automix
+        .save_analysis(make_analysis("amx-2", in_vocals, Some(170.0)))
+        .await;
+
+    let driver = Arc::new(RecordingDriver::dual_deck());
+    let source = Arc::new(StaticSource {
+        stream: ResolvedStream {
+            url: "https://example.com/automix.webm".to_string(),
+            badge: "OPUS 256kbps".to_string(),
+            headers: Vec::new(),
+        },
+    });
+    let (mpv_tx, mpv_rx) = mpsc::channel(32);
+    let cfg = fast_test_config().with_automix_service(automix);
+    let mut session = PlaybackSession::spawn(
+        cfg,
+        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
+        source,
+        mpv_rx,
+    );
+
+    session
+        .handle
+        .send(SessionCommand::SetCrossfade(6))
+        .await
+        .unwrap();
+    session
+        .handle
+        .send(SessionCommand::SetAutomix(true))
+        .await
+        .unwrap();
+    session
+        .handle
+        .send(SessionCommand::PlayQueue {
+            tracks: vec![
+                make_track_with_album("amx-1", "Album A", 180),
+                make_track_with_album("amx-2", "Album B", 180),
+                make_track_with_album("amx-3", "Album C", 180),
+            ],
+            start_index: 0,
+            push_history: false,
+        })
+        .await
+        .unwrap();
+
+    recv_event_matching(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "amx-1"),
+    )
+    .await;
+    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    mpv_tx.send(MpvEvent::Duration(180.0)).await.unwrap();
+    driver.clear_calls();
+
+    // Enter 48s Automix lookahead window -> prepares secondary deck and plans BeatAlignedCrossfade.
+    mpv_tx.send(MpvEvent::Position(140.0)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(driver
+        .calls()
+        .contains(&TestDriverCall::PrepareSecondaryDeck));
+    assert!(
+        !driver.calls().iter().any(|c| matches!(
+            c,
+            TestDriverCall::StartOverlapNext { .. } | TestDriverCall::StartOverlapNextAt { .. }
+        )),
+        "must wait for beat-aligned out_cue_secs before overlapping"
+    );
+
+    // Reach clean outro downbeat (around 160s, well before plain 174s crossfade point) ->
+    // triggers dual-deck overlap with non-zero in_cue_secs (>= 4.0s).
+    mpv_tx.send(MpvEvent::Position(162.5)).await.unwrap();
+    let loaded_ev = recv_event_matching(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "amx-2"),
+    )
+    .await;
+    if let SessionEvent::StreamLoaded { resume_at, .. } = loaded_ev {
+        assert!(
+            resume_at >= 4.0,
+            "expected beat-aligned incoming cue >= 4.0s to skip intro vocals, got {resume_at}"
+        );
+    }
+    assert!(driver.calls().iter().any(|c| matches!(
+        c,
+        TestDriverCall::StartOverlapNextAt { start_secs, .. } if *start_secs >= 4.0
+    )));
+
+    // Complete overlap to amx-2, then test fallback when amx-3 has no cached analysis.
+    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    mpv_tx.send(MpvEvent::Duration(180.0)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    session
+        .handle
+        .send(SessionCommand::SeekAbsolute(10.0))
+        .await
+        .unwrap();
+    recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::Seeked { .. })
+    })
+    .await;
+    driver.clear_calls();
+
+    // Enter lookahead for unanalyzed amx-3 -> falls back to C1 plain crossfade at remaining <= 6s.
+    mpv_tx.send(MpvEvent::Position(145.0)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!driver.calls().iter().any(|c| matches!(
+        c,
+        TestDriverCall::StartOverlapNext { .. } | TestDriverCall::StartOverlapNextAt { .. }
+    )));
+
+    mpv_tx.send(MpvEvent::Position(175.0)).await.unwrap();
+    let fallback_ev = recv_event_matching(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "amx-3"),
+    )
+    .await;
+    if let SessionEvent::StreamLoaded { resume_at, .. } = fallback_ev {
+        assert_eq!(resume_at, 0.0);
+    }
+    assert!(driver.calls().iter().any(|c| matches!(
+        c,
+        TestDriverCall::StartOverlapNext {
+            url,
+            initial_volume: 0,
+        } if url == "https://example.com/automix.webm"
+    )));
 
     session.handle.shutdown().await;
 }

@@ -396,4 +396,13 @@ export const TR: UiStrings = {
   playlistImportReadError: "Seçilen çalma listesi dosyası okunamadı.",
   cmdImportPlaylist: "Çalma Listesi İçe Aktar (M3U8 / JSON)",
   cmdRemoveDuplicates: "Yinelenenleri Kaldır",
+
+  automix: "Automix (Ritim Hizalı)",
+  automixDesc: "ONNX ile vuruş ve vokal analizini yerelde yapıp vokalsiz geçiş noktaları seçer.",
+  automixModels: "Automix ONNX Modelleri",
+  automixModelsReady: "Hazır",
+  automixModelsMissing: "İndirilmedi",
+  automixModelsDownloading: "İndiriliyor...",
+  automixDownloadModels: "Modelleri indir",
+  automixDeleteModels: "Modelleri sil",
 };

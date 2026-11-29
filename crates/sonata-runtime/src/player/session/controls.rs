@@ -9,6 +9,7 @@
 use super::quality::AudioQualityTracker;
 use super::{InternalResult, PrecacheNotice, SessionActor, SessionEvent};
 use crate::player::mpv::clamp_playback_speed;
+use sonata_core::automix::{TransitionKind, TransitionPlan, MAX_AUTOMIX_OVERLAP_SECS};
 use sonata_core::player::coordinator::{PlaybackCommand, PlaybackCoordinator, PlaybackTransition};
 use sonata_core::player::crossfade::{
     compute_equal_power_volumes, equal_power_fade_in, equal_power_fade_out,
@@ -25,6 +26,7 @@ pub const SLEEP_TIMER_FADE_DURATION: Duration = Duration::from_secs(5);
 pub const MAX_CROSSFADE_SECS: u8 = sonata_core::player::crossfade::MAX_CROSSFADE_SECS;
 const DUAL_OVERLAP_START_WAIT_TIMEOUT: Duration = Duration::from_millis(1500);
 const DUAL_CROSSFADE_LOOKAHEAD_SECS: f64 = 20.0;
+const DUAL_AUTOMIX_LOOKAHEAD_SECS: f64 = 48.0;
 
 /// Clamps crossfade duration into the supported `[0, 12]` seconds range.
 pub fn clamp_crossfade_secs(secs: u8) -> u8 {
@@ -75,6 +77,8 @@ pub(super) struct PreparedCrossfadeNext {
     pub track_id: String,
     pub stream: Option<ResolvedStream>,
     pub inflight_prepare: bool,
+    pub transition_plan: Option<TransitionPlan>,
+    pub inflight_automix: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -174,7 +178,12 @@ impl SessionActor {
             return;
         };
         let remaining = (self.playback.duration_secs - self.interpolated_position()).max(0.0);
-        let lookahead_secs = DUAL_CROSSFADE_LOOKAHEAD_SECS.max(fade_secs + 4.0);
+        let base_lookahead = if self.automix_enabled {
+            DUAL_AUTOMIX_LOOKAHEAD_SECS
+        } else {
+            DUAL_CROSSFADE_LOOKAHEAD_SECS
+        };
+        let lookahead_secs = base_lookahead.max(fade_secs + 4.0);
         if remaining > lookahead_secs {
             return;
         }
@@ -193,6 +202,7 @@ impl SessionActor {
                 && p.track_id == next_track.id
         });
         if already_matching {
+            self.maybe_spawn_automix_plan();
             return;
         }
 
@@ -246,7 +256,10 @@ impl SessionActor {
                 track_id: next_track.id,
                 stream: Some(stream),
                 inflight_prepare: false,
+                transition_plan: None,
+                inflight_automix: false,
             });
+            self.maybe_spawn_automix_plan();
             return;
         }
 
@@ -258,6 +271,8 @@ impl SessionActor {
             track_id: track_id.clone(),
             stream: None,
             inflight_prepare: true,
+            transition_plan: None,
+            inflight_automix: false,
         });
 
         let source = Arc::clone(&self.source);
@@ -270,6 +285,76 @@ impl SessionActor {
                     next_index,
                     track_id,
                     result,
+                })
+                .await;
+        });
+    }
+
+    pub(super) fn maybe_spawn_automix_plan(&mut self) {
+        if !self.automix_enabled {
+            return;
+        }
+        let Some(service) = self.automix_service.clone() else {
+            return;
+        };
+        let Some(prep) = self.prepared_crossfade_next.as_mut() else {
+            return;
+        };
+        if prep.generation != self.generation
+            || prep.inflight_automix
+            || prep.transition_plan.is_some()
+        {
+            return;
+        }
+        let Some(in_stream) = prep.stream.clone() else {
+            return;
+        };
+        let next_idx = prep.next_index;
+        let track_id = prep.track_id.clone();
+        let generation = prep.generation;
+        let Some(next_track) = self.playback.queue.get(next_idx).cloned() else {
+            return;
+        };
+        if next_track.id != track_id {
+            return;
+        }
+        prep.inflight_automix = true;
+
+        let cur_idx = self.playback.current_index;
+        let cur_track = self.playback.current_track().cloned();
+        let out_stream = self.playback.active_stream.clone();
+        let out_dur = self.playback.duration_secs;
+        let crossfade_secs = self.crossfade_secs;
+        let video_mode = self.video_mode;
+        let audio_exclusive = self.audio_exclusive;
+        let repeat = self.playback.repeat;
+        let shuffle = self.playback.shuffle;
+        let tx = self.internal_tx.clone();
+
+        self.playback_tasks.spawn(async move {
+            let plan = service
+                .plan_transition(
+                    true,
+                    crossfade_secs,
+                    video_mode,
+                    audio_exclusive,
+                    repeat,
+                    shuffle,
+                    cur_idx,
+                    Some(next_idx),
+                    cur_track.as_ref(),
+                    Some(&next_track),
+                    out_dur,
+                    out_stream.as_ref(),
+                    Some(&in_stream),
+                )
+                .await;
+            let _ = tx
+                .send(InternalResult::AutomixPlanReady {
+                    generation,
+                    next_index: next_idx,
+                    track_id,
+                    plan,
                 })
                 .await;
         });
@@ -291,31 +376,61 @@ impl SessionActor {
         else {
             return;
         };
-        let remaining = (self.playback.duration_secs - self.interpolated_position()).max(0.0);
-        if remaining > fade_secs {
-            return;
-        }
+        let cur_pos = self.interpolated_position();
+        let remaining = (self.playback.duration_secs - cur_pos).max(0.0);
         let Some(next_idx) = self.playback.peek_next_index() else {
             return;
         };
         let Some(next_track) = self.playback.queue.get(next_idx).cloned() else {
             return;
         };
-        let stream = match self.prepared_crossfade_next.as_ref() {
+        let (stream, transition_plan) = match self.prepared_crossfade_next.as_ref() {
             Some(prep)
                 if prep.generation == self.generation
                     && prep.next_index == next_idx
                     && prep.track_id == next_track.id =>
             {
-                prep.stream.clone()
+                (prep.stream.clone(), prep.transition_plan.clone())
             }
-            _ => None,
+            _ => return,
         };
         let Some(stream) = stream else {
             return;
         };
 
-        if let Err(err) = self.driver.start_overlap_next(&stream, 0).await {
+        let (in_cue_secs, overlap_secs) = match transition_plan {
+            Some(ref plan) if self.automix_enabled => match plan.kind {
+                TransitionKind::Bypass(_) => return,
+                TransitionKind::BeatAlignedCrossfade => {
+                    if cur_pos < plan.out_cue_secs || remaining <= 0.2 {
+                        return;
+                    }
+                    let overlap = plan
+                        .overlap_secs
+                        .min(remaining)
+                        .clamp(MIN_OVERLAP_SECS.min(remaining), MAX_AUTOMIX_OVERLAP_SECS);
+                    (plan.in_cue_secs.max(0.0), overlap)
+                }
+                TransitionKind::PlainCrossfadeFallback => {
+                    if remaining > fade_secs {
+                        return;
+                    }
+                    (0.0, remaining.clamp(MIN_OVERLAP_SECS, fade_secs))
+                }
+            },
+            _ => {
+                if remaining > fade_secs {
+                    return;
+                }
+                (0.0, remaining.clamp(MIN_OVERLAP_SECS, fade_secs))
+            }
+        };
+
+        if let Err(err) = self
+            .driver
+            .start_overlap_next_at(&stream, 0, in_cue_secs)
+            .await
+        {
             tracing::warn!(
                 event = "crossfade_dual_overlap_start_failed",
                 client = self.config.client_name,
@@ -325,6 +440,8 @@ impl SessionActor {
             if let Some(prep) = self.prepared_crossfade_next.as_mut() {
                 prep.stream = None;
                 prep.inflight_prepare = false;
+                prep.transition_plan = None;
+                prep.inflight_automix = false;
             }
             return;
         }
@@ -354,7 +471,7 @@ impl SessionActor {
         self.playback.set_active_stream(stream.clone());
         self.playback.loading_track = false;
         self.playback.paused = false;
-        self.playback.position_secs = 0.0;
+        self.playback.position_secs = in_cue_secs;
         self.playback.duration_secs = next_track.duration_secs.unwrap_or(0) as f64;
         self.playback.stream_badge = stream.badge.clone();
         self.pos_anchor = None;
@@ -372,7 +489,6 @@ impl SessionActor {
         self.audio_quality = AudioQualityTracker::default();
         self.begin_audio_quality_tracking(generation, &next_track.id, Some(&next_track), &stream);
 
-        let overlap_secs = remaining.clamp(MIN_OVERLAP_SECS, fade_secs);
         let now = Instant::now();
         self.dual_overlap = Some(DualOverlapState {
             started_at: now,
@@ -398,7 +514,7 @@ impl SessionActor {
             track_id: next_track.id,
             stream,
             is_retry: false,
-            resume_at: 0.0,
+            resume_at: in_cue_secs,
         })
         .await;
     }
@@ -589,10 +705,22 @@ impl SessionActor {
 
     pub(super) async fn set_crossfade(&mut self, secs: u8) {
         self.crossfade_secs = clamp_crossfade_secs(secs);
+        if let Some(prep) = self.prepared_crossfade_next.as_mut() {
+            prep.transition_plan = None;
+            prep.inflight_automix = false;
+        }
         if self.effective_crossfade_secs() == 0 {
             self.cancel_crossfade(true);
             self.prepared_crossfade_next = None;
             self.driver.teardown_secondary_deck().await;
+        }
+    }
+
+    pub(super) fn set_automix(&mut self, enabled: bool) {
+        self.automix_enabled = enabled;
+        if let Some(prep) = self.prepared_crossfade_next.as_mut() {
+            prep.transition_plan = None;
+            prep.inflight_automix = false;
         }
     }
 

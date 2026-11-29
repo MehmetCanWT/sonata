@@ -22,6 +22,7 @@ pub use controls::{
     MAX_CROSSFADE_SECS, SLEEP_TIMER_FADE_DURATION,
 };
 
+use crate::automix::AutomixService;
 use crate::config::{
     sanitize_audio_device, sanitize_eq_bands, NormalizationMode, DEFAULT_AUDIO_DEVICE,
     EQ_BAND_COUNT,
@@ -31,6 +32,7 @@ use crate::process::LinuxStreamResolver;
 use controls::{CrossfadeEntryState, DualOverlapState, PreparedCrossfadeNext, SleepTimerState};
 use quality::AudioQualityTracker;
 use serde::{Deserialize, Serialize};
+use sonata_core::automix::TransitionPlan;
 use sonata_core::player::coordinator::{PlaybackCommand, PlaybackCoordinator, PlaybackTransition};
 use sonata_core::player::crossfade::CrossfadeDecision;
 use sonata_core::player::{
@@ -120,6 +122,8 @@ pub struct PlaybackSessionConfig {
     pub initial_repeat: RepeatMode,
     pub initial_gapless: bool,
     pub initial_crossfade_secs: u8,
+    pub initial_automix_enabled: bool,
+    pub automix_service: Option<AutomixService>,
     pub initial_eq_enabled: bool,
     pub initial_eq_bands_db: [f32; EQ_BAND_COUNT],
     pub initial_normalization_mode: NormalizationMode,
@@ -142,6 +146,8 @@ impl PlaybackSessionConfig {
             initial_repeat: RepeatMode::Off,
             initial_gapless: true,
             initial_crossfade_secs: 0,
+            initial_automix_enabled: false,
+            automix_service: None,
             initial_eq_enabled: false,
             initial_eq_bands_db: [0.0; EQ_BAND_COUNT],
             initial_normalization_mode: NormalizationMode::Off,
@@ -157,6 +163,17 @@ impl PlaybackSessionConfig {
             tick_interval: Duration::from_millis(250),
             position_steering: true,
         }
+    }
+
+    /// Attaches an [`AutomixService`] for beat-aligned dual-deck transition planning.
+    pub fn with_automix_service(mut self, service: AutomixService) -> Self {
+        self.automix_service = Some(service);
+        self
+    }
+
+    /// Sets or clears the optional [`AutomixService`].
+    pub fn set_automix_service(&mut self, service: Option<AutomixService>) {
+        self.automix_service = service;
     }
 }
 
@@ -250,6 +267,14 @@ pub trait PlaybackAudioDriver: Send + Sync + 'static {
         _initial_volume: u8,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
         Box::pin(async { Err("dual-deck overlap unsupported".to_string()) })
+    }
+    fn start_overlap_next_at(
+        &self,
+        stream: &ResolvedStream,
+        initial_volume: u8,
+        _start_secs: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+        self.start_overlap_next(stream, initial_volume)
     }
     fn set_outgoing_volume(&self, _volume: u8) {}
     fn set_outgoing_paused(&self, _paused: bool) {}
@@ -490,6 +515,8 @@ pub enum SessionCommand {
     SetGapless(bool),
     /// Sets smooth audio crossfade ramp duration (`0..=12` seconds; automatically bypassed in Video mode).
     SetCrossfade(u8),
+    /// Enables or disables beat-aligned ONNX Automix transitions.
+    SetAutomix(bool),
     /// Configures the 5-band parametric equalizer (`60 Hz`, `230 Hz`, `910 Hz`, `3.6 kHz`, `14 kHz`).
     SetEqualizer {
         enabled: bool,
@@ -788,6 +815,12 @@ enum InternalResult {
         track_id: String,
         result: Result<ResolvedStream, String>,
     },
+    AutomixPlanReady {
+        generation: PlaybackGeneration,
+        next_index: usize,
+        track_id: String,
+        plan: TransitionPlan,
+    },
     LocalFileSize {
         generation: PlaybackGeneration,
         track_id: String,
@@ -810,6 +843,8 @@ struct SessionActor {
     skip_silence_pref: bool,
     gapless_enabled: bool,
     crossfade_secs: u8,
+    automix_enabled: bool,
+    automix_service: Option<AutomixService>,
     eq_enabled: bool,
     eq_bands_db: [f32; EQ_BAND_COUNT],
     normalization_mode: NormalizationMode,
@@ -865,6 +900,8 @@ impl SessionActor {
         let muted = config.initial_muted;
         let gapless_enabled = config.initial_gapless;
         let crossfade_secs = clamp_crossfade_secs(config.initial_crossfade_secs);
+        let automix_enabled = config.initial_automix_enabled;
+        let automix_service = config.automix_service.clone();
         let eq_enabled = config.initial_eq_enabled;
         let eq_bands_db = sanitize_eq_bands(config.initial_eq_bands_db);
         let normalization_mode = config.initial_normalization_mode;
@@ -894,6 +931,8 @@ impl SessionActor {
             skip_silence_pref: false,
             gapless_enabled,
             crossfade_secs,
+            automix_enabled,
+            automix_service,
             eq_enabled,
             eq_bands_db,
             normalization_mode,
@@ -1380,6 +1419,10 @@ impl SessionActor {
             SessionCommand::SetCrossfade(secs) => {
                 self.set_crossfade(secs).await;
             }
+            SessionCommand::SetAutomix(enabled) => {
+                self.set_automix(enabled);
+                self.maybe_prepare_crossfade_next().await;
+            }
             SessionCommand::SetEqualizer { enabled, bands_db } => {
                 let sanitized = sanitize_eq_bands(bands_db);
                 self.eq_enabled = enabled;
@@ -1860,6 +1903,7 @@ impl SessionActor {
                 match result {
                     Ok(stream) => {
                         prep.stream = Some(stream);
+                        self.maybe_spawn_automix_plan();
                         self.maybe_trigger_dual_crossfade().await;
                     }
                     Err(err) => {
@@ -1873,6 +1917,28 @@ impl SessionActor {
                         );
                     }
                 }
+            }
+            InternalResult::AutomixPlanReady {
+                generation,
+                next_index,
+                track_id,
+                plan,
+            } => {
+                if generation != self.generation {
+                    return;
+                }
+                let Some(prep) = self.prepared_crossfade_next.as_mut() else {
+                    return;
+                };
+                if prep.generation != generation
+                    || prep.next_index != next_index
+                    || prep.track_id != track_id
+                {
+                    return;
+                }
+                prep.inflight_automix = false;
+                prep.transition_plan = Some(plan);
+                self.maybe_trigger_dual_crossfade().await;
             }
             InternalResult::LocalFileSize {
                 generation,

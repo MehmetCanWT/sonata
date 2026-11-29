@@ -50,6 +50,7 @@ use sonata_core::redaction::sensitive_text;
 use sonata_core::scrobble::{ScrobbleClient, ScrobbleConfig, ScrobbleTracker};
 use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow};
 use sonata_runtime::auth::{list_supported_browsers, BrowserOption};
+use sonata_runtime::automix::AutomixService;
 use sonata_runtime::config::{
     detect_eq_preset, resolve_builtin_eq_preset_bands, sanitize_audio_device,
     sanitize_crossfade_secs, sanitize_eq_bands, sanitize_playback_speed, AppConfig,
@@ -545,6 +546,8 @@ pub fn spawn_backend(win_tx: mpsc::UnboundedSender<UiWindowCmd>) -> anyhow::Resu
         false,
         sanitize_playback_speed(config.playback_speed),
     );
+    let initial_automix_status =
+        sonata_core::automix::inspect_models_status(&paths.automix_models_dir(), false, None);
 
     let initial_snapshot = Arc::new(DesktopSnapshot {
         config: config.clone(),
@@ -664,6 +667,10 @@ pub fn spawn_backend(win_tx: mpsc::UnboundedSender<UiWindowCmd>) -> anyhow::Resu
         connect_paired_devices: Vec::new(),
         connect_pending_pair: None,
         connect_error: None,
+        automix_models_ready: initial_automix_status.ready,
+        automix_models_downloading: false,
+        automix_models_total_bytes: initial_automix_status.total_bytes,
+        automix_models_error: initial_automix_status.last_error,
     });
 
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -877,6 +884,9 @@ struct BackendEngine {
     pub(super) connect_pending_pair: Option<PendingPairRequest>,
     pub(super) connect_error: Option<String>,
     pub(super) pending_connect_seek: Option<(String, f64)>,
+    pub(super) automix_service: AutomixService,
+    pub(super) automix_downloading: bool,
+    pub(super) automix_error: Option<String>,
     #[cfg(test)]
     pub(super) suppress_config_save: bool,
 }
@@ -964,12 +974,15 @@ async fn run_backend_loop(
             ),
         };
 
+    let automix_service = AutomixService::new(paths.automix_models_dir(), cache_db.clone());
     let mut session_cfg = PlaybackSessionConfig::for_client("desktop");
     session_cfg.initial_volume = config.volume;
     session_cfg.initial_shuffle = config.shuffle;
     session_cfg.initial_repeat = config.repeat_mode;
     session_cfg.initial_gapless = config.gapless_enabled;
     session_cfg.initial_crossfade_secs = sanitize_crossfade_secs(config.crossfade_secs);
+    session_cfg.initial_automix_enabled = config.automix_enabled;
+    session_cfg.set_automix_service(Some(automix_service.clone()));
     session_cfg.initial_eq_enabled = config.eq_enabled;
     session_cfg.initial_eq_bands_db = sanitize_eq_bands(config.eq_bands_db);
     session_cfg.initial_normalization_mode = config.normalization_mode;
@@ -1183,6 +1196,9 @@ async fn run_backend_loop(
         connect_pending_pair: None,
         connect_error: None,
         pending_connect_seek: None,
+        automix_service,
+        automix_downloading: false,
+        automix_error: None,
         #[cfg(test)]
         suppress_config_save: false,
     };
@@ -2513,6 +2529,50 @@ impl BackendEngine {
                     format!("{}: {clamped}s", s.crossfade)
                 };
             }
+            BackendCmd::ToggleAutomix => {
+                self.config.automix_enabled = !self.config.automix_enabled;
+                self.save_config_async();
+                let _ = self
+                    .session
+                    .send(SessionCommand::SetAutomix(self.config.automix_enabled))
+                    .await;
+                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                self.status_line = if self.config.automix_enabled {
+                    s.automix_enabled_notice.to_string()
+                } else {
+                    s.automix_disabled_notice.to_string()
+                };
+            }
+            BackendCmd::DownloadAutomixModels => {
+                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                if self.automix_downloading {
+                    self.status_line = s.automix_models_downloading_notice.to_string();
+                } else {
+                    self.automix_downloading = true;
+                    self.automix_error = None;
+                    self.status_line = s.automix_models_downloading_notice.to_string();
+                    let service = self.automix_service.clone();
+                    let http = self.http.clone();
+                    let int_tx = self.int_tx.clone();
+                    tokio::spawn(async move {
+                        let res = service.download_models(&http).await;
+                        let _ = int_tx.send(InternalEvent::AutomixModelsDownloadFinished(res));
+                    });
+                }
+            }
+            BackendCmd::DeleteAutomixModels => {
+                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                match self.automix_service.delete_models() {
+                    Ok(_) => {
+                        self.automix_error = None;
+                        self.status_line = s.automix_models_deleted_notice.to_string();
+                    }
+                    Err(err) => {
+                        self.automix_error = Some(err.clone());
+                        self.status_line = format!("{}: {err}", s.automix_models_delete_failed);
+                    }
+                }
+            }
             BackendCmd::SetEqualizer {
                 enabled,
                 bands_db,
@@ -3516,6 +3576,20 @@ impl BackendEngine {
                 self.server_playlists = playlists;
                 self.server_tracks = tracks;
             }
+            InternalEvent::AutomixModelsDownloadFinished(res) => {
+                self.automix_downloading = false;
+                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                match res {
+                    Ok(_) => {
+                        self.automix_error = None;
+                        self.status_line = s.automix_models_downloaded_notice.to_string();
+                    }
+                    Err(err) => {
+                        self.automix_error = Some(err.clone());
+                        self.status_line = format!("{}: {err}", s.automix_models_download_failed);
+                    }
+                }
+            }
             InternalEvent::StatusMessage(msg) => {
                 self.status_line = msg;
             }
@@ -3773,6 +3847,11 @@ impl BackendEngine {
             last_error: self.scrobble_last_error.clone(),
         };
 
+        let automix_status = self.automix_service.models_status();
+        let automix_models_downloading = self.automix_downloading || automix_status.downloading;
+        let automix_models_ready = !automix_models_downloading && automix_status.ready;
+        let automix_models_error = self.automix_error.clone().or(automix_status.last_error);
+
         let snap = Arc::new(DesktopSnapshot {
             config: self.config.clone(),
             active_nav: self.active_nav.clone(),
@@ -3895,6 +3974,10 @@ impl BackendEngine {
             connect_paired_devices: self.connect_paired_devices.clone(),
             connect_pending_pair: self.connect_pending_pair.clone(),
             connect_error: self.connect_error.clone(),
+            automix_models_ready,
+            automix_models_downloading,
+            automix_models_total_bytes: automix_status.total_bytes,
+            automix_models_error,
         });
 
         if self.window_visible {
@@ -4121,6 +4204,10 @@ mod tests {
             connect_paired_devices: Vec::new(),
             connect_pending_pair: None,
             connect_error: None,
+            automix_models_ready: false,
+            automix_models_downloading: false,
+            automix_models_total_bytes: 0,
+            automix_models_error: None,
         }
     }
 
@@ -4847,6 +4934,7 @@ mod tests {
             Vec::new,
         );
 
+        let automix_service = AutomixService::new(paths.automix_models_dir(), None);
         let engine = BackendEngine {
             config: config.clone(),
             paths,
@@ -5016,6 +5104,9 @@ mod tests {
             connect_pending_pair: None,
             connect_error: None,
             pending_connect_seek: None,
+            automix_service,
+            automix_downloading: false,
+            automix_error: None,
             suppress_config_save: true,
         };
         (engine, calls, root)
@@ -5159,6 +5250,28 @@ mod tests {
                 bands_db: [2.5, 1.0, 0.0, -0.5, -1.0],
             }));
 
+            let _ = std::fs::remove_dir_all(&root);
+        });
+    }
+
+    #[test]
+    fn toggle_automix_updates_config_status_and_snapshot_default_false() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
+            assert!(!engine.config.automix_enabled);
+
+            engine.handle_command(BackendCmd::ToggleAutomix).await;
+            assert!(engine.config.automix_enabled);
+            assert!(engine.status_line.contains("Automix enabled"));
+
+            engine.handle_command(BackendCmd::DeleteAutomixModels).await;
+            assert!(engine.status_line.contains("removed"));
+
+            engine.session.shutdown().await;
             let _ = std::fs::remove_dir_all(&root);
         });
     }

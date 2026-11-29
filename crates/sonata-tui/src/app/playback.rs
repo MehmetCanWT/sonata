@@ -328,6 +328,54 @@ impl App {
         };
     }
 
+    pub fn toggle_automix(&mut self) {
+        self.config.automix_enabled = !self.config.automix_enabled;
+        self.save_config_async();
+        self.enqueue_session_cmd(SessionCommand::SetAutomix(self.config.automix_enabled));
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        self.status_line = if self.config.automix_enabled {
+            s.automix_enabled_notice.to_string()
+        } else {
+            s.automix_disabled_notice.to_string()
+        };
+    }
+
+    pub fn trigger_automix_models_action(&mut self) {
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        if self.automix_downloading {
+            self.status_line = s.automix_models_downloading_notice.to_string();
+            return;
+        }
+        if self.automix_service.models_status().ready {
+            self.delete_automix_models();
+            return;
+        }
+        self.automix_downloading = true;
+        self.automix_error = None;
+        self.status_line = s.automix_models_downloading_notice.to_string();
+        let service = self.automix_service.clone();
+        let http = self.http.clone();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let res = service.download_models(&http).await;
+            let _ = tx.send(AppEvent::AutomixModelsDownloadFinished(res));
+        });
+    }
+
+    pub fn delete_automix_models(&mut self) {
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        match self.automix_service.delete_models() {
+            Ok(_) => {
+                self.automix_error = None;
+                self.status_line = s.automix_models_deleted_notice.to_string();
+            }
+            Err(err) => {
+                self.automix_error = Some(err.clone());
+                self.status_line = format!("{}: {err}", s.automix_models_delete_failed);
+            }
+        }
+    }
+
     pub fn set_equalizer(&mut self, enabled: bool, bands_db: [f32; EQ_BAND_COUNT], persist: bool) {
         let sanitized = sanitize_eq_bands(bands_db);
         self.config.eq_enabled = enabled;

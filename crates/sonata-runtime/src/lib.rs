@@ -13,6 +13,7 @@
 //!    with speed-scaled timestamps plus LAN Sonata Connect discovery and HTTP/JSON control server.
 
 pub mod auth;
+pub mod automix;
 pub mod config;
 pub mod connect;
 pub mod discord;
