@@ -432,6 +432,24 @@ data class PlayerStrings(
     val downloadStageDownloading: String,
     val downloadStageDownloadingVideo: String,
     val downloadStageSaving: String,
+    val connectRemoteAudioPipeline: String,
+    val connectRemoteAudioControls: String,
+    val connectRemoteRateNative: String,
+    val connectRemoteRateResampled: String,
+    val connectRemoteDspLabel: String,
+    val connectRemoteBitTransparent: String,
+    val connectRemoteOutputDevice: String,
+    val connectRemoteAudioDriver: String,
+    val connectRemoteDeviceAuto: String,
+    val connectRemoteExclusiveMode: String,
+    val connectRemoteExclusiveModeDesc: String,
+    val connectRemoteExclusiveActive: String,
+    val connectRemoteExclusiveShared: String,
+    val connectRemoteExclusiveUnsupported: String,
+    val connectRemoteUnknownValue: String,
+    val connectRemoteChannelsMono: String,
+    val connectRemoteChannelsStereo: String,
+    val connectRemoteChannelsMulti: (Int) -> String,
 )
 
 data class SettingsStrings(
@@ -1172,6 +1190,24 @@ data class SonataStrings(
     val downloadStageDownloading: String get() = player.downloadStageDownloading
     val downloadStageDownloadingVideo: String get() = player.downloadStageDownloadingVideo
     val downloadStageSaving: String get() = player.downloadStageSaving
+    val connectRemoteAudioPipeline: String get() = player.connectRemoteAudioPipeline
+    val connectRemoteAudioControls: String get() = player.connectRemoteAudioControls
+    val connectRemoteRateNative: String get() = player.connectRemoteRateNative
+    val connectRemoteRateResampled: String get() = player.connectRemoteRateResampled
+    val connectRemoteDspLabel: String get() = player.connectRemoteDspLabel
+    val connectRemoteBitTransparent: String get() = player.connectRemoteBitTransparent
+    val connectRemoteOutputDevice: String get() = player.connectRemoteOutputDevice
+    val connectRemoteAudioDriver: String get() = player.connectRemoteAudioDriver
+    val connectRemoteDeviceAuto: String get() = player.connectRemoteDeviceAuto
+    val connectRemoteExclusiveMode: String get() = player.connectRemoteExclusiveMode
+    val connectRemoteExclusiveModeDesc: String get() = player.connectRemoteExclusiveModeDesc
+    val connectRemoteExclusiveActive: String get() = player.connectRemoteExclusiveActive
+    val connectRemoteExclusiveShared: String get() = player.connectRemoteExclusiveShared
+    val connectRemoteExclusiveUnsupported: String get() = player.connectRemoteExclusiveUnsupported
+    val connectRemoteUnknownValue: String get() = player.connectRemoteUnknownValue
+    val connectRemoteChannelsMono: String get() = player.connectRemoteChannelsMono
+    val connectRemoteChannelsStereo: String get() = player.connectRemoteChannelsStereo
+    val connectRemoteChannelsMulti: (Int) -> String get() = player.connectRemoteChannelsMulti
 
     val settingsTitle: String get() = settings.settingsTitle
     val settingsSubtitle: String get() = settings.settingsSubtitle
@@ -1916,6 +1952,24 @@ val EnglishSonataStrings = SonataStrings(
         downloadStageDownloading = "Downloading",
         downloadStageDownloadingVideo = "Downloading video",
         downloadStageSaving = "Saving",
+        connectRemoteAudioPipeline = "Remote Audio Pipeline",
+        connectRemoteAudioControls = "Remote Audio Controls",
+        connectRemoteRateNative = "Native Rate",
+        connectRemoteRateResampled = "Resampled",
+        connectRemoteDspLabel = "Signal Path",
+        connectRemoteBitTransparent = "Bit-Transparent",
+        connectRemoteOutputDevice = "Output Device",
+        connectRemoteAudioDriver = "Backend",
+        connectRemoteDeviceAuto = "Auto",
+        connectRemoteExclusiveMode = "Exclusive Mode",
+        connectRemoteExclusiveModeDesc = "Bypass system mixer when supported by the output backend",
+        connectRemoteExclusiveActive = "Exclusive",
+        connectRemoteExclusiveShared = "Shared",
+        connectRemoteExclusiveUnsupported = "Exclusive mode unsupported on active backend",
+        connectRemoteUnknownValue = "Unknown",
+        connectRemoteChannelsMono = "Mono",
+        connectRemoteChannelsStereo = "Stereo",
+        connectRemoteChannelsMulti = { ch -> "${ch}ch" },
     ),
     settings = SettingsStrings(
         settingsTitle = "Settings",
@@ -2662,6 +2716,24 @@ val TurkishSonataStrings = SonataStrings(
         downloadStageDownloading = "İndiriliyor",
         downloadStageDownloadingVideo = "Video indiriliyor",
         downloadStageSaving = "Kaydediliyor",
+        connectRemoteAudioPipeline = "Uzak Ses Hattı",
+        connectRemoteAudioControls = "Uzak Ses Kontrolleri",
+        connectRemoteRateNative = "Doğal Örnekleme",
+        connectRemoteRateResampled = "Yeniden Örneklendi",
+        connectRemoteDspLabel = "Sinyal Yolu",
+        connectRemoteBitTransparent = "Bit-Birebir",
+        connectRemoteOutputDevice = "Çıkış Cihazı",
+        connectRemoteAudioDriver = "Ses Sürücüsü",
+        connectRemoteDeviceAuto = "Otomatik",
+        connectRemoteExclusiveMode = "Özel Mod",
+        connectRemoteExclusiveModeDesc = "Çıkış sürücüsü desteklediğinde sistem mikserini atla",
+        connectRemoteExclusiveActive = "Özel",
+        connectRemoteExclusiveShared = "Paylaşımlı",
+        connectRemoteExclusiveUnsupported = "Etkin sürücüde özel mod desteklenmiyor",
+        connectRemoteUnknownValue = "Bilinmiyor",
+        connectRemoteChannelsMono = "Mono",
+        connectRemoteChannelsStereo = "Stereo",
+        connectRemoteChannelsMulti = { ch -> "$ch kanal" },
     ),
     settings = SettingsStrings(
         settingsTitle = "Ayarlar",
@@ -3446,6 +3518,24 @@ val RussianSonataStrings = SonataStrings(
         downloadStageDownloading = "Загрузка",
         downloadStageDownloadingVideo = "Загрузка видео",
         downloadStageSaving = "Сохранение",
+        connectRemoteAudioPipeline = "Удалённый аудиотракт",
+        connectRemoteAudioControls = "Удалённое управление звуком",
+        connectRemoteRateNative = "Исходная частота",
+        connectRemoteRateResampled = "Ресемплинг",
+        connectRemoteDspLabel = "Тракт сигнала",
+        connectRemoteBitTransparent = "Побитовый",
+        connectRemoteOutputDevice = "Устройство вывода",
+        connectRemoteAudioDriver = "Драйвер вывода",
+        connectRemoteDeviceAuto = "Авто",
+        connectRemoteExclusiveMode = "Эксклюзивный режим",
+        connectRemoteExclusiveModeDesc = "Обходить системный микшер при поддержке устройством вывода",
+        connectRemoteExclusiveActive = "Эксклюзивный",
+        connectRemoteExclusiveShared = "Общий",
+        connectRemoteExclusiveUnsupported = "Эксклюзивный режим не поддерживается активным выводом",
+        connectRemoteUnknownValue = "Неизвестно",
+        connectRemoteChannelsMono = "Моно",
+        connectRemoteChannelsStereo = "Стерео",
+        connectRemoteChannelsMulti = { ch -> "$ch кан." },
     ),
     settings = SettingsStrings(
         settingsTitle = "Настройки",

@@ -10,6 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +30,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -54,6 +57,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.sonata.android.connect.ConnectAudioPipeline
+import dev.sonata.android.connect.ConnectAudioSettings
 import dev.sonata.android.connect.ConnectBeacon
 import dev.sonata.android.connect.ConnectCommand
 import dev.sonata.android.connect.ConnectUiState
@@ -63,12 +69,14 @@ import dev.sonata.android.ui.CircleGlyph
 import dev.sonata.android.ui.PAGE_GUTTER
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.LocalSonataStrings
+import dev.sonata.android.ui.i18n.SonataStrings
 import dev.sonata.android.ui.i18n.connectErrorMessage
 import dev.sonata.android.ui.i18n.ecosystemStrings
 import dev.sonata.android.ui.sonataThemeAccent
 import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.theme.SonataGlassCard
+import java.util.Locale
 import kotlin.math.roundToLong
 
 private val ConnectActiveGreen = Color(0xFF34C759)
@@ -516,6 +524,30 @@ fun ConnectSheet(
                         }
                     }
                 }
+
+                val remoteState = connectState.remoteState
+                val remotePipeline = remoteState?.audioPipeline
+                if (remotePipeline != null) {
+                    item(key = "connect_remote_audio_pipeline") {
+                        RemoteAudioPipelineCard(
+                            pipeline = remotePipeline,
+                            strings = strings,
+                            accent = accent,
+                        )
+                    }
+                }
+
+                val remoteAudioSettings = remoteState?.audioSettings
+                if (remoteAudioSettings != null) {
+                    item(key = "connect_remote_audio_controls") {
+                        RemoteAudioControlsCard(
+                            settings = remoteAudioSettings,
+                            strings = strings,
+                            accent = accent,
+                            onSendCommand = onSendCommand,
+                        )
+                    }
+                }
             }
 
             item(key = "connect_devices_header") {
@@ -770,4 +802,498 @@ fun ConnectSheet(
             }
         }
     }
+}
+
+private data class RemoteEqPresetSpec(
+    val wireName: String,
+    val bandsDb: List<Float>,
+    val labelSelector: (SonataStrings) -> String,
+)
+
+private val REMOTE_BUILTIN_EQ_PRESETS = listOf(
+    RemoteEqPresetSpec("Flat", listOf(0f, 0f, 0f, 0f, 0f)) { it.eqPresetFlat },
+    RemoteEqPresetSpec("Bass Boost", listOf(4.5f, 2.5f, 0f, 0.5f, 1.0f)) { it.eqPresetBassBoost },
+    RemoteEqPresetSpec("Vocal", listOf(-1.5f, 1.0f, 3.5f, 2.5f, 0.5f)) { it.eqPresetVocal },
+    RemoteEqPresetSpec("Acoustic", listOf(2.0f, 1.0f, 1.5f, 2.0f, 2.5f)) { it.eqPresetAcoustic },
+    RemoteEqPresetSpec("Electronic", listOf(4.0f, 2.0f, -0.5f, 2.0f, 3.5f)) { it.eqPresetElectronic },
+    RemoteEqPresetSpec("Late Night", listOf(2.5f, 1.0f, 0f, -1.0f, -2.5f)) { it.eqPresetLateNight },
+)
+
+private val REMOTE_NORMALIZATION_MODES: List<Pair<String, (SonataStrings) -> String>> = listOf(
+    "off" to { it.pipelineNormOff },
+    "replaygain_track" to { it.pipelineNormReplayGainTrack },
+    "replaygain_album" to { it.pipelineNormReplayGainAlbum },
+    "dynamic" to { it.pipelineNormDynamic },
+)
+
+@Composable
+private fun RemoteAudioPipelineCard(
+    pipeline: ConnectAudioPipeline,
+    strings: SonataStrings,
+    accent: Color,
+) {
+    val tokens = LocalLunariaColors.current
+    val deliveryLabel = when (pipeline.delivery.lowercase(Locale.ROOT)) {
+        "offline" -> strings.offlineLabel
+        "cached" -> strings.cachedLabel
+        "stream" -> strings.liveStream
+        "idle" -> strings.pipelineSourceIdle
+        else -> if (pipeline.sourceLabel.isBlank()) strings.pipelineSourceIdle else strings.liveStream
+    }
+    val sourceText = pipeline.sourceLabel.ifBlank { strings.pipelineSourceIdle }
+    val codecText = pipeline.codec.ifBlank { strings.connectRemoteUnknownValue }
+    val bitrateText = when {
+        pipeline.bitrateKbps != null && pipeline.bitrateKbps > 0 -> "${pipeline.bitrateKbps} kbps"
+        pipeline.codec.isNotBlank() -> "VBR"
+        else -> "-"
+    }
+    val inputFormat = formatRemoteAudioFormat(
+        sampleRateHz = pipeline.inputSampleRateHz,
+        bitDepth = pipeline.inputBitDepth,
+        channels = pipeline.inputChannels,
+        strings = strings,
+    )
+    val outputFormat = formatRemoteAudioFormat(
+        sampleRateHz = pipeline.outputSampleRateHz,
+        bitDepth = pipeline.outputBitDepth,
+        channels = pipeline.outputChannels,
+        strings = strings,
+    )
+    val rateBadge = if (pipeline.resampled) {
+        strings.connectRemoteRateResampled
+    } else {
+        strings.connectRemoteRateNative
+    }
+    val dspValue = if (pipeline.bitTransparentDsp || pipeline.dspStages.isEmpty()) {
+        strings.audioPipelineBitTransparent
+    } else {
+        pipeline.dspStages.joinToString(" · ")
+    }
+    val dspBadge = if (pipeline.bitTransparentDsp) {
+        strings.connectRemoteBitTransparent
+    } else {
+        strings.pipelineDspActive
+    }
+    val activeDeviceLabel = pipeline.activeDevice.ifBlank { strings.connectRemoteDeviceAuto }
+    val activeAoLabel = pipeline.activeAo.ifBlank { strings.connectRemoteUnknownValue }
+    val exclusiveActive = pipeline.audioExclusive && pipeline.exclusiveSupported
+    val exclusiveBadge = if (exclusiveActive) {
+        strings.connectRemoteExclusiveActive
+    } else {
+        strings.connectRemoteExclusiveShared
+    }
+
+    SonataGlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(tokens.cardCornerRadius),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = strings.connectRemoteAudioPipeline,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = tokens.onSurfacePrimary,
+                )
+                ConnectMonoBadge(
+                    label = dspBadge,
+                    highlighted = !pipeline.bitTransparentDsp,
+                    accent = accent,
+                )
+            }
+
+            HorizontalDivider(color = tokens.cardStroke, thickness = 0.75.dp)
+
+            PipelineTelemetryRow(
+                label = strings.audioPipelineSource,
+                value = sourceText,
+                badgeLabel = deliveryLabel,
+                badgeHighlighted = false,
+                accent = accent,
+            )
+
+            PipelineTelemetryRow(
+                label = strings.audioPipelineCodec,
+                value = "$codecText · $bitrateText",
+                badgeLabel = null,
+                badgeHighlighted = false,
+                accent = accent,
+            )
+
+            PipelineTelemetryRow(
+                label = strings.audioPipelineSampleRate,
+                value = "$inputFormat → $outputFormat",
+                badgeLabel = rateBadge,
+                badgeHighlighted = pipeline.resampled,
+                accent = accent,
+            )
+
+            PipelineTelemetryRow(
+                label = strings.connectRemoteDspLabel,
+                value = dspValue,
+                badgeLabel = null,
+                badgeHighlighted = false,
+                accent = accent,
+            )
+
+            PipelineTelemetryRow(
+                label = strings.connectRemoteOutputDevice,
+                value = "$activeDeviceLabel · $activeAoLabel",
+                badgeLabel = exclusiveBadge,
+                badgeHighlighted = exclusiveActive,
+                accent = accent,
+            )
+
+            if (pipeline.audioExclusive && !pipeline.exclusiveSupported) {
+                Text(
+                    text = strings.connectRemoteExclusiveUnsupported,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.onSurfaceSecondary,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RemoteAudioControlsCard(
+    settings: ConnectAudioSettings,
+    strings: SonataStrings,
+    accent: Color,
+    onSendCommand: (ConnectCommand) -> Unit,
+) {
+    val tokens = LocalLunariaColors.current
+    val normalizedNormMode = settings.normalizationMode.trim().lowercase(Locale.ROOT).ifEmpty { "off" }
+    val normalizedDevice = settings.audioDevice.trim().ifEmpty { "auto" }
+    val customPresets = remember(settings.customEqPresets) {
+        settings.customEqPresets.distinct()
+    }
+    val outputDevices = remember(settings.audioDevices) {
+        settings.audioDevices.filterNot { it.name.equals("auto", ignoreCase = true) }
+    }
+
+    SonataGlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(tokens.cardCornerRadius),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = strings.connectRemoteAudioControls,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = tokens.onSurfacePrimary,
+            )
+
+            HorizontalDivider(color = tokens.cardStroke, thickness = 0.75.dp)
+
+            // Equalizer toggle & presets
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = strings.pipelineEqualizer,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = tokens.onSurfacePrimary,
+                )
+                Switch(
+                    checked = settings.eqEnabled,
+                    onCheckedChange = { enabled ->
+                        onSendCommand(
+                            ConnectCommand.SetEqualizer(
+                                enabled = enabled,
+                                preset = settings.eqPreset.takeIf { it.isNotBlank() },
+                                bandsDb = settings.eqBandsDb.takeIf { it.size == 5 },
+                            ),
+                        )
+                    },
+                    colors = SwitchDefaults.colors(checkedTrackColor = ConnectActiveGreen),
+                )
+            }
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                REMOTE_BUILTIN_EQ_PRESETS.forEach { preset ->
+                    val selected = settings.eqEnabled &&
+                        settings.eqPreset.equals(preset.wireName, ignoreCase = true)
+                    ConnectMonoChip(
+                        label = preset.labelSelector(strings),
+                        selected = selected,
+                        accent = accent,
+                        onClick = {
+                            onSendCommand(
+                                ConnectCommand.SetEqualizer(
+                                    enabled = true,
+                                    preset = preset.wireName,
+                                    bandsDb = preset.bandsDb,
+                                ),
+                            )
+                        },
+                    )
+                }
+                customPresets.forEach { customName ->
+                    val selected = settings.eqEnabled &&
+                        settings.eqPreset.equals(customName, ignoreCase = true)
+                    ConnectMonoChip(
+                        label = customName,
+                        selected = selected,
+                        accent = accent,
+                        onClick = {
+                            onSendCommand(
+                                ConnectCommand.SetEqualizer(
+                                    enabled = true,
+                                    preset = customName,
+                                    bandsDb = null,
+                                ),
+                            )
+                        },
+                    )
+                }
+            }
+
+            HorizontalDivider(color = tokens.cardStroke, thickness = 0.75.dp)
+
+            // Loudness Normalization (4 modes)
+            Text(
+                text = strings.pipelineLoudnessNorm,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = tokens.onSurfacePrimary,
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                REMOTE_NORMALIZATION_MODES.forEach { (wireMode, labelSelector) ->
+                    val selected = normalizedNormMode == wireMode
+                    ConnectMonoChip(
+                        label = labelSelector(strings),
+                        selected = selected,
+                        accent = accent,
+                        onClick = { onSendCommand(ConnectCommand.SetNormalization(wireMode)) },
+                    )
+                }
+            }
+
+            HorizontalDivider(color = tokens.cardStroke, thickness = 0.75.dp)
+
+            // Output Device selector
+            Text(
+                text = strings.connectRemoteOutputDevice,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = tokens.onSurfacePrimary,
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ConnectMonoChip(
+                    label = strings.connectRemoteDeviceAuto,
+                    selected = normalizedDevice.equals("auto", ignoreCase = true),
+                    accent = accent,
+                    onClick = { onSendCommand(ConnectCommand.SetAudioDevice("auto")) },
+                )
+                outputDevices.forEach { device ->
+                    val selected = normalizedDevice.equals(device.name, ignoreCase = true)
+                    ConnectMonoChip(
+                        label = device.description.ifBlank { device.name },
+                        selected = selected,
+                        accent = accent,
+                        onClick = { onSendCommand(ConnectCommand.SetAudioDevice(device.name)) },
+                    )
+                }
+            }
+
+            // Exclusive Mode toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = strings.connectRemoteExclusiveMode,
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = tokens.onSurfacePrimary,
+                    )
+                    Text(
+                        text = strings.connectRemoteExclusiveModeDesc,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.onSurfaceSecondary,
+                    )
+                }
+                Switch(
+                    checked = settings.audioExclusive,
+                    onCheckedChange = { enabled ->
+                        onSendCommand(ConnectCommand.SetAudioExclusive(enabled))
+                    },
+                    colors = SwitchDefaults.colors(checkedTrackColor = ConnectActiveGreen),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PipelineTelemetryRow(
+    label: String,
+    value: String,
+    badgeLabel: String?,
+    badgeHighlighted: Boolean,
+    accent: Color,
+) {
+    val tokens = LocalLunariaColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f).padding(end = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = label.uppercase(Locale.ROOT),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = tokens.onSurfaceSecondary,
+                letterSpacing = 0.6.sp,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = tokens.onSurfacePrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (badgeLabel != null) {
+            ConnectMonoBadge(
+                label = badgeLabel,
+                highlighted = badgeHighlighted,
+                accent = accent,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ConnectMonoBadge(
+    label: String,
+    highlighted: Boolean,
+    accent: Color,
+) {
+    val tokens = LocalLunariaColors.current
+    val bg = if (highlighted) {
+        accent.copy(alpha = 0.16f)
+    } else {
+        tokens.onSurfacePrimary.copy(alpha = 0.08f)
+    }
+    val fg = if (highlighted) accent else tokens.onSurfaceSecondary
+    val stroke = if (highlighted) accent.copy(alpha = 0.45f) else tokens.cardStroke
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(bg)
+            .border(0.75.dp, stroke, CircleShape)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun ConnectMonoChip(
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+) {
+    val tokens = LocalLunariaColors.current
+    val bg = if (selected) {
+        accent.copy(alpha = 0.20f)
+    } else {
+        tokens.eclipseCard
+    }
+    val borderColor = if (selected) {
+        accent.copy(alpha = 0.72f)
+    } else {
+        tokens.cardStroke
+    }
+    val fg = if (selected) accent else tokens.onSurfacePrimary
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(bg)
+            .border(if (selected) 1.dp else 0.75.dp, borderColor, RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            ),
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private fun formatRemoteAudioFormat(
+    sampleRateHz: Int?,
+    bitDepth: Int?,
+    channels: Int?,
+    strings: SonataStrings,
+): String {
+    val parts = buildList {
+        if (sampleRateHz != null && sampleRateHz > 0) {
+            val khz = if (sampleRateHz % 1000 == 0) {
+                "${sampleRateHz / 1000} kHz"
+            } else {
+                String.format(Locale.US, "%.1f kHz", sampleRateHz / 1000.0)
+            }
+            add(khz)
+        }
+        if (bitDepth != null && bitDepth > 0) {
+            add("$bitDepth-bit")
+        }
+        if (channels != null && channels > 0) {
+            add(
+                when (channels) {
+                    1 -> strings.connectRemoteChannelsMono
+                    2 -> strings.connectRemoteChannelsStereo
+                    else -> strings.connectRemoteChannelsMulti(channels)
+                },
+            )
+        }
+    }
+    return if (parts.isEmpty()) strings.connectRemoteUnknownValue else parts.joinToString(" · ")
 }

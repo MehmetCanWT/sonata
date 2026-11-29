@@ -1,5 +1,6 @@
 package dev.sonata.android.connect
 
+import androidx.compose.runtime.Immutable
 import dev.sonata.android.data.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -63,6 +64,13 @@ class ConnectClientException(
 
 private fun JSONObject.optNonNullString(key: String): String? =
     if (isNull(key)) null else optString(key, "").trim().takeIf { it.isNotEmpty() }
+
+private fun JSONObject.optNullableNonNegativeInt(key: String): Int? =
+    if (!has(key) || isNull(key)) {
+        null
+    } else {
+        optInt(key, -1).takeIf { it >= 0 }
+    }
 
 /**
  * UDP LAN discovery beacon broadcast by Sonata Connect hosts on port [CONNECT_DISCOVERY_PORT].
@@ -378,6 +386,174 @@ data class ConnectTrackSnapshot(
 }
 
 /**
+ * Selectable audio output device reported by a Sonata Connect host.
+ */
+@Immutable
+data class ConnectAudioDevice(
+    val name: String,
+    val description: String,
+) {
+    fun toJsonObject(): JSONObject = JSONObject().apply {
+        put("name", name)
+        put("description", description)
+    }
+
+    companion object {
+        fun fromJsonObject(obj: JSONObject): ConnectAudioDevice? {
+            val name = obj.optNonNullString("name") ?: return null
+            val description = obj.optNonNullString("description") ?: name
+            return ConnectAudioDevice(name = name, description = description)
+        }
+    }
+}
+
+/**
+ * Active audio pipeline and DSP telemetry reported by a Sonata Connect host.
+ */
+@Immutable
+data class ConnectAudioPipeline(
+    val sourceLabel: String = "",
+    val delivery: String = "",
+    val codec: String = "",
+    val bitrateKbps: Int? = null,
+    val inputSampleRateHz: Int? = null,
+    val inputBitDepth: Int? = null,
+    val inputChannels: Int? = null,
+    val outputSampleRateHz: Int? = null,
+    val outputBitDepth: Int? = null,
+    val outputChannels: Int? = null,
+    val resampled: Boolean = false,
+    val activeAo: String = "",
+    val activeDevice: String = "",
+    val audioExclusive: Boolean = false,
+    val exclusiveSupported: Boolean = false,
+    val bitTransparentDsp: Boolean = true,
+    val dspStages: List<String> = emptyList(),
+) {
+    fun toJsonObject(): JSONObject = JSONObject().apply {
+        put("source_label", sourceLabel)
+        put("delivery", delivery)
+        put("codec", codec)
+        put("bitrate_kbps", bitrateKbps ?: JSONObject.NULL)
+        put("input_sample_rate_hz", inputSampleRateHz ?: JSONObject.NULL)
+        put("input_bit_depth", inputBitDepth ?: JSONObject.NULL)
+        put("input_channels", inputChannels ?: JSONObject.NULL)
+        put("output_sample_rate_hz", outputSampleRateHz ?: JSONObject.NULL)
+        put("output_bit_depth", outputBitDepth ?: JSONObject.NULL)
+        put("output_channels", outputChannels ?: JSONObject.NULL)
+        put("resampled", resampled)
+        put("active_ao", activeAo)
+        put("active_device", activeDevice)
+        put("audio_exclusive", audioExclusive)
+        put("exclusive_supported", exclusiveSupported)
+        put("bit_transparent_dsp", bitTransparentDsp)
+        put("dsp_stages", JSONArray().apply { dspStages.forEach { put(it) } })
+    }
+
+    companion object {
+        fun fromJsonObject(obj: JSONObject): ConnectAudioPipeline {
+            val stages = buildList {
+                val arr = obj.optJSONArray("dsp_stages")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        if (!arr.isNull(i)) {
+                            arr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let(::add)
+                        }
+                    }
+                }
+            }
+            return ConnectAudioPipeline(
+                sourceLabel = obj.optNonNullString("source_label") ?: "",
+                delivery = obj.optNonNullString("delivery") ?: "",
+                codec = obj.optNonNullString("codec") ?: "",
+                bitrateKbps = obj.optNullableNonNegativeInt("bitrate_kbps"),
+                inputSampleRateHz = obj.optNullableNonNegativeInt("input_sample_rate_hz"),
+                inputBitDepth = obj.optNullableNonNegativeInt("input_bit_depth"),
+                inputChannels = obj.optNullableNonNegativeInt("input_channels"),
+                outputSampleRateHz = obj.optNullableNonNegativeInt("output_sample_rate_hz"),
+                outputBitDepth = obj.optNullableNonNegativeInt("output_bit_depth"),
+                outputChannels = obj.optNullableNonNegativeInt("output_channels"),
+                resampled = obj.optBoolean("resampled", false),
+                activeAo = obj.optNonNullString("active_ao") ?: "",
+                activeDevice = obj.optNonNullString("active_device") ?: "",
+                audioExclusive = obj.optBoolean("audio_exclusive", false),
+                exclusiveSupported = obj.optBoolean("exclusive_supported", false),
+                bitTransparentDsp = obj.optBoolean("bit_transparent_dsp", true),
+                dspStages = stages,
+            )
+        }
+    }
+}
+
+/**
+ * Active equalizer, normalization, and audio output settings reported by a Sonata Connect host.
+ */
+@Immutable
+data class ConnectAudioSettings(
+    val eqEnabled: Boolean = false,
+    val eqPreset: String = "",
+    val eqBandsDb: List<Float> = emptyList(),
+    val customEqPresets: List<String> = emptyList(),
+    val normalizationMode: String = "",
+    val audioDevice: String = "",
+    val audioExclusive: Boolean = false,
+    val audioDevices: List<ConnectAudioDevice> = emptyList(),
+) {
+    fun toJsonObject(): JSONObject = JSONObject().apply {
+        put("eq_enabled", eqEnabled)
+        put("eq_preset", eqPreset)
+        put("eq_bands_db", JSONArray().apply { eqBandsDb.forEach { put(it.toDouble()) } })
+        put("custom_eq_presets", JSONArray().apply { customEqPresets.forEach { put(it) } })
+        put("normalization_mode", normalizationMode)
+        put("audio_device", audioDevice)
+        put("audio_exclusive", audioExclusive)
+        put("audio_devices", JSONArray().apply { audioDevices.forEach { put(it.toJsonObject()) } })
+    }
+
+    companion object {
+        fun fromJsonObject(obj: JSONObject): ConnectAudioSettings {
+            val bands = buildList {
+                val arr = obj.optJSONArray("eq_bands_db")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val v = arr.optDouble(i, Double.NaN)
+                        if (v.isFinite()) add(v.toFloat())
+                    }
+                }
+            }
+            val customPresets = buildList {
+                val arr = obj.optJSONArray("custom_eq_presets")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        if (!arr.isNull(i)) {
+                            arr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let(::add)
+                        }
+                    }
+                }
+            }
+            val devices = buildList {
+                val arr = obj.optJSONArray("audio_devices")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let { ConnectAudioDevice.fromJsonObject(it) }?.let(::add)
+                    }
+                }
+            }
+            return ConnectAudioSettings(
+                eqEnabled = obj.optBoolean("eq_enabled", false),
+                eqPreset = obj.optNonNullString("eq_preset") ?: "",
+                eqBandsDb = bands,
+                customEqPresets = customPresets,
+                normalizationMode = obj.optNonNullString("normalization_mode") ?: "",
+                audioDevice = obj.optNonNullString("audio_device") ?: "",
+                audioExclusive = obj.optBoolean("audio_exclusive", false),
+                audioDevices = devices,
+            )
+        }
+    }
+}
+
+/**
  * Playback state snapshot returned by `GET /connect/state`.
  */
 data class ConnectStateSnapshot(
@@ -391,6 +567,8 @@ data class ConnectStateSnapshot(
     val queue: List<ConnectTrackSnapshot> = emptyList(),
     val queueIndex: Int = 0,
     val timestampMs: Long = System.currentTimeMillis(),
+    val audioSettings: ConnectAudioSettings? = null,
+    val audioPipeline: ConnectAudioPipeline? = null,
 ) {
     fun toJson(): String = JSONObject().apply {
         put("device_id", deviceId)
@@ -405,6 +583,12 @@ data class ConnectStateSnapshot(
         put("queue", JSONArray().apply { queue.forEach { put(it.toJsonObject()) } })
         put("queue_index", queueIndex.coerceAtLeast(0))
         put("timestamp_ms", timestampMs)
+        if (audioSettings != null) {
+            put("audio_settings", audioSettings.toJsonObject())
+        }
+        if (audioPipeline != null) {
+            put("audio_pipeline", audioPipeline.toJsonObject())
+        }
     }.toString()
 
     companion object {
@@ -477,6 +661,12 @@ data class ConnectStateSnapshot(
                     obj.optLong("updated_at_unix", 0L).coerceAtLeast(0L) * 1000L
                 else -> System.currentTimeMillis()
             }
+            val audioSettings = obj.optJSONObject("audio_settings")?.let {
+                ConnectAudioSettings.fromJsonObject(it)
+            }
+            val audioPipeline = obj.optJSONObject("audio_pipeline")?.let {
+                ConnectAudioPipeline.fromJsonObject(it)
+            }
 
             ConnectStateSnapshot(
                 deviceId = deviceId,
@@ -489,6 +679,8 @@ data class ConnectStateSnapshot(
                 queue = queue,
                 queueIndex = queueIndex,
                 timestampMs = timestampMs,
+                audioSettings = audioSettings,
+                audioPipeline = audioPipeline,
             )
         }.getOrNull()
     }
@@ -510,6 +702,14 @@ sealed class ConnectCommand {
         val positionMs: Long = 0L,
         val playWhenReady: Boolean = true,
     ) : ConnectCommand()
+    data class SetEqualizer(
+        val enabled: Boolean,
+        val preset: String? = null,
+        val bandsDb: List<Float>? = null,
+    ) : ConnectCommand()
+    data class SetNormalization(val mode: String) : ConnectCommand()
+    data class SetAudioDevice(val device: String) : ConnectCommand()
+    data class SetAudioExclusive(val enabled: Boolean) : ConnectCommand()
 
     fun toJson(): String = JSONObject().apply {
         when (this@ConnectCommand) {
@@ -531,6 +731,26 @@ sealed class ConnectCommand {
                 put("start_index", startIndex.coerceAtLeast(0))
                 put("position_secs", positionMs.coerceAtLeast(0L).toDouble() / 1000.0)
                 put("play_when_ready", playWhenReady)
+            }
+            is SetEqualizer -> {
+                put("command", "set_equalizer")
+                put("enabled", enabled)
+                if (preset != null) put("preset", preset)
+                if (bandsDb != null) {
+                    put("bands_db", JSONArray().apply { bandsDb.forEach { put(it.toDouble()) } })
+                }
+            }
+            is SetNormalization -> {
+                put("command", "set_normalization")
+                put("mode", mode)
+            }
+            is SetAudioDevice -> {
+                put("command", "set_audio_device")
+                put("device", device)
+            }
+            is SetAudioExclusive -> {
+                put("command", "set_audio_exclusive")
+                put("enabled", enabled)
             }
         }
     }.toString()
@@ -583,6 +803,34 @@ sealed class ConnectCommand {
                         positionMs = posMs,
                         playWhenReady = obj.optBoolean("play_when_ready", true),
                     )
+                }
+                "set_equalizer", "setequalizer" -> {
+                    val enabled = obj.optBoolean("enabled", false)
+                    val preset = obj.optNonNullString("preset")
+                    val bandsDb: List<Float>? = if (obj.has("bands_db") && !obj.isNull("bands_db")) {
+                        obj.optJSONArray("bands_db")?.let { arr ->
+                            buildList<Float> {
+                                for (i in 0 until arr.length()) {
+                                    val v = arr.optDouble(i, Double.NaN)
+                                    if (v.isFinite()) add(v.toFloat())
+                                }
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                    SetEqualizer(enabled = enabled, preset = preset, bandsDb = bandsDb)
+                }
+                "set_normalization", "setnormalization" -> {
+                    val mode = obj.optNonNullString("mode") ?: "off"
+                    SetNormalization(mode)
+                }
+                "set_audio_device", "setaudiodevice" -> {
+                    val device = obj.optNonNullString("device") ?: "auto"
+                    SetAudioDevice(device)
+                }
+                "set_audio_exclusive", "setaudioexclusive" -> {
+                    SetAudioExclusive(obj.optBoolean("enabled", false))
                 }
                 else -> null
             }
