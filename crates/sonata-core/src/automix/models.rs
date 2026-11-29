@@ -1,0 +1,621 @@
+//! Automix ONNX model manifest, strict SHA-256 verification, and atomic model management.
+//!
+//! 1. **Catalog & Manifest**: Defines `AUTOMIX_MODELS_RELEASE_TAG`, canonical filenames
+//!    (`beat_this_final0_q8.onnx` and `vocals_umxhq_int8.onnx`), `AutomixModelKind`,
+//!    `AutomixModelSpec`, and `AutomixModelsManifest`.
+//! 2. **Status & Cleanup**: `inspect_models_status` and `delete_automix_models` report readiness
+//!    and remove cached models without touching unrelated cache files.
+//! 3. **Verified Download**: `download_automix_models` fetches the HTTPS manifest, streams model
+//!    binaries into `0o600` temporary files inside a `0o700` directory, verifies streaming
+//!    `sha2::Sha256` digests, and atomically renames on success (cleaning up on mismatch/error).
+
+use crate::auth::cookies::{create_private_file, ensure_private_dir};
+use crate::error::CoreError;
+use crate::redaction::sensitive_text;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use std::fs::{self, File};
+use std::io::{Read as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Static GitHub Release tag hosting verified Automix ONNX models and manifest JSON.
+pub const AUTOMIX_MODELS_RELEASE_TAG: &str = "automix-models-v1";
+/// Manifest filename published alongside the quantized ONNX assets.
+pub const AUTOMIX_MODELS_MANIFEST_FILENAME: &str = "automix-models-manifest.json";
+/// Default HTTPS URL for the Automix ONNX release manifest.
+pub const AUTOMIX_MODELS_MANIFEST_URL: &str =
+    "https://github.com/MehmetCanWT/sonata/releases/download/automix-models-v1/automix-models-manifest.json";
+
+/// Canonical filename for the quantized `CPJKU/beat_this` model.
+pub const BEAT_THIS_MODEL_FILENAME: &str = "beat_this_final0_q8.onnx";
+/// Canonical filename for the quantized `sigsep/open-unmix-pytorch` `umxhq` vocals model.
+pub const UMXHQ_VOCALS_MODEL_FILENAME: &str = "vocals_umxhq_int8.onnx";
+
+const STREAM_BUF_BYTES: usize = 64 * 1024;
+const MANIFEST_TIMEOUT_SECS: u64 = 15;
+const MODEL_DOWNLOAD_TIMEOUT_SECS: u64 = 300;
+
+/// Supported Automix ONNX model identifiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutomixModelKind {
+    BeatThis,
+    UmxhqVocals,
+}
+
+impl AutomixModelKind {
+    /// Returns the fixed array of all required Automix models.
+    pub const fn all() -> [Self; 2] {
+        [Self::BeatThis, Self::UmxhqVocals]
+    }
+
+    /// Returns the canonical filename for this model inside `CorePaths::automix_models_dir()`.
+    pub const fn filename(self) -> &'static str {
+        match self {
+            Self::BeatThis => BEAT_THIS_MODEL_FILENAME,
+            Self::UmxhqVocals => UMXHQ_VOCALS_MODEL_FILENAME,
+        }
+    }
+
+    /// Returns the full static specification for this model.
+    pub const fn spec(self) -> AutomixModelSpec {
+        match self {
+            Self::BeatThis => AutomixModelSpec {
+                kind: Self::BeatThis,
+                filename: BEAT_THIS_MODEL_FILENAME,
+                display_name: "Beat This (final0 INT8)",
+            },
+            Self::UmxhqVocals => AutomixModelSpec {
+                kind: Self::UmxhqVocals,
+                filename: UMXHQ_VOCALS_MODEL_FILENAME,
+                display_name: "Open-Unmix UMX-HQ Vocals (INT8)",
+            },
+        }
+    }
+}
+
+/// Static metadata describing a required Automix ONNX model file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomixModelSpec {
+    pub kind: AutomixModelKind,
+    pub filename: &'static str,
+    pub display_name: &'static str,
+}
+
+/// Canonical model specifications expected by Sonata Automix.
+pub const AUTOMIX_MODEL_SPECS: [AutomixModelSpec; 2] = [
+    AutomixModelKind::BeatThis.spec(),
+    AutomixModelKind::UmxhqVocals.spec(),
+];
+
+/// Single model entry inside `automix-models-manifest.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomixModelManifestEntry {
+    pub kind: AutomixModelKind,
+    pub filename: String,
+    pub url: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
+/// Release manifest describing downloadable Automix ONNX models and their SHA-256 digests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomixModelsManifest {
+    pub version: u32,
+    pub tag: String,
+    pub models: Vec<AutomixModelManifestEntry>,
+}
+
+/// Current local availability and download state for Automix ONNX models.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomixModelsStatus {
+    pub ready: bool,
+    pub downloading: bool,
+    pub models_dir: PathBuf,
+    pub total_bytes: u64,
+    pub present_files: Vec<String>,
+    pub last_error: Option<String>,
+}
+
+/// Computes the lowercase hex SHA-256 digest of `path` using streaming 64 KiB reads.
+pub fn compute_file_sha256_hex(path: &Path) -> Result<String, CoreError> {
+    let mut file = File::open(path).map_err(|err| {
+        CoreError::io(format!(
+            "failed to open file for SHA-256 verification ({}): {err}",
+            path.display()
+        ))
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; STREAM_BUF_BYTES];
+    loop {
+        let n = file.read(&mut buf).map_err(|err| {
+            CoreError::io(format!(
+                "failed to read file for SHA-256 verification ({}): {err}",
+                path.display()
+            ))
+        })?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    Ok(encode_hex_lower(&digest))
+}
+
+/// Verifies `path` against `expected_sha256_hex` (case-insensitive 64-character hex digest).
+pub fn verify_file_sha256(path: &Path, expected_sha256_hex: &str) -> Result<String, CoreError> {
+    let expected = normalize_sha256_hex(expected_sha256_hex)?;
+    let actual = compute_file_sha256_hex(path)?;
+    if actual != expected {
+        return Err(CoreError::invalid_response(
+            "automix-models",
+            format!(
+                "SHA-256 mismatch for {}: expected {expected}, got {actual}",
+                path.file_name().and_then(|n| n.to_str()).unwrap_or("model")
+            ),
+        ));
+    }
+    Ok(actual)
+}
+
+fn normalize_sha256_hex(raw: &str) -> Result<String, CoreError> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(CoreError::invalid_response(
+            "automix-models",
+            "invalid SHA-256 hex digest in automix manifest",
+        ));
+    }
+    Ok(trimmed)
+}
+
+fn encode_hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// Inspects `models_dir` and returns the current `AutomixModelsStatus`.
+pub fn inspect_models_status(
+    models_dir: &Path,
+    downloading: bool,
+    last_error: Option<String>,
+) -> AutomixModelsStatus {
+    let mut present_files = Vec::with_capacity(AUTOMIX_MODEL_SPECS.len());
+    let mut total_bytes = 0u64;
+
+    for spec in AUTOMIX_MODEL_SPECS {
+        let path = models_dir.join(spec.filename);
+        if let Ok(meta) = fs::metadata(&path) {
+            if meta.is_file() && meta.len() > 0 {
+                present_files.push(spec.filename.to_string());
+                total_bytes = total_bytes.saturating_add(meta.len());
+            }
+        }
+    }
+
+    let ready = !downloading && present_files.len() == AUTOMIX_MODEL_SPECS.len();
+    AutomixModelsStatus {
+        ready,
+        downloading,
+        models_dir: models_dir.to_path_buf(),
+        total_bytes,
+        present_files,
+        last_error: last_error.map(|e| sensitive_text(&e)),
+    }
+}
+
+/// Removes downloaded Automix ONNX models, manifest JSON, and any leftover partial downloads.
+pub fn delete_automix_models(models_dir: &Path) -> Result<(), CoreError> {
+    if !models_dir.exists() {
+        return Ok(());
+    }
+    let entries = fs::read_dir(models_dir).map_err(|err| {
+        CoreError::io(format!(
+            "failed to read automix models dir {}: {err}",
+            models_dir.display()
+        ))
+    })?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            let is_managed = name == BEAT_THIS_MODEL_FILENAME
+                || name == UMXHQ_VOCALS_MODEL_FILENAME
+                || name == AUTOMIX_MODELS_MANIFEST_FILENAME
+                || name.contains(".part");
+            if is_managed && path.is_file() {
+                fs::remove_file(&path).map_err(|err| {
+                    CoreError::io(format!("failed to delete {}: {err}", path.display()))
+                })?;
+            }
+        }
+    }
+    if fs::read_dir(models_dir)
+        .map(|mut it| it.next().is_none())
+        .unwrap_or(false)
+    {
+        let _ = fs::remove_dir(models_dir);
+    }
+    Ok(())
+}
+
+/// Validates a staged `0o600` model file's size and SHA-256 digest and renames it to `final_path`.
+///
+/// On verification or rename failure, removes `staged_path` so corrupted data never remains.
+pub fn verify_and_commit_staged_model(
+    staged_path: &Path,
+    final_path: &Path,
+    expected_sha256: &str,
+    expected_size_bytes: Option<u64>,
+) -> Result<(), CoreError> {
+    let result = (|| -> Result<(), CoreError> {
+        if let Some(expected_size) = expected_size_bytes.filter(|&s| s > 0) {
+            let actual_size = fs::metadata(staged_path)
+                .map_err(|err| CoreError::io(format!("failed to stat staged model: {err}")))?
+                .len();
+            if actual_size != expected_size {
+                return Err(CoreError::invalid_response(
+                    "automix-models",
+                    format!(
+                        "size mismatch for {}: expected {expected_size} bytes, got {actual_size}",
+                        final_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("model")
+                    ),
+                ));
+            }
+        }
+        verify_file_sha256(staged_path, expected_sha256)?;
+        fs::rename(staged_path, final_path).map_err(|err| {
+            CoreError::io(format!(
+                "failed to install verified model {}: {err}",
+                final_path.display()
+            ))
+        })?;
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(staged_path);
+    }
+    result
+}
+
+fn validate_https_url(raw: &str) -> Result<reqwest::Url, CoreError> {
+    let parsed = reqwest::Url::parse(raw.trim()).map_err(|err| {
+        CoreError::invalid_response("automix-models", format!("invalid download URL: {err}"))
+    })?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+        return Err(CoreError::invalid_response(
+            "automix-models",
+            "automix model and manifest URLs must use https://",
+        ));
+    }
+    Ok(parsed)
+}
+
+fn validate_manifest(manifest: &AutomixModelsManifest) -> Result<(), CoreError> {
+    if manifest.tag.trim() != AUTOMIX_MODELS_RELEASE_TAG {
+        return Err(CoreError::invalid_response(
+            "automix-models",
+            format!(
+                "unexpected automix manifest tag '{}', expected '{AUTOMIX_MODELS_RELEASE_TAG}'",
+                manifest.tag
+            ),
+        ));
+    }
+    for kind in AutomixModelKind::all() {
+        let entry = manifest
+            .models
+            .iter()
+            .find(|m| m.kind == kind)
+            .ok_or_else(|| {
+                CoreError::invalid_response(
+                    "automix-models",
+                    format!("manifest missing required model {}", kind.filename()),
+                )
+            })?;
+        if entry.filename != kind.filename() {
+            return Err(CoreError::invalid_response(
+                "automix-models",
+                format!(
+                    "manifest filename '{}' does not match canonical '{}'",
+                    entry.filename,
+                    kind.filename()
+                ),
+            ));
+        }
+        validate_https_url(&entry.url)?;
+        normalize_sha256_hex(&entry.sha256)?;
+    }
+    Ok(())
+}
+
+/// Fetches the Automix model manifest over HTTPS, streams each model into a `0o600` temp file,
+/// verifies its SHA-256 digest and byte size, and atomically installs both ONNX models.
+pub async fn download_automix_models(
+    http: &reqwest::Client,
+    models_dir: &Path,
+    manifest_url: Option<&str>,
+) -> Result<AutomixModelsStatus, CoreError> {
+    let url = validate_https_url(manifest_url.unwrap_or(AUTOMIX_MODELS_MANIFEST_URL))?;
+    ensure_private_dir(models_dir).map_err(|err| {
+        CoreError::io(format!(
+            "failed to create private automix models directory {}: {err}",
+            models_dir.display()
+        ))
+    })?;
+
+    let user_agent = format!("sonata/{}", env!("CARGO_PKG_VERSION"));
+    let manifest_resp = http
+        .get(url)
+        .header("User-Agent", &user_agent)
+        .timeout(Duration::from_secs(MANIFEST_TIMEOUT_SECS))
+        .send()
+        .await
+        .map_err(|err| CoreError::io(format!("automix manifest fetch failed: {err}")))?
+        .error_for_status()
+        .map_err(|err| {
+            CoreError::invalid_response("automix-models", format!("manifest HTTP error: {err}"))
+        })?;
+
+    let manifest: AutomixModelsManifest = manifest_resp.json().await.map_err(|err| {
+        CoreError::invalid_response("automix-models", format!("invalid manifest JSON: {err}"))
+    })?;
+    validate_manifest(&manifest)?;
+
+    let pid = std::process::id();
+    for kind in AutomixModelKind::all() {
+        let entry = manifest
+            .models
+            .iter()
+            .find(|m| m.kind == kind)
+            .expect("validated manifest contains all models");
+        let final_path = models_dir.join(kind.filename());
+        let staged_path = models_dir.join(format!("{}.part-{pid}", kind.filename()));
+
+        // Skip re-downloading if the exact verified model is already installed.
+        if final_path.is_file() && verify_file_sha256(&final_path, &entry.sha256).is_ok() {
+            continue;
+        }
+
+        let download_url = validate_https_url(&entry.url)?;
+        let mut response = match http
+            .get(download_url)
+            .header("User-Agent", &user_agent)
+            .timeout(Duration::from_secs(MODEL_DOWNLOAD_TIMEOUT_SECS))
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+        {
+            Ok(resp) => resp,
+            Err(err) => {
+                let _ = fs::remove_file(&staged_path);
+                return Err(CoreError::io(format!(
+                    "failed downloading {}: {err}",
+                    kind.filename()
+                )));
+            }
+        };
+
+        let mut file = match create_private_file(&staged_path) {
+            Ok(f) => f,
+            Err(err) => {
+                let _ = fs::remove_file(&staged_path);
+                return Err(CoreError::io(format!(
+                    "failed creating staged model file {}: {err}",
+                    staged_path.display()
+                )));
+            }
+        };
+
+        let stream_result: Result<(), CoreError> = async {
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|err| CoreError::io(format!("stream read error: {err}")))?
+            {
+                file.write_all(&chunk)
+                    .map_err(|err| CoreError::io(format!("staged write error: {err}")))?;
+            }
+            file.sync_all()
+                .map_err(|err| CoreError::io(format!("staged sync error: {err}")))?;
+            Ok(())
+        }
+        .await;
+
+        drop(file);
+        if let Err(err) = stream_result {
+            let _ = fs::remove_file(&staged_path);
+            return Err(err);
+        }
+
+        verify_and_commit_staged_model(
+            &staged_path,
+            &final_path,
+            &entry.sha256,
+            Some(entry.size_bytes),
+        )?;
+    }
+
+    // Persist manifest JSON alongside models with 0o600 permissions.
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|err| {
+        CoreError::internal(format!("failed serializing automix manifest: {err}"))
+    })?;
+    let manifest_staged = models_dir.join(format!("{AUTOMIX_MODELS_MANIFEST_FILENAME}.part-{pid}"));
+    let manifest_final = models_dir.join(AUTOMIX_MODELS_MANIFEST_FILENAME);
+    let mut mf = create_private_file(&manifest_staged)
+        .map_err(|err| CoreError::io(format!("failed creating manifest temp file: {err}")))?;
+    if let Err(err) = mf.write_all(&manifest_bytes).and_then(|_| mf.sync_all()) {
+        drop(mf);
+        let _ = fs::remove_file(&manifest_staged);
+        return Err(CoreError::io(format!(
+            "failed writing manifest file: {err}"
+        )));
+    }
+    drop(mf);
+    if let Err(err) = fs::rename(&manifest_staged, &manifest_final) {
+        let _ = fs::remove_file(&manifest_staged);
+        return Err(CoreError::io(format!(
+            "failed installing manifest file: {err}"
+        )));
+    }
+
+    Ok(inspect_models_status(models_dir, false, None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_models_dir(prefix: &str) -> PathBuf {
+        let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "sonata_automix_{prefix}_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        ensure_private_dir(&dir).expect("create temp models dir");
+        dir
+    }
+
+    fn sha256_hex_bytes(data: &[u8]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(data);
+        encode_hex_lower(&hasher.finalize())
+    }
+
+    #[test]
+    fn verifies_matching_sha256_and_cleans_up_on_mismatch() {
+        let dir = temp_models_dir("sha_verify");
+        let payload = b"synthetic-onnx-model-bytes-v1";
+        let valid_sha = sha256_hex_bytes(payload);
+        let wrong_sha = "0".repeat(64);
+
+        let staged_ok = dir.join("beat_this_final0_q8.onnx.part-test");
+        let final_ok = dir.join(BEAT_THIS_MODEL_FILENAME);
+        {
+            let mut f = create_private_file(&staged_ok).expect("create staged");
+            f.write_all(payload).expect("write payload");
+            f.sync_all().expect("sync");
+        }
+        verify_and_commit_staged_model(
+            &staged_ok,
+            &final_ok,
+            &valid_sha,
+            Some(payload.len() as u64),
+        )
+        .expect("valid staged model should commit");
+        assert!(!staged_ok.exists());
+        assert!(final_ok.is_file());
+        assert_eq!(
+            verify_file_sha256(&final_ok, &valid_sha).unwrap(),
+            valid_sha
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(&final_ok).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Mismatched SHA-256 must fail and remove the staged file without creating final_bad.
+        let staged_bad = dir.join("vocals_umxhq_int8.onnx.part-test");
+        let final_bad = dir.join(UMXHQ_VOCALS_MODEL_FILENAME);
+        {
+            let mut f = create_private_file(&staged_bad).expect("create staged bad");
+            f.write_all(b"tampered-bytes").expect("write tampered");
+            f.sync_all().expect("sync");
+        }
+        let err = verify_and_commit_staged_model(&staged_bad, &final_bad, &wrong_sha, None)
+            .expect_err("sha mismatch must fail");
+        assert!(matches!(err, CoreError::InvalidResponse { .. }));
+        assert!(
+            !staged_bad.exists(),
+            "staged file must be deleted on mismatch"
+        );
+        assert!(!final_bad.exists(), "final file must not exist on mismatch");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inspects_and_deletes_models_cleanly() {
+        let dir = temp_models_dir("inspect_delete");
+        let empty_status = inspect_models_status(&dir, false, None);
+        assert!(!empty_status.ready);
+        assert_eq!(empty_status.total_bytes, 0);
+        assert!(empty_status.present_files.is_empty());
+
+        fs::write(dir.join(BEAT_THIS_MODEL_FILENAME), b"12345").unwrap();
+        let partial = inspect_models_status(&dir, false, None);
+        assert!(!partial.ready);
+        assert_eq!(partial.present_files, vec![BEAT_THIS_MODEL_FILENAME]);
+        assert_eq!(partial.total_bytes, 5);
+
+        fs::write(dir.join(UMXHQ_VOCALS_MODEL_FILENAME), b"1234567890").unwrap();
+        let ready = inspect_models_status(&dir, false, None);
+        assert!(ready.ready);
+        assert_eq!(ready.total_bytes, 15);
+        assert_eq!(ready.present_files.len(), 2);
+
+        let downloading = inspect_models_status(&dir, true, None);
+        assert!(!downloading.ready);
+        assert!(downloading.downloading);
+
+        delete_automix_models(&dir).expect("delete automix models");
+        assert!(!dir.exists());
+    }
+
+    #[tokio::test]
+    async fn rejects_non_https_manifest_urls_and_validates_manifest_schema() {
+        let dir = temp_models_dir("manifest_schema");
+        let client = reqwest::Client::new();
+        let err = download_automix_models(
+            &client,
+            &dir,
+            Some("http://example.com/automix-models-manifest.json"),
+        )
+        .await
+        .expect_err("plain http manifest URL must be rejected");
+        assert!(matches!(err, CoreError::InvalidResponse { .. }));
+
+        let valid_json = serde_json::json!({
+            "version": 1,
+            "tag": AUTOMIX_MODELS_RELEASE_TAG,
+            "models": [
+                {
+                    "kind": "beat_this",
+                    "filename": BEAT_THIS_MODEL_FILENAME,
+                    "url": format!("https://github.com/MehmetCanWT/sonata/releases/download/{AUTOMIX_MODELS_RELEASE_TAG}/{BEAT_THIS_MODEL_FILENAME}"),
+                    "sha256": "a".repeat(64),
+                    "size_bytes": 100
+                },
+                {
+                    "kind": "umxhq_vocals",
+                    "filename": UMXHQ_VOCALS_MODEL_FILENAME,
+                    "url": format!("https://github.com/MehmetCanWT/sonata/releases/download/{AUTOMIX_MODELS_RELEASE_TAG}/{UMXHQ_VOCALS_MODEL_FILENAME}"),
+                    "sha256": "b".repeat(64),
+                    "size_bytes": 200
+                }
+            ]
+        });
+        let parsed: AutomixModelsManifest =
+            serde_json::from_value(valid_json).expect("parse manifest json");
+        validate_manifest(&parsed).expect("valid manifest passes");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

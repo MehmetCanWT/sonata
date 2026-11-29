@@ -33,7 +33,7 @@ pub const MIN_LYRIC_OFFSET_MS: i32 = -5_000;
 pub const MAX_LYRIC_OFFSET_MS: i32 = 5_000;
 pub const LYRIC_OFFSET_STEP_MS: i32 = 100;
 
-const CACHE_SCHEMA_VERSION: i64 = 3;
+const CACHE_SCHEMA_VERSION: i64 = 4;
 const MAX_CACHE_DB_PAGES: i64 = 32_768;
 const MAX_CACHED_STREAMS: i64 = 2_048;
 const MAX_CACHED_PLAYLISTS: i64 = 500;
@@ -176,10 +176,23 @@ impl CacheDb {
                  offset_ms INTEGER NOT NULL,
                  updated_at INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS track_analysis (
+                 track_id TEXT PRIMARY KEY,
+                 analysis_version INTEGER NOT NULL,
+                 duration_secs REAL NOT NULL,
+                 bpm REAL,
+                 beats_json TEXT NOT NULL,
+                 downbeats_json TEXT NOT NULL,
+                 vocal_activity_json TEXT NOT NULL,
+                 intro_end_secs REAL,
+                 outro_start_secs REAL,
+                 loudness_rms_db REAL NOT NULL,
+                 analyzed_at INTEGER NOT NULL
+             );
              CREATE INDEX IF NOT EXISTS stream_cache_expiry_idx ON stream_cache(expires_at);
              CREATE INDEX IF NOT EXISTS playlist_cache_updated_idx ON playlist_cache(updated_at);
              CREATE INDEX IF NOT EXISTS track_enrichment_lyrics_idx ON track_enrichment(lyrics_status, updated_at);
-             PRAGMA user_version = 3;
+             PRAGMA user_version = 4;
              COMMIT;",
         ) {
             tracing::warn!(
@@ -262,6 +275,7 @@ impl CacheDb {
              DELETE FROM playlist_cache;
              DELETE FROM library_cache;
              DELETE FROM track_enrichment;
+             DELETE FROM track_analysis;
              COMMIT;
              PRAGMA wal_checkpoint(TRUNCATE);
              VACUUM;",
@@ -649,6 +663,158 @@ impl CacheDb {
             );
         }
     }
+
+    /// Loads persisted Automix `TrackAnalysis` for `track_id`, respecting cache enablement.
+    pub fn get_track_analysis(&self, track_id: &str) -> Option<crate::automix::TrackAnalysis> {
+        struct TrackAnalysisRow {
+            analysis_version: i64,
+            duration_secs: f64,
+            bpm: Option<f64>,
+            beats_json: String,
+            downbeats_json: String,
+            vocal_activity_json: String,
+            intro_end_secs: Option<f64>,
+            outro_start_secs: Option<f64>,
+            loudness_rms_db: f64,
+            analyzed_at: i64,
+        }
+
+        if !self.enabled.load(Ordering::Relaxed) || track_id.is_empty() {
+            return None;
+        }
+        let guard = self.lock_conn();
+        let row_data = guard
+            .prepare_cached(
+                "SELECT analysis_version, duration_secs, bpm, beats_json, downbeats_json,
+                        vocal_activity_json, intro_end_secs, outro_start_secs, loudness_rms_db, analyzed_at
+                 FROM track_analysis WHERE track_id = ?1",
+            )
+            .ok()?
+            .query_row(params![track_id], |row| {
+                Ok(TrackAnalysisRow {
+                    analysis_version: row.get(0)?,
+                    duration_secs: row.get(1)?,
+                    bpm: row.get(2)?,
+                    beats_json: row.get(3)?,
+                    downbeats_json: row.get(4)?,
+                    vocal_activity_json: row.get(5)?,
+                    intro_end_secs: row.get(6)?,
+                    outro_start_secs: row.get(7)?,
+                    loudness_rms_db: row.get(8)?,
+                    analyzed_at: row.get(9)?,
+                })
+            })
+            .ok()?;
+
+        let Ok(beats) = serde_json::from_str::<Vec<f64>>(&row_data.beats_json) else {
+            let _ = guard.execute(
+                "DELETE FROM track_analysis WHERE track_id = ?1",
+                params![track_id],
+            );
+            return None;
+        };
+        let Ok(downbeats) = serde_json::from_str::<Vec<f64>>(&row_data.downbeats_json) else {
+            let _ = guard.execute(
+                "DELETE FROM track_analysis WHERE track_id = ?1",
+                params![track_id],
+            );
+            return None;
+        };
+        let Ok(vocal_activity) = serde_json::from_str::<Vec<f32>>(&row_data.vocal_activity_json)
+        else {
+            let _ = guard.execute(
+                "DELETE FROM track_analysis WHERE track_id = ?1",
+                params![track_id],
+            );
+            return None;
+        };
+
+        Some(crate::automix::TrackAnalysis {
+            track_id: track_id.to_string(),
+            analysis_version: row_data.analysis_version.max(0) as u32,
+            duration_secs: row_data.duration_secs,
+            bpm: row_data.bpm,
+            beats,
+            downbeats,
+            vocal_activity,
+            intro_end_secs: row_data.intro_end_secs,
+            outro_start_secs: row_data.outro_start_secs,
+            loudness_rms_db: row_data.loudness_rms_db,
+            analyzed_at: row_data.analyzed_at,
+        })
+    }
+
+    /// Persists an Automix `TrackAnalysis` record, respecting cache enablement.
+    pub fn set_track_analysis(&self, analysis: &crate::automix::TrackAnalysis) {
+        if !self.enabled.load(Ordering::Relaxed) || analysis.track_id.is_empty() {
+            return;
+        }
+        let (Ok(beats_json), Ok(downbeats_json), Ok(vocal_activity_json)) = (
+            serde_json::to_string(&analysis.beats),
+            serde_json::to_string(&analysis.downbeats),
+            serde_json::to_string(&analysis.vocal_activity),
+        ) else {
+            return;
+        };
+
+        let guard = self.lock_conn();
+        if let Err(error) = guard
+            .prepare_cached(
+                "INSERT INTO track_analysis (
+                     track_id, analysis_version, duration_secs, bpm, beats_json, downbeats_json,
+                     vocal_activity_json, intro_end_secs, outro_start_secs, loudness_rms_db, analyzed_at
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(track_id) DO UPDATE SET
+                     analysis_version = excluded.analysis_version,
+                     duration_secs = excluded.duration_secs,
+                     bpm = excluded.bpm,
+                     beats_json = excluded.beats_json,
+                     downbeats_json = excluded.downbeats_json,
+                     vocal_activity_json = excluded.vocal_activity_json,
+                     intro_end_secs = excluded.intro_end_secs,
+                     outro_start_secs = excluded.outro_start_secs,
+                     loudness_rms_db = excluded.loudness_rms_db,
+                     analyzed_at = excluded.analyzed_at",
+            )
+            .and_then(|mut stmt| {
+                stmt.execute(params![
+                    analysis.track_id,
+                    i64::from(analysis.analysis_version),
+                    analysis.duration_secs,
+                    analysis.bpm,
+                    beats_json,
+                    downbeats_json,
+                    vocal_activity_json,
+                    analysis.intro_end_secs,
+                    analysis.outro_start_secs,
+                    analysis.loudness_rms_db,
+                    analysis.analyzed_at,
+                ])
+            })
+        {
+            tracing::warn!(
+                "[sonata:cache] track-analysis-write failed track_id={} error={error}",
+                analysis.track_id
+            );
+        }
+    }
+
+    /// Removes persisted Automix `TrackAnalysis` for `track_id`.
+    pub fn delete_track_analysis(&self, track_id: &str) {
+        if track_id.is_empty() {
+            return;
+        }
+        let guard = self.lock_conn();
+        if let Err(error) = guard
+            .prepare_cached("DELETE FROM track_analysis WHERE track_id = ?1")
+            .and_then(|mut stmt| stmt.execute(params![track_id]))
+        {
+            tracing::warn!(
+                "[sonata:cache] track-analysis-delete failed track_id={track_id} error={error}"
+            );
+        }
+    }
 }
 
 /// Clamps a per-track lyrics sync offset in milliseconds to `[MIN_LYRIC_OFFSET_MS, MAX_LYRIC_OFFSET_MS]`.
@@ -984,6 +1150,97 @@ mod tests {
             reopened.get_lyric_offset_ms(&lyric_offset_storage_key("test-track-1", true)),
             -200
         );
+        cleanup_test_db(&tmp);
+    }
+
+    #[test]
+    fn track_analysis_round_trip_and_cache_enable_flag() {
+        use crate::automix::{TrackAnalysis, AUTOMIX_ANALYSIS_VERSION};
+
+        let tmp = unique_test_db_path("track_analysis");
+        let db = CacheDb::open_at(&tmp).expect("open sqlite cache");
+        assert!(db.get_track_analysis("test-track-1").is_none());
+
+        let sample = TrackAnalysis {
+            track_id: "test-track-1".into(),
+            analysis_version: AUTOMIX_ANALYSIS_VERSION,
+            duration_secs: 215.5,
+            bpm: Some(124.5),
+            beats: vec![0.5, 1.0, 1.5, 2.0],
+            downbeats: vec![0.5, 2.5],
+            vocal_activity: vec![0.1, 0.85, 0.9, 0.2],
+            intro_end_secs: Some(12.0),
+            outro_start_secs: Some(196.0),
+            loudness_rms_db: -11.25,
+            analyzed_at: 1_700_000_123,
+        };
+        db.set_track_analysis(&sample);
+        let loaded = db
+            .get_track_analysis("test-track-1")
+            .expect("loaded track analysis");
+        assert_eq!(loaded, sample);
+
+        let updated = TrackAnalysis {
+            bpm: Some(125.0),
+            ..sample
+        };
+        db.set_track_analysis(&updated);
+        assert_eq!(db.get_track_analysis("test-track-1"), Some(updated.clone()));
+
+        db.delete_track_analysis("test-track-1");
+        assert!(db.get_track_analysis("test-track-1").is_none());
+
+        // Respects cache enablement: writes ignored and reads return None when disabled.
+        db.set_track_analysis(&updated);
+        db.set_enabled(false);
+        assert!(db.get_track_analysis("test-track-1").is_none());
+        db.set_track_analysis(&updated);
+        db.set_enabled(true);
+        assert!(db.get_track_analysis("test-track-1").is_none());
+
+        cleanup_test_db(&tmp);
+    }
+
+    #[test]
+    fn migrates_v3_database_to_v4_without_wiping_existing_tables() {
+        let tmp = unique_test_db_path("migrate_v3_v4");
+        {
+            let conn = Connection::open(&tmp).expect("create raw v3 sqlite");
+            conn.execute_batch(
+                "CREATE TABLE stream_cache (cache_key TEXT PRIMARY KEY, url TEXT NOT NULL, badge TEXT NOT NULL, expires_at INTEGER NOT NULL);
+                 CREATE TABLE playlist_cache (playlist_key TEXT PRIMARY KEY, name TEXT NOT NULL, tracks_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+                 CREATE TABLE library_cache (library_key TEXT PRIMARY KEY, playlists_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+                 CREATE TABLE track_enrichment (track_id TEXT PRIMARY KEY, cover_url TEXT, cover_source TEXT NOT NULL DEFAULT 'none', synced_lyrics TEXT, plain_lyrics TEXT, lyrics_status TEXT NOT NULL DEFAULT 'NONE', average_bitrate INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE lyrics_offsets (track_id TEXT PRIMARY KEY, offset_ms INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 PRAGMA user_version = 3;",
+            )
+            .expect("init v3 schema");
+            conn.execute(
+                "INSERT INTO track_enrichment (track_id, synced_lyrics, lyrics_status, updated_at) VALUES (?1, ?2, ?3, ?4)",
+                params!["test-track-1", "[00:01.00]Hello", "FOUND", 1_700_000_000],
+            )
+            .expect("insert v3 lyrics");
+            conn.execute(
+                "INSERT INTO lyrics_offsets (track_id, offset_ms, updated_at) VALUES (?1, ?2, ?3)",
+                params!["test-track-1", 250, 1_700_000_000],
+            )
+            .expect("insert v3 offset");
+        }
+
+        let db = CacheDb::open_at(&tmp).expect("open migrated v4 db");
+        let version: i64 = db
+            .lock_conn()
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .expect("read user_version");
+        assert_eq!(version, CACHE_SCHEMA_VERSION);
+
+        let enrichment = db
+            .get_track_enrichment("test-track-1")
+            .expect("v3 track_enrichment preserved");
+        assert_eq!(enrichment.synced_lyrics.as_deref(), Some("[00:01.00]Hello"));
+        assert_eq!(enrichment.lyrics_status, "FOUND");
+        assert_eq!(db.get_lyric_offset_ms("test-track-1"), 250);
+
         cleanup_test_db(&tmp);
     }
 }

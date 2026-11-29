@@ -102,6 +102,11 @@ impl CorePaths {
         self.cache_dir.join("audio")
     }
 
+    /// Directory containing downloaded Automix ONNX models and manifest metadata.
+    pub fn automix_models_dir(&self) -> PathBuf {
+        self.cache_dir.join("automix_models")
+    }
+
     /// Path to the shared SQLite metadata cache database.
     pub fn cache_db_path(&self) -> PathBuf {
         self.cache_dir.join("sonata_cache.db")
@@ -186,6 +191,10 @@ mod tests {
         assert_eq!(
             paths.audio_cache_dir(),
             PathBuf::from("/srv/cache/sonata/audio")
+        );
+        assert_eq!(
+            paths.automix_models_dir(),
+            PathBuf::from("/srv/cache/sonata/automix_models")
         );
         assert_eq!(
             paths.cache_db_path(),

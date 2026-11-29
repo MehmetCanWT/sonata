@@ -4,8 +4,9 @@
 //!
 //! 1. **Auth & Providers** (`auth`, `providers`): portable cookie/SAPISIDHASH handling plus
 //!    YouTube Music, Spotify, JioSaavn, and InnerTube stream resolution behind shared models.
-//! 2. **Playback State** (`player`): queue/shuffle/repeat state, command coordinator, and
-//!    monotonically increasing playback generation tokens.
+//! 2. **Playback & Automix** (`player`, `automix`): queue/shuffle/repeat state, command
+//!    coordinator, monotonically increasing playback generation tokens, pure-Rust DSP feature
+//!    extraction, ONNX model lifecycle, and beat-aligned transition planning.
 //! 3. **Persistence & Paths** (`cache`, `paths`, `playlists`, `stats`): SQLite metadata cache,
 //!    bounded LRU media cache, explicit caller-injected directory roots, personal playlists, and
 //!    local-only listening statistics.
@@ -16,6 +17,7 @@
 //!    update checks, and scrubbing of secrets from logs and diagnostics.
 
 pub mod auth;
+pub mod automix;
 pub mod cache;
 pub mod connect;
 pub mod error;
