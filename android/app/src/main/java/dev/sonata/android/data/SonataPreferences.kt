@@ -236,6 +236,7 @@ data class SonataSettingsState(
     val gaplessEnabled: Boolean = true,
     val crossfadeEnabled: Boolean = false,
     val crossfadeSeconds: Int = 4,
+    val automixEnabled: Boolean = false,
     val normalizationMode: NormalizationMode = NormalizationMode.OFF,
     val skipSilenceEnabled: Boolean = false,
     val sleepTimerFadeOut: Boolean = true,
@@ -370,6 +371,9 @@ class SonataPreferences(
     private val _crossfadeSeconds = MutableStateFlow(0)
     val crossfadeSeconds: StateFlow<Int> = _crossfadeSeconds.asStateFlow()
 
+    private val _automixEnabled = MutableStateFlow(false)
+    val automixEnabled: StateFlow<Boolean> = _automixEnabled.asStateFlow()
+
     private val _connectEnabled = MutableStateFlow(false)
     val connectEnabled: StateFlow<Boolean> = _connectEnabled.asStateFlow()
 
@@ -425,6 +429,7 @@ class SonataPreferences(
         } else {
             0
         }
+        _automixEnabled.value = next.automixEnabled
         _connectEnabled.value = next.connectEnabled
         _connectDeviceName.value = next.connectDeviceName
         _lastFmEnabled.value = next.lastFmEnabled
@@ -673,6 +678,7 @@ class SonataPreferences(
                 gaplessEnabled = prefs.getBoolean(KEY_GAPLESS_ENABLED, defaults.gaplessEnabled),
                 crossfadeEnabled = prefs.getBoolean(KEY_CROSSFADE_ENABLED, defaults.crossfadeEnabled),
                 crossfadeSeconds = prefs.getInt(KEY_CROSSFADE_SECONDS, defaults.crossfadeSeconds),
+                automixEnabled = prefs.getBoolean(KEY_AUTOMIX_ENABLED, defaults.automixEnabled),
                 normalizationMode = NormalizationMode.fromId(
                     raw = prefs.getString(KEY_NORMALIZATION_MODE, null),
                     legacyEnabled = prefs.getBoolean(KEY_LOUDNESS_NORM_ENABLED, false),
@@ -832,6 +838,7 @@ class SonataPreferences(
             .putBoolean(KEY_GAPLESS_ENABLED, state.gaplessEnabled)
             .putBoolean(KEY_CROSSFADE_ENABLED, state.crossfadeEnabled)
             .putInt(KEY_CROSSFADE_SECONDS, state.crossfadeSeconds)
+            .putBoolean(KEY_AUTOMIX_ENABLED, state.automixEnabled)
             .putString(KEY_NORMALIZATION_MODE, state.normalizationMode.id)
             .putBoolean(KEY_LOUDNESS_NORM_ENABLED, state.loudnessNormEnabled)
             .putBoolean(KEY_SKIP_SILENCE_ENABLED, state.skipSilenceEnabled)
@@ -1016,6 +1023,7 @@ class SonataPreferences(
                         gaplessEnabled = settingsObj.optBoolean(KEY_GAPLESS_ENABLED, defaults.gaplessEnabled),
                         crossfadeEnabled = settingsObj.optBoolean(KEY_CROSSFADE_ENABLED, defaults.crossfadeEnabled),
                         crossfadeSeconds = settingsObj.optInt(KEY_CROSSFADE_SECONDS, defaults.crossfadeSeconds),
+                        automixEnabled = settingsObj.optBoolean(KEY_AUTOMIX_ENABLED, defaults.automixEnabled),
                         normalizationMode = NormalizationMode.fromId(
                             raw = settingsObj.optString(KEY_NORMALIZATION_MODE, "").takeIf { it.isNotBlank() },
                             legacyEnabled = settingsObj.optBoolean(KEY_LOUDNESS_NORM_ENABLED, false),
@@ -1625,6 +1633,7 @@ class SonataPreferences(
         private const val KEY_GAPLESS_ENABLED = "gapless_enabled"
         private const val KEY_CROSSFADE_ENABLED = "crossfade_enabled"
         private const val KEY_CROSSFADE_SECONDS = "crossfade_seconds"
+        private const val KEY_AUTOMIX_ENABLED = "automix_enabled"
         private const val KEY_NORMALIZATION_MODE = "normalization_mode"
         private const val KEY_LOUDNESS_NORM_ENABLED = "loudness_norm_enabled"
         private const val KEY_SKIP_SILENCE_ENABLED = "skip_silence_enabled"
@@ -1723,6 +1732,7 @@ class SonataPreferences(
                 put(KEY_GAPLESS_ENABLED, current.gaplessEnabled)
                 put(KEY_CROSSFADE_ENABLED, current.crossfadeEnabled)
                 put(KEY_CROSSFADE_SECONDS, current.crossfadeSeconds)
+                put(KEY_AUTOMIX_ENABLED, current.automixEnabled)
                 put(KEY_NORMALIZATION_MODE, current.normalizationMode.id)
                 put(KEY_LOUDNESS_NORM_ENABLED, current.loudnessNormEnabled)
                 put(KEY_SKIP_SILENCE_ENABLED, current.skipSilenceEnabled)

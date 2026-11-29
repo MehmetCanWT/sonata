@@ -1,0 +1,346 @@
+package dev.sonata.android
+
+import android.content.Context
+import android.net.Uri
+import dev.sonata.android.data.AppLanguage
+import dev.sonata.android.data.SonataPreferences
+import dev.sonata.android.data.SonataSettingsState
+import dev.sonata.android.playback.AndroidAutomixEngine
+import dev.sonata.android.playback.AutomixPcmDecoder
+import dev.sonata.android.playback.DecodedAutomixPcmWindow
+import dev.sonata.android.playback.OrtAutomixRunner
+import dev.sonata.android.ui.i18n.resolveSonataStrings
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import uniffi.sonata_android.AndroidAutomixModelsStatus
+import uniffi.sonata_android.AndroidBeatThisMel
+import uniffi.sonata_android.AndroidTrack
+import uniffi.sonata_android.AndroidUmxhqStft
+import java.io.File
+import java.nio.file.Files
+
+class AutomixPreferencesAndFallbackTest {
+
+    private fun testTrack(id: String, album: String) = AndroidTrack(
+        id = id,
+        title = "Track $id",
+        artist = "Test Artist",
+        album = album,
+        durationSecs = 180uL,
+        thumbnailUrl = null,
+        liked = false,
+        albumId = null,
+        isExplicit = false,
+    )
+
+    @Test
+    fun automixEnabledDefaultsToFalseAndSurvivesSecretFreeBackupRoundTrip() {
+        val defaults = SonataSettingsState()
+        assertFalse(defaults.automixEnabled)
+
+        val enabledState = defaults.copy(
+            automixEnabled = true,
+            crossfadeEnabled = true,
+            crossfadeSeconds = 8,
+        )
+        val backupJson = SonataPreferences.formatBackupJson(
+            current = enabledState,
+            offsets = emptyMap(),
+            exportedAtMs = 1_700_000_000_000L,
+        )
+        assertTrue(backupJson.contains("\"automix_enabled\": true"))
+        assertFalse(backupJson.contains("discord_session_credential"))
+        assertFalse(backupJson.contains("ytm_session"))
+
+        val parsed = SonataPreferences.parseBackupJson(backupJson)
+        assertNotNull(parsed)
+        assertTrue(parsed!!.first.automixEnabled)
+        assertTrue(parsed.first.crossfadeEnabled)
+        assertEquals(8, parsed.first.crossfadeSeconds)
+
+        val disabledJson = SonataPreferences.formatBackupJson(
+            current = defaults,
+            offsets = emptyMap(),
+            exportedAtMs = 1_700_000_000_000L,
+        )
+        val parsedDisabled = SonataPreferences.parseBackupJson(disabledJson)
+        assertNotNull(parsedDisabled)
+        assertFalse(parsedDisabled!!.first.automixEnabled)
+    }
+
+    @Test
+    fun automixEngineFallsBackWhenDisabled() = runTest {
+        val gateway = FakeSonataEngineGateway()
+        val engine = AndroidAutomixEngine(gateway = gateway)
+
+        val plan = engine.planTransition(
+            context = null,
+            automixEnabled = false,
+            configuredCrossfadeSecs = 6,
+            videoMode = false,
+            repeatMode = 0,
+            shuffle = false,
+            currentIndex = 0,
+            nextIndex = 1,
+            currentTrack = testTrack("test-track-1", "Album A"),
+            nextTrack = testTrack("test-track-2", "Album B"),
+            outgoingDurationSecs = 180.0,
+            incomingDurationSecs = 180.0,
+            outgoingLocalUri = null,
+            incomingLocalUri = null,
+        )
+
+        assertEquals(AndroidAutomixEngine.KIND_PLAIN_CROSSFADE_FALLBACK, plan.kind)
+        assertEquals(6.0, plan.overlapSecs, 1e-6)
+        assertEquals(174.0, plan.outCueSecs, 1e-6)
+    }
+
+    @Test
+    fun automixEngineFallsBackWhenModelsNotDownloaded() = runTest {
+        val gateway = FakeSonataEngineGateway().apply {
+            fakeAutomixStatus = AndroidAutomixModelsStatus(
+                ready = false,
+                downloading = false,
+                modelsDir = "/tmp/missing-models",
+                totalBytes = 0uL,
+                presentFiles = emptyList(),
+                lastError = null,
+            )
+        }
+        val engine = AndroidAutomixEngine(gateway = gateway)
+
+        val plan = engine.planTransition(
+            context = null,
+            automixEnabled = true,
+            configuredCrossfadeSecs = 8,
+            videoMode = false,
+            repeatMode = 0,
+            shuffle = false,
+            currentIndex = 0,
+            nextIndex = 1,
+            currentTrack = testTrack("test-track-1", "Album A"),
+            nextTrack = testTrack("test-track-2", "Album B"),
+            outgoingDurationSecs = 180.0,
+            incomingDurationSecs = 180.0,
+            outgoingLocalUri = null,
+            incomingLocalUri = null,
+            outgoingLocalPath = "/tmp/test-1.flac",
+            incomingLocalPath = "/tmp/test-2.flac",
+        )
+
+        assertEquals(AndroidAutomixEngine.KIND_PLAIN_CROSSFADE_FALLBACK, plan.kind)
+        assertEquals("missing_track_analysis", plan.reason)
+        assertEquals(8.0, plan.overlapSecs, 1e-6)
+    }
+
+    @Test
+    fun automixEngineFallsBackWhenGatewayOrInferenceThrows() = runTest {
+        val modelsDir = Files.createTempDirectory("sonata_automix_test_models").toFile()
+        try {
+            File(modelsDir, "beat_this_final0_q8.onnx").writeBytes(byteArrayOf(1, 2, 3))
+            File(modelsDir, "vocals_umxhq_int8.onnx").writeBytes(byteArrayOf(4, 5, 6))
+
+            val failingRunner = object : OrtAutomixRunner {
+                override fun runBeatThis(
+                    modelFile: File,
+                    mel: AndroidBeatThisMel,
+                ): Pair<List<Float>, List<Float>> {
+                    error("synthetic ORT inference failure")
+                }
+
+                override fun runUmxhqVocals(modelFile: File, stft: AndroidUmxhqStft): List<Float> {
+                    error("synthetic ORT inference failure")
+                }
+            }
+            val fakeDecoder = object : AutomixPcmDecoder {
+                override suspend fun decodeWindow(
+                    context: Context?,
+                    mediaUri: Uri?,
+                    mediaPath: String?,
+                    isOutro: Boolean,
+                    knownDurationSecs: Double?,
+                ): DecodedAutomixPcmWindow = DecodedAutomixPcmWindow(
+                    mono22050 = List(22_050) { 0.1f },
+                    stereo44100 = List(44_100 * 2) { 0.1f },
+                    windowStartSecs = if (isOutro) 135.0 else 0.0,
+                    windowDurationSecs = 45.0,
+                    fullDurationSecs = 180.0,
+                )
+            }
+
+            val gateway = FakeSonataEngineGateway().apply {
+                fakeAutomixStatus = AndroidAutomixModelsStatus(
+                    ready = true,
+                    downloading = false,
+                    modelsDir = modelsDir.absolutePath,
+                    totalBytes = 6uL,
+                    presentFiles = listOf("beat_this_final0_q8.onnx", "vocals_umxhq_int8.onnx"),
+                    lastError = null,
+                )
+            }
+            val inferenceFailEngine = AndroidAutomixEngine(
+                gateway = gateway,
+                ortRunner = failingRunner,
+                pcmDecoder = fakeDecoder,
+            )
+            val inferenceFallback = inferenceFailEngine.planTransition(
+                context = null,
+                automixEnabled = true,
+                configuredCrossfadeSecs = 6,
+                videoMode = false,
+                repeatMode = 0,
+                shuffle = false,
+                currentIndex = 0,
+                nextIndex = 1,
+                currentTrack = testTrack("test-track-1", "Album A"),
+                nextTrack = testTrack("test-track-2", "Album B"),
+                outgoingDurationSecs = 180.0,
+                incomingDurationSecs = 180.0,
+                outgoingLocalUri = null,
+                incomingLocalUri = null,
+                outgoingLocalPath = "/tmp/test-1.flac",
+                incomingLocalPath = "/tmp/test-2.flac",
+            )
+            assertEquals(AndroidAutomixEngine.KIND_PLAIN_CROSSFADE_FALLBACK, inferenceFallback.kind)
+
+            // Also verify gateway failure during cache/planning falls back cleanly without throwing.
+            gateway.automixStatusHandler = { error("gateway unavailable") }
+            gateway.getCachedTrackAnalysisHandler = { error("cache unavailable") }
+            gateway.planAutomixTransitionHandler = { _, _, _, _, _, _, _, _, _, _, _, _, _, _ ->
+                error("planner unavailable")
+            }
+            val gatewayFallback = inferenceFailEngine.planTransition(
+                context = null,
+                automixEnabled = true,
+                configuredCrossfadeSecs = 6,
+                videoMode = false,
+                repeatMode = 0,
+                shuffle = false,
+                currentIndex = 0,
+                nextIndex = 1,
+                currentTrack = testTrack("test-track-1", "Album A"),
+                nextTrack = testTrack("test-track-2", "Album B"),
+                outgoingDurationSecs = 180.0,
+                incomingDurationSecs = 180.0,
+                outgoingLocalUri = null,
+                incomingLocalUri = null,
+            )
+            assertEquals(AndroidAutomixEngine.KIND_PLAIN_CROSSFADE_FALLBACK, gatewayFallback.kind)
+            assertEquals("gateway_unavailable_fallback", gatewayFallback.reason)
+            assertEquals(6.0, gatewayFallback.overlapSecs, 1e-6)
+        } finally {
+            modelsDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun automixEngineAnalyzesLocalTracksCachesAndPlansBeatAlignedCrossfade() = runTest {
+        val modelsDir = Files.createTempDirectory("sonata_automix_ready_models").toFile()
+        try {
+            File(modelsDir, "beat_this_final0_q8.onnx").writeBytes(byteArrayOf(1, 2, 3))
+            File(modelsDir, "vocals_umxhq_int8.onnx").writeBytes(byteArrayOf(4, 5, 6))
+
+            var ortCalls = 0
+            val fakeRunner = object : OrtAutomixRunner {
+                override fun runBeatThis(
+                    modelFile: File,
+                    mel: AndroidBeatThisMel,
+                ): Pair<List<Float>, List<Float>> {
+                    ortCalls += 1
+                    val frames = mel.frames.toInt().coerceAtLeast(1)
+                    return List(frames) { 0f } to List(frames) { 0f }
+                }
+
+                override fun runUmxhqVocals(modelFile: File, stft: AndroidUmxhqStft): List<Float> {
+                    ortCalls += 1
+                    return List(stft.data.size) { 0.05f }
+                }
+            }
+            val fakeDecoder = object : AutomixPcmDecoder {
+                override suspend fun decodeWindow(
+                    context: Context?,
+                    mediaUri: Uri?,
+                    mediaPath: String?,
+                    isOutro: Boolean,
+                    knownDurationSecs: Double?,
+                ): DecodedAutomixPcmWindow = DecodedAutomixPcmWindow(
+                    mono22050 = List(22_050) { 0.1f },
+                    stereo44100 = List(44_100 * 2) { 0.1f },
+                    windowStartSecs = if (isOutro) 135.0 else 0.0,
+                    windowDurationSecs = 45.0,
+                    fullDurationSecs = 180.0,
+                )
+            }
+
+            val gateway = FakeSonataEngineGateway().apply {
+                fakeAutomixStatus = AndroidAutomixModelsStatus(
+                    ready = true,
+                    downloading = false,
+                    modelsDir = modelsDir.absolutePath,
+                    totalBytes = 6uL,
+                    presentFiles = listOf("beat_this_final0_q8.onnx", "vocals_umxhq_int8.onnx"),
+                    lastError = null,
+                )
+                decodeBeatThisActivationsHandler = { _, _ ->
+                    uniffi.sonata_android.AndroidDecodedBeats(
+                        bpm = 120.0,
+                        beatsSecs = (0..80).map { it * 0.5 },
+                        downbeatsSecs = (0..20).map { it * 2.0 },
+                    )
+                }
+            }
+
+            val engine = AndroidAutomixEngine(
+                gateway = gateway,
+                ortRunner = fakeRunner,
+                pcmDecoder = fakeDecoder,
+            )
+            val plan = engine.planTransition(
+                context = null,
+                automixEnabled = true,
+                configuredCrossfadeSecs = 8,
+                videoMode = false,
+                repeatMode = 0,
+                shuffle = false,
+                currentIndex = 0,
+                nextIndex = 1,
+                currentTrack = testTrack("test-track-1", "Album A"),
+                nextTrack = testTrack("test-track-2", "Album B"),
+                outgoingDurationSecs = 180.0,
+                incomingDurationSecs = 180.0,
+                outgoingLocalUri = null,
+                incomingLocalUri = null,
+                outgoingLocalPath = "/tmp/test-1.flac",
+                incomingLocalPath = "/tmp/test-2.flac",
+            )
+
+            assertEquals(AndroidAutomixEngine.KIND_BEAT_ALIGNED_CROSSFADE, plan.kind)
+            assertEquals(4, ortCalls) // 2 models x 2 tracks
+            assertNotNull(gateway.fakeTrackAnalyses["test-track-1"])
+            assertNotNull(gateway.fakeTrackAnalyses["test-track-2"])
+            assertTrue(gateway.fakeTrackAnalyses["test-track-1"]!!.beatsSecs.last() >= 135.0)
+        } finally {
+            modelsDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun automixLocalizationProvidesNonEmptyEnTrRuStrings() {
+        listOf(AppLanguage.ENGLISH, AppLanguage.TURKISH, AppLanguage.RUSSIAN).forEach { lang ->
+            val strings = resolveSonataStrings(lang)
+            assertTrue(strings.automixTitle.isNotBlank())
+            assertTrue(strings.automixDesc.isNotBlank())
+            assertTrue(strings.automixModelsLabel.isNotBlank())
+            assertTrue(strings.automixModelsReady.isNotBlank())
+            assertTrue(strings.automixModelsMissing.isNotBlank())
+            assertTrue(strings.automixModelsDownloading.isNotBlank())
+            assertTrue(strings.automixDownloadModels.isNotBlank())
+            assertTrue(strings.automixDeleteModels.isNotBlank())
+            assertTrue(strings.automixModelsFallbackHint.isNotBlank())
+        }
+    }
+}

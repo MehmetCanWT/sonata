@@ -35,3 +35,7 @@
 -dontwarn com.hierynomus.**
 -dontwarn net.engio.mbassy.**
 -dontwarn javax.el.**
+
+# ONNX Runtime Android (Automix)
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**

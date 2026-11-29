@@ -105,6 +105,7 @@ import dev.sonata.android.ui.screens.settings.localizedTitle
 import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import uniffi.sonata_android.AndroidAccountProfile
+import uniffi.sonata_android.AndroidAutomixModelsStatus
 import uniffi.sonata_android.AndroidLastFmConfig
 import uniffi.sonata_android.AndroidListenBrainzConfig
 import uniffi.sonata_android.AndroidScrobbleConfig
@@ -202,6 +203,9 @@ fun SonataSettingsScreen(
     smartSyncStatus: SmartSyncStatus = SmartSyncStatus(),
     onTriggerSmartSync: () -> Unit = {},
     onCancelSmartSync: () -> Unit = {},
+    automixModelsStatus: AndroidAutomixModelsStatus? = null,
+    onDownloadAutomixModels: () -> Unit = {},
+    onDeleteAutomixModels: () -> Unit = {},
 ) {
     val strings = LocalSonataStrings.current
     val srcStrings = remember(settings.appLanguage) { sourcesStrings(settings.appLanguage) }
@@ -701,6 +705,9 @@ fun SonataSettingsScreen(
                                             "Crossfade",
                                             "Geçiş",
                                             "Кроссфейд",
+                                            "Automix",
+                                            "ONNX",
+                                            "Автомикс",
                                             "Skip Silence",
                                             "Sleep Timer",
                                             "Fade Out",
@@ -730,6 +737,9 @@ fun SonataSettingsScreen(
                                             accentTint = accentTint,
                                             onUpdateSettings = onUpdateSettings,
                                             activeOutputDevice = activeOutputDevice,
+                                            automixModelsStatus = automixModelsStatus,
+                                            onDownloadAutomixModels = onDownloadAutomixModels,
+                                            onDeleteAutomixModels = onDeleteAutomixModels,
                                         )
                                         Spacer(Modifier.height(14.dp))
                                     }
@@ -1065,6 +1075,9 @@ fun SonataSettingsScreen(
                                         accentTint = accentTint,
                                         onUpdateSettings = onUpdateSettings,
                                         activeOutputDevice = activeOutputDevice,
+                                        automixModelsStatus = automixModelsStatus,
+                                        onDownloadAutomixModels = onDownloadAutomixModels,
+                                        onDeleteAutomixModels = onDeleteAutomixModels,
                                     )
 
                                     SettingsCategory.CONNECT -> ConnectCategoryContent(

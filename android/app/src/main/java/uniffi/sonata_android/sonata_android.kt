@@ -921,6 +921,30 @@ internal open class UniffiVTableCallbackInterfaceAndroidJsCipherSolver(
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -944,6 +968,10 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_attribute_personal
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_authenticate_jellyfin(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_automix_model_specs(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_automix_models_status(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_browse_webdav_folder(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_check_for_updates(
@@ -952,15 +980,29 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_check_for_updates_
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_clear_lyrics_cache(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_compute_beat_this_mel(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_compute_intro_outro_and_rms(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_compute_umxhq_stft_mag(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_compute_vocal_activity_envelope(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_create_personal_playlist(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_create_playlist(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_decode_beat_this_activations(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_deduplicate_personal_playlist(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_delete_automix_models(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_delete_personal_playlist(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_delete_server(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_download_automix_models(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_edit_playlist_metadata(
 ): Short
@@ -1008,6 +1050,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_account
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_library_playlists(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_track_analysis(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_scrobble_config(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_server_album(
@@ -1029,6 +1073,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_list_server_librar
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_list_server_playlists(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_list_servers(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_plan_automix_transition(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_probe_server_health(
 ): Short
@@ -1071,6 +1117,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_stream(
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_run_server_speed_test(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_save_scrobble_config(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_save_track_analysis(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_scrobble_now_playing(
 ): Short
@@ -1176,6 +1224,10 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_attribute_personal_track
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_authenticate_jellyfin(`ptr`: Pointer,`baseUrl`: RustBuffer.ByValue,`username`: RustBuffer.ByValue,`password`: RustBuffer.ByValue,`deviceId`: RustBuffer.ByValue,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_automix_model_specs(`ptr`: Pointer,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_automix_models_status(`ptr`: Pointer,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_browse_webdav_folder(`ptr`: Pointer,`serverId`: RustBuffer.ByValue,`folderPath`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_check_for_updates(`ptr`: Pointer,
@@ -1184,15 +1236,29 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_check_for_updates_for_ve
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_clear_lyrics_cache(`ptr`: Pointer,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_compute_beat_this_mel(`ptr`: Pointer,`monoPcm22050`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_compute_intro_outro_and_rms(`ptr`: Pointer,`monoPcm22050`: RustBuffer.ByValue,`vocalActivity`: RustBuffer.ByValue,`durationSecs`: Double,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_compute_umxhq_stft_mag(`ptr`: Pointer,`stereoPcm44100`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_compute_vocal_activity_envelope(`ptr`: Pointer,`mixMag`: RustBuffer.ByValue,`vocalsMag`: RustBuffer.ByValue,`frames`: Int,`channels`: Int,`freqBins`: Int,`hopSecs`: Double,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_create_personal_playlist(`ptr`: Pointer,`name`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_create_playlist(`ptr`: Pointer,`title`: RustBuffer.ByValue,`description`: RustBuffer.ByValue,`videoIds`: RustBuffer.ByValue,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_decode_beat_this_activations(`ptr`: Pointer,`beatLogits`: RustBuffer.ByValue,`downbeatLogits`: RustBuffer.ByValue,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_deduplicate_personal_playlist(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_delete_automix_models(`ptr`: Pointer,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_delete_personal_playlist(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_delete_server(`ptr`: Pointer,`serverId`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_download_automix_models(`ptr`: Pointer,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_edit_playlist_metadata(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,`description`: RustBuffer.ByValue,`privacy`: RustBuffer.ByValue,
 ): Long
@@ -1240,6 +1306,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_get_cached_account_profi
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_get_cached_library_playlists(`ptr`: Pointer,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_get_cached_track_analysis(`ptr`: Pointer,`trackId`: RustBuffer.ByValue,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_get_scrobble_config(`ptr`: Pointer,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_get_server_album(`ptr`: Pointer,`albumId`: RustBuffer.ByValue,
@@ -1261,6 +1329,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_list_server_libraries(`p
 fun uniffi_sonata_android_fn_method_sonataandroidengine_list_server_playlists(`ptr`: Pointer,`serverId`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_list_servers(`ptr`: Pointer,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_plan_automix_transition(`ptr`: Pointer,`automixEnabled`: Byte,`configuredCrossfadeSecs`: Byte,`videoMode`: Byte,`audioExclusive`: Byte,`repeatMode`: Byte,`shuffle`: Byte,`currentIndex`: RustBuffer.ByValue,`nextIndex`: RustBuffer.ByValue,`currentTrack`: RustBuffer.ByValue,`nextTrack`: RustBuffer.ByValue,`outgoingDurationSecs`: Double,`incomingDurationSecs`: RustBuffer.ByValue,`outgoingAnalysis`: RustBuffer.ByValue,`incomingAnalysis`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_probe_server_health(`ptr`: Pointer,`serverId`: RustBuffer.ByValue,
 ): Long
@@ -1303,6 +1373,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_resolve_stream(`ptr`: Po
 fun uniffi_sonata_android_fn_method_sonataandroidengine_run_server_speed_test(`ptr`: Pointer,`serverId`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_save_scrobble_config(`ptr`: Pointer,`config`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_save_track_analysis(`ptr`: Pointer,`analysis`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_scrobble_now_playing(`ptr`: Pointer,`track`: RustBuffer.ByValue,
 ): Long
@@ -1478,6 +1550,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_authenticate_jellyfin() != 1906.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_automix_model_specs() != 55524.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_automix_models_status() != 63811.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_browse_webdav_folder() != 9767.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1490,19 +1568,40 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_clear_lyrics_cache() != 9624.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_compute_beat_this_mel() != 15981.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_compute_intro_outro_and_rms() != 38890.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_compute_umxhq_stft_mag() != 26957.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_compute_vocal_activity_envelope() != 63790.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_create_personal_playlist() != 16441.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_create_playlist() != 31585.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_decode_beat_this_activations() != 6779.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_deduplicate_personal_playlist() != 7520.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_delete_automix_models() != 24003.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_delete_personal_playlist() != 63445.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_delete_server() != 39641.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_download_automix_models() != 40125.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_edit_playlist_metadata() != 5729.toShort()) {
@@ -1574,6 +1673,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_library_playlists() != 9821.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_track_analysis() != 20044.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_scrobble_config() != 33606.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1605,6 +1707,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_list_servers() != 2407.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_plan_automix_transition() != 57553.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_probe_server_health() != 17782.toShort()) {
@@ -1668,6 +1773,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_save_scrobble_config() != 12903.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_save_track_analysis() != 16148.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_scrobble_now_playing() != 55690.toShort()) {
@@ -1947,6 +2055,29 @@ private class JavaLangRefCleanable(
 /**
  * @suppress
  */
+public object FfiConverterUByte: FfiConverter<UByte, Byte> {
+    override fun lift(value: Byte): UByte {
+        return value.toUByte()
+    }
+
+    override fun read(buf: ByteBuffer): UByte {
+        return lift(buf.get())
+    }
+
+    override fun lower(value: UByte): Byte {
+        return value.toByte()
+    }
+
+    override fun allocationSize(value: UByte) = 1UL
+
+    override fun write(value: UByte, buf: ByteBuffer) {
+        buf.put(value.toByte())
+    }
+}
+
+/**
+ * @suppress
+ */
 public object FfiConverterUInt: FfiConverter<UInt, Int> {
     override fun lift(value: Int): UInt {
         return value.toUInt()
@@ -1987,6 +2118,29 @@ public object FfiConverterULong: FfiConverter<ULong, Long> {
 
     override fun write(value: ULong, buf: ByteBuffer) {
         buf.putLong(value.toLong())
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterLong: FfiConverter<Long, Long> {
+    override fun lift(value: Long): Long {
+        return value
+    }
+
+    override fun read(buf: ByteBuffer): Long {
+        return buf.getLong()
+    }
+
+    override fun lower(value: Long): Long {
+        return value
+    }
+
+    override fun allocationSize(value: Long) = 8UL
+
+    override fun write(value: Long, buf: ByteBuffer) {
+        buf.putLong(value)
     }
 }
 
@@ -2257,6 +2411,16 @@ public interface SonataAndroidEngineInterface {
     suspend fun `authenticateJellyfin`(`baseUrl`: kotlin.String, `username`: kotlin.String, `password`: kotlin.String, `deviceId`: kotlin.String): AndroidJellyfinAuth
     
     /**
+     * Returns metadata specs for the Automix ONNX models (merging cached manifest digests when present).
+     */
+    suspend fun `automixModelSpecs`(): List<AndroidAutomixModelSpec>
+    
+    /**
+     * Inspects the private Automix ONNX models directory off the calling thread.
+     */
+    suspend fun `automixModelsStatus`(): AndroidAutomixModelsStatus
+    
+    /**
      * Lists immediate subfolders and audio tracks for a WebDAV folder path (`None` = root).
      */
     suspend fun `browseWebdavFolder`(`serverId`: kotlin.String, `folderPath`: kotlin.String?): AndroidWebDavListing
@@ -2277,6 +2441,26 @@ public interface SonataAndroidEngineInterface {
     suspend fun `clearLyricsCache`()
     
     /**
+     * Computes Beat This log-Mel spectrogram (`[1, frames, 128]`) from mono 22,050 Hz PCM.
+     */
+    suspend fun `computeBeatThisMel`(`monoPcm22050`: List<kotlin.Float>): AndroidBeatThisMel
+    
+    /**
+     * Computes intro/outro boundaries and RMS loudness in dBFS from mono 22,050 Hz PCM.
+     */
+    suspend fun `computeIntroOutroAndRms`(`monoPcm22050`: List<kotlin.Float>, `vocalActivity`: List<kotlin.Float>, `durationSecs`: kotlin.Double): AndroidIntroOutroAndRms
+    
+    /**
+     * Computes UMX-HQ stereo STFT magnitude (`[1, frames, 2, 2049]`) from stereo 44,100 Hz PCM.
+     */
+    suspend fun `computeUmxhqStftMag`(`stereoPcm44100`: List<kotlin.Float>): AndroidUmxhqStft
+    
+    /**
+     * Computes the `[0.0, 1.0]` vocal-activity envelope from mix and vocal STFT magnitudes.
+     */
+    suspend fun `computeVocalActivityEnvelope`(`mixMag`: List<kotlin.Float>, `vocalsMag`: List<kotlin.Float>, `frames`: kotlin.UInt, `channels`: kotlin.UInt, `freqBins`: kotlin.UInt, `hopSecs`: kotlin.Double): List<kotlin.Float>
+    
+    /**
      * Creates a new locally persisted personal playlist.
      */
     suspend fun `createPersonalPlaylist`(`name`: kotlin.String): AndroidPersonalPlaylist
@@ -2287,9 +2471,19 @@ public interface SonataAndroidEngineInterface {
     suspend fun `createPlaylist`(`title`: kotlin.String, `description`: kotlin.String, `videoIds`: List<kotlin.String>): kotlin.String
     
     /**
+     * Decodes Beat This frame-level logits into beat/downbeat cues and octave-normalized BPM.
+     */
+    suspend fun `decodeBeatThisActivations`(`beatLogits`: List<kotlin.Float>, `downbeatLogits`: List<kotlin.Float>): AndroidDecodedBeats
+    
+    /**
      * Removes duplicate tracks from a personal playlist while preserving first-seen order.
      */
     suspend fun `deduplicatePersonalPlaylist`(`playlistId`: kotlin.String): AndroidDeduplicateResult
+    
+    /**
+     * Deletes cached Automix ONNX models and partial files from disk.
+     */
+    suspend fun `deleteAutomixModels`(): AndroidAutomixModelsStatus
     
     /**
      * Deletes a locally persisted personal playlist by ID.
@@ -2300,6 +2494,11 @@ public interface SonataAndroidEngineInterface {
      * Deletes a configured self-hosted music server profile by `server_id`.
      */
     suspend fun `deleteServer`(`serverId`: kotlin.String): List<AndroidServerProfile>
+    
+    /**
+     * Downloads and SHA-256 verifies Automix ONNX models into `CorePaths::automix_models_dir()`.
+     */
+    suspend fun `downloadAutomixModels`(): AndroidAutomixModelsStatus
     
     /**
      * Updates a user-owned YouTube Music playlist's title, description, and/or privacy status.
@@ -2419,6 +2618,11 @@ public interface SonataAndroidEngineInterface {
     suspend fun `getCachedLibraryPlaylists`(): List<AndroidPlaylist>
     
     /**
+     * Loads cached Automix `TrackAnalysis` from SQLite off the calling thread.
+     */
+    suspend fun `getCachedTrackAnalysis`(`trackId`: kotlin.String): AndroidTrackAnalysis?
+    
+    /**
      * Loads persisted Last.fm and ListenBrainz scrobbling configuration (`scrobble.json`).
      */
     suspend fun `getScrobbleConfig`(): AndroidScrobbleConfig
@@ -2472,6 +2676,11 @@ public interface SonataAndroidEngineInterface {
      * Lists all configured self-hosted music servers (`Jellyfin`, `Subsonic`, `WebDAV`, `SMB`).
      */
     suspend fun `listServers`(): List<AndroidServerProfile>
+    
+    /**
+     * Plans a beat-aligned, vocal-clash-aware Automix transition or plain/bypass fallback.
+     */
+    suspend fun `planAutomixTransition`(`automixEnabled`: kotlin.Boolean, `configuredCrossfadeSecs`: kotlin.UByte, `videoMode`: kotlin.Boolean, `audioExclusive`: kotlin.Boolean, `repeatMode`: kotlin.UByte, `shuffle`: kotlin.Boolean, `currentIndex`: kotlin.UInt?, `nextIndex`: kotlin.UInt?, `currentTrack`: AndroidTrack?, `nextTrack`: AndroidTrack?, `outgoingDurationSecs`: kotlin.Double, `incomingDurationSecs`: kotlin.Double?, `outgoingAnalysis`: AndroidTrackAnalysis?, `incomingAnalysis`: AndroidTrackAnalysis?): AndroidTransitionPlan
     
     /**
      * Probes reachability and measures round-trip ping latency for a persisted server.
@@ -2578,6 +2787,11 @@ public interface SonataAndroidEngineInterface {
      * Atomically saves Last.fm and ListenBrainz scrobbling configuration (`0o700` dir / `0o600` file).
      */
     suspend fun `saveScrobbleConfig`(`config`: AndroidScrobbleConfig): AndroidScrobbleConfig
+    
+    /**
+     * Persists an Automix `TrackAnalysis` record into SQLite off the calling thread.
+     */
+    suspend fun `saveTrackAnalysis`(`analysis`: AndroidTrackAnalysis)
     
     /**
      * Sends a `Now Playing` update to configured Last.fm / ListenBrainz scrobblers.
@@ -2859,6 +3073,52 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Returns metadata specs for the Automix ONNX models (merging cached manifest digests when present).
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `automixModelSpecs`() : List<AndroidAutomixModelSpec> {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_automix_model_specs(
+                thisPtr,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeAndroidAutomixModelSpec.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Inspects the private Automix ONNX models directory off the calling thread.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `automixModelsStatus`() : AndroidAutomixModelsStatus {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_automix_models_status(
+                thisPtr,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidAutomixModelsStatus.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
      * Lists immediate subfolders and audio tracks for a WebDAV folder path (`None` = root).
      */
     @Throws(SonataAndroidException::class)
@@ -2955,6 +3215,98 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Computes Beat This log-Mel spectrogram (`[1, frames, 128]`) from mono 22,050 Hz PCM.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `computeBeatThisMel`(`monoPcm22050`: List<kotlin.Float>) : AndroidBeatThisMel {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_compute_beat_this_mel(
+                thisPtr,
+                FfiConverterSequenceFloat.lower(`monoPcm22050`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidBeatThisMel.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Computes intro/outro boundaries and RMS loudness in dBFS from mono 22,050 Hz PCM.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `computeIntroOutroAndRms`(`monoPcm22050`: List<kotlin.Float>, `vocalActivity`: List<kotlin.Float>, `durationSecs`: kotlin.Double) : AndroidIntroOutroAndRms {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_compute_intro_outro_and_rms(
+                thisPtr,
+                FfiConverterSequenceFloat.lower(`monoPcm22050`),FfiConverterSequenceFloat.lower(`vocalActivity`),FfiConverterDouble.lower(`durationSecs`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidIntroOutroAndRms.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Computes UMX-HQ stereo STFT magnitude (`[1, frames, 2, 2049]`) from stereo 44,100 Hz PCM.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `computeUmxhqStftMag`(`stereoPcm44100`: List<kotlin.Float>) : AndroidUmxhqStft {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_compute_umxhq_stft_mag(
+                thisPtr,
+                FfiConverterSequenceFloat.lower(`stereoPcm44100`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidUmxhqStft.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Computes the `[0.0, 1.0]` vocal-activity envelope from mix and vocal STFT magnitudes.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `computeVocalActivityEnvelope`(`mixMag`: List<kotlin.Float>, `vocalsMag`: List<kotlin.Float>, `frames`: kotlin.UInt, `channels`: kotlin.UInt, `freqBins`: kotlin.UInt, `hopSecs`: kotlin.Double) : List<kotlin.Float> {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_compute_vocal_activity_envelope(
+                thisPtr,
+                FfiConverterSequenceFloat.lower(`mixMag`),FfiConverterSequenceFloat.lower(`vocalsMag`),FfiConverterUInt.lower(`frames`),FfiConverterUInt.lower(`channels`),FfiConverterUInt.lower(`freqBins`),FfiConverterDouble.lower(`hopSecs`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceFloat.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
      * Creates a new locally persisted personal playlist.
      */
     @Throws(SonataAndroidException::class)
@@ -3003,6 +3355,29 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Decodes Beat This frame-level logits into beat/downbeat cues and octave-normalized BPM.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `decodeBeatThisActivations`(`beatLogits`: List<kotlin.Float>, `downbeatLogits`: List<kotlin.Float>) : AndroidDecodedBeats {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_decode_beat_this_activations(
+                thisPtr,
+                FfiConverterSequenceFloat.lower(`beatLogits`),FfiConverterSequenceFloat.lower(`downbeatLogits`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidDecodedBeats.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
      * Removes duplicate tracks from a personal playlist while preserving first-seen order.
      */
     @Throws(SonataAndroidException::class)
@@ -3020,6 +3395,30 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterTypeAndroidDeduplicateResult.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Deletes cached Automix ONNX models and partial files from disk.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `deleteAutomixModels`() : AndroidAutomixModelsStatus {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_delete_automix_models(
+                thisPtr,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidAutomixModelsStatus.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -3068,6 +3467,30 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterSequenceTypeAndroidServerProfile.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Downloads and SHA-256 verifies Automix ONNX models into `CorePaths::automix_models_dir()`.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `downloadAutomixModels`() : AndroidAutomixModelsStatus {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_download_automix_models(
+                thisPtr,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidAutomixModelsStatus.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -3624,6 +4047,29 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Loads cached Automix `TrackAnalysis` from SQLite off the calling thread.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `getCachedTrackAnalysis`(`trackId`: kotlin.String) : AndroidTrackAnalysis? {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_get_cached_track_analysis(
+                thisPtr,
+                FfiConverterString.lower(`trackId`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterOptionalTypeAndroidTrackAnalysis.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
      * Loads persisted Last.fm and ListenBrainz scrobbling configuration (`scrobble.json`).
      */
     @Throws(SonataAndroidException::class)
@@ -3874,6 +4320,29 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { FfiConverterSequenceTypeAndroidServerProfile.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Plans a beat-aligned, vocal-clash-aware Automix transition or plain/bypass fallback.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `planAutomixTransition`(`automixEnabled`: kotlin.Boolean, `configuredCrossfadeSecs`: kotlin.UByte, `videoMode`: kotlin.Boolean, `audioExclusive`: kotlin.Boolean, `repeatMode`: kotlin.UByte, `shuffle`: kotlin.Boolean, `currentIndex`: kotlin.UInt?, `nextIndex`: kotlin.UInt?, `currentTrack`: AndroidTrack?, `nextTrack`: AndroidTrack?, `outgoingDurationSecs`: kotlin.Double, `incomingDurationSecs`: kotlin.Double?, `outgoingAnalysis`: AndroidTrackAnalysis?, `incomingAnalysis`: AndroidTrackAnalysis?) : AndroidTransitionPlan {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_plan_automix_transition(
+                thisPtr,
+                FfiConverterBoolean.lower(`automixEnabled`),FfiConverterUByte.lower(`configuredCrossfadeSecs`),FfiConverterBoolean.lower(`videoMode`),FfiConverterBoolean.lower(`audioExclusive`),FfiConverterUByte.lower(`repeatMode`),FfiConverterBoolean.lower(`shuffle`),FfiConverterOptionalUInt.lower(`currentIndex`),FfiConverterOptionalUInt.lower(`nextIndex`),FfiConverterOptionalTypeAndroidTrack.lower(`currentTrack`),FfiConverterOptionalTypeAndroidTrack.lower(`nextTrack`),FfiConverterDouble.lower(`outgoingDurationSecs`),FfiConverterOptionalDouble.lower(`incomingDurationSecs`),FfiConverterOptionalTypeAndroidTrackAnalysis.lower(`outgoingAnalysis`),FfiConverterOptionalTypeAndroidTrackAnalysis.lower(`incomingAnalysis`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidTransitionPlan.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
     )
     }
 
@@ -4375,6 +4844,31 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterTypeAndroidScrobbleConfig.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Persists an Automix `TrackAnalysis` record into SQLite off the calling thread.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `saveTrackAnalysis`(`analysis`: AndroidTrackAnalysis) {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_save_track_analysis(
+                thisPtr,
+                FfiConverterTypeAndroidTrackAnalysis.lower(`analysis`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -5013,6 +5507,174 @@ public object FfiConverterTypeAndroidArtistStat: FfiConverterRustBuffer<AndroidA
 
 
 
+data class AndroidAutomixModelSpec (
+    var `kind`: kotlin.String, 
+    var `filename`: kotlin.String, 
+    var `releaseTag`: kotlin.String, 
+    var `downloadUrl`: kotlin.String, 
+    var `sha256`: kotlin.String, 
+    var `sizeBytes`: kotlin.ULong
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidAutomixModelSpec: FfiConverterRustBuffer<AndroidAutomixModelSpec> {
+    override fun read(buf: ByteBuffer): AndroidAutomixModelSpec {
+        return AndroidAutomixModelSpec(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidAutomixModelSpec) = (
+            FfiConverterString.allocationSize(value.`kind`) +
+            FfiConverterString.allocationSize(value.`filename`) +
+            FfiConverterString.allocationSize(value.`releaseTag`) +
+            FfiConverterString.allocationSize(value.`downloadUrl`) +
+            FfiConverterString.allocationSize(value.`sha256`) +
+            FfiConverterULong.allocationSize(value.`sizeBytes`)
+    )
+
+    override fun write(value: AndroidAutomixModelSpec, buf: ByteBuffer) {
+            FfiConverterString.write(value.`kind`, buf)
+            FfiConverterString.write(value.`filename`, buf)
+            FfiConverterString.write(value.`releaseTag`, buf)
+            FfiConverterString.write(value.`downloadUrl`, buf)
+            FfiConverterString.write(value.`sha256`, buf)
+            FfiConverterULong.write(value.`sizeBytes`, buf)
+    }
+}
+
+
+
+data class AndroidAutomixModelsStatus (
+    var `ready`: kotlin.Boolean, 
+    var `downloading`: kotlin.Boolean, 
+    var `modelsDir`: kotlin.String, 
+    var `totalBytes`: kotlin.ULong, 
+    var `presentFiles`: List<kotlin.String>, 
+    var `lastError`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidAutomixModelsStatus: FfiConverterRustBuffer<AndroidAutomixModelsStatus> {
+    override fun read(buf: ByteBuffer): AndroidAutomixModelsStatus {
+        return AndroidAutomixModelsStatus(
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidAutomixModelsStatus) = (
+            FfiConverterBoolean.allocationSize(value.`ready`) +
+            FfiConverterBoolean.allocationSize(value.`downloading`) +
+            FfiConverterString.allocationSize(value.`modelsDir`) +
+            FfiConverterULong.allocationSize(value.`totalBytes`) +
+            FfiConverterSequenceString.allocationSize(value.`presentFiles`) +
+            FfiConverterOptionalString.allocationSize(value.`lastError`)
+    )
+
+    override fun write(value: AndroidAutomixModelsStatus, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`ready`, buf)
+            FfiConverterBoolean.write(value.`downloading`, buf)
+            FfiConverterString.write(value.`modelsDir`, buf)
+            FfiConverterULong.write(value.`totalBytes`, buf)
+            FfiConverterSequenceString.write(value.`presentFiles`, buf)
+            FfiConverterOptionalString.write(value.`lastError`, buf)
+    }
+}
+
+
+
+data class AndroidBeatThisMel (
+    var `frames`: kotlin.UInt, 
+    var `nMels`: kotlin.UInt, 
+    var `data`: List<kotlin.Float>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidBeatThisMel: FfiConverterRustBuffer<AndroidBeatThisMel> {
+    override fun read(buf: ByteBuffer): AndroidBeatThisMel {
+        return AndroidBeatThisMel(
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterSequenceFloat.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidBeatThisMel) = (
+            FfiConverterUInt.allocationSize(value.`frames`) +
+            FfiConverterUInt.allocationSize(value.`nMels`) +
+            FfiConverterSequenceFloat.allocationSize(value.`data`)
+    )
+
+    override fun write(value: AndroidBeatThisMel, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`frames`, buf)
+            FfiConverterUInt.write(value.`nMels`, buf)
+            FfiConverterSequenceFloat.write(value.`data`, buf)
+    }
+}
+
+
+
+data class AndroidDecodedBeats (
+    var `bpm`: kotlin.Double?, 
+    var `beatsSecs`: List<kotlin.Double>, 
+    var `downbeatsSecs`: List<kotlin.Double>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidDecodedBeats: FfiConverterRustBuffer<AndroidDecodedBeats> {
+    override fun read(buf: ByteBuffer): AndroidDecodedBeats {
+        return AndroidDecodedBeats(
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterSequenceDouble.read(buf),
+            FfiConverterSequenceDouble.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidDecodedBeats) = (
+            FfiConverterOptionalDouble.allocationSize(value.`bpm`) +
+            FfiConverterSequenceDouble.allocationSize(value.`beatsSecs`) +
+            FfiConverterSequenceDouble.allocationSize(value.`downbeatsSecs`)
+    )
+
+    override fun write(value: AndroidDecodedBeats, buf: ByteBuffer) {
+            FfiConverterOptionalDouble.write(value.`bpm`, buf)
+            FfiConverterSequenceDouble.write(value.`beatsSecs`, buf)
+            FfiConverterSequenceDouble.write(value.`downbeatsSecs`, buf)
+    }
+}
+
+
+
 data class AndroidDeduplicateResult (
     var `playlist`: AndroidPersonalPlaylist, 
     var `removedCount`: kotlin.UInt
@@ -5188,6 +5850,42 @@ public object FfiConverterTypeAndroidHomeShelf: FfiConverterRustBuffer<AndroidHo
             FfiConverterString.write(value.`title`, buf)
             FfiConverterSequenceTypeAndroidTrack.write(value.`tracks`, buf)
             FfiConverterSequenceTypeAndroidHomeCard.write(value.`cards`, buf)
+    }
+}
+
+
+
+data class AndroidIntroOutroAndRms (
+    var `introEndSecs`: kotlin.Double?, 
+    var `outroStartSecs`: kotlin.Double?, 
+    var `loudnessRmsDb`: kotlin.Double
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidIntroOutroAndRms: FfiConverterRustBuffer<AndroidIntroOutroAndRms> {
+    override fun read(buf: ByteBuffer): AndroidIntroOutroAndRms {
+        return AndroidIntroOutroAndRms(
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterDouble.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidIntroOutroAndRms) = (
+            FfiConverterOptionalDouble.allocationSize(value.`introEndSecs`) +
+            FfiConverterOptionalDouble.allocationSize(value.`outroStartSecs`) +
+            FfiConverterDouble.allocationSize(value.`loudnessRmsDb`)
+    )
+
+    override fun write(value: AndroidIntroOutroAndRms, buf: ByteBuffer) {
+            FfiConverterOptionalDouble.write(value.`introEndSecs`, buf)
+            FfiConverterOptionalDouble.write(value.`outroStartSecs`, buf)
+            FfiConverterDouble.write(value.`loudnessRmsDb`, buf)
     }
 }
 
@@ -6397,6 +7095,74 @@ public object FfiConverterTypeAndroidTrack: FfiConverterRustBuffer<AndroidTrack>
 
 
 
+data class AndroidTrackAnalysis (
+    var `trackId`: kotlin.String, 
+    var `analysisVersion`: kotlin.UInt, 
+    var `durationSecs`: kotlin.Double, 
+    var `bpm`: kotlin.Double?, 
+    var `beatsSecs`: List<kotlin.Double>, 
+    var `downbeatsSecs`: List<kotlin.Double>, 
+    var `vocalActivity`: List<kotlin.Float>, 
+    var `introEndSecs`: kotlin.Double?, 
+    var `outroStartSecs`: kotlin.Double?, 
+    var `loudnessRmsDb`: kotlin.Double, 
+    var `analyzedAt`: kotlin.Long
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidTrackAnalysis: FfiConverterRustBuffer<AndroidTrackAnalysis> {
+    override fun read(buf: ByteBuffer): AndroidTrackAnalysis {
+        return AndroidTrackAnalysis(
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterSequenceDouble.read(buf),
+            FfiConverterSequenceDouble.read(buf),
+            FfiConverterSequenceFloat.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidTrackAnalysis) = (
+            FfiConverterString.allocationSize(value.`trackId`) +
+            FfiConverterUInt.allocationSize(value.`analysisVersion`) +
+            FfiConverterDouble.allocationSize(value.`durationSecs`) +
+            FfiConverterOptionalDouble.allocationSize(value.`bpm`) +
+            FfiConverterSequenceDouble.allocationSize(value.`beatsSecs`) +
+            FfiConverterSequenceDouble.allocationSize(value.`downbeatsSecs`) +
+            FfiConverterSequenceFloat.allocationSize(value.`vocalActivity`) +
+            FfiConverterOptionalDouble.allocationSize(value.`introEndSecs`) +
+            FfiConverterOptionalDouble.allocationSize(value.`outroStartSecs`) +
+            FfiConverterDouble.allocationSize(value.`loudnessRmsDb`) +
+            FfiConverterLong.allocationSize(value.`analyzedAt`)
+    )
+
+    override fun write(value: AndroidTrackAnalysis, buf: ByteBuffer) {
+            FfiConverterString.write(value.`trackId`, buf)
+            FfiConverterUInt.write(value.`analysisVersion`, buf)
+            FfiConverterDouble.write(value.`durationSecs`, buf)
+            FfiConverterOptionalDouble.write(value.`bpm`, buf)
+            FfiConverterSequenceDouble.write(value.`beatsSecs`, buf)
+            FfiConverterSequenceDouble.write(value.`downbeatsSecs`, buf)
+            FfiConverterSequenceFloat.write(value.`vocalActivity`, buf)
+            FfiConverterOptionalDouble.write(value.`introEndSecs`, buf)
+            FfiConverterOptionalDouble.write(value.`outroStartSecs`, buf)
+            FfiConverterDouble.write(value.`loudnessRmsDb`, buf)
+            FfiConverterLong.write(value.`analyzedAt`, buf)
+    }
+}
+
+
+
 data class AndroidTrackStat (
     var `trackId`: kotlin.String, 
     var `title`: kotlin.String, 
@@ -6444,6 +7210,106 @@ public object FfiConverterTypeAndroidTrackStat: FfiConverterRustBuffer<AndroidTr
             FfiConverterString.write(value.`sourceTag`, buf)
             FfiConverterULong.write(value.`plays`, buf)
             FfiConverterULong.write(value.`minutes`, buf)
+    }
+}
+
+
+
+data class AndroidTransitionPlan (
+    var `kind`: kotlin.String, 
+    var `outCueSecs`: kotlin.Double, 
+    var `inCueSecs`: kotlin.Double, 
+    var `overlapSecs`: kotlin.Double, 
+    var `tempoRatio`: kotlin.Double, 
+    var `vocalClashAvoided`: kotlin.Boolean, 
+    var `outBpm`: kotlin.Double?, 
+    var `inBpm`: kotlin.Double?, 
+    var `reason`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidTransitionPlan: FfiConverterRustBuffer<AndroidTransitionPlan> {
+    override fun read(buf: ByteBuffer): AndroidTransitionPlan {
+        return AndroidTransitionPlan(
+            FfiConverterString.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidTransitionPlan) = (
+            FfiConverterString.allocationSize(value.`kind`) +
+            FfiConverterDouble.allocationSize(value.`outCueSecs`) +
+            FfiConverterDouble.allocationSize(value.`inCueSecs`) +
+            FfiConverterDouble.allocationSize(value.`overlapSecs`) +
+            FfiConverterDouble.allocationSize(value.`tempoRatio`) +
+            FfiConverterBoolean.allocationSize(value.`vocalClashAvoided`) +
+            FfiConverterOptionalDouble.allocationSize(value.`outBpm`) +
+            FfiConverterOptionalDouble.allocationSize(value.`inBpm`) +
+            FfiConverterString.allocationSize(value.`reason`)
+    )
+
+    override fun write(value: AndroidTransitionPlan, buf: ByteBuffer) {
+            FfiConverterString.write(value.`kind`, buf)
+            FfiConverterDouble.write(value.`outCueSecs`, buf)
+            FfiConverterDouble.write(value.`inCueSecs`, buf)
+            FfiConverterDouble.write(value.`overlapSecs`, buf)
+            FfiConverterDouble.write(value.`tempoRatio`, buf)
+            FfiConverterBoolean.write(value.`vocalClashAvoided`, buf)
+            FfiConverterOptionalDouble.write(value.`outBpm`, buf)
+            FfiConverterOptionalDouble.write(value.`inBpm`, buf)
+            FfiConverterString.write(value.`reason`, buf)
+    }
+}
+
+
+
+data class AndroidUmxhqStft (
+    var `frames`: kotlin.UInt, 
+    var `channels`: kotlin.UInt, 
+    var `freqBins`: kotlin.UInt, 
+    var `data`: List<kotlin.Float>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidUmxhqStft: FfiConverterRustBuffer<AndroidUmxhqStft> {
+    override fun read(buf: ByteBuffer): AndroidUmxhqStft {
+        return AndroidUmxhqStft(
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterSequenceFloat.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidUmxhqStft) = (
+            FfiConverterUInt.allocationSize(value.`frames`) +
+            FfiConverterUInt.allocationSize(value.`channels`) +
+            FfiConverterUInt.allocationSize(value.`freqBins`) +
+            FfiConverterSequenceFloat.allocationSize(value.`data`)
+    )
+
+    override fun write(value: AndroidUmxhqStft, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`frames`, buf)
+            FfiConverterUInt.write(value.`channels`, buf)
+            FfiConverterUInt.write(value.`freqBins`, buf)
+            FfiConverterSequenceFloat.write(value.`data`, buf)
     }
 }
 
@@ -7481,6 +8347,94 @@ public object FfiConverterOptionalTypeAndroidTrack: FfiConverterRustBuffer<Andro
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeAndroidTrackAnalysis: FfiConverterRustBuffer<AndroidTrackAnalysis?> {
+    override fun read(buf: ByteBuffer): AndroidTrackAnalysis? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeAndroidTrackAnalysis.read(buf)
+    }
+
+    override fun allocationSize(value: AndroidTrackAnalysis?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeAndroidTrackAnalysis.allocationSize(value)
+        }
+    }
+
+    override fun write(value: AndroidTrackAnalysis?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeAndroidTrackAnalysis.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceFloat: FfiConverterRustBuffer<List<kotlin.Float>> {
+    override fun read(buf: ByteBuffer): List<kotlin.Float> {
+        val len = buf.getInt()
+        return List<kotlin.Float>(len) {
+            FfiConverterFloat.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<kotlin.Float>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterFloat.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<kotlin.Float>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterFloat.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceDouble: FfiConverterRustBuffer<List<kotlin.Double>> {
+    override fun read(buf: ByteBuffer): List<kotlin.Double> {
+        val len = buf.getInt()
+        return List<kotlin.Double>(len) {
+            FfiConverterDouble.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<kotlin.Double>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterDouble.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<kotlin.Double>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterDouble.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.String>> {
     override fun read(buf: ByteBuffer): List<kotlin.String> {
         val len = buf.getInt()
@@ -7555,6 +8509,34 @@ public object FfiConverterSequenceTypeAndroidArtistStat: FfiConverterRustBuffer<
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeAndroidArtistStat.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeAndroidAutomixModelSpec: FfiConverterRustBuffer<List<AndroidAutomixModelSpec>> {
+    override fun read(buf: ByteBuffer): List<AndroidAutomixModelSpec> {
+        val len = buf.getInt()
+        return List<AndroidAutomixModelSpec>(len) {
+            FfiConverterTypeAndroidAutomixModelSpec.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AndroidAutomixModelSpec>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAndroidAutomixModelSpec.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AndroidAutomixModelSpec>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAndroidAutomixModelSpec.write(it, buf)
         }
     }
 }

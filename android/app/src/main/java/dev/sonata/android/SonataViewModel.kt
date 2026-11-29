@@ -114,6 +114,7 @@ import dev.sonata.android.ui.i18n.localizeMoodTitle
 import dev.sonata.android.ui.i18n.resolveSonataStrings
 import dev.sonata.android.ui.i18n.sourcesStrings
 import dev.sonata.android.ui.screens.ServerDiagnosticState
+import dev.sonata.android.playback.AndroidAutomixEngine
 import dev.sonata.android.playback.CrossfadePolicy
 import dev.sonata.android.playback.LiveAutoDataProvider
 import dev.sonata.android.playback.PlaybackEligibility
@@ -127,6 +128,7 @@ import dev.sonata.android.playback.mapVideoToMusicMs
 import dev.sonata.android.playback.performAtomicStreamSwap
 import uniffi.sonata_android.AndroidAccountProfile
 import uniffi.sonata_android.AndroidArtistPage
+import uniffi.sonata_android.AndroidAutomixModelsStatus
 import uniffi.sonata_android.AndroidExploreFeed
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeCardKind
@@ -474,6 +476,8 @@ data class SonataUiState(
     val gaplessEnabled: Boolean = true,
     val crossfadeEnabled: Boolean = false,
     val crossfadeSeconds: Int = 4,
+    val automixEnabled: Boolean = false,
+    val automixModelsStatus: AndroidAutomixModelsStatus? = null,
     val statsWindow: AndroidStatsWindow = AndroidStatsWindow.WEEK,
     val statsSummary: AndroidStatsSummary? = null,
     val statsLoading: Boolean = false,
@@ -694,6 +698,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     internal var refreshJob: Job? = null
     internal var speculativePrefetchJob: Job? = null
     internal var crossfadeStageJob: Job? = null
+    private var automixModelsJob: Job? = null
     private var searchDebounceJob: Job? = null
     internal var searchJob: Job? = null
     private var recoveryJob: Job? = null
@@ -980,6 +985,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             gaplessEnabled = initialSettings.gaplessEnabled,
             crossfadeEnabled = initialSettings.crossfadeEnabled,
             crossfadeSeconds = initialSettings.crossfadeSeconds,
+            automixEnabled = initialSettings.automixEnabled,
             liquidGlassEnabled = initialSettings.liquidGlassEnabled,
             fpsLimit = resolvedFps,
             supports120Hz = supports120Hz,
@@ -1127,6 +1133,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                         ui.gaplessEnabled == prefsState.gaplessEnabled &&
                         ui.crossfadeEnabled == prefsState.crossfadeEnabled &&
                         ui.crossfadeSeconds == prefsState.crossfadeSeconds &&
+                        ui.automixEnabled == prefsState.automixEnabled &&
                         ui.liquidGlassEnabled == prefsState.liquidGlassEnabled &&
                         ui.repeatMode == prefsState.repeatMode &&
                         ui.shuffleEnabled == prefsState.shuffleEnabled &&
@@ -1143,6 +1150,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                             gaplessEnabled = prefsState.gaplessEnabled,
                             crossfadeEnabled = prefsState.crossfadeEnabled,
                             crossfadeSeconds = prefsState.crossfadeSeconds,
+                            automixEnabled = prefsState.automixEnabled,
                             liquidGlassEnabled = prefsState.liquidGlassEnabled,
                             repeatMode = prefsState.repeatMode,
                             shuffleEnabled = prefsState.shuffleEnabled,
@@ -1206,12 +1214,14 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     old.gaplessEnabled != prefsState.gaplessEnabled ||
                     old.crossfadeEnabled != prefsState.crossfadeEnabled ||
                     old.crossfadeSeconds != prefsState.crossfadeSeconds ||
+                    old.automixEnabled != prefsState.automixEnabled ||
                     old.stopMusicOnClose != prefsState.stopMusicOnClose
                 ) {
                     applyAudioSettings(prefsState)
                     if (old == null ||
                         old.crossfadeEnabled != prefsState.crossfadeEnabled ||
-                        old.crossfadeSeconds != prefsState.crossfadeSeconds
+                        old.crossfadeSeconds != prefsState.crossfadeSeconds ||
+                        old.automixEnabled != prefsState.automixEnabled
                     ) {
                         stageCrossfadeNextIfEligible()
                     }
@@ -1329,6 +1339,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             runSuspendCatching { engine.setLanguage(initialLangCode) }
             CanvasResolver.attachGateway(engine)
             engineDeferred.complete(engine)
+            refreshAutomixModelsStatus()
             SmartOfflineSyncCoordinator.attachRuntime(
                 context = application,
                 preferences = preferences,
@@ -2375,7 +2386,8 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         val newSettings = preferences.state.value
         applyAudioSettings(newSettings)
         if (oldSettings.crossfadeEnabled != newSettings.crossfadeEnabled ||
-            oldSettings.crossfadeSeconds != newSettings.crossfadeSeconds
+            oldSettings.crossfadeSeconds != newSettings.crossfadeSeconds ||
+            oldSettings.automixEnabled != newSettings.automixEnabled
         ) {
             stageCrossfadeNextIfEligible()
         }
@@ -2402,6 +2414,65 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleCrossfade() {
         updateSettings { it.copy(crossfadeEnabled = !it.crossfadeEnabled) }
+    }
+
+    fun refreshAutomixModelsStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val engine = requireEngine()
+            val status = runSuspendCatching { engine.automixModelsStatus() }.getOrNull()
+            if (status != null) {
+                _uiState.update { it.copy(automixModelsStatus = status) }
+            }
+        }
+    }
+
+    fun downloadAutomixModels() {
+        if (automixModelsJob?.isActive == true) return
+        _uiState.update { ui ->
+            val current = ui.automixModelsStatus ?: AndroidAutomixModelsStatus(
+                ready = false,
+                downloading = true,
+                modelsDir = "",
+                totalBytes = 0uL,
+                presentFiles = emptyList(),
+                lastError = null,
+            )
+            ui.copy(automixModelsStatus = current.copy(downloading = true, lastError = null))
+        }
+        automixModelsJob = viewModelScope.launch(Dispatchers.IO) {
+            val engine = requireEngine()
+            val result = runSuspendCatching { engine.downloadAutomixModels() }
+            result.onSuccess { status ->
+                _uiState.update { it.copy(automixModelsStatus = status) }
+                stageCrossfadeNextIfEligible()
+            }.onFailure { err ->
+                val refreshed = runSuspendCatching { engine.automixModelsStatus() }.getOrNull()
+                val nextStatus = refreshed?.copy(
+                    downloading = false,
+                    lastError = refreshed.lastError ?: err.message,
+                ) ?: AndroidAutomixModelsStatus(
+                    ready = false,
+                    downloading = false,
+                    modelsDir = "",
+                    totalBytes = 0uL,
+                    presentFiles = emptyList(),
+                    lastError = err.message,
+                )
+                _uiState.update { it.copy(automixModelsStatus = nextStatus) }
+            }
+        }
+    }
+
+    fun deleteAutomixModels() {
+        automixModelsJob?.cancel()
+        automixModelsJob = viewModelScope.launch(Dispatchers.IO) {
+            val engine = requireEngine()
+            val result = runSuspendCatching { engine.deleteAutomixModels() }
+            result.onSuccess { status ->
+                _uiState.update { it.copy(automixModelsStatus = status) }
+                stageCrossfadeNextIfEligible()
+            }
+        }
     }
 
     fun toggleLiquidGlass() {
@@ -4221,7 +4292,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        val readyKey = "$generation:${nextTrack.id}:ready"
+        val readyKey = "$generation:${nextTrack.id}:${currentSettings.automixEnabled}:ready"
         val alreadyStaged = PlaybackAudioBridge.currentStagedCrossfadeNext()
         if (crossfadeStagedTargetKey == readyKey &&
             alreadyStaged?.trackId == nextTrack.id &&
@@ -4234,7 +4305,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
         }
 
-        val resolvingKey = "$generation:${nextTrack.id}:resolving"
+        val resolvingKey = "$generation:${nextTrack.id}:${currentSettings.automixEnabled}:resolving"
         if (crossfadeStagedTargetKey == resolvingKey && crossfadeStageJob?.isActive == true) {
             return
         }
@@ -4242,6 +4313,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         crossfadeStagedTargetKey = resolvingKey
 
         val targetTrack = nextTrack
+        val targetIndex = nextIndex
+        val outgoingIndex = activeIdx
+        val currentSnapshot = state
+        val settingsSnapshot = currentSettings
         crossfadeStageJob = viewModelScope.launch(Dispatchers.IO) {
             if (!isActive || !playbackGeneration.isCurrent(generation)) return@launch
 
@@ -4250,8 +4325,18 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             if (offlineUri != null) {
                 if (!isActive || !playbackGeneration.isCurrent(generation)) return@launch
                 val offlineItem = buildOfflineMediaItem(targetTrack, offlineUri)
-                crossfadeStagedTargetKey = readyKey
-                PlaybackAudioBridge.stageCrossfadeNext(targetTrack.id, offlineItem, bypassed = false)
+                stageResolvedCrossfadeTarget(
+                    generation = generation,
+                    readyKey = readyKey,
+                    outgoingTrack = activeTrack,
+                    incomingTrack = targetTrack,
+                    incomingItem = offlineItem,
+                    incomingLocalUri = offlineUri,
+                    outgoingIndex = outgoingIndex,
+                    incomingIndex = targetIndex,
+                    uiSnapshot = currentSnapshot,
+                    settingsSnapshot = settingsSnapshot,
+                )
                 return@launch
             }
 
@@ -4265,8 +4350,18 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 if (!isActive || !playbackGeneration.isCurrent(generation)) return@launch
                 val item = buildMediaItem(targetTrack, smbStream)
-                crossfadeStagedTargetKey = readyKey
-                PlaybackAudioBridge.stageCrossfadeNext(targetTrack.id, item, bypassed = false)
+                stageResolvedCrossfadeTarget(
+                    generation = generation,
+                    readyKey = readyKey,
+                    outgoingTrack = activeTrack,
+                    incomingTrack = targetTrack,
+                    incomingItem = item,
+                    incomingLocalUri = null,
+                    outgoingIndex = outgoingIndex,
+                    incomingIndex = targetIndex,
+                    uiSnapshot = currentSnapshot,
+                    settingsSnapshot = settingsSnapshot,
+                )
                 return@launch
             }
 
@@ -4274,8 +4369,18 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             if (cached != null) {
                 if (!isActive || !playbackGeneration.isCurrent(generation)) return@launch
                 val item = buildMediaItem(targetTrack, cached)
-                crossfadeStagedTargetKey = readyKey
-                PlaybackAudioBridge.stageCrossfadeNext(targetTrack.id, item, bypassed = false)
+                stageResolvedCrossfadeTarget(
+                    generation = generation,
+                    readyKey = readyKey,
+                    outgoingTrack = activeTrack,
+                    incomingTrack = targetTrack,
+                    incomingItem = item,
+                    incomingLocalUri = null,
+                    outgoingIndex = outgoingIndex,
+                    incomingIndex = targetIndex,
+                    uiSnapshot = currentSnapshot,
+                    settingsSnapshot = settingsSnapshot,
+                )
                 return@launch
             }
 
@@ -4288,8 +4393,18 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             val afterWaitCached = getCachedStream(targetTrack.id)
             if (afterWaitCached != null) {
                 val item = buildMediaItem(targetTrack, afterWaitCached)
-                crossfadeStagedTargetKey = readyKey
-                PlaybackAudioBridge.stageCrossfadeNext(targetTrack.id, item, bypassed = false)
+                stageResolvedCrossfadeTarget(
+                    generation = generation,
+                    readyKey = readyKey,
+                    outgoingTrack = activeTrack,
+                    incomingTrack = targetTrack,
+                    incomingItem = item,
+                    incomingLocalUri = null,
+                    outgoingIndex = outgoingIndex,
+                    incomingIndex = targetIndex,
+                    uiSnapshot = currentSnapshot,
+                    settingsSnapshot = settingsSnapshot,
+                )
                 return@launch
             }
 
@@ -4310,12 +4425,95 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     putCachedStream(targetTrack.id, resolved)
                     if (isActive && playbackGeneration.isCurrent(generation)) {
                         val item = buildMediaItem(targetTrack, resolved)
-                        crossfadeStagedTargetKey = readyKey
-                        PlaybackAudioBridge.stageCrossfadeNext(targetTrack.id, item, bypassed = false)
+                        stageResolvedCrossfadeTarget(
+                            generation = generation,
+                            readyKey = readyKey,
+                            outgoingTrack = activeTrack,
+                            incomingTrack = targetTrack,
+                            incomingItem = item,
+                            incomingLocalUri = null,
+                            outgoingIndex = outgoingIndex,
+                            incomingIndex = targetIndex,
+                            uiSnapshot = currentSnapshot,
+                            settingsSnapshot = settingsSnapshot,
+                        )
                     }
                 }
             } finally {
                 inFlightPrefetch.remove(targetTrack.id)
+            }
+        }
+    }
+
+    private suspend fun stageResolvedCrossfadeTarget(
+        generation: Long,
+        readyKey: String,
+        outgoingTrack: AndroidTrack,
+        incomingTrack: AndroidTrack,
+        incomingItem: MediaItem,
+        incomingLocalUri: String?,
+        outgoingIndex: Int,
+        incomingIndex: Int?,
+        uiSnapshot: SonataUiState,
+        settingsSnapshot: SonataSettingsState,
+    ) {
+        if (!playbackGeneration.isCurrent(generation)) return
+        if (!settingsSnapshot.automixEnabled) {
+            crossfadeStagedTargetKey = readyKey
+            PlaybackAudioBridge.stageCrossfadeNext(incomingTrack.id, incomingItem, bypassed = false)
+            return
+        }
+
+        val engine = requireEngine()
+        val outgoingLocalUri = downloadManager.localUriFor(outgoingTrack.id)
+            ?: resolveLocalContentUri(outgoingTrack.id)
+        val outgoingDurationSecs = playbackClock.durationMs
+            .takeIf { it > 0L }
+            ?.let { it.toDouble() / 1_000.0 }
+            ?: outgoingTrack.durationSecs?.toDouble()
+            ?: 0.0
+        val incomingDurationSecs = incomingTrack.durationSecs?.toDouble()
+
+        val plan = AndroidAutomixEngine(engine).planTransition(
+            context = getApplication(),
+            automixEnabled = true,
+            configuredCrossfadeSecs = clampCrossfadeSeconds(settingsSnapshot.crossfadeSeconds),
+            videoMode = uiSnapshot.videoModeEnabled,
+            audioExclusive = false,
+            repeatMode = uiSnapshot.repeatMode,
+            shuffle = uiSnapshot.shuffleEnabled,
+            currentIndex = outgoingIndex.takeIf { it >= 0 },
+            nextIndex = incomingIndex,
+            currentTrack = outgoingTrack,
+            nextTrack = incomingTrack,
+            outgoingDurationSecs = outgoingDurationSecs,
+            incomingDurationSecs = incomingDurationSecs,
+            outgoingLocalUri = outgoingLocalUri?.let(Uri::parse),
+            incomingLocalUri = incomingLocalUri?.let(Uri::parse),
+            outgoingLocalPath = outgoingLocalUri,
+            incomingLocalPath = incomingLocalUri,
+        )
+        if (!playbackGeneration.isCurrent(generation)) return
+
+        crossfadeStagedTargetKey = readyKey
+        when (plan.kind) {
+            AndroidAutomixEngine.KIND_BEAT_ALIGNED_CROSSFADE -> {
+                PlaybackAudioBridge.stageCrossfadeNext(
+                    trackId = incomingTrack.id,
+                    mediaItem = incomingItem,
+                    bypassed = false,
+                    outCueMs = (plan.outCueSecs * 1_000.0).toLong(),
+                    inCueMs = (plan.inCueSecs * 1_000.0).toLong().coerceAtLeast(0L),
+                    overlapMs = (plan.overlapSecs * 1_000.0).toLong(),
+                    tempoRatio = plan.tempoRatio.toFloat(),
+                    beatAligned = true,
+                )
+            }
+            AndroidAutomixEngine.KIND_BYPASS -> {
+                PlaybackAudioBridge.stageCrossfadeNext(incomingTrack.id, incomingItem, bypassed = true)
+            }
+            else -> {
+                PlaybackAudioBridge.stageCrossfadeNext(incomingTrack.id, incomingItem, bypassed = false)
             }
         }
     }

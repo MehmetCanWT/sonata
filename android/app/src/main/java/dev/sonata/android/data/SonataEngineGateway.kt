@@ -5,9 +5,14 @@ import uniffi.sonata_android.AndroidAccountProfile
 import uniffi.sonata_android.AndroidAlbumStat
 import uniffi.sonata_android.AndroidArtistPage
 import uniffi.sonata_android.AndroidArtistStat
+import uniffi.sonata_android.AndroidAutomixModelSpec
+import uniffi.sonata_android.AndroidAutomixModelsStatus
+import uniffi.sonata_android.AndroidBeatThisMel
+import uniffi.sonata_android.AndroidDecodedBeats
 import uniffi.sonata_android.AndroidDeduplicateResult
 import uniffi.sonata_android.AndroidExploreFeed
 import uniffi.sonata_android.AndroidHomeShelf
+import uniffi.sonata_android.AndroidIntroOutroAndRms
 import uniffi.sonata_android.AndroidJellyfinAuth
 import uniffi.sonata_android.AndroidJioSaavnStream
 import uniffi.sonata_android.AndroidJsCipherSolver
@@ -35,7 +40,10 @@ import uniffi.sonata_android.AndroidSourceStat
 import uniffi.sonata_android.AndroidStatsSummary
 import uniffi.sonata_android.AndroidStatsWindow
 import uniffi.sonata_android.AndroidTrack
+import uniffi.sonata_android.AndroidTrackAnalysis
 import uniffi.sonata_android.AndroidTrackStat
+import uniffi.sonata_android.AndroidTransitionPlan
+import uniffi.sonata_android.AndroidUmxhqStft
 import uniffi.sonata_android.AndroidUpdateInfo
 import uniffi.sonata_android.AndroidWebDavListing
 import uniffi.sonata_android.SonataAndroidEngine
@@ -205,6 +213,48 @@ interface SonataEngineGateway {
         playedAtUnix: ULong?,
     )
     suspend fun queryListeningStats(window: AndroidStatsWindow): AndroidStatsSummary
+
+    suspend fun automixModelSpecs(): List<AndroidAutomixModelSpec>
+    suspend fun automixModelsStatus(): AndroidAutomixModelsStatus
+    suspend fun downloadAutomixModels(): AndroidAutomixModelsStatus
+    suspend fun deleteAutomixModels(): AndroidAutomixModelsStatus
+    suspend fun getCachedTrackAnalysis(trackId: String): AndroidTrackAnalysis?
+    suspend fun saveTrackAnalysis(analysis: AndroidTrackAnalysis)
+    suspend fun computeBeatThisMel(monoPcm22050: List<Float>): AndroidBeatThisMel
+    suspend fun decodeBeatThisActivations(
+        beatLogits: List<Float>,
+        downbeatLogits: List<Float>,
+    ): AndroidDecodedBeats
+    suspend fun computeUmxhqStftMag(stereoPcm44100: List<Float>): AndroidUmxhqStft
+    suspend fun computeVocalActivityEnvelope(
+        mixMag: List<Float>,
+        vocalsMag: List<Float>,
+        frames: UInt,
+        channels: UInt,
+        freqBins: UInt,
+        hopSecs: Double,
+    ): List<Float>
+    suspend fun computeIntroOutroAndRms(
+        monoPcm22050: List<Float>,
+        vocalActivity: List<Float>,
+        durationSecs: Double,
+    ): AndroidIntroOutroAndRms
+    suspend fun planAutomixTransition(
+        automixEnabled: Boolean,
+        configuredCrossfadeSecs: UByte,
+        videoMode: Boolean,
+        audioExclusive: Boolean,
+        repeatMode: UByte,
+        shuffle: Boolean,
+        currentIndex: UInt?,
+        nextIndex: UInt?,
+        currentTrack: AndroidTrack?,
+        nextTrack: AndroidTrack?,
+        outgoingDurationSecs: Double,
+        incomingDurationSecs: Double?,
+        outgoingAnalysis: AndroidTrackAnalysis?,
+        incomingAnalysis: AndroidTrackAnalysis?,
+    ): AndroidTransitionPlan
 }
 
 /** Production [SonataEngineGateway] backed directly by UniFFI async [SonataAndroidEngine]. */
@@ -532,4 +582,91 @@ class NativeSonataEngineGateway(
 
     override suspend fun queryListeningStats(window: AndroidStatsWindow): AndroidStatsSummary =
         engine.queryListeningStats(window)
+
+    override suspend fun automixModelSpecs(): List<AndroidAutomixModelSpec> =
+        engine.automixModelSpecs()
+
+    override suspend fun automixModelsStatus(): AndroidAutomixModelsStatus =
+        engine.automixModelsStatus()
+
+    override suspend fun downloadAutomixModels(): AndroidAutomixModelsStatus =
+        engine.downloadAutomixModels()
+
+    override suspend fun deleteAutomixModels(): AndroidAutomixModelsStatus =
+        engine.deleteAutomixModels()
+
+    override suspend fun getCachedTrackAnalysis(trackId: String): AndroidTrackAnalysis? =
+        engine.getCachedTrackAnalysis(trackId)
+
+    override suspend fun saveTrackAnalysis(analysis: AndroidTrackAnalysis) =
+        engine.saveTrackAnalysis(analysis)
+
+    override suspend fun computeBeatThisMel(monoPcm22050: List<Float>): AndroidBeatThisMel =
+        engine.computeBeatThisMel(monoPcm22050)
+
+    override suspend fun decodeBeatThisActivations(
+        beatLogits: List<Float>,
+        downbeatLogits: List<Float>,
+    ): AndroidDecodedBeats = engine.decodeBeatThisActivations(beatLogits, downbeatLogits)
+
+    override suspend fun computeUmxhqStftMag(stereoPcm44100: List<Float>): AndroidUmxhqStft =
+        engine.computeUmxhqStftMag(stereoPcm44100)
+
+    override suspend fun computeVocalActivityEnvelope(
+        mixMag: List<Float>,
+        vocalsMag: List<Float>,
+        frames: UInt,
+        channels: UInt,
+        freqBins: UInt,
+        hopSecs: Double,
+    ): List<Float> = engine.computeVocalActivityEnvelope(
+        mixMag = mixMag,
+        vocalsMag = vocalsMag,
+        frames = frames,
+        channels = channels,
+        freqBins = freqBins,
+        hopSecs = hopSecs,
+    )
+
+    override suspend fun computeIntroOutroAndRms(
+        monoPcm22050: List<Float>,
+        vocalActivity: List<Float>,
+        durationSecs: Double,
+    ): AndroidIntroOutroAndRms = engine.computeIntroOutroAndRms(
+        monoPcm22050 = monoPcm22050,
+        vocalActivity = vocalActivity,
+        durationSecs = durationSecs,
+    )
+
+    override suspend fun planAutomixTransition(
+        automixEnabled: Boolean,
+        configuredCrossfadeSecs: UByte,
+        videoMode: Boolean,
+        audioExclusive: Boolean,
+        repeatMode: UByte,
+        shuffle: Boolean,
+        currentIndex: UInt?,
+        nextIndex: UInt?,
+        currentTrack: AndroidTrack?,
+        nextTrack: AndroidTrack?,
+        outgoingDurationSecs: Double,
+        incomingDurationSecs: Double?,
+        outgoingAnalysis: AndroidTrackAnalysis?,
+        incomingAnalysis: AndroidTrackAnalysis?,
+    ): AndroidTransitionPlan = engine.planAutomixTransition(
+        automixEnabled = automixEnabled,
+        configuredCrossfadeSecs = configuredCrossfadeSecs,
+        videoMode = videoMode,
+        audioExclusive = audioExclusive,
+        repeatMode = repeatMode,
+        shuffle = shuffle,
+        currentIndex = currentIndex,
+        nextIndex = nextIndex,
+        currentTrack = currentTrack,
+        nextTrack = nextTrack,
+        outgoingDurationSecs = outgoingDurationSecs,
+        incomingDurationSecs = incomingDurationSecs,
+        outgoingAnalysis = outgoingAnalysis,
+        incomingAnalysis = incomingAnalysis,
+    )
 }

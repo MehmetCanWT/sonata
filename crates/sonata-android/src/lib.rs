@@ -15,11 +15,17 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sonata_core::auth::ExtractedCookies;
+use sonata_core::automix::{
+    self, dsp as automix_dsp, AutomixModelKind, AutomixModelsManifest, AutomixModelsStatus,
+    TrackAnalysis, TransitionKind, TransitionPlan, TransitionPlanner, TransitionPlannerInput,
+    AUTOMIX_MODELS_MANIFEST_FILENAME, AUTOMIX_MODELS_RELEASE_TAG, AUTOMIX_MODEL_SPECS,
+};
 use sonata_core::cache::{CacheDb, DEFAULT_CACHE_LIMIT_BYTES};
 use sonata_core::error::CoreError;
 use sonata_core::lyrics::{lrclib, LyricsState};
 use sonata_core::motion::{MotionMedia, MotionMediaKind};
 use sonata_core::paths::CorePaths;
+use sonata_core::player::RepeatMode;
 use sonata_core::playlists::{PersonalPlaylist, PersonalPlaylistStore};
 use sonata_core::providers::hifi::{
     FastStartMode, JsCipherBridge, ResolvedMusicVideo, ResolvedStream, ResolverProfile,
@@ -48,6 +54,7 @@ use std::io::Write as _;
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1310,6 +1317,153 @@ pub struct AndroidSolvedCipher {
     pub n: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidAutomixModelSpec {
+    pub kind: String,
+    pub filename: String,
+    pub release_tag: String,
+    pub download_url: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidAutomixModelsStatus {
+    pub ready: bool,
+    pub downloading: bool,
+    pub models_dir: String,
+    pub total_bytes: u64,
+    pub present_files: Vec<String>,
+    pub last_error: Option<String>,
+}
+
+impl From<AutomixModelsStatus> for AndroidAutomixModelsStatus {
+    fn from(s: AutomixModelsStatus) -> Self {
+        Self {
+            ready: s.ready,
+            downloading: s.downloading,
+            models_dir: s.models_dir.to_string_lossy().into_owned(),
+            total_bytes: s.total_bytes,
+            present_files: s.present_files,
+            last_error: s.last_error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidTrackAnalysis {
+    pub track_id: String,
+    pub analysis_version: u32,
+    pub duration_secs: f64,
+    pub bpm: Option<f64>,
+    pub beats_secs: Vec<f64>,
+    pub downbeats_secs: Vec<f64>,
+    pub vocal_activity: Vec<f32>,
+    pub intro_end_secs: Option<f64>,
+    pub outro_start_secs: Option<f64>,
+    pub loudness_rms_db: f64,
+    pub analyzed_at: i64,
+}
+
+impl From<TrackAnalysis> for AndroidTrackAnalysis {
+    fn from(a: TrackAnalysis) -> Self {
+        Self {
+            track_id: a.track_id,
+            analysis_version: a.analysis_version,
+            duration_secs: a.duration_secs,
+            bpm: a.bpm,
+            beats_secs: a.beats,
+            downbeats_secs: a.downbeats,
+            vocal_activity: a.vocal_activity,
+            intro_end_secs: a.intro_end_secs,
+            outro_start_secs: a.outro_start_secs,
+            loudness_rms_db: a.loudness_rms_db,
+            analyzed_at: a.analyzed_at,
+        }
+    }
+}
+
+impl From<AndroidTrackAnalysis> for TrackAnalysis {
+    fn from(a: AndroidTrackAnalysis) -> Self {
+        Self {
+            track_id: a.track_id,
+            analysis_version: a.analysis_version,
+            duration_secs: a.duration_secs,
+            bpm: a.bpm,
+            beats: a.beats_secs,
+            downbeats: a.downbeats_secs,
+            vocal_activity: a.vocal_activity,
+            intro_end_secs: a.intro_end_secs,
+            outro_start_secs: a.outro_start_secs,
+            loudness_rms_db: a.loudness_rms_db,
+            analyzed_at: a.analyzed_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidBeatThisMel {
+    pub frames: u32,
+    pub n_mels: u32,
+    pub data: Vec<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidUmxhqStft {
+    pub frames: u32,
+    pub channels: u32,
+    pub freq_bins: u32,
+    pub data: Vec<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidDecodedBeats {
+    pub bpm: Option<f64>,
+    pub beats_secs: Vec<f64>,
+    pub downbeats_secs: Vec<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidIntroOutroAndRms {
+    pub intro_end_secs: Option<f64>,
+    pub outro_start_secs: Option<f64>,
+    pub loudness_rms_db: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidTransitionPlan {
+    pub kind: String,
+    pub out_cue_secs: f64,
+    pub in_cue_secs: f64,
+    pub overlap_secs: f64,
+    pub tempo_ratio: f64,
+    pub vocal_clash_avoided: bool,
+    pub out_bpm: Option<f64>,
+    pub in_bpm: Option<f64>,
+    pub reason: String,
+}
+
+impl From<TransitionPlan> for AndroidTransitionPlan {
+    fn from(plan: TransitionPlan) -> Self {
+        let kind = match plan.kind {
+            TransitionKind::BeatAlignedCrossfade => "beat_aligned_crossfade".to_string(),
+            TransitionKind::PlainCrossfadeFallback => "plain_crossfade_fallback".to_string(),
+            TransitionKind::Bypass(_) => "bypass".to_string(),
+        };
+        Self {
+            kind,
+            out_cue_secs: plan.out_cue_secs,
+            in_cue_secs: plan.in_cue_secs,
+            overlap_secs: plan.overlap_secs,
+            tempo_ratio: plan.tempo_ratio,
+            vocal_clash_avoided: plan.vocal_clash_avoided,
+            out_bpm: plan.out_bpm,
+            in_bpm: plan.in_bpm,
+            reason: plan.reason,
+        }
+    }
+}
+
 #[uniffi::export(callback_interface)]
 pub trait AndroidJsCipherSolver: Send + Sync {
     fn ensure_loaded(&self, player_hash: String, hooked_script: String) -> bool;
@@ -1376,6 +1530,9 @@ pub struct SonataAndroidEngine {
     scrobble_lock: Arc<tokio::sync::Mutex<()>>,
     scrobble_client: ScrobbleClient,
     stats_db: Arc<std::sync::Mutex<Option<StatsDb>>>,
+    automix_download_lock: Arc<tokio::sync::Mutex<()>>,
+    automix_downloading: Arc<AtomicBool>,
+    automix_last_error: Arc<RwLock<Option<String>>>,
 }
 
 impl SonataAndroidEngine {
@@ -1695,6 +1852,9 @@ impl SonataAndroidEngine {
             scrobble_lock: Arc::new(tokio::sync::Mutex::new(())),
             scrobble_client,
             stats_db: Arc::new(std::sync::Mutex::new(None)),
+            automix_download_lock: Arc::new(tokio::sync::Mutex::new(())),
+            automix_downloading: Arc::new(AtomicBool::new(false)),
+            automix_last_error: Arc::new(RwLock::new(None)),
         })
     }
 
@@ -3150,6 +3310,369 @@ impl SonataAndroidEngine {
         .ok()
         .flatten()
     }
+
+    /// Returns metadata specs for the Automix ONNX models (merging cached manifest digests when present).
+    pub async fn automix_model_specs(&self) -> Vec<AndroidAutomixModelSpec> {
+        let models_dir = self.paths.automix_models_dir();
+        tokio::task::spawn_blocking(move || {
+            let manifest: Option<AutomixModelsManifest> =
+                fs::read(models_dir.join(AUTOMIX_MODELS_MANIFEST_FILENAME))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+
+            AUTOMIX_MODEL_SPECS
+                .iter()
+                .map(|spec| {
+                    let entry = manifest
+                        .as_ref()
+                        .and_then(|m| m.models.iter().find(|e| e.kind == spec.kind));
+                    let kind = match spec.kind {
+                        AutomixModelKind::BeatThis => "beat_this",
+                        AutomixModelKind::UmxhqVocals => "umxhq_vocals",
+                    };
+                    AndroidAutomixModelSpec {
+                        kind: kind.to_string(),
+                        filename: spec.filename.to_string(),
+                        release_tag: AUTOMIX_MODELS_RELEASE_TAG.to_string(),
+                        download_url: entry.map(|e| e.url.clone()).unwrap_or_else(|| {
+                            format!(
+                                "https://github.com/MehmetCanWT/sonata/releases/download/{AUTOMIX_MODELS_RELEASE_TAG}/{}",
+                                spec.filename
+                            )
+                        }),
+                        sha256: entry.map(|e| e.sha256.clone()).unwrap_or_default(),
+                        size_bytes: entry.map(|e| e.size_bytes).unwrap_or(0),
+                    }
+                })
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    /// Inspects the private Automix ONNX models directory off the calling thread.
+    pub async fn automix_models_status(&self) -> AndroidAutomixModelsStatus {
+        let models_dir = self.paths.automix_models_dir();
+        let downloading = self.automix_downloading.load(Ordering::Relaxed);
+        let last_error = self
+            .automix_last_error
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        tokio::task::spawn_blocking(move || {
+            AndroidAutomixModelsStatus::from(automix::inspect_models_status(
+                &models_dir,
+                downloading,
+                last_error,
+            ))
+        })
+        .await
+        .unwrap_or_else(|_| AndroidAutomixModelsStatus {
+            ready: false,
+            downloading,
+            models_dir: self
+                .paths
+                .automix_models_dir()
+                .to_string_lossy()
+                .into_owned(),
+            total_bytes: 0,
+            present_files: Vec::new(),
+            last_error: Some("Failed to inspect Automix models directory".to_string()),
+        })
+    }
+
+    /// Downloads and SHA-256 verifies Automix ONNX models into `CorePaths::automix_models_dir()`.
+    pub async fn download_automix_models(
+        &self,
+    ) -> Result<AndroidAutomixModelsStatus, SonataAndroidError> {
+        struct DownloadingResetGuard {
+            flag: Arc<AtomicBool>,
+        }
+        impl Drop for DownloadingResetGuard {
+            fn drop(&mut self) {
+                self.flag.store(false, Ordering::Release);
+            }
+        }
+
+        let _guard = self.automix_download_lock.lock().await;
+        self.automix_downloading.store(true, Ordering::Release);
+        let _reset = DownloadingResetGuard {
+            flag: Arc::clone(&self.automix_downloading),
+        };
+        {
+            let mut err_guard = self
+                .automix_last_error
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *err_guard = None;
+        }
+
+        let models_dir = self.paths.automix_models_dir();
+        match automix::download_automix_models(&self.http, &models_dir, None).await {
+            Ok(status) => {
+                self.automix_downloading.store(false, Ordering::Release);
+                let mut err_guard = self
+                    .automix_last_error
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *err_guard = None;
+                Ok(AndroidAutomixModelsStatus::from(status))
+            }
+            Err(err) => {
+                let message = err.to_string();
+                {
+                    let mut err_guard = self
+                        .automix_last_error
+                        .write()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    *err_guard = Some(message);
+                }
+                Err(SonataAndroidError::from(err))
+            }
+        }
+    }
+
+    /// Deletes cached Automix ONNX models and partial files from disk.
+    pub async fn delete_automix_models(
+        &self,
+    ) -> Result<AndroidAutomixModelsStatus, SonataAndroidError> {
+        let _guard = self.automix_download_lock.lock().await;
+        let models_dir = self.paths.automix_models_dir();
+        let status =
+            tokio::task::spawn_blocking(move || -> Result<AutomixModelsStatus, CoreError> {
+                automix::delete_automix_models(&models_dir)?;
+                Ok(automix::inspect_models_status(&models_dir, false, None))
+            })
+            .await
+            .map_err(|err| SonataAndroidError::Internal {
+                reason: format!("Automix models delete task failed: {err}"),
+            })??;
+        {
+            let mut err_guard = self
+                .automix_last_error
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *err_guard = None;
+        }
+        Ok(AndroidAutomixModelsStatus::from(status))
+    }
+
+    /// Loads cached Automix `TrackAnalysis` from SQLite off the calling thread.
+    pub async fn get_cached_track_analysis(
+        &self,
+        track_id: String,
+    ) -> Option<AndroidTrackAnalysis> {
+        let db = self.cache_db.clone()?;
+        tokio::task::spawn_blocking(move || {
+            db.get_track_analysis(&track_id)
+                .map(AndroidTrackAnalysis::from)
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    /// Persists an Automix `TrackAnalysis` record into SQLite off the calling thread.
+    pub async fn save_track_analysis(
+        &self,
+        analysis: AndroidTrackAnalysis,
+    ) -> Result<(), SonataAndroidError> {
+        let Some(db) = self.cache_db.clone() else {
+            return Ok(());
+        };
+        let core_analysis: TrackAnalysis = analysis.into();
+        tokio::task::spawn_blocking(move || {
+            db.set_track_analysis(&core_analysis);
+        })
+        .await
+        .map_err(|err| SonataAndroidError::Internal {
+            reason: format!("Automix analysis save task failed: {err}"),
+        })?;
+        Ok(())
+    }
+
+    /// Computes Beat This log-Mel spectrogram (`[1, frames, 128]`) from mono 22,050 Hz PCM.
+    pub async fn compute_beat_this_mel(&self, mono_pcm_22050: Vec<f32>) -> AndroidBeatThisMel {
+        tokio::task::spawn_blocking(move || {
+            let (data, frames) = automix_dsp::compute_beat_this_mel(&mono_pcm_22050);
+            AndroidBeatThisMel {
+                frames: u32::try_from(frames).unwrap_or(u32::MAX),
+                n_mels: u32::try_from(automix_dsp::BEAT_THIS_N_MELS).unwrap_or(128),
+                data,
+            }
+        })
+        .await
+        .unwrap_or(AndroidBeatThisMel {
+            frames: 0,
+            n_mels: 128,
+            data: Vec::new(),
+        })
+    }
+
+    /// Decodes Beat This frame-level logits into beat/downbeat cues and octave-normalized BPM.
+    pub async fn decode_beat_this_activations(
+        &self,
+        beat_logits: Vec<f32>,
+        downbeat_logits: Vec<f32>,
+    ) -> AndroidDecodedBeats {
+        tokio::task::spawn_blocking(move || {
+            let decoded = automix_dsp::decode_beat_this_activations(
+                &beat_logits,
+                &downbeat_logits,
+                automix_dsp::BEAT_THIS_FPS,
+            );
+            AndroidDecodedBeats {
+                bpm: decoded.bpm,
+                beats_secs: decoded.beats,
+                downbeats_secs: decoded.downbeats,
+            }
+        })
+        .await
+        .unwrap_or(AndroidDecodedBeats {
+            bpm: None,
+            beats_secs: Vec::new(),
+            downbeats_secs: Vec::new(),
+        })
+    }
+
+    /// Computes UMX-HQ stereo STFT magnitude (`[1, frames, 2, 2049]`) from stereo 44,100 Hz PCM.
+    pub async fn compute_umxhq_stft_mag(&self, stereo_pcm_44100: Vec<f32>) -> AndroidUmxhqStft {
+        tokio::task::spawn_blocking(move || {
+            let (data, frames) = automix_dsp::compute_umxhq_stft_mag(&stereo_pcm_44100);
+            AndroidUmxhqStft {
+                frames: u32::try_from(frames).unwrap_or(u32::MAX),
+                channels: 2,
+                freq_bins: u32::try_from(automix_dsp::UMXHQ_FREQ_BINS).unwrap_or(2049),
+                data,
+            }
+        })
+        .await
+        .unwrap_or(AndroidUmxhqStft {
+            frames: 0,
+            channels: 2,
+            freq_bins: 2049,
+            data: Vec::new(),
+        })
+    }
+
+    /// Computes the `[0.0, 1.0]` vocal-activity envelope from mix and vocal STFT magnitudes.
+    pub async fn compute_vocal_activity_envelope(
+        &self,
+        mix_mag: Vec<f32>,
+        vocals_mag: Vec<f32>,
+        frames: u32,
+        channels: u32,
+        freq_bins: u32,
+        hop_secs: f64,
+    ) -> Vec<f32> {
+        if channels != 2 || freq_bins as usize != automix_dsp::UMXHQ_FREQ_BINS {
+            return Vec::new();
+        }
+        tokio::task::spawn_blocking(move || {
+            automix_dsp::compute_vocal_activity_envelope(
+                &mix_mag,
+                &vocals_mag,
+                frames as usize,
+                automix_dsp::UMXHQ_SAMPLE_RATE,
+                automix_dsp::UMXHQ_HOP_LENGTH,
+                hop_secs,
+            )
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    /// Computes intro/outro boundaries and RMS loudness in dBFS from mono 22,050 Hz PCM.
+    pub async fn compute_intro_outro_and_rms(
+        &self,
+        mono_pcm_22050: Vec<f32>,
+        vocal_activity: Vec<f32>,
+        duration_secs: f64,
+    ) -> AndroidIntroOutroAndRms {
+        tokio::task::spawn_blocking(move || {
+            let (intro_end_secs, outro_start_secs) = automix_dsp::detect_intro_outro_bounds(
+                &mono_pcm_22050,
+                automix_dsp::BEAT_THIS_SAMPLE_RATE,
+                &vocal_activity,
+                automix_dsp::VOCAL_ACTIVITY_HOP_SECS,
+                duration_secs,
+            );
+            let loudness_rms_db = automix_dsp::compute_rms_db(&mono_pcm_22050);
+            AndroidIntroOutroAndRms {
+                intro_end_secs,
+                outro_start_secs,
+                loudness_rms_db,
+            }
+        })
+        .await
+        .unwrap_or(AndroidIntroOutroAndRms {
+            intro_end_secs: None,
+            outro_start_secs: None,
+            loudness_rms_db: -100.0,
+        })
+    }
+
+    /// Plans a beat-aligned, vocal-clash-aware Automix transition or plain/bypass fallback.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn plan_automix_transition(
+        &self,
+        automix_enabled: bool,
+        configured_crossfade_secs: u8,
+        video_mode: bool,
+        audio_exclusive: bool,
+        repeat_mode: u8,
+        shuffle: bool,
+        current_index: Option<u32>,
+        next_index: Option<u32>,
+        current_track: Option<AndroidTrack>,
+        next_track: Option<AndroidTrack>,
+        outgoing_duration_secs: f64,
+        incoming_duration_secs: Option<f64>,
+        outgoing_analysis: Option<AndroidTrackAnalysis>,
+        incoming_analysis: Option<AndroidTrackAnalysis>,
+    ) -> AndroidTransitionPlan {
+        tokio::task::spawn_blocking(move || {
+            let core_repeat = match repeat_mode {
+                1 => RepeatMode::One,
+                2 => RepeatMode::All,
+                _ => RepeatMode::Off,
+            };
+            let core_current = current_track.map(Track::from);
+            let core_next = next_track.map(Track::from);
+            let core_out_ana = outgoing_analysis.map(TrackAnalysis::from);
+            let core_in_ana = incoming_analysis.map(TrackAnalysis::from);
+
+            let plan = TransitionPlanner::plan(&TransitionPlannerInput {
+                automix_enabled,
+                configured_crossfade_secs,
+                video_mode,
+                audio_exclusive,
+                repeat: core_repeat,
+                shuffle,
+                current_index: current_index.map(|i| i as usize),
+                next_index: next_index.map(|i| i as usize),
+                current_track: core_current.as_ref(),
+                next_track: core_next.as_ref(),
+                outgoing_duration_secs,
+                incoming_duration_secs,
+                outgoing_analysis: core_out_ana.as_ref(),
+                incoming_analysis: core_in_ana.as_ref(),
+            });
+            AndroidTransitionPlan::from(plan)
+        })
+        .await
+        .unwrap_or_else(|_| AndroidTransitionPlan {
+            kind: "plain_crossfade_fallback".to_string(),
+            out_cue_secs: (outgoing_duration_secs - f64::from(configured_crossfade_secs)).max(0.0),
+            in_cue_secs: 0.0,
+            overlap_secs: f64::from(configured_crossfade_secs),
+            tempo_ratio: 1.0,
+            vocal_clash_avoided: false,
+            out_bpm: None,
+            in_bpm: None,
+            reason: "planner_task_failed".to_string(),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -4271,6 +4794,174 @@ mod tests {
         assert_eq!(deduped.playlist.tracks.len(), 2);
         assert_eq!(deduped.playlist.tracks[0].id, "test-track-1");
         assert_eq!(deduped.playlist.tracks[1].id, "local:%2Fmusic%2Fsong.flac");
+
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn automix_specs_status_cache_dsp_and_transition_plan_roundtrip() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let base_dir = std::env::temp_dir().join(format!(
+            "sonata_android_automix_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let cfg_dir = base_dir.join("cfg");
+        let cache_dir = base_dir.join("cache");
+        let engine = SonataAndroidEngine::new(
+            cfg_dir.to_string_lossy().into_owned(),
+            cache_dir.to_string_lossy().into_owned(),
+        )
+        .expect("engine init");
+
+        let specs = engine.automix_model_specs().await;
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].kind, "beat_this");
+        assert_eq!(specs[0].filename, automix::BEAT_THIS_MODEL_FILENAME);
+        assert_eq!(specs[1].kind, "umxhq_vocals");
+        assert_eq!(specs[1].filename, automix::UMXHQ_VOCALS_MODEL_FILENAME);
+
+        let status = engine.automix_models_status().await;
+        assert!(!status.ready);
+        assert!(!status.downloading);
+        assert!(status.present_files.is_empty());
+
+        let analysis = AndroidTrackAnalysis {
+            track_id: "test-track-1".to_string(),
+            analysis_version: automix::AUTOMIX_ANALYSIS_VERSION,
+            duration_secs: 180.0,
+            bpm: Some(120.0),
+            beats_secs: (0..360).map(|i| (i as f64) * 0.5).collect(),
+            downbeats_secs: (0..90).map(|i| (i as f64) * 2.0).collect(),
+            vocal_activity: vec![0.1; 180],
+            intro_end_secs: Some(8.0),
+            outro_start_secs: Some(164.0),
+            loudness_rms_db: -11.5,
+            analyzed_at: 1_700_000_000,
+        };
+        engine
+            .save_track_analysis(analysis.clone())
+            .await
+            .expect("save analysis");
+        let loaded = engine
+            .get_cached_track_analysis("test-track-1".to_string())
+            .await
+            .expect("cached analysis exists");
+        assert_eq!(loaded, analysis);
+
+        let mono = vec![0.2f32; 22_050];
+        let mel = engine.compute_beat_this_mel(mono.clone()).await;
+        assert!(mel.frames > 0);
+        assert_eq!(mel.n_mels, 128);
+        assert_eq!(mel.data.len(), (mel.frames as usize) * 128);
+
+        let mut beat_logits = vec![-6.0f32; 200];
+        let mut downbeat_logits = vec![-6.0f32; 200];
+        for idx in (25..200).step_by(25) {
+            beat_logits[idx] = 6.0;
+            if (idx - 25) % 100 == 0 {
+                downbeat_logits[idx] = 6.0;
+            }
+        }
+        let decoded = engine
+            .decode_beat_this_activations(beat_logits, downbeat_logits)
+            .await;
+        assert!((decoded.bpm.unwrap() - 120.0).abs() < 1e-3);
+        assert!(!decoded.beats_secs.is_empty());
+
+        let stereo = vec![0.1f32; 44_100 * 2];
+        let stft = engine.compute_umxhq_stft_mag(stereo).await;
+        assert!(stft.frames > 0);
+        assert_eq!(stft.channels, 2);
+        assert_eq!(stft.freq_bins, 2049);
+        let vocals_env = engine
+            .compute_vocal_activity_envelope(
+                stft.data.clone(),
+                stft.data,
+                stft.frames,
+                stft.channels,
+                stft.freq_bins,
+                1.0,
+            )
+            .await;
+        assert!(!vocals_env.is_empty());
+
+        let bounds = engine
+            .compute_intro_outro_and_rms(mono, vec![0.1; 10], 10.0)
+            .await;
+        assert!(bounds.loudness_rms_db > -20.0 && bounds.loudness_rms_db < 0.0);
+
+        let t1 = AndroidTrack {
+            id: "test-track-1".to_string(),
+            title: "Track One".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Album A".to_string(),
+            duration_secs: Some(180),
+            thumbnail_url: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        };
+        let t2 = AndroidTrack {
+            id: "test-track-2".to_string(),
+            title: "Track Two".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Album B".to_string(),
+            duration_secs: Some(180),
+            thumbnail_url: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        };
+
+        let fallback = engine
+            .plan_automix_transition(
+                false,
+                6,
+                false,
+                false,
+                0,
+                false,
+                Some(0),
+                Some(1),
+                Some(t1.clone()),
+                Some(t2.clone()),
+                180.0,
+                Some(180.0),
+                Some(analysis.clone()),
+                Some(analysis.clone()),
+            )
+            .await;
+        assert_eq!(fallback.kind, "plain_crossfade_fallback");
+
+        let beat_plan = engine
+            .plan_automix_transition(
+                true,
+                8,
+                false,
+                false,
+                0,
+                false,
+                Some(0),
+                Some(1),
+                Some(t1),
+                Some(t2),
+                180.0,
+                Some(180.0),
+                Some(analysis.clone()),
+                Some(analysis),
+            )
+            .await;
+        assert_eq!(beat_plan.kind, "beat_aligned_crossfade");
+        assert!(beat_plan.overlap_secs >= 2.0 && beat_plan.overlap_secs <= 12.0);
+
+        let deleted = engine
+            .delete_automix_models()
+            .await
+            .expect("delete automix models");
+        assert!(!deleted.ready);
 
         let _ = fs::remove_dir_all(&base_dir);
     }

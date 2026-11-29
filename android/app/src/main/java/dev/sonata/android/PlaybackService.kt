@@ -152,6 +152,11 @@ data class StagedCrossfadeNext(
     val trackId: String,
     val mediaItem: MediaItem,
     val bypassed: Boolean,
+    val outCueMs: Long? = null,
+    val inCueMs: Long = 0L,
+    val overlapMs: Long? = null,
+    val tempoRatio: Float = 1.0f,
+    val beatAligned: Boolean = false,
 )
 
 enum class CrossfadePhase {
@@ -758,6 +763,11 @@ object PlaybackAudioBridge {
         trackId: String?,
         mediaItem: MediaItem?,
         bypassed: Boolean,
+        outCueMs: Long? = null,
+        inCueMs: Long = 0L,
+        overlapMs: Long? = null,
+        tempoRatio: Float = 1.0f,
+        beatAligned: Boolean = false,
     ) {
         val cleanId = trackId?.trim()?.takeIf { it.isNotEmpty() }
         val next = if (cleanId != null && mediaItem != null) {
@@ -765,6 +775,11 @@ object PlaybackAudioBridge {
                 trackId = cleanId,
                 mediaItem = mediaItem,
                 bypassed = bypassed,
+                outCueMs = outCueMs,
+                inCueMs = inCueMs.coerceAtLeast(0L),
+                overlapMs = overlapMs,
+                tempoRatio = if (tempoRatio.isFinite()) tempoRatio.coerceIn(0.92f, 1.08f) else 1.0f,
+                beatAligned = beatAligned,
             )
         } else {
             null
@@ -913,6 +928,7 @@ class PlaybackService : MediaLibraryService() {
     private var crossfadeFadeInStartMs: Long = 0L
     private var crossfadeFadeInDurationMs: Long = 0L
     private var crossfadeMonitorScheduled: Boolean = false
+    private var activeOverlapTempoRatio: Float = 1.0f
 
     private val crossfadeMonitorRunnable = object : Runnable {
         override fun run() {
@@ -1867,6 +1883,12 @@ class PlaybackService : MediaLibraryService() {
             )
             outgoingDspProcessor?.setCrossfadeMultiplier(outGain)
             dspProcessor?.setCrossfadeMultiplier(inGain)
+            if (activeOverlapTempoRatio != 1.0f) {
+                val progress = (activeOverlapElapsedMs.toFloat() / overlapDuration.toFloat()).coerceIn(0f, 1f)
+                val easedRatio = activeOverlapTempoRatio + (1.0f - activeOverlapTempoRatio) * progress
+                val targetSpeed = (PlaybackAudioBridge.currentPlaybackSpeed() * easedRatio).coerceIn(0.85f, 1.15f)
+                runCatching { player.setPlaybackSpeed(targetSpeed) }
+            }
             if (activeOverlapElapsedMs >= overlapDuration) {
                 finishActiveOverlap()
             }
@@ -1902,7 +1924,7 @@ class PlaybackService : MediaLibraryService() {
         if (duration == C.TIME_UNSET || duration < MIN_CROSSFADE_TRACK_MS || position < 0L) return
 
         val remainingMs = (duration - position).coerceAtLeast(0L)
-        val windowMs = crossfadeDurationMs
+        val plainWindowMs = crossfadeDurationMs
             .coerceAtMost((duration * CrossfadePolicy.MAX_TRACK_OVERLAP_FRACTION).toLong())
             .coerceAtLeast(CrossfadePolicy.MIN_OVERLAP_DURATION_MS)
 
@@ -1921,8 +1943,31 @@ class PlaybackService : MediaLibraryService() {
             return
         }
 
+        val maxFractionWindowMs = (duration * CrossfadePolicy.MAX_TRACK_OVERLAP_FRACTION).toLong()
+            .coerceAtLeast(CrossfadePolicy.MIN_OVERLAP_DURATION_MS)
+        val useAutomixCue = staged != null &&
+            staged.beatAligned &&
+            staged.outCueMs != null &&
+            staged.overlapMs != null
+        val windowMs = if (useAutomixCue) {
+            staged!!.overlapMs!!.coerceIn(
+                CrossfadePolicy.MIN_OVERLAP_DURATION_MS,
+                maxFractionWindowMs,
+            )
+        } else {
+            plainWindowMs
+        }
+        val triggerThresholdPosMs = if (useAutomixCue) {
+            staged!!.outCueMs!!.coerceIn(
+                0L,
+                (duration - CrossfadePolicy.MIN_OVERLAP_DURATION_MS).coerceAtLeast(0L),
+            )
+        } else {
+            (duration - windowMs).coerceAtLeast(0L)
+        }
+
         // If user sought backward out of the crossfade window, restore full gain and release standby.
-        if (remainingMs > windowMs + 1_000L) {
+        if (position < triggerThresholdPosMs - 1_000L) {
             if (standbyPlayer != null) {
                 releaseStandbyDeck()
             }
@@ -1936,7 +1981,7 @@ class PlaybackService : MediaLibraryService() {
             return
         }
 
-        if (remainingMs > windowMs) return
+        if (position < triggerThresholdPosMs) return
         if (!PlaybackQueueBridge.shouldAutoAdvanceOnEnd()) {
             releaseStandbyDeck()
             return
@@ -2001,15 +2046,24 @@ class PlaybackService : MediaLibraryService() {
         sbProcessor.setSleepFadeMultiplier(PlaybackAudioBridge.currentSleepFadeMultiplier())
         sbProcessor.setCrossfadeMultiplier(0f)
 
-        val speed = PlaybackAudioBridge.currentPlaybackSpeed()
-        if (speed != 1.0f) {
-            runCatching { sbPlayer.setPlaybackSpeed(speed) }
+        val baseSpeed = PlaybackAudioBridge.currentPlaybackSpeed()
+        val effectiveSpeed = if (staged.beatAligned && staged.tempoRatio != 1.0f) {
+            (baseSpeed * staged.tempoRatio).coerceIn(0.85f, 1.15f)
+        } else {
+            baseSpeed
+        }
+        if (effectiveSpeed != 1.0f) {
+            runCatching { sbPlayer.setPlaybackSpeed(effectiveSpeed) }
         }
         sbPlayer.skipSilenceEnabled = if (videoModePlaybackActive) false else PlaybackAudioBridge.isSkipSilenceEnabled()
         sbPlayer.repeatMode = exoPlayerInstance?.repeatMode ?: Player.REPEAT_MODE_OFF
         sbPlayer.pauseAtEndOfMediaItems = !gaplessEnabledFlag
 
-        sbPlayer.setMediaItem(staged.mediaItem)
+        if (staged.inCueMs >= 50L) {
+            sbPlayer.setMediaItem(staged.mediaItem, staged.inCueMs)
+        } else {
+            sbPlayer.setMediaItem(staged.mediaItem)
+        }
         sbPlayer.prepare()
         sbPlayer.play()
     }
@@ -2059,6 +2113,11 @@ class PlaybackService : MediaLibraryService() {
         activeOverlapElapsedMs = 0L
         activeOverlapLastTickMs = android.os.SystemClock.elapsedRealtime()
         activeOverlapOutgoingPaused = false
+        activeOverlapTempoRatio = if (staged.beatAligned) {
+            staged.tempoRatio.coerceIn(0.92f, 1.08f)
+        } else {
+            1.0f
+        }
 
         oldDsp?.setCrossfadeMultiplier(1f)
         newDsp.setCrossfadeMultiplier(0f)
@@ -2149,6 +2208,12 @@ class PlaybackService : MediaLibraryService() {
         activeOverlapElapsedMs = 0L
         activeOverlapLastTickMs = 0L
         activeOverlapOutgoingPaused = false
+        if (activeOverlapTempoRatio != 1.0f) {
+            activeOverlapTempoRatio = 1.0f
+            runCatching {
+                exoPlayerInstance?.setPlaybackSpeed(PlaybackAudioBridge.currentPlaybackSpeed())
+            }
+        }
     }
 
     private fun finishActiveOverlap() {

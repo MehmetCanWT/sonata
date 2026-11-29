@@ -564,6 +564,15 @@ data class SettingsStrings(
     val autoplayDesc: String,
     val crossfade: String,
     val crossfadeSecondsOverlap: (Int) -> String,
+    val automixTitle: String,
+    val automixDesc: String,
+    val automixModelsLabel: String,
+    val automixModelsReady: String,
+    val automixModelsMissing: String,
+    val automixModelsDownloading: String,
+    val automixDownloadModels: String,
+    val automixDeleteModels: String,
+    val automixModelsFallbackHint: String,
     val durationLabel: String,
     val skipSilenceDesc: String,
     val sleepTimerFadeOut: String,
@@ -1366,6 +1375,15 @@ data class SonataStrings(
     val autoplayDesc: String get() = settings.autoplayDesc
     val crossfade: String get() = settings.crossfade
     val crossfadeSecondsOverlap: (Int) -> String get() = settings.crossfadeSecondsOverlap
+    val automixTitle: String get() = settings.automixTitle
+    val automixDesc: String get() = settings.automixDesc
+    val automixModelsLabel: String get() = settings.automixModelsLabel
+    val automixModelsReady: String get() = settings.automixModelsReady
+    val automixModelsMissing: String get() = settings.automixModelsMissing
+    val automixModelsDownloading: String get() = settings.automixModelsDownloading
+    val automixDownloadModels: String get() = settings.automixDownloadModels
+    val automixDeleteModels: String get() = settings.automixDeleteModels
+    val automixModelsFallbackHint: String get() = settings.automixModelsFallbackHint
     val durationLabel: String get() = settings.durationLabel
     val skipSilenceDesc: String get() = settings.skipSilenceDesc
     val sleepTimerFadeOut: String get() = settings.sleepTimerFadeOut
@@ -2129,6 +2147,15 @@ val EnglishSonataStrings = SonataStrings(
         autoplayDesc = "Continue playing personalized related tracks when queue finishes",
         crossfade = "Crossfade",
         crossfadeSecondsOverlap = { sec -> "${sec}s overlap" },
+        automixTitle = "Automix",
+        automixDesc = "Beat-aligned, vocal-aware transitions using on-device ONNX models",
+        automixModelsLabel = "Automix ONNX Models",
+        automixModelsReady = "Ready",
+        automixModelsMissing = "Not downloaded",
+        automixModelsDownloading = "Downloading...",
+        automixDownloadModels = "Download Models",
+        automixDeleteModels = "Delete Models",
+        automixModelsFallbackHint = "Falls back to plain crossfade until ONNX models are downloaded",
         durationLabel = "Duration",
         skipSilenceDesc = "Shorten silent gaps during playback",
         sleepTimerFadeOut = "Sleep Timer Fade Out",
@@ -2916,6 +2943,15 @@ val TurkishSonataStrings = SonataStrings(
         autoplayDesc = "Liste veya sıra bittiğinde kişiselleştirilmiş benzer şarkılarla devam et",
         crossfade = "Geçiş (Crossfade)",
         crossfadeSecondsOverlap = { sec -> "${sec} sn geçiş" },
+        automixTitle = "Automix",
+        automixDesc = "Cihaz içi ONNX modelleriyle ritme ve vokale duyarlı akıllı geçişler",
+        automixModelsLabel = "Automix ONNX Modelleri",
+        automixModelsReady = "Hazır",
+        automixModelsMissing = "İndirilmedi",
+        automixModelsDownloading = "İndiriliyor...",
+        automixDownloadModels = "Modelleri İndir",
+        automixDeleteModels = "Modelleri Sil",
+        automixModelsFallbackHint = "ONNX modelleri indirilene kadar standart crossfade uygulanır",
         durationLabel = "Süre",
         skipSilenceDesc = "Oynatma sırasındaki sessiz boşlukları atla",
         sleepTimerFadeOut = "Uyku Zamanlayıcısı Kısılması",
@@ -3741,6 +3777,15 @@ val RussianSonataStrings = SonataStrings(
         autoplayDesc = "Продолжать поток похожими треками после завершения очереди",
         crossfade = "Кроссфейд",
         crossfadeSecondsOverlap = { sec -> "${sec} с наложение" },
+        automixTitle = "Автомикс",
+        automixDesc = "Умные переходы по битам и вокалу с локальными моделями ONNX",
+        automixModelsLabel = "Модели ONNX для автомикса",
+        automixModelsReady = "Готово",
+        automixModelsMissing = "Не загружены",
+        automixModelsDownloading = "Загрузка...",
+        automixDownloadModels = "Загрузить модели",
+        automixDeleteModels = "Удалить модели",
+        automixModelsFallbackHint = "Пока модели ONNX не загружены, используется обычный кроссфейд",
         durationLabel = "Длительность",
         skipSilenceDesc = "Сокращать тихие паузы во время воспроизведения",
         sleepTimerFadeOut = "Затухание таймера сна",

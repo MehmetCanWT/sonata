@@ -57,6 +57,7 @@ import dev.sonata.android.ui.i18n.EcosystemStrings
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.SonataStrings
 import dev.sonata.android.ui.theme.BasicPalette
+import uniffi.sonata_android.AndroidAutomixModelsStatus
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -530,6 +531,9 @@ internal fun PlaybackCategoryContent(
     accentTint: Color,
     onUpdateSettings: ((SonataSettingsState) -> SonataSettingsState) -> Unit,
     activeOutputDevice: AudioOutputDeviceInfo = PlaybackAudioBridge.activeOutputDevice.value,
+    automixModelsStatus: AndroidAutomixModelsStatus? = null,
+    onDownloadAutomixModels: () -> Unit = {},
+    onDeleteAutomixModels: () -> Unit = {},
 ) {
     val strings = LocalSonataStrings.current
     SettingsGroup(
@@ -608,6 +612,79 @@ internal fun PlaybackCategoryContent(
                         style = MaterialTheme.typography.labelSmall,
                         color = secondaryText,
                     )
+                }
+            }
+        }
+        if (search.matches("Automix", "ONNX", "Beat", "Vocal", "Автомикс", "Playback", "Queue", "Transitions")) {
+            SettingsSwitchRow(
+                title = strings.automixTitle,
+                subtitle = strings.automixDesc,
+                checked = settings.automixEnabled,
+                primaryText = primaryText,
+                secondaryText = secondaryText,
+                onCheckedChange = { enabled -> onUpdateSettings { it.copy(automixEnabled = enabled) } },
+            )
+            val isDownloading = automixModelsStatus?.downloading == true
+            val isReady = automixModelsStatus?.ready == true
+            val statusSubtitle = buildString {
+                append(
+                    when {
+                        isDownloading -> strings.automixModelsDownloading
+                        isReady -> "${strings.automixModelsReady} (${formatStorageBytes(automixModelsStatus?.totalBytes?.toLong() ?: 0L)})"
+                        else -> strings.automixModelsMissing
+                    },
+                )
+                automixModelsStatus?.lastError?.takeIf { it.isNotBlank() }?.let { err ->
+                    append(" · ")
+                    append(err)
+                }
+            }
+            addRow(dividerStart = ROW_INSET) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = ROW_INSET, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = strings.automixModelsLabel,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                color = primaryText,
+                            )
+                            Text(
+                                text = statusSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (automixModelsStatus?.lastError != null) BasicPalette.AccentRed else secondaryText,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        if (!isDownloading) {
+                            TextButton(
+                                onClick = {
+                                    if (isReady) onDeleteAutomixModels() else onDownloadAutomixModels()
+                                },
+                            ) {
+                                Text(
+                                    text = if (isReady) strings.automixDeleteModels else strings.automixDownloadModels,
+                                    color = if (isReady) BasicPalette.AccentRed else primaryText,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                    if (settings.automixEnabled && !isReady) {
+                        Text(
+                            text = strings.automixModelsFallbackHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = secondaryText,
+                        )
+                    }
                 }
             }
         }

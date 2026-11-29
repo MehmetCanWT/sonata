@@ -1912,6 +1912,9 @@ private fun SonataAppContent(
                 smartSyncStatus = smartSyncStatus,
                 onTriggerSmartSync = { vm.triggerSmartOfflineSync(manual = true) },
                 onCancelSmartSync = vm::cancelSmartOfflineSync,
+                automixModelsStatus = state.automixModelsStatus,
+                onDownloadAutomixModels = vm::downloadAutomixModels,
+                onDeleteAutomixModels = vm::deleteAutomixModels,
                 onToggleLocalMusicFolder = { folder ->
                     val normalizedTarget = dev.sonata.android.data.LocalMusicScanner.normalizeFolderPath(folder)
                     val targetKey = normalizedTarget.lowercase(Locale.ROOT)

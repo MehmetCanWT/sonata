@@ -11,10 +11,15 @@ import uniffi.sonata_android.AndroidAccountProfile
 import uniffi.sonata_android.AndroidAlbumStat
 import uniffi.sonata_android.AndroidArtistPage
 import uniffi.sonata_android.AndroidArtistStat
+import uniffi.sonata_android.AndroidAutomixModelSpec
+import uniffi.sonata_android.AndroidAutomixModelsStatus
+import uniffi.sonata_android.AndroidBeatThisMel
+import uniffi.sonata_android.AndroidDecodedBeats
 import uniffi.sonata_android.AndroidDeduplicateResult
 import uniffi.sonata_android.AndroidExploreFeed
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeShelf
+import uniffi.sonata_android.AndroidIntroOutroAndRms
 import uniffi.sonata_android.AndroidJellyfinAuth
 import uniffi.sonata_android.AndroidJioSaavnStream
 import uniffi.sonata_android.AndroidJsCipherSolver
@@ -42,7 +47,10 @@ import uniffi.sonata_android.AndroidSourceStat
 import uniffi.sonata_android.AndroidStatsSummary
 import uniffi.sonata_android.AndroidStatsWindow
 import uniffi.sonata_android.AndroidTrack
+import uniffi.sonata_android.AndroidTrackAnalysis
 import uniffi.sonata_android.AndroidTrackStat
+import uniffi.sonata_android.AndroidTransitionPlan
+import uniffi.sonata_android.AndroidUmxhqStft
 import uniffi.sonata_android.AndroidUpdateInfo
 import uniffi.sonata_android.AndroidWebDavListing
 import java.util.concurrent.atomic.AtomicInteger
@@ -954,4 +962,223 @@ class FakeSonataEngineGateway : SonataEngineGateway {
             sourceBreakdown = sourceBreakdown,
         )
     }
+
+    var fakeAutomixSpecs: List<AndroidAutomixModelSpec> = listOf(
+        AndroidAutomixModelSpec(
+            kind = "beat_this",
+            filename = "beat_this_final0_q8.onnx",
+            releaseTag = "automix-models-v1",
+            downloadUrl = "https://github.com/MehmetCanWT/sonata/releases/download/automix-models-v1/beat_this_final0_q8.onnx",
+            sha256 = "",
+            sizeBytes = 0uL,
+        ),
+        AndroidAutomixModelSpec(
+            kind = "umxhq_vocals",
+            filename = "vocals_umxhq_int8.onnx",
+            releaseTag = "automix-models-v1",
+            downloadUrl = "https://github.com/MehmetCanWT/sonata/releases/download/automix-models-v1/vocals_umxhq_int8.onnx",
+            sha256 = "",
+            sizeBytes = 0uL,
+        ),
+    )
+    var fakeAutomixStatus = AndroidAutomixModelsStatus(
+        ready = false,
+        downloading = false,
+        modelsDir = "",
+        totalBytes = 0uL,
+        presentFiles = emptyList(),
+        lastError = null,
+    )
+    val fakeTrackAnalyses = linkedMapOf<String, AndroidTrackAnalysis>()
+    var automixStatusHandler: suspend () -> AndroidAutomixModelsStatus = { fakeAutomixStatus }
+    var automixDownloadHandler: suspend () -> AndroidAutomixModelsStatus = { fakeAutomixStatus }
+    var automixDeleteHandler: suspend () -> AndroidAutomixModelsStatus = {
+        fakeAutomixStatus = fakeAutomixStatus.copy(
+            ready = false,
+            downloading = false,
+            totalBytes = 0uL,
+            presentFiles = emptyList(),
+            lastError = null,
+        )
+        fakeAutomixStatus
+    }
+    var getCachedTrackAnalysisHandler: suspend (String) -> AndroidTrackAnalysis? = { id ->
+        fakeTrackAnalyses[id]
+    }
+    var saveTrackAnalysisHandler: suspend (AndroidTrackAnalysis) -> Unit = { analysis ->
+        fakeTrackAnalyses[analysis.trackId] = analysis
+    }
+    var computeBeatThisMelHandler: suspend (List<Float>) -> AndroidBeatThisMel = { pcm ->
+        val frames = if (pcm.isEmpty()) 0u else 10u
+        AndroidBeatThisMel(
+            frames = frames,
+            nMels = 128u,
+            data = List(frames.toInt() * 128) { 0f },
+        )
+    }
+    var decodeBeatThisActivationsHandler: suspend (List<Float>, List<Float>) -> AndroidDecodedBeats = { _, _ ->
+        AndroidDecodedBeats(
+            bpm = 120.0,
+            beatsSecs = (0..16).map { it * 0.5 },
+            downbeatsSecs = (0..4).map { it * 2.0 },
+        )
+    }
+    var computeUmxhqStftMagHandler: suspend (List<Float>) -> AndroidUmxhqStft = { pcm ->
+        val frames = if (pcm.isEmpty()) 0u else 10u
+        AndroidUmxhqStft(
+            frames = frames,
+            channels = 2u,
+            freqBins = 2049u,
+            data = List(frames.toInt() * 2 * 2049) { 0f },
+        )
+    }
+    var computeVocalActivityEnvelopeHandler: suspend (List<Float>, List<Float>, UInt, UInt, UInt, Double) -> List<Float> =
+        { _, _, frames, _, _, _ -> List(frames.toInt().coerceAtLeast(1)) { 0.1f } }
+    var computeIntroOutroAndRmsHandler: suspend (List<Float>, List<Float>, Double) -> AndroidIntroOutroAndRms =
+        { _, _, dur ->
+            AndroidIntroOutroAndRms(
+                introEndSecs = if (dur >= 8.0) 4.0 else null,
+                outroStartSecs = if (dur >= 16.0) dur - 8.0 else null,
+                loudnessRmsDb = -12.0,
+            )
+        }
+    var planAutomixTransitionHandler: suspend (
+        automixEnabled: Boolean,
+        configuredCrossfadeSecs: UByte,
+        videoMode: Boolean,
+        audioExclusive: Boolean,
+        repeatMode: UByte,
+        shuffle: Boolean,
+        currentIndex: UInt?,
+        nextIndex: UInt?,
+        currentTrack: AndroidTrack?,
+        nextTrack: AndroidTrack?,
+        outgoingDurationSecs: Double,
+        incomingDurationSecs: Double?,
+        outgoingAnalysis: AndroidTrackAnalysis?,
+        incomingAnalysis: AndroidTrackAnalysis?,
+    ) -> AndroidTransitionPlan = { automixEnabled, crossfadeSecs, videoMode, audioExclusive, repeatMode, _, _, _, currentTrack, nextTrack, outDur, _, outAna, inAna ->
+        val overlap = crossfadeSecs.toDouble().coerceAtMost(outDur).coerceAtLeast(0.0)
+        when {
+            crossfadeSecs.toInt() <= 0 || videoMode || audioExclusive || repeatMode.toInt() == 1 || currentTrack == null || nextTrack == null ->
+                AndroidTransitionPlan(
+                    kind = "bypass",
+                    outCueSecs = outDur,
+                    inCueSecs = 0.0,
+                    overlapSecs = 0.0,
+                    tempoRatio = 1.0,
+                    vocalClashAvoided = false,
+                    outBpm = outAna?.bpm,
+                    inBpm = inAna?.bpm,
+                    reason = "bypass_policy",
+                )
+            !automixEnabled || outAna == null || inAna == null || outAna.bpm == null || inAna.bpm == null ->
+                AndroidTransitionPlan(
+                    kind = "plain_crossfade_fallback",
+                    outCueSecs = (outDur - overlap).coerceAtLeast(0.0),
+                    inCueSecs = 0.0,
+                    overlapSecs = overlap,
+                    tempoRatio = 1.0,
+                    vocalClashAvoided = false,
+                    outBpm = outAna?.bpm,
+                    inBpm = inAna?.bpm,
+                    reason = if (!automixEnabled) "automix_disabled" else "missing_track_analysis",
+                )
+            else ->
+                AndroidTransitionPlan(
+                    kind = "beat_aligned_crossfade",
+                    outCueSecs = (outDur - 8.0).coerceAtLeast(0.0),
+                    inCueSecs = 0.0,
+                    overlapSecs = 8.0,
+                    tempoRatio = 1.0,
+                    vocalClashAvoided = true,
+                    outBpm = outAna.bpm,
+                    inBpm = inAna.bpm,
+                    reason = "beat_aligned_vocal_clear",
+                )
+        }
+    }
+
+    override suspend fun automixModelSpecs(): List<AndroidAutomixModelSpec> = fakeAutomixSpecs
+
+    override suspend fun automixModelsStatus(): AndroidAutomixModelsStatus = automixStatusHandler()
+
+    override suspend fun downloadAutomixModels(): AndroidAutomixModelsStatus = automixDownloadHandler()
+
+    override suspend fun deleteAutomixModels(): AndroidAutomixModelsStatus = automixDeleteHandler()
+
+    override suspend fun getCachedTrackAnalysis(trackId: String): AndroidTrackAnalysis? =
+        getCachedTrackAnalysisHandler(trackId)
+
+    override suspend fun saveTrackAnalysis(analysis: AndroidTrackAnalysis) =
+        saveTrackAnalysisHandler(analysis)
+
+    override suspend fun computeBeatThisMel(monoPcm22050: List<Float>): AndroidBeatThisMel =
+        computeBeatThisMelHandler(monoPcm22050)
+
+    override suspend fun decodeBeatThisActivations(
+        beatLogits: List<Float>,
+        downbeatLogits: List<Float>,
+    ): AndroidDecodedBeats = decodeBeatThisActivationsHandler(beatLogits, downbeatLogits)
+
+    override suspend fun computeUmxhqStftMag(stereoPcm44100: List<Float>): AndroidUmxhqStft =
+        computeUmxhqStftMagHandler(stereoPcm44100)
+
+    override suspend fun computeVocalActivityEnvelope(
+        mixMag: List<Float>,
+        vocalsMag: List<Float>,
+        frames: UInt,
+        channels: UInt,
+        freqBins: UInt,
+        hopSecs: Double,
+    ): List<Float> = computeVocalActivityEnvelopeHandler(
+        mixMag,
+        vocalsMag,
+        frames,
+        channels,
+        freqBins,
+        hopSecs,
+    )
+
+    override suspend fun computeIntroOutroAndRms(
+        monoPcm22050: List<Float>,
+        vocalActivity: List<Float>,
+        durationSecs: Double,
+    ): AndroidIntroOutroAndRms = computeIntroOutroAndRmsHandler(
+        monoPcm22050,
+        vocalActivity,
+        durationSecs,
+    )
+
+    override suspend fun planAutomixTransition(
+        automixEnabled: Boolean,
+        configuredCrossfadeSecs: UByte,
+        videoMode: Boolean,
+        audioExclusive: Boolean,
+        repeatMode: UByte,
+        shuffle: Boolean,
+        currentIndex: UInt?,
+        nextIndex: UInt?,
+        currentTrack: AndroidTrack?,
+        nextTrack: AndroidTrack?,
+        outgoingDurationSecs: Double,
+        incomingDurationSecs: Double?,
+        outgoingAnalysis: AndroidTrackAnalysis?,
+        incomingAnalysis: AndroidTrackAnalysis?,
+    ): AndroidTransitionPlan = planAutomixTransitionHandler(
+        automixEnabled,
+        configuredCrossfadeSecs,
+        videoMode,
+        audioExclusive,
+        repeatMode,
+        shuffle,
+        currentIndex,
+        nextIndex,
+        currentTrack,
+        nextTrack,
+        outgoingDurationSecs,
+        incomingDurationSecs,
+        outgoingAnalysis,
+        incomingAnalysis,
+    )
 }
