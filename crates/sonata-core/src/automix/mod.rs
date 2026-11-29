@@ -8,17 +8,24 @@
 //! 3. **Model Lifecycle** (`models`): Manages `automix-models-v1` manifest fetching, `0o600`
 //!    staged downloads with streaming `sha2::Sha256` verification, inspection, and deletion.
 //! 4. **Transition Planning** (`planner`): Evaluates `CrossfadePolicy` bypasses, plain fallback,
-//!    vocal-clash-aware downbeat cue selection, bar-aligned overlap, and clamped tempo ratios.
+//!    vocal-clash-aware downbeat cue selection, bar-aligned overlap, LoopMix fallback, and clamped tempo ratios.
+//! 5. **LoopMix & Time-Stretching** (`loopmix`, `stretch`): Synthesizes click-free instrumental
+//!    outro loops and renders pitch-preserving raised-cosine tempo ramps via Signalsmith Stretch.
 
 pub mod dsp;
+pub mod loopmix;
 pub mod models;
 pub mod planner;
+pub mod stretch;
 
 use crate::redaction::sensitive_text;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
+pub use loopmix::{
+    plan_instrumental_loopmix, synthesize_loopmix_tail, LoopMixBarCount, LoopMixPlan,
+};
 pub use models::{
     delete_automix_models, download_automix_models, inspect_models_status, verify_file_sha256,
     AutomixModelKind, AutomixModelManifestEntry, AutomixModelSpec, AutomixModelsManifest,
@@ -31,6 +38,7 @@ pub use planner::{
     TransitionPlannerInput, MAX_AUTOMIX_OVERLAP_SECS, MAX_TEMPO_RATIO, MIN_AUTOMIX_OVERLAP_SECS,
     MIN_TEMPO_RATIO, VOCAL_CLASH_THRESHOLD,
 };
+pub use stretch::{compute_tempo_ramp_ratio, SignalsmithTempoStretcher};
 
 /// Current persisted schema version for `TrackAnalysis` records in SQLite `track_analysis`.
 pub const AUTOMIX_ANALYSIS_VERSION: u32 = 1;

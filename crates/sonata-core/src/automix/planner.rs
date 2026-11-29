@@ -10,6 +10,7 @@
 //!    `0.92..=1.08`.
 
 use super::dsp::VOCAL_ACTIVITY_HOP_SECS;
+use super::loopmix::{plan_instrumental_loopmix, LoopMixPlan};
 use super::TrackAnalysis;
 use crate::player::{
     evaluate_crossfade_policy, CrossfadeBypassReason, CrossfadeDecision, RepeatMode,
@@ -73,8 +74,13 @@ mod bypass_reason_serde {
 #[serde(rename_all = "snake_case")]
 pub enum TransitionKind {
     BeatAlignedCrossfade,
+    LoopMix,
     PlainCrossfadeFallback,
     Bypass(#[serde(with = "bypass_reason_serde")] CrossfadeBypassReason),
+}
+
+fn default_tempo_ratio() -> f64 {
+    1.0
 }
 
 /// Concrete playback cue, overlap, and tempo-matching plan for a track transition.
@@ -88,6 +94,10 @@ pub struct TransitionPlan {
     pub vocal_clash_avoided: bool,
     pub out_bpm: Option<f64>,
     pub in_bpm: Option<f64>,
+    #[serde(default)]
+    pub loop_mix: Option<LoopMixPlan>,
+    #[serde(default = "default_tempo_ratio")]
+    pub tempo_ramp_start_ratio: f64,
     pub reason: String,
 }
 
@@ -149,6 +159,8 @@ impl TransitionPlanner {
                     vocal_clash_avoided: false,
                     out_bpm,
                     in_bpm,
+                    loop_mix: None,
+                    tempo_ramp_start_ratio: 1.0,
                     reason: bypass_reason_key(reason).to_string(),
                 };
             }
@@ -221,11 +233,31 @@ impl TransitionPlanner {
         };
 
         let tempo_ratio = compute_octave_folded_tempo_ratio(obpm, ibpm);
+        let tempo_ramp_start_ratio = tempo_ratio;
 
         let out_candidates = collect_outgoing_cues(out_ana, out_dur, overlap_secs);
         let in_candidates = collect_incoming_cues(in_ana, in_dur, overlap_secs);
 
-        let mut best_score: Option<(u8, f64, usize, f64, f64, bool)> = None;
+        let mut best_in_score: Option<(u8, f64, usize, f64)> = None;
+        for &(in_cue, in_is_downbeat) in &in_candidates {
+            let in_vocal =
+                window_peak_vocal_activity(&in_ana.vocal_activity, in_cue, in_cue + overlap_secs);
+            let in_active = u8::from(in_vocal >= VOCAL_CLASH_THRESHOLD);
+            let in_cost = f64::from(in_vocal) + (in_cue * 0.02);
+            let in_ndb = usize::from(!in_is_downbeat);
+            let replace = match best_in_score {
+                None => true,
+                Some((b_act, b_cost, b_ndb, _)) => {
+                    (in_active, in_cost, in_ndb) < (b_act, b_cost, b_ndb)
+                }
+            };
+            if replace {
+                best_in_score = Some((in_active, in_cost, in_ndb, in_cue));
+            }
+        }
+        let best_loop_in_cue = best_in_score.map(|(_, _, _, cue)| cue).unwrap_or(0.0);
+
+        let mut best_score: Option<(u8, f64, usize, f64, f64, bool, bool)> = None;
         for &(out_cue, out_is_downbeat) in &out_candidates {
             let out_vocal = window_peak_vocal_activity(
                 &out_ana.vocal_activity,
@@ -258,7 +290,7 @@ impl TransitionPlanner {
 
                 let replace = match best_score {
                     None => true,
-                    Some((b_clash, b_cost, b_ndb, _, _, _)) => {
+                    Some((b_clash, b_cost, b_ndb, _, _, _, _)) => {
                         (clash_rank, vocal_cost, non_downbeat_penalty) < (b_clash, b_cost, b_ndb)
                     }
                 };
@@ -270,13 +302,40 @@ impl TransitionPlanner {
                         out_cue,
                         in_cue,
                         !has_clash,
+                        out_active,
                     ));
                 }
             }
         }
 
-        let (_, _, _, out_cue_secs, in_cue_secs, vocal_clash_avoided) =
-            best_score.unwrap_or((0, 0.0, 0, (out_dur - overlap_secs).max(0.0), 0.0, true));
+        let (_, _, _, out_cue_secs, in_cue_secs, vocal_clash_avoided, out_cue_has_vocals) =
+            best_score.unwrap_or((
+                0,
+                0.0,
+                0,
+                (out_dur - overlap_secs).max(0.0),
+                0.0,
+                true,
+                false,
+            ));
+
+        if out_cue_has_vocals {
+            if let Some(lm) = plan_instrumental_loopmix(out_ana, overlap_secs, out_dur) {
+                return TransitionPlan {
+                    kind: TransitionKind::LoopMix,
+                    out_cue_secs: lm.loop_start_secs,
+                    in_cue_secs: best_loop_in_cue,
+                    overlap_secs,
+                    tempo_ratio,
+                    vocal_clash_avoided: true,
+                    out_bpm: Some(obpm),
+                    in_bpm: Some(ibpm),
+                    loop_mix: Some(lm),
+                    tempo_ramp_start_ratio,
+                    reason: "loop_mix_instrumental_outro".to_string(),
+                };
+            }
+        }
 
         let reason = if vocal_clash_avoided {
             "beat_aligned_vocal_clear"
@@ -293,6 +352,8 @@ impl TransitionPlanner {
             vocal_clash_avoided,
             out_bpm: Some(obpm),
             in_bpm: Some(ibpm),
+            loop_mix: None,
+            tempo_ramp_start_ratio,
             reason: reason.to_string(),
         }
     }
@@ -315,6 +376,8 @@ fn plain_fallback(
         vocal_clash_avoided: false,
         out_bpm,
         in_bpm,
+        loop_mix: None,
+        tempo_ramp_start_ratio: 1.0,
         reason: reason.to_string(),
     }
 }
@@ -707,5 +770,82 @@ mod tests {
             compute_octave_folded_tempo_ratio(140.0, 110.0),
             MAX_TEMPO_RATIO
         );
+    }
+
+    #[test]
+    fn plans_loopmix_when_outro_shorter_than_overlap_and_preserves_serde_compat() {
+        let t1 = test_track("test-track-1", "Album One");
+        let t2 = test_track("test-track-2", "Album Two");
+
+        // Outgoing: 120 BPM, vocals 10..176s, clean outro 176..180s (4s < 8s target overlap).
+        let mut out_vocals = vec![0.05f32; 180];
+        for v in &mut out_vocals[10..176] {
+            *v = 0.85;
+        }
+        let a_out = synthetic_analysis(
+            "test-track-1",
+            180.0,
+            120.0,
+            out_vocals,
+            Some(10.0),
+            Some(176.0),
+        );
+
+        let mut in_vocals = vec![0.85f32; 180];
+        for v in &mut in_vocals[0..16] {
+            *v = 0.05;
+        }
+        let a_in = synthetic_analysis(
+            "test-track-2",
+            180.0,
+            126.0,
+            in_vocals,
+            Some(16.0),
+            Some(170.0),
+        );
+
+        let plan = TransitionPlanner::plan(&TransitionPlannerInput {
+            automix_enabled: true,
+            configured_crossfade_secs: 8,
+            video_mode: false,
+            audio_exclusive: false,
+            repeat: RepeatMode::Off,
+            shuffle: false,
+            current_index: Some(0),
+            next_index: Some(1),
+            current_track: Some(&t1),
+            next_track: Some(&t2),
+            outgoing_duration_secs: 180.0,
+            incoming_duration_secs: Some(180.0),
+            outgoing_analysis: Some(&a_out),
+            incoming_analysis: Some(&a_in),
+        });
+
+        assert_eq!(plan.kind, TransitionKind::LoopMix);
+        assert!(plan.vocal_clash_avoided);
+        assert!((plan.tempo_ramp_start_ratio - plan.tempo_ratio).abs() < 1e-12);
+        let lm = plan.loop_mix.as_ref().expect("LoopMixPlan must be present");
+        assert_eq!(lm.bar_count, 2);
+        assert_eq!(lm.repeat_count, 2);
+        assert!((lm.loop_start_secs - 176.0).abs() < 1e-6);
+        assert!((plan.out_cue_secs - lm.loop_start_secs).abs() < 1e-6);
+
+        // Serde backward compatibility for legacy TransitionPlan payloads missing new fields.
+        let legacy_json = r#"{
+            "kind": "beat_aligned_crossfade",
+            "out_cue_secs": 160.0,
+            "in_cue_secs": 0.0,
+            "overlap_secs": 8.0,
+            "tempo_ratio": 0.96,
+            "vocal_clash_avoided": true,
+            "out_bpm": 120.0,
+            "in_bpm": 125.0,
+            "reason": "beat_aligned_vocal_clear"
+        }"#;
+        let decoded: TransitionPlan =
+            serde_json::from_str(legacy_json).expect("legacy TransitionPlan JSON must deserialize");
+        assert_eq!(decoded.kind, TransitionKind::BeatAlignedCrossfade);
+        assert_eq!(decoded.loop_mix, None);
+        assert!((decoded.tempo_ramp_start_ratio - 1.0).abs() < 1e-12);
     }
 }
