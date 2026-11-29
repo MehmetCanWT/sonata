@@ -230,7 +230,7 @@ export const RU: UiStrings = {
   jiosaavnFallback: "Резервный HD JioSaavn",
   gaplessPlayback: "Воспроизведение без пауз",
   crossfade: "Кроссфейд",
-  crossfadeSuffix: "с наложения между треками",
+  crossfadeSuffix: "с наложения между треками (откл. в эксклюзивном, видео и подряд в альбоме)",
   playbackSpeed: "Скорость воспроизведения",
   skipSilence: "Пропуск тишины",
   signalPath: "Тракт сигнала",

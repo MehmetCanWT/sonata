@@ -1,13 +1,15 @@
 //! Linux audio playback drivers and shared playback session state machine.
 //!
-//! 1. **Controller (`mpv`)**: Spawns and controls headless `mpv` instances with gapless playback
-//!    and redacted IPC logging.
+//! 1. **Controllers (`mpv`, `dual_deck`)**: Spawns and controls headless single or dual-deck `mpv`
+//!    instances with gapless playback, equal-power overlap routing, and redacted IPC logging.
 //! 2. **Session (`session`)**: Shared Linux playback session owning generation tracking, transport
 //!    transitions, recovery budgets, Hi-Fi upgrade swaps, lookahead precache, and bounded shutdown.
 
+pub mod dual_deck;
 pub mod mpv;
 pub mod session;
 
+pub use dual_deck::DualDeckMpvDriver;
 pub use mpv::{AudioOutputDevice, MpvAudioParams, MpvController, MpvEvent};
 pub use session::{
     AudioPipelineTelemetry, NoopAudioDriver, PlaybackAudioDriver, PlaybackProgress,

@@ -1,7 +1,8 @@
 //! Playback state for Sonata: queue, history, shuffle, and repeat, independent of any audio backend.
 //!
-//! 1. **Submodules**: `coordinator` (command-to-transition logic), `precache` (next-track prefetch
-//!    state), and `tasks` (background playback task tracking).
+//! 1. **Submodules**: `coordinator` (command-to-transition logic), `crossfade` (overlap policy and
+//!    equal-power gain curves), `precache` (next-track prefetch state), and `tasks` (background
+//!    playback task tracking).
 //! 2. **Repeat Mode**: `RepeatMode` cycles off/all/one and provides display labels.
 //! 3. **PlaybackState**: queue, current index, volume, and the active and upgraded Hi-Fi streams.
 //! 4. **Navigation**: `commit_play`, `next_index`, `prev_index`, and `peek_next_index` (with a cached
@@ -9,11 +10,17 @@
 //! 5. **Stream Swapping**: base and upgraded streams are tracked so a Hi-Fi upgrade can be applied or reverted.
 
 pub mod coordinator;
+pub mod crossfade;
 pub mod precache;
 pub mod tasks;
 
 use crate::providers::hifi::ResolvedStream;
 use crate::providers::Track;
+pub use crossfade::{
+    clamp_crossfade_secs, compute_equal_power_volumes, equal_power_fade_in, equal_power_fade_out,
+    evaluate_crossfade_policy, is_consecutive_same_album, CrossfadeBypassReason, CrossfadeDecision,
+    MAX_CROSSFADE_SECS, MIN_CROSSFADE_TRACK_SECS, MIN_OVERLAP_SECS,
+};
 pub use precache::{NextTrackPrecache, NextTrackPrecacheState, PrecacheKey};
 use serde::{Deserialize, Serialize};
 pub use tasks::{PlaybackTask, PlaybackTaskSet};

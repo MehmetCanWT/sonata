@@ -230,7 +230,7 @@ export const EN: UiStrings = {
   jiosaavnFallback: "JioSaavn HD fallback",
   gaplessPlayback: "Gapless playback",
   crossfade: "Crossfade",
-  crossfadeSuffix: "s overlap between tracks",
+  crossfadeSuffix: "s overlap between tracks (auto-bypassed in Exclusive, Video & album order)",
   playbackSpeed: "Playback speed",
   skipSilence: "Skip silence",
   signalPath: "Signal Path",

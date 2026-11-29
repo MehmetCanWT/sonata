@@ -1,23 +1,34 @@
 //! Playback transport controls, crossfade ramps, sleep timer fades, and video-mode switching.
 //!
 //! 1. **Transport & Options**: handles pause, seek, volume/mute, speed, and silence skipping.
-//! 2. **Crossfade & Sleep Timer**: implements linear volume ramps for track transitions (`0..=12` s,
-//!    auto-bypassed in Video mode) and sleep-timer fade-out with volume restoration.
+//! 2. **Crossfade & Sleep Timer**: implements dual-deck overlapping equal-power crossfade ramps
+//!    with single-deck fallback (`0..=12` s, auto-bypassed in Video mode, Exclusive mode,
+//!    Repeat-One, and consecutive same-album tracks) and sleep-timer fade-out with restoration.
 //! 3. **Video Mode**: switches audio-only and video playback while preserving position and headers.
 
-use super::{SessionActor, SessionEvent};
+use super::quality::AudioQualityTracker;
+use super::{InternalResult, PrecacheNotice, SessionActor, SessionEvent};
 use crate::player::mpv::clamp_playback_speed;
 use sonata_core::player::coordinator::{PlaybackCommand, PlaybackCoordinator, PlaybackTransition};
+use sonata_core::player::crossfade::{
+    compute_equal_power_volumes, equal_power_fade_in, equal_power_fade_out,
+    evaluate_crossfade_policy, CrossfadeDecision, MIN_OVERLAP_SECS,
+};
+use sonata_core::player::PlaybackGeneration;
+use sonata_core::providers::hifi::ResolvedStream;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Smooth volume ramp-down duration before a sleep timer pauses playback.
 pub const SLEEP_TIMER_FADE_DURATION: Duration = Duration::from_secs(5);
 /// Maximum supported track transition crossfade duration in seconds.
-pub const MAX_CROSSFADE_SECS: u8 = 12;
+pub const MAX_CROSSFADE_SECS: u8 = sonata_core::player::crossfade::MAX_CROSSFADE_SECS;
+const DUAL_OVERLAP_START_WAIT_TIMEOUT: Duration = Duration::from_millis(1500);
+const DUAL_CROSSFADE_LOOKAHEAD_SECS: f64 = 20.0;
 
 /// Clamps crossfade duration into the supported `[0, 12]` seconds range.
 pub fn clamp_crossfade_secs(secs: u8) -> u8 {
-    secs.min(MAX_CROSSFADE_SECS)
+    sonata_core::player::crossfade::clamp_crossfade_secs(secs)
 }
 
 /// Computes the exit fade-out volume (`0..=base_volume`) as `remaining_secs` approaches `0`.
@@ -57,17 +68,55 @@ pub(super) struct CrossfadeEntryState {
     pub last_applied_volume: Option<u8>,
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct PreparedCrossfadeNext {
+    pub generation: PlaybackGeneration,
+    pub next_index: usize,
+    pub track_id: String,
+    pub stream: Option<ResolvedStream>,
+    pub inflight_prepare: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct DualOverlapState {
+    pub started_at: Instant,
+    pub duration_secs: f64,
+    pub waiting_for_playback_start: bool,
+    pub wait_started_at: Instant,
+    pub paused_elapsed_secs: f64,
+    pub outgoing_last_vol: Option<u8>,
+    pub incoming_last_vol: Option<u8>,
+}
+
 impl SessionActor {
     pub(super) fn effective_skip_silence(&self) -> bool {
         self.skip_silence_pref && !self.video_mode
     }
 
     pub(super) fn effective_crossfade_secs(&self) -> u8 {
-        if self.video_mode {
+        if self.video_mode || self.audio_exclusive {
             0
         } else {
             self.crossfade_secs
         }
+    }
+
+    pub(super) fn evaluate_current_crossfade_policy(&mut self) -> CrossfadeDecision {
+        let next_idx = self.playback.peek_next_index();
+        let cur_track = self.playback.current_track();
+        let next_track = next_idx.and_then(|idx| self.playback.queue.get(idx));
+        evaluate_crossfade_policy(
+            self.crossfade_secs,
+            self.video_mode,
+            self.audio_exclusive,
+            self.playback.repeat,
+            self.playback.shuffle,
+            self.playback.current_index,
+            next_idx,
+            cur_track,
+            next_track,
+            self.playback.duration_secs,
+        )
     }
 
     pub(super) fn sleep_timer_fading(&self) -> bool {
@@ -77,7 +126,12 @@ impl SessionActor {
     }
 
     pub(super) fn cancel_crossfade(&mut self, restore_volume: bool) {
-        let was_fading = self.crossfade_exit_active || self.crossfade_entry.is_some();
+        let had_dual_overlap = self.dual_overlap.take().is_some();
+        if had_dual_overlap {
+            self.driver.stop_outgoing();
+        }
+        let was_fading =
+            self.crossfade_exit_active || self.crossfade_entry.is_some() || had_dual_overlap;
         self.crossfade_exit_active = false;
         self.crossfade_pending_entry = false;
         self.crossfade_last_exit_vol = None;
@@ -104,30 +158,319 @@ impl SessionActor {
         }
     }
 
-    pub(super) fn tick_crossfade(&mut self) {
-        if self.muted || self.sleep_timer_fading() {
+    pub(super) async fn maybe_prepare_crossfade_next(&mut self) {
+        if !self.driver.supports_dual_deck()
+            || self.dual_overlap.is_some()
+            || self.playback.paused
+            || self.playback.loading_track
+        {
             return;
         }
-        let fade_secs = self.effective_crossfade_secs();
-        if fade_secs == 0 {
-            self.cancel_crossfade(true);
+        let CrossfadeDecision::Apply {
+            duration_secs: fade_secs,
+        } = self.evaluate_current_crossfade_policy()
+        else {
+            self.prepared_crossfade_next = None;
+            return;
+        };
+        let remaining = (self.playback.duration_secs - self.interpolated_position()).max(0.0);
+        let lookahead_secs = DUAL_CROSSFADE_LOOKAHEAD_SECS.max(fade_secs + 4.0);
+        if remaining > lookahead_secs {
+            return;
+        }
+        let Some(next_index) = self.playback.peek_next_index() else {
+            self.prepared_crossfade_next = None;
+            return;
+        };
+        let Some(next_track) = self.playback.queue.get(next_index).cloned() else {
+            self.prepared_crossfade_next = None;
+            return;
+        };
+
+        let already_matching = self.prepared_crossfade_next.as_ref().is_some_and(|p| {
+            p.generation == self.generation
+                && p.next_index == next_index
+                && p.track_id == next_track.id
+        });
+        if already_matching {
+            return;
+        }
+
+        if let Err(err) = self.driver.prepare_secondary_deck().await {
+            tracing::warn!(
+                event = "crossfade_secondary_deck_prepare_failed",
+                client = self.config.client_name,
+                error = %err,
+                "could not prepare secondary deck; falling back to single-deck crossfade"
+            );
+            return;
+        }
+
+        let precached_stream = match self.next_prefetch_task.take() {
+            Some((key, mut task)) if key.next_track_id == next_track.id => match task.try_take() {
+                Some(Some(stream)) => {
+                    self.next_precache.mark_ready(&key);
+                    self.emit(SessionEvent::PrecacheUpdated {
+                        generation: self.generation,
+                        next_track_id: next_track.id.clone(),
+                        notice: PrecacheNotice::Ready,
+                    })
+                    .await;
+                    Some(stream)
+                }
+                Some(None) => {
+                    self.next_precache.mark_failed(&key);
+                    self.emit(SessionEvent::PrecacheUpdated {
+                        generation: self.generation,
+                        next_track_id: next_track.id.clone(),
+                        notice: PrecacheNotice::Failed,
+                    })
+                    .await;
+                    None
+                }
+                None => {
+                    self.next_prefetch_task = Some((key, task));
+                    None
+                }
+            },
+            other => {
+                self.next_prefetch_task = other;
+                None
+            }
+        };
+
+        if let Some(stream) = precached_stream {
+            self.prepared_crossfade_next = Some(PreparedCrossfadeNext {
+                generation: self.generation,
+                next_index,
+                track_id: next_track.id,
+                stream: Some(stream),
+                inflight_prepare: false,
+            });
+            return;
+        }
+
+        let generation = self.generation;
+        let track_id = next_track.id.clone();
+        self.prepared_crossfade_next = Some(PreparedCrossfadeNext {
+            generation,
+            next_index,
+            track_id: track_id.clone(),
+            stream: None,
+            inflight_prepare: true,
+        });
+
+        let source = Arc::clone(&self.source);
+        let tx = self.internal_tx.clone();
+        self.playback_tasks.spawn(async move {
+            let result = source.resolve_fast(next_track).await;
+            let _ = tx
+                .send(InternalResult::CrossfadeNextPrepared {
+                    generation,
+                    next_index,
+                    track_id,
+                    result,
+                })
+                .await;
+        });
+    }
+
+    pub(super) async fn maybe_trigger_dual_crossfade(&mut self) {
+        if !self.driver.supports_dual_deck()
+            || self.dual_overlap.is_some()
+            || self.playback.paused
+            || self.playback.loading_track
+            || self.muted
+            || self.sleep_timer_fading()
+        {
+            return;
+        }
+        let CrossfadeDecision::Apply {
+            duration_secs: fade_secs,
+        } = self.evaluate_current_crossfade_policy()
+        else {
+            return;
+        };
+        let remaining = (self.playback.duration_secs - self.interpolated_position()).max(0.0);
+        if remaining > fade_secs {
+            return;
+        }
+        let Some(next_idx) = self.playback.peek_next_index() else {
+            return;
+        };
+        let Some(next_track) = self.playback.queue.get(next_idx).cloned() else {
+            return;
+        };
+        let stream = match self.prepared_crossfade_next.as_ref() {
+            Some(prep)
+                if prep.generation == self.generation
+                    && prep.next_index == next_idx
+                    && prep.track_id == next_track.id =>
+            {
+                prep.stream.clone()
+            }
+            _ => None,
+        };
+        let Some(stream) = stream else {
+            return;
+        };
+
+        if let Err(err) = self.driver.start_overlap_next(&stream, 0).await {
+            tracing::warn!(
+                event = "crossfade_dual_overlap_start_failed",
+                client = self.config.client_name,
+                error = %err,
+                "dual-deck overlap start failed; falling back to single-deck crossfade"
+            );
+            if let Some(prep) = self.prepared_crossfade_next.as_mut() {
+                prep.stream = None;
+                prep.inflight_prepare = false;
+            }
+            return;
+        }
+
+        self.prepared_crossfade_next = None;
+        self.crossfade_exit_active = false;
+        self.crossfade_pending_entry = false;
+        self.crossfade_last_exit_vol = None;
+        self.crossfade_entry = None;
+
+        self.playback_tasks.restart();
+        if let Some((key, task)) = self.next_prefetch_task.take() {
+            task.abort();
+            self.emit(SessionEvent::PrecacheUpdated {
+                generation: self.generation,
+                next_track_id: key.next_track_id,
+                notice: PrecacheNotice::Cancelled,
+            })
+            .await;
+        }
+        if let Some((_, task)) = self.adopted_prefetch_task.take() {
+            task.abort();
+        }
+        self.next_precache.take();
+
+        self.playback.commit_play(next_idx, true);
+        self.playback.set_active_stream(stream.clone());
+        self.playback.loading_track = false;
+        self.playback.paused = false;
+        self.playback.position_secs = 0.0;
+        self.playback.duration_secs = next_track.duration_secs.unwrap_or(0) as f64;
+        self.playback.stream_badge = stream.badge.clone();
+        self.pos_anchor = None;
+        self.retried_generation = None;
+        self.upgrade_started_generation = None;
+        self.upgrading_quality = false;
+        self.awaiting_playback_start = true;
+        self.preserve_paused_on_restart = false;
+        self.pre_video_audio_stream = None;
+        self.pending_auto_advance = None;
+        self.stream_loaded_at = Some(Instant::now());
+        self.play_requested_at = Some(Instant::now());
+
+        let generation = self.generation.advance();
+        self.audio_quality = AudioQualityTracker::default();
+        self.begin_audio_quality_tracking(generation, &next_track.id, Some(&next_track), &stream);
+
+        let overlap_secs = remaining.clamp(MIN_OVERLAP_SECS, fade_secs);
+        let now = Instant::now();
+        self.dual_overlap = Some(DualOverlapState {
+            started_at: now,
+            duration_secs: overlap_secs,
+            waiting_for_playback_start: true,
+            wait_started_at: now,
+            paused_elapsed_secs: 0.0,
+            outgoing_last_vol: Some(self.playback.volume),
+            incoming_last_vol: Some(0),
+        });
+
+        self.publish_progress();
+        self.maybe_emit_audio_pipeline().await;
+        self.emit(SessionEvent::TrackTransition {
+            generation,
+            index: next_idx,
+            track: next_track.clone(),
+            prepared: true,
+        })
+        .await;
+        self.emit(SessionEvent::StreamLoaded {
+            generation,
+            track_id: next_track.id,
+            stream,
+            is_retry: false,
+            resume_at: 0.0,
+        })
+        .await;
+    }
+
+    pub(super) fn tick_dual_overlap(&mut self) {
+        if self.playback.paused || self.muted || self.sleep_timer_fading() {
+            return;
+        }
+        let Some(overlap) = self.dual_overlap.as_mut() else {
+            return;
+        };
+
+        if overlap.waiting_for_playback_start {
+            if overlap.wait_started_at.elapsed() < DUAL_OVERLAP_START_WAIT_TIMEOUT {
+                return;
+            }
+            overlap.waiting_for_playback_start = false;
+            overlap.started_at = Instant::now();
+            overlap.paused_elapsed_secs = 0.0;
+            self.awaiting_playback_start = false;
+            self.pos_anchor = Some((self.playback.position_secs, Instant::now()));
+        }
+
+        let elapsed = overlap.paused_elapsed_secs + overlap.started_at.elapsed().as_secs_f64();
+        let progress = if overlap.duration_secs > 0.0 {
+            (elapsed / overlap.duration_secs).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+
+        if progress >= 1.0 {
+            self.dual_overlap = None;
+            self.driver.stop_outgoing();
+            self.driver.set_volume(self.playback.volume);
+            return;
+        }
+
+        let (out_v, in_v) = compute_equal_power_volumes(self.playback.volume, progress);
+        if overlap.outgoing_last_vol != Some(out_v) {
+            overlap.outgoing_last_vol = Some(out_v);
+            self.driver.set_outgoing_volume(out_v);
+        }
+        if overlap.incoming_last_vol != Some(in_v) {
+            overlap.incoming_last_vol = Some(in_v);
+            self.driver.set_volume(in_v);
+        }
+    }
+
+    pub(super) fn tick_crossfade(&mut self) {
+        if self.dual_overlap.is_some() || self.muted || self.sleep_timer_fading() {
             return;
         }
         if self.playback.paused || self.playback.loading_track {
             return;
         }
 
+        let fade_secs = self.effective_crossfade_secs();
+        let base_volume = self.playback.volume;
+        if self.crossfade_entry.is_some() && fade_secs == 0 {
+            self.cancel_crossfade(true);
+            return;
+        }
         if let Some(entry) = self.crossfade_entry.as_mut() {
             let elapsed = entry.started_at.elapsed().as_secs_f64();
             if elapsed >= entry.duration_secs {
                 self.crossfade_entry = None;
-                self.driver.set_volume(self.playback.volume);
+                self.driver.set_volume(base_volume);
             } else {
-                let vol = compute_crossfade_entry_volume(
-                    self.playback.volume,
-                    elapsed,
-                    entry.duration_secs,
-                );
+                let progress = (elapsed / entry.duration_secs).clamp(0.0, 1.0);
+                let vol = (f64::from(base_volume) * equal_power_fade_in(progress))
+                    .round()
+                    .clamp(0.0, f64::from(base_volume)) as u8;
                 if entry.last_applied_volume != Some(vol) {
                     entry.last_applied_volume = Some(vol);
                     self.driver.set_volume(vol);
@@ -136,22 +479,34 @@ impl SessionActor {
             return;
         }
 
-        let duration = self.playback.duration_secs;
-        if duration <= 1.0 || self.playback.peek_next_index().is_none() {
+        let CrossfadeDecision::Apply {
+            duration_secs: active_fade,
+        } = self.evaluate_current_crossfade_policy()
+        else {
             if self.crossfade_exit_active {
                 self.cancel_crossfade(true);
             }
             return;
-        }
-        let active_fade = (fade_secs as f64).min(duration * 0.4);
-        if active_fade <= 0.0 {
+        };
+
+        let remaining = (self.playback.duration_secs - self.interpolated_position()).max(0.0);
+        if self.driver.supports_dual_deck()
+            && self
+                .prepared_crossfade_next
+                .as_ref()
+                .is_some_and(|p| p.inflight_prepare || p.stream.is_some())
+            && remaining > 1.0
+        {
             return;
         }
-        let remaining = (duration - self.interpolated_position()).max(0.0);
+
         if remaining <= active_fade {
             self.crossfade_exit_active = true;
             self.crossfade_pending_entry = true;
-            let vol = compute_crossfade_exit_volume(self.playback.volume, remaining, active_fade);
+            let progress = (1.0 - (remaining / active_fade)).clamp(0.0, 1.0);
+            let vol = (f64::from(self.playback.volume) * equal_power_fade_out(progress))
+                .round()
+                .clamp(0.0, f64::from(self.playback.volume)) as u8;
             if self.crossfade_last_exit_vol != Some(vol) {
                 self.crossfade_last_exit_vol = Some(vol);
                 self.driver.set_volume(vol);
@@ -232,10 +587,12 @@ impl SessionActor {
         self.emit_playback_options_changed().await;
     }
 
-    pub(super) fn set_crossfade(&mut self, secs: u8) {
+    pub(super) async fn set_crossfade(&mut self, secs: u8) {
         self.crossfade_secs = clamp_crossfade_secs(secs);
         if self.effective_crossfade_secs() == 0 {
             self.cancel_crossfade(true);
+            self.prepared_crossfade_next = None;
+            self.driver.teardown_secondary_deck().await;
         }
     }
 
@@ -311,6 +668,8 @@ impl SessionActor {
         self.upgrading_quality = false;
         if enabled {
             self.cancel_crossfade(true);
+            self.prepared_crossfade_next = None;
+            self.driver.teardown_secondary_deck().await;
             if self.pre_video_audio_stream.is_none() {
                 self.pre_video_audio_stream = self.playback.active_stream.clone();
             }
@@ -413,8 +772,21 @@ impl SessionActor {
         if paused {
             self.playback.position_secs = self.interpolated_position();
             self.pos_anchor = None;
-        } else if !self.playback.loading_track && self.playback.current_track().is_some() {
-            self.pos_anchor = Some((self.playback.position_secs, Instant::now()));
+            if let Some(overlap) = self.dual_overlap.as_mut() {
+                if !overlap.waiting_for_playback_start {
+                    overlap.paused_elapsed_secs += overlap.started_at.elapsed().as_secs_f64();
+                }
+                self.driver.set_outgoing_paused(true);
+            }
+        } else {
+            if !self.playback.loading_track && self.playback.current_track().is_some() {
+                self.pos_anchor = Some((self.playback.position_secs, Instant::now()));
+            }
+            if let Some(overlap) = self.dual_overlap.as_mut() {
+                overlap.started_at = Instant::now();
+                overlap.wait_started_at = Instant::now();
+                self.driver.set_outgoing_paused(false);
+            }
         }
         PlaybackCoordinator::apply(&mut self.playback, PlaybackCommand::Pause(paused));
         self.driver.set_paused(paused);
@@ -438,17 +810,13 @@ impl SessionActor {
         } else {
             self.pos_anchor = None;
         }
-        if self.crossfade_exit_active {
-            let fade_secs = self.effective_crossfade_secs();
-            let duration = self.playback.duration_secs;
-            let active_fade = (fade_secs as f64).min(duration * 0.4);
-            let remaining = (duration - clamped).max(0.0);
-            if fade_secs == 0
-                || duration <= 1.0
-                || self.playback.peek_next_index().is_none()
-                || remaining > active_fade
-            {
-                self.cancel_crossfade(true);
+        if self.dual_overlap.is_some() {
+            self.cancel_crossfade(true);
+        } else if self.crossfade_exit_active {
+            let remaining = (self.playback.duration_secs - clamped).max(0.0);
+            match self.evaluate_current_crossfade_policy() {
+                CrossfadeDecision::Apply { duration_secs } if remaining <= duration_secs => {}
+                _ => self.cancel_crossfade(true),
             }
         }
         self.driver.seek_absolute(clamped);
@@ -459,5 +827,6 @@ impl SessionActor {
         })
         .await;
         self.maybe_precache_next().await;
+        self.maybe_prepare_crossfade_next().await;
     }
 }

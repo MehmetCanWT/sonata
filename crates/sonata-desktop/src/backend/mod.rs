@@ -64,9 +64,9 @@ use sonata_runtime::hyprland;
 use sonata_runtime::media;
 use sonata_runtime::player::mpv::{audio_backend_supports_exclusive, is_bit_transparent_dsp};
 use sonata_runtime::player::{
-    AudioOutputDevice, AudioPipelineTelemetry, MpvController, NoopAudioDriver, PlaybackAudioDriver,
-    PlaybackSession, PlaybackSessionConfig, PlaybackSessionHandle, PlaybackStreamSource,
-    SessionCommand, SessionPolicy,
+    AudioOutputDevice, AudioPipelineTelemetry, DualDeckMpvDriver, NoopAudioDriver,
+    PlaybackAudioDriver, PlaybackSession, PlaybackSessionConfig, PlaybackSessionHandle,
+    PlaybackStreamSource, SessionCommand, SessionPolicy,
 };
 use sonata_runtime::process::LinuxStreamResolver;
 use std::collections::{HashMap, HashSet};
@@ -162,6 +162,11 @@ pub(crate) fn compute_bit_transparent_dsp(
     video_mode: bool,
     playback_speed: f64,
 ) -> bool {
+    let effective_crossfade = if video_mode || config.audio_exclusive {
+        0
+    } else {
+        sanitize_crossfade_secs(config.crossfade_secs)
+    };
     is_bit_transparent_dsp(
         config.skip_silence,
         video_mode,
@@ -169,7 +174,7 @@ pub(crate) fn compute_bit_transparent_dsp(
         &config.eq_bands_db,
         config.normalization_mode,
         playback_speed,
-        sanitize_crossfade_secs(config.crossfade_secs),
+        effective_crossfade,
     )
 }
 
@@ -951,7 +956,7 @@ async fn run_backend_loop(
     let (mpv_tx, mpv_rx) = mpsc::channel(64);
     let init_strings = sonata_runtime::i18n::strings(initial_lang);
     let (driver, initial_status): (Arc<dyn PlaybackAudioDriver>, String) =
-        match MpvController::spawn_desktop(config.volume, mpv_tx).await {
+        match DualDeckMpvDriver::spawn_desktop(config.volume, mpv_tx).await {
             Ok(ctrl) => (Arc::new(ctrl), init_strings.loading_ytm.to_string()),
             Err(e) => (
                 Arc::new(NoopAudioDriver),
@@ -4297,6 +4302,16 @@ mod tests {
         // Normalization remains active in Video Mode.
         cfg.normalization_mode = NormalizationMode::ReplayGainTrack;
         assert!(!compute_bit_transparent_dsp(&cfg, true, 1.0));
+
+        // Exclusive Mode bypasses crossfade so bit-transparent detection holds.
+        cfg.eq_enabled = false;
+        cfg.skip_silence = false;
+        cfg.normalization_mode = NormalizationMode::Off;
+        cfg.crossfade_secs = 4;
+        cfg.audio_exclusive = false;
+        assert!(!compute_bit_transparent_dsp(&cfg, false, 1.0));
+        cfg.audio_exclusive = true;
+        assert!(compute_bit_transparent_dsp(&cfg, false, 1.0));
     }
 
     #[test]

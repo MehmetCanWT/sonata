@@ -607,6 +607,45 @@ describe("Sonata Desktop UI", () => {
       expect(activePill.textContent).toContain("Skip Silence");
       expect(activePill.textContent).toContain("Crossfade");
       expect(activePill.textContent).toContain("Speed");
+
+      // Exclusive Mode and Video Mode automatically bypass Crossfade in Signal Path stages
+      useSonataStore.setState({
+        snapshot: {
+          ...baseSnap,
+          bit_transparent_dsp: true,
+          skip_silence: false,
+          video_mode: false,
+          playback_speed: 1.0,
+          config: {
+            ...baseSnap.config,
+            eq_enabled: false,
+            normalization_mode: "off",
+            crossfade_secs: 6,
+            audio_exclusive: true,
+          },
+        },
+      });
+      rerender(<SettingsView />);
+      expect(screen.getByTestId("signal-path-pill").textContent).toContain("Bit-Transparent");
+
+      useSonataStore.setState({
+        snapshot: {
+          ...baseSnap,
+          bit_transparent_dsp: true,
+          skip_silence: false,
+          video_mode: true,
+          playback_speed: 1.0,
+          config: {
+            ...baseSnap.config,
+            eq_enabled: false,
+            normalization_mode: "off",
+            crossfade_secs: 6,
+            audio_exclusive: false,
+          },
+        },
+      });
+      rerender(<SettingsView />);
+      expect(screen.getByTestId("signal-path-pill").textContent).toContain("Bit-Transparent");
     } finally {
       useSonataStore.setState({ dispatch: originalDispatch });
     }

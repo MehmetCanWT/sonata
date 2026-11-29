@@ -109,6 +109,7 @@ export function getActiveDspStages(
   videoMode: boolean,
   crossfadeSecs: number,
   playbackSpeed: number,
+  audioExclusive = false,
 ): string[] {
   const stages: string[] = [];
   if (eqEnabled && !areEqBandsFlat(eqBandsDb)) {
@@ -122,7 +123,7 @@ export function getActiveDspStages(
   if (skipSilence && !videoMode) {
     stages.push(t.dspStageSkipSilence);
   }
-  if (crossfadeSecs > 0) {
+  if (crossfadeSecs > 0 && !videoMode && !audioExclusive) {
     stages.push(t.dspStageCrossfade);
   }
   if (Math.abs(playbackSpeed - 1.0) >= 0.01) {

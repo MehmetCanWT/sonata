@@ -1009,7 +1009,8 @@ pub fn collect_connect_dsp_stages(
     if skip_silence && !video_mode {
         stages.push(s.dsp_stage_skip_silence.to_string());
     }
-    if sanitize_crossfade_secs(config.crossfade_secs) > 0 {
+    if !video_mode && !config.audio_exclusive && sanitize_crossfade_secs(config.crossfade_secs) > 0
+    {
         stages.push(s.dsp_stage_crossfade.to_string());
     }
     if (playback_speed - 1.0).abs() >= 0.01 {
@@ -1064,6 +1065,11 @@ pub fn build_connect_audio_pipeline(
     } else {
         audio_pipeline.active_device.clone()
     };
+    let effective_crossfade = if video_mode || config.audio_exclusive {
+        0
+    } else {
+        sanitize_crossfade_secs(config.crossfade_secs)
+    };
     let bit_transparent_dsp = is_bit_transparent_dsp(
         skip_silence,
         video_mode,
@@ -1071,7 +1077,7 @@ pub fn build_connect_audio_pipeline(
         &config.eq_bands_db,
         config.normalization_mode,
         playback_speed,
-        sanitize_crossfade_secs(config.crossfade_secs),
+        effective_crossfade,
     );
     ConnectAudioPipeline {
         source_label: audio_pipeline.source_label.clone(),
@@ -1713,7 +1719,7 @@ mod tests {
             .upsert_custom_eq_preset("Studio Test", [3.0, 1.0, -1.0, 2.0, 0.5]);
         desktop_snap.config.normalization_mode = NormalizationMode::ReplayGainAlbum;
         desktop_snap.config.audio_device = "alsa/hw:1,0".to_string();
-        desktop_snap.config.audio_exclusive = true;
+        desktop_snap.config.audio_exclusive = false;
         desktop_snap.config.crossfade_secs = 4;
         desktop_snap.playback_speed = 1.25;
         desktop_snap.skip_silence = true;
@@ -1767,7 +1773,7 @@ mod tests {
         assert_eq!(settings.custom_eq_presets, vec!["Studio Test".to_string()]);
         assert_eq!(settings.normalization_mode, "replaygain_album");
         assert_eq!(settings.audio_device, "alsa/hw:1,0");
-        assert!(settings.audio_exclusive);
+        assert!(!settings.audio_exclusive);
         assert_eq!(settings.audio_devices.len(), 2);
         assert_eq!(settings.audio_devices[1].name, "alsa/hw:1,0");
         assert_eq!(settings.audio_devices[1].description, "Test USB DAC");
@@ -1802,6 +1808,14 @@ mod tests {
                 en.dsp_stage_speed,
             ]
         );
+
+        // Exclusive mode bypasses crossfade in Connect DSP stages.
+        desktop_snap.config.audio_exclusive = true;
+        let excl_stages = build_connect_state_snapshot("test-dev-1", &desktop_snap)
+            .audio_pipeline
+            .expect("pipeline")
+            .dsp_stages;
+        assert!(!excl_stages.iter().any(|st| st == en.dsp_stage_crossfade));
 
         // Video mode disables skip-silence while keeping bit-transparent detection accurate.
         desktop_snap.config.eq_enabled = false;

@@ -47,17 +47,38 @@ enum TestDriverCall {
         headers: Vec<(String, String)>,
         seek_secs: Option<f64>,
     },
+    PrepareSecondaryDeck,
+    TeardownSecondaryDeck,
+    StartOverlapNext {
+        url: String,
+        initial_volume: u8,
+    },
+    OutgoingVolume(u8),
+    OutgoingPaused(bool),
+    StopOutgoing,
     Shutdown,
 }
 
 #[derive(Default)]
 struct RecordingDriver {
     calls: Mutex<Vec<TestDriverCall>>,
+    dual_deck: bool,
 }
 
 impl RecordingDriver {
+    fn dual_deck() -> Self {
+        Self {
+            calls: Mutex::new(Vec::new()),
+            dual_deck: true,
+        }
+    }
+
     fn calls(&self) -> Vec<TestDriverCall> {
         self.calls.lock().expect("driver lock").clone()
+    }
+
+    fn clear_calls(&self) {
+        self.calls.lock().expect("driver lock").clear();
     }
 }
 
@@ -179,6 +200,64 @@ impl PlaybackAudioDriver for RecordingDriver {
         Box::pin(async { Ok(()) })
     }
 
+    fn supports_dual_deck(&self) -> bool {
+        self.dual_deck
+    }
+
+    fn prepare_secondary_deck(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+        self.calls
+            .lock()
+            .expect("driver lock")
+            .push(TestDriverCall::PrepareSecondaryDeck);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn teardown_secondary_deck(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.calls
+            .lock()
+            .expect("driver lock")
+            .push(TestDriverCall::TeardownSecondaryDeck);
+        Box::pin(async {})
+    }
+
+    fn start_overlap_next(
+        &self,
+        stream: &ResolvedStream,
+        initial_volume: u8,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+        self.calls
+            .lock()
+            .expect("driver lock")
+            .push(TestDriverCall::StartOverlapNext {
+                url: stream.url.clone(),
+                initial_volume,
+            });
+        Box::pin(async { Ok(()) })
+    }
+
+    fn set_outgoing_volume(&self, volume: u8) {
+        self.calls
+            .lock()
+            .expect("driver lock")
+            .push(TestDriverCall::OutgoingVolume(volume));
+    }
+
+    fn set_outgoing_paused(&self, paused: bool) {
+        self.calls
+            .lock()
+            .expect("driver lock")
+            .push(TestDriverCall::OutgoingPaused(paused));
+    }
+
+    fn stop_outgoing(&self) {
+        self.calls
+            .lock()
+            .expect("driver lock")
+            .push(TestDriverCall::StopOutgoing);
+    }
+
     fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         self.calls
             .lock()
@@ -228,11 +307,15 @@ impl PlaybackStreamSource for StaticSource {
 }
 
 fn make_track(id: &str, duration_secs: u64) -> Track {
+    make_track_with_album(id, "Album", duration_secs)
+}
+
+fn make_track_with_album(id: &str, album: &str, duration_secs: u64) -> Track {
     Track {
         id: id.to_string(),
         title: format!("Track {id}"),
         artist: "Artist".to_string(),
-        album: "Album".to_string(),
+        album: album.to_string(),
         duration_secs: Some(duration_secs),
         thumbnail_url: None,
         source: ProviderSource::YouTubeMusic,
@@ -705,7 +788,10 @@ async fn handles_gapless_and_crossfade_ramp_bypassed_in_video_mode() {
     session
         .handle
         .send(SessionCommand::PlayQueue {
-            tracks: vec![make_track("cf-1", 20), make_track("cf-2", 20)],
+            tracks: vec![
+                make_track_with_album("cf-1", "Album A", 20),
+                make_track_with_album("cf-2", "Album B", 20),
+            ],
             start_index: 0,
             push_history: false,
         })
@@ -1193,7 +1279,10 @@ async fn crossfade_exit_restores_volume_on_backward_seek_and_next_track_removal(
     session
         .handle
         .send(SessionCommand::PlayQueue {
-            tracks: vec![make_track("cf-seek-1", 20), make_track("cf-seek-2", 20)],
+            tracks: vec![
+                make_track_with_album("cf-seek-1", "Album A", 20),
+                make_track_with_album("cf-seek-2", "Album B", 20),
+            ],
             start_index: 0,
             push_history: false,
         })
@@ -1609,4 +1698,431 @@ async fn tracks_audio_devices_fallback_exclusive_and_pipeline_telemetry() {
     assert!(calls.contains(&TestDriverCall::AudioDevice("auto".to_string())));
     assert!(calls.contains(&TestDriverCall::AudioDevice("pipewire".to_string())));
     assert!(calls.contains(&TestDriverCall::AudioExclusive(false)));
+}
+
+#[tokio::test]
+async fn dual_deck_crossfade_overlaps_equal_power_and_stops_outgoing() {
+    let driver = Arc::new(RecordingDriver::dual_deck());
+    let source = Arc::new(StaticSource {
+        stream: ResolvedStream {
+            url: "https://example.com/audio.webm".to_string(),
+            badge: "OPUS 256kbps".to_string(),
+            headers: Vec::new(),
+        },
+    });
+    let (mpv_tx, mpv_rx) = mpsc::channel(32);
+    let mut session = PlaybackSession::spawn(
+        fast_test_config(),
+        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
+        source,
+        mpv_rx,
+    );
+
+    session
+        .handle
+        .send(SessionCommand::SetCrossfade(2))
+        .await
+        .unwrap();
+    session
+        .handle
+        .send(SessionCommand::PlayQueue {
+            tracks: vec![
+                make_track_with_album("dd-1", "Album A", 25),
+                make_track_with_album("dd-2", "Album B", 25),
+            ],
+            start_index: 0,
+            push_history: false,
+        })
+        .await
+        .unwrap();
+    recv_event_matching(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "dd-1"),
+    )
+    .await;
+    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    mpv_tx.send(MpvEvent::Duration(25.0)).await.unwrap();
+    driver.clear_calls();
+
+    // Enter 20s lookahead window -> prepares secondary deck and pre-resolves dd-2.
+    mpv_tx.send(MpvEvent::Position(10.0)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(driver
+        .calls()
+        .contains(&TestDriverCall::PrepareSecondaryDeck));
+
+    // Enter 2s crossfade window -> overlaps dd-2 without stopping outgoing deck.
+    mpv_tx.send(MpvEvent::Position(23.5)).await.unwrap();
+    recv_event_matching(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "dd-2"),
+    )
+    .await;
+
+    let pre_start_calls = driver.calls();
+    assert!(
+        !pre_start_calls.contains(&TestDriverCall::Stop),
+        "outgoing deck must not be stopped during dual-deck transition: {pre_start_calls:?}"
+    );
+    assert!(pre_start_calls.contains(&TestDriverCall::StartOverlapNext {
+        url: "https://example.com/audio.webm".to_string(),
+        initial_volume: 0,
+    }));
+
+    // While waiting for PlaybackStarted on incoming deck, outgoing remains at full volume.
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(
+        !driver
+            .calls()
+            .iter()
+            .any(|c| matches!(c, TestDriverCall::OutgoingVolume(_))),
+        "outgoing volume must stay full while waiting for PlaybackStarted"
+    );
+
+    // Incoming playback starts -> equal-power ramp runs on 50ms ticks and completes within ~1.6s.
+    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    let mid_calls = driver.calls();
+    let out_vols: Vec<u8> = mid_calls
+        .iter()
+        .filter_map(|c| match c {
+            TestDriverCall::OutgoingVolume(v) => Some(*v),
+            _ => None,
+        })
+        .collect();
+    let in_vols: Vec<u8> = mid_calls
+        .iter()
+        .filter_map(|c| match c {
+            TestDriverCall::Volume(v) => Some(*v),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        out_vols.iter().any(|&v| v < 80 && v > 0),
+        "expected equal-power fade-out on outgoing deck, got {out_vols:?}"
+    );
+    assert!(
+        in_vols.iter().any(|&v| v > 0 && v < 80),
+        "expected equal-power fade-in on incoming deck, got {in_vols:?}"
+    );
+
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let end_calls = driver.calls();
+    assert!(end_calls.contains(&TestDriverCall::StopOutgoing));
+    assert_eq!(
+        end_calls
+            .iter()
+            .filter_map(|c| match c {
+                TestDriverCall::Volume(v) => Some(*v),
+                _ => None,
+            })
+            .next_back(),
+        Some(80)
+    );
+
+    session.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn dual_deck_crossfade_pause_resume_lockstep_and_cancel_on_seek_and_skip() {
+    let driver = Arc::new(RecordingDriver::dual_deck());
+    let source = Arc::new(StaticSource {
+        stream: ResolvedStream {
+            url: "https://example.com/audio.webm".to_string(),
+            badge: "OPUS 256kbps".to_string(),
+            headers: Vec::new(),
+        },
+    });
+    let (mpv_tx, mpv_rx) = mpsc::channel(32);
+    let mut session = PlaybackSession::spawn(
+        fast_test_config(),
+        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
+        source,
+        mpv_rx,
+    );
+
+    session
+        .handle
+        .send(SessionCommand::SetCrossfade(4))
+        .await
+        .unwrap();
+    session
+        .handle
+        .send(SessionCommand::PlayQueue {
+            tracks: vec![
+                make_track_with_album("lock-1", "Album A", 25),
+                make_track_with_album("lock-2", "Album B", 25),
+                make_track_with_album("lock-3", "Album C", 25),
+            ],
+            start_index: 0,
+            push_history: false,
+        })
+        .await
+        .unwrap();
+    recv_event_matching(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "lock-1"),
+    )
+    .await;
+    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    mpv_tx.send(MpvEvent::Duration(25.0)).await.unwrap();
+    mpv_tx.send(MpvEvent::Position(10.0)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    mpv_tx.send(MpvEvent::Position(21.5)).await.unwrap();
+    recv_event_matching(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "lock-2"),
+    )
+    .await;
+    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    // Pause during active overlap pauses both active and outgoing decks in lockstep.
+    driver.clear_calls();
+    session
+        .handle
+        .send(SessionCommand::SetPaused(true))
+        .await
+        .unwrap();
+    recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::PausedChanged { paused: true, .. })
+    })
+    .await;
+    let pause_calls = driver.calls();
+    assert!(pause_calls.contains(&TestDriverCall::Paused(true)));
+    assert!(pause_calls.contains(&TestDriverCall::OutgoingPaused(true)));
+    assert!(!pause_calls.contains(&TestDriverCall::StopOutgoing));
+
+    // Resume restarts overlap cleanly without dropping outgoing deck.
+    driver.clear_calls();
+    session
+        .handle
+        .send(SessionCommand::SetPaused(false))
+        .await
+        .unwrap();
+    recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::PausedChanged { paused: false, .. })
+    })
+    .await;
+    let resume_calls = driver.calls();
+    assert!(resume_calls.contains(&TestDriverCall::Paused(false)));
+    assert!(resume_calls.contains(&TestDriverCall::OutgoingPaused(false)));
+
+    // Seek cancels active overlap immediately, stops outgoing, and restores volume.
+    driver.clear_calls();
+    session
+        .handle
+        .send(SessionCommand::SeekAbsolute(5.0))
+        .await
+        .unwrap();
+    recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::Seeked { .. })
+    })
+    .await;
+    let seek_calls = driver.calls();
+    assert!(seek_calls.contains(&TestDriverCall::StopOutgoing));
+    assert!(seek_calls.contains(&TestDriverCall::Volume(80)));
+
+    // Trigger overlap to lock-3, then skip via Next -> cancels overlap immediately.
+    mpv_tx.send(MpvEvent::Duration(25.0)).await.unwrap();
+    mpv_tx.send(MpvEvent::Position(10.0)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    mpv_tx.send(MpvEvent::Position(21.5)).await.unwrap();
+    recv_event_matching(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "lock-3"),
+    )
+    .await;
+    driver.clear_calls();
+    session.handle.send(SessionCommand::Next).await.unwrap();
+    recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::PausedChanged { paused: true, .. })
+    })
+    .await;
+    let skip_calls = driver.calls();
+    assert!(skip_calls.contains(&TestDriverCall::StopOutgoing));
+    assert!(skip_calls.contains(&TestDriverCall::Volume(80)));
+
+    session.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn crossfade_policy_bypasses_exclusive_video_repeat_one_and_same_album() {
+    let driver = Arc::new(RecordingDriver::dual_deck());
+    let source = Arc::new(StaticSource {
+        stream: ResolvedStream {
+            url: "https://example.com/audio.webm".to_string(),
+            badge: "OPUS 256kbps".to_string(),
+            headers: Vec::new(),
+        },
+    });
+    let (mpv_tx, mpv_rx) = mpsc::channel(32);
+    let mut session = PlaybackSession::spawn(
+        fast_test_config(),
+        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
+        source,
+        mpv_rx,
+    );
+
+    session
+        .handle
+        .send(SessionCommand::SetCrossfade(6))
+        .await
+        .unwrap();
+
+    // 1. Consecutive tracks from the same album bypass crossfade when unshuffled.
+    session
+        .handle
+        .send(SessionCommand::PlayQueue {
+            tracks: vec![
+                make_track_with_album("alb-1", "Shared Album", 20),
+                make_track_with_album("alb-2", "Shared Album", 20),
+                make_track_with_album("alb-3", "Different Album", 20),
+            ],
+            start_index: 0,
+            push_history: false,
+        })
+        .await
+        .unwrap();
+    recv_event_matching(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "alb-1"),
+    )
+    .await;
+    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    mpv_tx.send(MpvEvent::Duration(20.0)).await.unwrap();
+    driver.clear_calls();
+    mpv_tx.send(MpvEvent::Position(16.0)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(
+        !driver.calls().iter().any(|c| matches!(
+            c,
+            TestDriverCall::PrepareSecondaryDeck
+                | TestDriverCall::StartOverlapNext { .. }
+                | TestDriverCall::Volume(_)
+        )),
+        "expected consecutive same-album tracks to bypass crossfade: {:?}",
+        driver.calls()
+    );
+
+    // 2. Exclusive mode tears down secondary deck and bypasses crossfade even across albums.
+    session
+        .handle
+        .send(SessionCommand::PlayIndex {
+            index: 1,
+            push_history: false,
+        })
+        .await
+        .unwrap();
+    recv_event_matching(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "alb-2"),
+    )
+    .await;
+    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    mpv_tx.send(MpvEvent::Duration(20.0)).await.unwrap();
+
+    driver.clear_calls();
+    session
+        .handle
+        .send(SessionCommand::SetAudioExclusive(true))
+        .await
+        .unwrap();
+    recv_event_matching(&mut session.events, |e| {
+        matches!(
+            e,
+            SessionEvent::AudioPipelineUpdated(p) if p.audio_exclusive
+        )
+    })
+    .await;
+    assert!(driver
+        .calls()
+        .contains(&TestDriverCall::TeardownSecondaryDeck));
+    mpv_tx.send(MpvEvent::Position(16.0)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(
+        !driver.calls().iter().any(|c| matches!(
+            c,
+            TestDriverCall::PrepareSecondaryDeck | TestDriverCall::StartOverlapNext { .. }
+        )),
+        "expected Exclusive Mode to bypass crossfade: {:?}",
+        driver.calls()
+    );
+
+    // 3. Repeat One bypasses crossfade even when Exclusive Mode is turned off.
+    session
+        .handle
+        .send(SessionCommand::SetAudioExclusive(false))
+        .await
+        .unwrap();
+    session
+        .handle
+        .send(SessionCommand::SetRepeat(RepeatMode::One))
+        .await
+        .unwrap();
+    recv_event_matching(&mut session.events, |e| {
+        matches!(
+            e,
+            SessionEvent::ModeChanged {
+                repeat: RepeatMode::One,
+                ..
+            }
+        )
+    })
+    .await;
+    driver.clear_calls();
+    mpv_tx.send(MpvEvent::Position(16.0)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(
+        !driver.calls().iter().any(|c| matches!(
+            c,
+            TestDriverCall::PrepareSecondaryDeck | TestDriverCall::StartOverlapNext { .. }
+        )),
+        "expected Repeat One to bypass crossfade: {:?}",
+        driver.calls()
+    );
+
+    // 4. Video Mode tears down secondary deck and bypasses crossfade.
+    session
+        .handle
+        .send(SessionCommand::SetRepeat(RepeatMode::Off))
+        .await
+        .unwrap();
+    driver.clear_calls();
+    session
+        .handle
+        .send(SessionCommand::SetVideoMode {
+            enabled: true,
+            url: Some("https://example.com/vid.mp4".to_string()),
+            headers: Vec::new(),
+            seek_secs: Some(16.0),
+        })
+        .await
+        .unwrap();
+    recv_event_matching(&mut session.events, |e| {
+        matches!(
+            e,
+            SessionEvent::PlaybackOptionsChanged {
+                video_mode: true,
+                ..
+            }
+        )
+    })
+    .await;
+    assert!(driver
+        .calls()
+        .contains(&TestDriverCall::TeardownSecondaryDeck));
+    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    mpv_tx.send(MpvEvent::Position(16.5)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(
+        !driver.calls().iter().any(|c| matches!(
+            c,
+            TestDriverCall::PrepareSecondaryDeck | TestDriverCall::StartOverlapNext { .. }
+        )),
+        "expected Video Mode to bypass crossfade: {:?}",
+        driver.calls()
+    );
+
+    session.handle.shutdown().await;
 }

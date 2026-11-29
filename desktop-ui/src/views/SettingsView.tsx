@@ -300,6 +300,7 @@ export function SettingsView() {
     snapshot.video_mode,
     snapshot.config.crossfade_secs,
     snapshot.playback_speed,
+    snapshot.config.audio_exclusive,
   );
   const configuredDevice = snapshot.config.audio_device || "auto";
   const outputDevices: AudioOutputDeviceDto[] = [];

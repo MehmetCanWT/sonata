@@ -289,7 +289,7 @@ pub const TR: UiStrings = UiStrings {
     gapless_playback: "Kesintisiz Oynatma",
     gapless_playback_desc: "Ses oynatırken art arda gelen parçalar arasındaki sessiz boşlukları kaldır.",
     crossfade: "Çapraz Geçiş",
-    crossfade_desc: "Ardışık ses parçaları arasında yumuşak geçiş yap (0–12sn, Video modunda kapalı).",
+    crossfade_desc: "Çift deck bindirmeyle parçalar arasında yumuşak geçiş yap (0–12sn, Özel Mod, Video Modu ve ardışık albüm parçalarında otomatik atlanır).",
     lastfm_scrobbling: "Last.fm Skroblama",
     lastfm_scrobbling_desc: "Şimdi Çalıyor güncellemelerini ve dinleme kayıtlarını Last.fm hesabına gönder.",
     listenbrainz_scrobbling: "ListenBrainz Skroblama",

@@ -1796,7 +1796,7 @@ fn active_dsp_stages(app: &App, s: &sonata_runtime::i18n::UiStrings) -> Vec<Stri
     if app.config.skip_silence && !app.video_mode {
         stages.push(s.dsp_stage_skip_silence.to_string());
     }
-    let crossfade = if app.video_mode {
+    let crossfade = if app.video_mode || app.config.audio_exclusive {
         0
     } else {
         sanitize_crossfade_secs(app.config.crossfade_secs)

@@ -1364,7 +1364,7 @@ impl App {
         if self.config.skip_silence && !self.video_mode {
             stages.push(s.dsp_stage_skip_silence.to_string());
         }
-        let crossfade = if self.video_mode {
+        let crossfade = if self.video_mode || self.config.audio_exclusive {
             0
         } else {
             sanitize_crossfade_secs(self.config.crossfade_secs)

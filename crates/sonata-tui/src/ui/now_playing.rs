@@ -59,11 +59,12 @@ pub struct DspStatusInput<'a> {
     pub normalization_mode: sonata_runtime::config::NormalizationMode,
     pub playback_speed: f64,
     pub crossfade_secs: u8,
+    pub audio_exclusive: bool,
 }
 
 /// Formats a concise localized DSP / Signal Path status badge and whether playback is bit-transparent.
 pub fn format_dsp_status_badge(input: DspStatusInput<'_>) -> (String, bool) {
-    let effective_crossfade = if input.video_mode {
+    let effective_crossfade = if input.video_mode || input.audio_exclusive {
         0
     } else {
         input.crossfade_secs
@@ -165,6 +166,7 @@ pub fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             crossfade_secs: sonata_runtime::config::sanitize_crossfade_secs(
                 app.config.crossfade_secs,
             ),
+            audio_exclusive: app.config.audio_exclusive,
         });
         let max_badge_chars = area.width.saturating_sub(6) as usize;
         let badge_text = truncate_badge_label(&dsp_badge, max_badge_chars);
@@ -1158,6 +1160,7 @@ mod tests {
                 normalization_mode: NormalizationMode::Off,
                 playback_speed: 1.0,
                 crossfade_secs: 0,
+                audio_exclusive: false,
             }),
             ("Bit-Transparent".to_string(), true)
         );
@@ -1172,8 +1175,24 @@ mod tests {
                 normalization_mode: NormalizationMode::Off,
                 playback_speed: 1.0,
                 crossfade_secs: 0,
+                audio_exclusive: false,
             }),
             ("Bit Şeffaf".to_string(), true)
+        );
+        // Exclusive Mode bypasses crossfade cleanly so signal path remains bit-transparent.
+        assert_eq!(
+            super::format_dsp_status_badge(DspStatusInput {
+                lang: AppLanguage::En,
+                skip_silence: false,
+                video_mode: false,
+                eq_enabled: false,
+                eq_bands_db: &flat,
+                normalization_mode: NormalizationMode::Off,
+                playback_speed: 1.0,
+                crossfade_secs: 5,
+                audio_exclusive: true,
+            }),
+            ("Bit-Transparent".to_string(), true)
         );
         // Active EQ + ReplayGain.
         assert_eq!(
@@ -1186,6 +1205,7 @@ mod tests {
                 normalization_mode: NormalizationMode::ReplayGainTrack,
                 playback_speed: 1.0,
                 crossfade_secs: 0,
+                audio_exclusive: false,
             }),
             ("EQ · RG".to_string(), false)
         );
@@ -1200,6 +1220,7 @@ mod tests {
                 normalization_mode: NormalizationMode::Dynamic,
                 playback_speed: 1.25,
                 crossfade_secs: 0,
+                audio_exclusive: false,
             }),
             ("Dynamic Loudnorm · 1.25x".to_string(), false)
         );

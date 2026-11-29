@@ -2050,7 +2050,14 @@ mod tests {
         assert!(pipeline.audio_exclusive);
         assert!(pipeline.exclusive_supported);
         assert!(!pipeline.bit_transparent_dsp);
-        assert_eq!(pipeline.dsp_stages.len(), 3);
+        // Exclusive Mode bypasses crossfade (EQ + ReplayGain remain active = 2 stages).
+        assert_eq!(pipeline.dsp_stages.len(), 2);
+        app.config.audio_exclusive = false;
+        let non_excl_pipeline = app
+            .build_connect_state_snapshot()
+            .audio_pipeline
+            .expect("audio_pipeline populated");
+        assert_eq!(non_excl_pipeline.dsp_stages.len(), 3);
 
         // Switching to bit-transparent clears dsp_stages and sets bit_transparent_dsp.
         app.config.eq_enabled = false;

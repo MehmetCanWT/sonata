@@ -230,7 +230,7 @@ export const TR: UiStrings = {
   jiosaavnFallback: "JioSaavn HD yedeği",
   gaplessPlayback: "Aralıksız oynatma",
   crossfade: "Geçiş yumuşatma",
-  crossfadeSuffix: "sn parçalar arası geçiş",
+  crossfadeSuffix: "sn parçalar arası geçiş (Özel, Video ve albüm sırasında otomatik atlanır)",
   playbackSpeed: "Oynatma hızı",
   skipSilence: "Sessizliği atla",
   signalPath: "Sinyal Yolu",

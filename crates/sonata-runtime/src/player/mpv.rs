@@ -891,12 +891,23 @@ fn remove_ipc_endpoint(path: &Path) {
 #[cfg(any(unix, test))]
 const MAX_UNIX_IPC_SOCKET_BYTES: usize = 100;
 
-#[cfg(any(unix, test))]
+#[cfg(test)]
 fn resolve_unix_ipc_socket_path_from(
     dirs_runtime_dir: Option<PathBuf>,
     xdg_runtime_dir: Option<&std::ffi::OsStr>,
     cache_dir: PathBuf,
     pid: u32,
+) -> (PathBuf, PathBuf, bool) {
+    resolve_unix_ipc_socket_path_with_suffix(dirs_runtime_dir, xdg_runtime_dir, cache_dir, pid, "")
+}
+
+#[cfg(any(unix, test))]
+fn resolve_unix_ipc_socket_path_with_suffix(
+    dirs_runtime_dir: Option<PathBuf>,
+    xdg_runtime_dir: Option<&std::ffi::OsStr>,
+    cache_dir: PathBuf,
+    pid: u32,
+    suffix: &str,
 ) -> (PathBuf, PathBuf, bool) {
     let (mut sock_dir, mut is_fallback) = match dirs_runtime_dir {
         Some(dir) => (dir, false),
@@ -909,7 +920,7 @@ fn resolve_unix_ipc_socket_path_from(
             None => (cache_dir, true),
         },
     };
-    let file_name = format!("sonata-mpv-{pid}.sock");
+    let file_name = format!("sonata-mpv-{pid}{suffix}.sock");
     let mut sock_path = sock_dir.join(&file_name);
     // Keep socket paths under macOS's 104-byte sockaddr_un.sun_path limit.
     if sock_path.as_os_str().len() > MAX_UNIX_IPC_SOCKET_BYTES {
@@ -925,23 +936,36 @@ fn resolve_unix_ipc_socket_path_from(
 
 impl MpvController {
     pub async fn spawn(volume: u8, event_tx: mpsc::Sender<MpvEvent>) -> Result<Self> {
-        Self::spawn_inner(volume, event_tx).await
+        Self::spawn_with_suffix(volume, event_tx, "").await
     }
 
     pub async fn spawn_desktop(volume: u8, event_tx: mpsc::Sender<MpvEvent>) -> Result<Self> {
-        Self::spawn_inner(volume, event_tx).await
+        Self::spawn_with_suffix(volume, event_tx, "").await
     }
 
-    async fn spawn_inner(volume: u8, event_tx: mpsc::Sender<MpvEvent>) -> Result<Self> {
+    pub async fn spawn_with_suffix(
+        volume: u8,
+        event_tx: mpsc::Sender<MpvEvent>,
+        suffix: &str,
+    ) -> Result<Self> {
+        Self::spawn_inner(volume, event_tx, suffix).await
+    }
+
+    async fn spawn_inner(
+        volume: u8,
+        event_tx: mpsc::Sender<MpvEvent>,
+        suffix: &str,
+    ) -> Result<Self> {
         let pid = std::process::id();
         #[cfg(unix)]
         let sock_path = {
             let xdg = std::env::var_os("XDG_RUNTIME_DIR");
-            let (sock_dir, sock_path, is_fallback) = resolve_unix_ipc_socket_path_from(
+            let (sock_dir, sock_path, is_fallback) = resolve_unix_ipc_socket_path_with_suffix(
                 dirs::runtime_dir(),
                 xdg.as_deref(),
                 crate::config::AppConfig::cache_dir(),
                 pid,
+                suffix,
             );
             if is_fallback {
                 let _ = sonata_core::auth::ensure_private_dir(&sock_dir);
@@ -955,7 +979,7 @@ impl MpvController {
             sock_path
         };
         #[cfg(windows)]
-        let sock_path = PathBuf::from(format!(r"\\.\pipe\sonata-mpv-{pid}"));
+        let sock_path = PathBuf::from(format!(r"\\.\pipe\sonata-mpv-{pid}{suffix}"));
         let runtime = Arc::new(std::sync::Mutex::new(MpvRuntimeState {
             volume: volume.min(100),
             speed: 1.0,
@@ -2714,5 +2738,32 @@ mod tests {
         assert!(fb4);
         assert!(path4.as_os_str().len() <= MAX_UNIX_IPC_SOCKET_BYTES);
         assert_eq!(dir4, PathBuf::from("/tmp/snt-42"));
+    }
+
+    #[test]
+    fn resolves_suffixed_unix_ipc_socket_path_within_length_cap() {
+        use super::{resolve_unix_ipc_socket_path_with_suffix, MAX_UNIX_IPC_SOCKET_BYTES};
+        use std::path::PathBuf;
+
+        let (dir1, path1, fb1) = resolve_unix_ipc_socket_path_with_suffix(
+            Some(PathBuf::from("/run/user/1000")),
+            None,
+            PathBuf::from("/tmp/cache"),
+            42,
+            "-b",
+        );
+        assert_eq!(dir1, PathBuf::from("/run/user/1000"));
+        assert_eq!(path1, PathBuf::from("/run/user/1000/sonata-mpv-42-b.sock"));
+        assert!(!fb1);
+        assert!(path1.as_os_str().len() <= MAX_UNIX_IPC_SOCKET_BYTES);
+
+        let very_long_cache =
+            PathBuf::from(format!("/Users/{}/Library/Caches/sonata", "a".repeat(90)));
+        let (dir2, path2, fb2) =
+            resolve_unix_ipc_socket_path_with_suffix(None, None, very_long_cache, 42, "-b");
+        assert!(fb2);
+        assert_eq!(dir2, PathBuf::from("/tmp/snt-42"));
+        assert_eq!(path2, PathBuf::from("/tmp/snt-42/sonata-mpv-42-b.sock"));
+        assert!(path2.as_os_str().len() <= MAX_UNIX_IPC_SOCKET_BYTES);
     }
 }

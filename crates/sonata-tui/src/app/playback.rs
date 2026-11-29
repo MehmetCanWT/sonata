@@ -662,7 +662,7 @@ impl App {
     }
 
     pub fn is_bit_transparent_dsp(&self) -> bool {
-        let crossfade = if self.video_mode {
+        let crossfade = if self.video_mode || self.config.audio_exclusive {
             0
         } else {
             sanitize_crossfade_secs(self.config.crossfade_secs)

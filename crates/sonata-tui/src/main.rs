@@ -26,7 +26,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use ratatui_image::picker::{Picker, ProtocolType};
 use sonata_runtime::config::AppConfig;
-use sonata_runtime::player::{MpvController, NoopAudioDriver, PlaybackAudioDriver};
+use sonata_runtime::player::{DualDeckMpvDriver, NoopAudioDriver, PlaybackAudioDriver};
 use std::io::{self, Write as _};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -249,7 +249,7 @@ async fn main() -> Result<()> {
     let (mpv_tx, mpv_rx) = mpsc::channel(64);
 
     let (driver, mpv_warning): (Arc<dyn PlaybackAudioDriver>, Option<String>) =
-        match MpvController::spawn(config.volume, mpv_tx).await {
+        match DualDeckMpvDriver::spawn(config.volume, mpv_tx).await {
             Ok(ctrl) => (Arc::new(ctrl), None),
             Err(e) => {
                 let s = sonata_runtime::i18n::strings(config.language);

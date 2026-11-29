@@ -56,6 +56,7 @@ function AudioPipelineModalContent({
     snapshot.video_mode,
     snapshot.config.crossfade_secs,
     snapshot.playback_speed,
+    snapshot.config.audio_exclusive,
   );
 
   const deliveryLabel =

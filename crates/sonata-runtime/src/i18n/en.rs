@@ -294,7 +294,7 @@ pub const EN: UiStrings = UiStrings {
     gapless_playback: "Gapless Playback",
     gapless_playback_desc: "Eliminate silent gaps between consecutive tracks during audio playback.",
     crossfade: "Crossfade",
-    crossfade_desc: "Smoothly fade between consecutive audio tracks (0–12s, disabled in Video mode).",
+    crossfade_desc: "Smoothly fade between tracks with dual-deck overlap (0–12s, auto-bypassed in Exclusive Mode, Video Mode, and consecutive album tracks).",
     lastfm_scrobbling: "Last.fm Scrobbling",
     lastfm_scrobbling_desc: "Send Now Playing updates and scrobbles to your Last.fm profile.",
     listenbrainz_scrobbling: "ListenBrainz Scrobbling",
