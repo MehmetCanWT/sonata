@@ -2,8 +2,8 @@
 //!
 //! 1. **Discovery & Pairing (`ConnectBeacon`, `PairRequest`, `PairAck`, `PendingPairRequest`)**: Defines UDP port `45389`
 //!    broadcast payloads, default TCP control port `45390`, 6-digit PIN generation/verification, and interactive host-approval pairing.
-//! 2. **Remote State & Commands (`ConnectStateSnapshot`, `ConnectCommand`)**: Portable models for
-//!    mirroring playback state and sending transport or queue-transfer commands.
+//! 2. **Remote State & Commands (`ConnectStateSnapshot`, `ConnectAudioSettings`, `ConnectAudioPipeline`, `ConnectCommand`)**: Portable models for
+//!    mirroring playback state, audio pipeline/DSP telemetry, audio device/EQ configuration, and sending transport, queue-transfer, or audio-control commands.
 //! 3. **HMAC-SHA1 Signing (`sign_payload`, `verify_signature`, `sign_request`)**: Authenticates control requests
 //!    with timestamp/nonce replay protection and constant-time comparison so forged or replayed LAN packets are rejected.
 
@@ -104,6 +104,48 @@ pub struct TrustCheckResponse {
     pub trusted: bool,
 }
 
+/// Selectable audio output device reported by a Sonata Connect host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectAudioDevice {
+    pub name: String,
+    pub description: String,
+}
+
+/// Active audio pipeline and DSP telemetry reported by a Sonata Connect host.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectAudioPipeline {
+    pub source_label: String,
+    pub delivery: String,
+    pub codec: String,
+    pub bitrate_kbps: Option<u32>,
+    pub input_sample_rate_hz: Option<u32>,
+    pub input_bit_depth: Option<u8>,
+    pub input_channels: Option<u8>,
+    pub output_sample_rate_hz: Option<u32>,
+    pub output_bit_depth: Option<u8>,
+    pub output_channels: Option<u8>,
+    pub resampled: bool,
+    pub active_ao: String,
+    pub active_device: String,
+    pub audio_exclusive: bool,
+    pub exclusive_supported: bool,
+    pub bit_transparent_dsp: bool,
+    pub dsp_stages: Vec<String>,
+}
+
+/// Active equalizer, normalization, and audio output settings reported by a Sonata Connect host.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConnectAudioSettings {
+    pub eq_enabled: bool,
+    pub eq_preset: String,
+    pub eq_bands_db: [f32; 5],
+    pub custom_eq_presets: Vec<String>,
+    pub normalization_mode: String,
+    pub audio_device: String,
+    pub audio_exclusive: bool,
+    pub audio_devices: Vec<ConnectAudioDevice>,
+}
+
 /// Serialized playback snapshot served by `/connect/state`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConnectStateSnapshot {
@@ -124,9 +166,13 @@ pub struct ConnectStateSnapshot {
     pub queue: Vec<Track>,
     pub current_index: Option<usize>,
     pub updated_at_unix: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_settings: Option<ConnectAudioSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_pipeline: Option<ConnectAudioPipeline>,
 }
 
-/// Remote transport and queue-handoff commands accepted by `/connect/command`.
+/// Remote transport, queue-handoff, and audio-control commands accepted by `/connect/command`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum ConnectCommand {
@@ -145,6 +191,22 @@ pub enum ConnectCommand {
         start_index: usize,
         #[serde(default)]
         position_secs: f64,
+    },
+    SetEqualizer {
+        enabled: bool,
+        #[serde(default)]
+        preset: Option<String>,
+        #[serde(default)]
+        bands_db: Option<Vec<f32>>,
+    },
+    SetNormalization {
+        mode: String,
+    },
+    SetAudioDevice {
+        device: String,
+    },
+    SetAudioExclusive {
+        enabled: bool,
     },
 }
 
@@ -491,5 +553,171 @@ mod tests {
                 && tracks[0].audio_badge.is_none()
                 && (position_secs - 12.5).abs() < 1e-6
         ));
+    }
+
+    #[test]
+    fn roundtrips_audio_control_commands_and_defaults_optional_eq_fields() {
+        let eq_full = ConnectCommand::SetEqualizer {
+            enabled: true,
+            preset: Some("warm".to_string()),
+            bands_db: Some(vec![2.5, 1.0, 0.0, -1.0, 1.5]),
+        };
+        let eq_full_json = serde_json::to_string(&eq_full).unwrap();
+        assert!(eq_full_json.contains(r#""command":"set_equalizer""#));
+        let eq_full_decoded: ConnectCommand = serde_json::from_str(&eq_full_json).unwrap();
+        assert!(matches!(
+            eq_full_decoded,
+            ConnectCommand::SetEqualizer {
+                enabled: true,
+                preset: Some(ref preset),
+                bands_db: Some(ref bands),
+            } if preset == "warm" && bands == &[2.5, 1.0, 0.0, -1.0, 1.5]
+        ));
+
+        let eq_minimal_json = r#"{"command":"set_equalizer","enabled":false}"#;
+        let eq_minimal_decoded: ConnectCommand = serde_json::from_str(eq_minimal_json).unwrap();
+        assert!(matches!(
+            eq_minimal_decoded,
+            ConnectCommand::SetEqualizer {
+                enabled: false,
+                preset: None,
+                bands_db: None,
+            }
+        ));
+
+        let norm = ConnectCommand::SetNormalization {
+            mode: "track".to_string(),
+        };
+        let norm_json = serde_json::to_string(&norm).unwrap();
+        assert_eq!(
+            norm_json,
+            r#"{"command":"set_normalization","mode":"track"}"#
+        );
+        let norm_decoded: ConnectCommand = serde_json::from_str(&norm_json).unwrap();
+        assert!(matches!(
+            norm_decoded,
+            ConnectCommand::SetNormalization { ref mode } if mode == "track"
+        ));
+
+        let dev = ConnectCommand::SetAudioDevice {
+            device: "pipewire/alsa_output.pci-0000_00_1f.3.analog-stereo".to_string(),
+        };
+        let dev_json = serde_json::to_string(&dev).unwrap();
+        assert!(dev_json.contains(r#""command":"set_audio_device""#));
+        let dev_decoded: ConnectCommand = serde_json::from_str(&dev_json).unwrap();
+        assert!(matches!(
+            dev_decoded,
+            ConnectCommand::SetAudioDevice { ref device }
+                if device == "pipewire/alsa_output.pci-0000_00_1f.3.analog-stereo"
+        ));
+
+        let excl = ConnectCommand::SetAudioExclusive { enabled: true };
+        let excl_json = serde_json::to_string(&excl).unwrap();
+        assert_eq!(
+            excl_json,
+            r#"{"command":"set_audio_exclusive","enabled":true}"#
+        );
+        let excl_decoded: ConnectCommand = serde_json::from_str(&excl_json).unwrap();
+        assert!(matches!(
+            excl_decoded,
+            ConnectCommand::SetAudioExclusive { enabled: true }
+        ));
+    }
+
+    #[test]
+    fn roundtrips_state_snapshot_with_audio_fields_and_accepts_legacy_json() {
+        let audio_settings = ConnectAudioSettings {
+            eq_enabled: true,
+            eq_preset: "custom".to_string(),
+            eq_bands_db: [1.5, 0.5, 0.0, -0.5, 2.0],
+            custom_eq_presets: vec!["Studio".to_string()],
+            normalization_mode: "album".to_string(),
+            audio_device: "alsa/hw:1,0".to_string(),
+            audio_exclusive: true,
+            audio_devices: vec![
+                ConnectAudioDevice {
+                    name: "auto".to_string(),
+                    description: "System Default".to_string(),
+                },
+                ConnectAudioDevice {
+                    name: "alsa/hw:1,0".to_string(),
+                    description: "USB DAC".to_string(),
+                },
+            ],
+        };
+        let audio_pipeline = ConnectAudioPipeline {
+            source_label: "YouTube Music".to_string(),
+            delivery: "hls".to_string(),
+            codec: "opus".to_string(),
+            bitrate_kbps: Some(256),
+            input_sample_rate_hz: Some(48_000),
+            input_bit_depth: Some(24),
+            input_channels: Some(2),
+            output_sample_rate_hz: Some(48_000),
+            output_bit_depth: Some(24),
+            output_channels: Some(2),
+            resampled: false,
+            active_ao: "alsa".to_string(),
+            active_device: "alsa/hw:1,0".to_string(),
+            audio_exclusive: true,
+            exclusive_supported: true,
+            bit_transparent_dsp: false,
+            dsp_stages: vec!["equalizer".to_string(), "replaygain".to_string()],
+        };
+
+        let snapshot = ConnectStateSnapshot {
+            device_id: "linux-1".to_string(),
+            device_name: "Sonata Desktop".to_string(),
+            playing: true,
+            paused: false,
+            track_id: Some("test-track-1".to_string()),
+            title: Some("Test Track".to_string()),
+            artist: Some("Test Artist".to_string()),
+            album: Some("Test Album".to_string()),
+            thumbnail_url: None,
+            position_secs: 42.5,
+            duration_secs: 200.0,
+            volume: 85,
+            shuffle: false,
+            repeat_mode: RepeatMode::Off,
+            queue: Vec::new(),
+            current_index: None,
+            updated_at_unix: 1_700_000_000,
+            audio_settings: Some(audio_settings.clone()),
+            audio_pipeline: Some(audio_pipeline.clone()),
+        };
+
+        let json = serde_json::to_string(&snapshot).unwrap();
+        let decoded: ConnectStateSnapshot = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.audio_settings, Some(audio_settings));
+        assert_eq!(decoded.audio_pipeline, Some(audio_pipeline));
+
+        let legacy_json = r#"{
+            "device_id": "linux-legacy",
+            "device_name": "Legacy Host",
+            "playing": false,
+            "paused": true,
+            "track_id": null,
+            "title": null,
+            "artist": null,
+            "album": null,
+            "thumbnail_url": null,
+            "position_secs": 0.0,
+            "duration_secs": 0.0,
+            "volume": 75,
+            "shuffle": true,
+            "repeat_mode": "all",
+            "queue": [],
+            "current_index": null,
+            "updated_at_unix": 1700000100
+        }"#;
+        let legacy_decoded: ConnectStateSnapshot = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy_decoded.device_id, "linux-legacy");
+        assert!(legacy_decoded.audio_settings.is_none());
+        assert!(legacy_decoded.audio_pipeline.is_none());
+
+        let minimal_serialized = serde_json::to_string(&legacy_decoded).unwrap();
+        assert!(!minimal_serialized.contains("audio_settings"));
+        assert!(!minimal_serialized.contains("audio_pipeline"));
     }
 }
