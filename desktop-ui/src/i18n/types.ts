@@ -34,7 +34,9 @@ export interface UiStrings {
   toggleQueue: string;
   minimizeWindow: string;
   maximizeWindow: string;
+  expandWindow: string;
   closeWindow: string;
+  miniPlayer: string;
   scrollLeft: string;
   scrollRight: string;
 
@@ -68,7 +70,11 @@ export interface UiStrings {
   autoplayPaused: string;
   moveUp: string;
   moveDown: string;
+  dragToReorder: string;
   removeFromQueue: string;
+  saveQueueAsPlaylist: string;
+  saveQueueAsPlaylistTitle: string;
+  saveQueueAsPlaylistDesc: string;
   trackOptions: string;
   playbackQueue: string;
   toggleShuffle: string;
@@ -371,6 +377,8 @@ export interface UiStrings {
   cmdThemePrefix: string;
   cmdGoToPrefix: string;
   cmdToggleImmersiveLyrics: string;
+  cmdToggleMiniPlayer: string;
+  cmdSaveQueueAsPlaylist: string;
   cmdPlayPause: string;
   cmdRepeatAll: string;
   cmdRepeatOne: string;

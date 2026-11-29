@@ -149,6 +149,12 @@ export async function windowToggleFullscreen(): Promise<boolean> {
   return invoke<boolean>("window_toggle_fullscreen");
 }
 
+export async function windowSetMiniMode(enabled: boolean): Promise<boolean> {
+  if (!isTauriRuntime()) return enabled;
+  const result = await invoke<boolean>("window_set_mini_mode", { enabled });
+  return typeof result === "boolean" ? result : enabled;
+}
+
 export function createEmptySnapshot(): UiSnapshotDto {
   return {
     config: {

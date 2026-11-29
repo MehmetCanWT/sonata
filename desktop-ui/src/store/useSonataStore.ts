@@ -8,6 +8,7 @@ import {
   fetchShowWindowControls,
   saveDesktopSettings,
   subscribeBackendState,
+  windowSetMiniMode,
 } from "@/lib/ipc";
 import type {
   BackendCmdDto,
@@ -37,6 +38,7 @@ export type ActiveModal =
   | null
   | { type: "login" }
   | { type: "createPlaylist"; kind: "ytm" | "personal" }
+  | { type: "saveQueueAsPlaylist" }
   | { type: "addToPlaylist"; track: Track }
   | { type: "editPlaylist"; playlistId: string; currentTitle: string }
   | { type: "sleepTimer" }
@@ -263,6 +265,7 @@ interface SonataStore {
   showWindowControls: boolean;
   sidebarOpen: boolean;
   queueOpen: boolean;
+  miniMode: boolean;
   immersiveOpen: boolean;
   immersiveTab: FullscreenTab;
   librarySection: LibrarySection;
@@ -280,6 +283,8 @@ interface SonataStore {
   toggleSidebar: () => void;
   setSidebarOpen: (open: boolean) => void;
   toggleQueue: () => void;
+  setMiniMode: (enabled: boolean) => Promise<void>;
+  toggleMiniMode: () => Promise<void>;
   setImmersiveOpen: (open: boolean) => void;
   setImmersiveTab: (tab: FullscreenTab) => void;
   openImmersive: (tab?: FullscreenTab) => void;
@@ -334,6 +339,7 @@ export const useSonataStore = create<SonataStore>((set, get) => ({
   showWindowControls: false,
   sidebarOpen: true,
   queueOpen: true,
+  miniMode: false,
   immersiveOpen: false,
   immersiveTab: "lyrics",
   librarySection: "albums",
@@ -458,6 +464,21 @@ export const useSonataStore = create<SonataStore>((set, get) => ({
     const nextOpen = !get().queueOpen;
     set({ queueOpen: nextOpen });
     void get().updateSettings({ show_queue_panel: nextOpen });
+  },
+
+  setMiniMode: async (enabled) => {
+    const prev = get().miniMode;
+    set({ miniMode: enabled });
+    try {
+      const applied = await windowSetMiniMode(enabled);
+      set({ miniMode: applied });
+    } catch {
+      set({ miniMode: prev });
+    }
+  },
+
+  toggleMiniMode: async () => {
+    await get().setMiniMode(!get().miniMode);
   },
 
   setImmersiveOpen: (open) => set({ immersiveOpen: open }),

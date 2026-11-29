@@ -5,6 +5,7 @@ import {
   MessageSquareQuote,
   MoreHorizontal,
   PanelLeft,
+  PictureInPicture2,
   Plus,
   RefreshCw,
   Search,
@@ -43,6 +44,8 @@ export function TopBar({ heroOverlay = false }: TopBarProps) {
   const goForward = useSonataStore((s) => s.goForward);
   const toggleSidebar = useSonataStore((s) => s.toggleSidebar);
   const toggleQueue = useSonataStore((s) => s.toggleQueue);
+  const miniMode = useSonataStore((s) => s.miniMode);
+  const toggleMiniMode = useSonataStore((s) => s.toggleMiniMode);
   const setImmersiveOpen = useSonataStore((s) => s.setImmersiveOpen);
   const setModal = useSonataStore((s) => s.setModal);
   const navigate = useSonataStore((s) => s.navigate);
@@ -214,6 +217,22 @@ export function TopBar({ heroOverlay = false }: TopBarProps) {
           {hasQueue && (
             <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-[var(--accent)]" />
           )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void toggleMiniMode()}
+          aria-label={t.miniPlayer}
+          title={`${t.miniPlayer} (Shift+M)`}
+          className={cn(
+            pillBtn,
+            miniMode &&
+              (heroOverlay
+                ? "text-white border-white/30 bg-black/65"
+                : "text-[var(--accent)] border-[var(--border-strong)]"),
+          )}
+        >
+          <PictureInPicture2 className="size-4" />
         </button>
 
         {showWindowControls && !queueOpen && (

@@ -2,13 +2,16 @@ import {
   ArrowDown,
   ArrowUp,
   Clock,
+  GripVertical,
   Infinity as InfinityIcon,
+  ListPlus,
   ListX,
   Repeat,
   Repeat1,
   Shuffle,
   X,
 } from "lucide-react";
+import { useRef, useState } from "react";
 import { ArtworkImage } from "@/components/ArtworkImage";
 import { getStrings } from "@/lib/i18n";
 import { cn, formatDuration, formatQueueEta } from "@/lib/utils";
@@ -47,6 +50,10 @@ export function QueuePanel() {
   const setModal = useSonataStore((s) => s.setModal);
 
   const t = getStrings(snapshot.config.language);
+  const [dragFromIdx, setDragFromIdx] = useState<number | null>(null);
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const dragFromRef = useRef<number | null>(null);
+
   const currentIdx = snapshot.current_index ?? 0;
   const currentTrack =
     snapshot.current_index != null ? snapshot.queue[snapshot.current_index] : undefined;
@@ -117,14 +124,26 @@ export function QueuePanel() {
             {upcomingEntries.length} {t.items}
           </span>
           {snapshot.queue.length > 0 && (
-            <button
-              type="button"
-              onClick={() => void dispatch({ type: "ClearQueue" })}
-              aria-label={t.clearQueue}
-              className="flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-            >
-              <ListX className="h-3.5 w-3.5" />
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setModal({ type: "saveQueueAsPlaylist" })}
+                aria-label={t.saveQueueAsPlaylist}
+                title={t.saveQueueAsPlaylist}
+                className="flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+              >
+                <ListPlus className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void dispatch({ type: "ClearQueue" })}
+                aria-label={t.clearQueue}
+                title={t.clearQueue}
+                className="flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+              >
+                <ListX className="h-3.5 w-3.5" />
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -186,70 +205,132 @@ export function QueuePanel() {
             </div>
           ) : (
             <div className="space-y-0.5">
-              {upcomingEntries.map(({ track, idx }) => (
-                <div
-                  key={`${track.id}-${idx}`}
-                  className="group flex items-center gap-2 rounded-lg px-1.5 py-1.5 hover:bg-[var(--bg-elevated)] transition-colors"
-                >
-                  <span className="w-5 text-center text-[11px] text-[var(--ink-muted)] tabular-nums">
-                    {idx + 1}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void dispatch({ type: "PlayQueueIndex", index: idx })}
-                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+              {upcomingEntries.map(({ track, idx }) => {
+                const isDragging = dragFromIdx === idx;
+                const isDropTarget =
+                  dragOverIdx === idx && dragFromIdx !== null && dragFromIdx !== idx;
+                return (
+                  <div
+                    key={`${track.id}-${idx}`}
+                    draggable
+                    data-testid={`queue-upcoming-row-${idx}`}
+                    data-drop-target={isDropTarget ? "true" : undefined}
+                    onDragStart={(e) => {
+                      dragFromRef.current = idx;
+                      setDragFromIdx(idx);
+                      setDragOverIdx(idx);
+                      if (e.dataTransfer) {
+                        e.dataTransfer.effectAllowed = "move";
+                        e.dataTransfer.setData("text/plain", String(idx));
+                      }
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (e.dataTransfer) {
+                        e.dataTransfer.dropEffect = "move";
+                      }
+                      if (dragOverIdx !== idx) {
+                        setDragOverIdx(idx);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const rawTransfer = e.dataTransfer?.getData("text/plain");
+                      const parsedTransfer =
+                        rawTransfer != null && rawTransfer !== ""
+                          ? Number.parseInt(rawTransfer, 10)
+                          : Number.NaN;
+                      const fromIdx =
+                        dragFromRef.current ??
+                        (Number.isInteger(parsedTransfer) ? parsedTransfer : null);
+                      dragFromRef.current = null;
+                      setDragFromIdx(null);
+                      setDragOverIdx(null);
+                      if (fromIdx != null && fromIdx !== idx) {
+                        void dispatch({ type: "MoveQueueItem", from: fromIdx, to: idx });
+                      }
+                    }}
+                    onDragEnd={() => {
+                      dragFromRef.current = null;
+                      setDragFromIdx(null);
+                      setDragOverIdx(null);
+                    }}
+                    className={cn(
+                      "group flex items-center gap-1.5 rounded-lg px-1.5 py-1.5 hover:bg-[var(--bg-elevated)] transition-colors",
+                      isDragging && "opacity-50",
+                      isDropTarget &&
+                        (dragFromIdx !== null && dragFromIdx < idx
+                          ? "bg-[var(--bg-elevated)] shadow-[inset_0_-2px_0_0_var(--accent)]"
+                          : "bg-[var(--bg-elevated)] shadow-[inset_0_2px_0_0_var(--accent)]"),
+                    )}
                   >
-                    <ArtworkImage
-                      src={track.thumbnail_url}
-                      alt={track.title}
-                      className="h-8 w-8"
-                      rounded="rounded"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-medium text-[var(--ink-primary)]">
-                        {track.title}
-                      </div>
-                      <div className="truncate text-[11px] text-[var(--ink-secondary)]">
-                        {track.artist}
-                      </div>
-                    </div>
-                  </button>
-                  <div className="hidden group-hover:flex items-center gap-0.5">
-                    {idx > currentIdx + 1 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void dispatch({ type: "MoveQueueItem", from: idx, to: idx - 1 })
-                        }
-                        aria-label={t.moveUp}
-                        className="rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                      >
-                        <ArrowUp className="h-3 w-3" />
-                      </button>
-                    )}
-                    {idx + 1 < snapshot.queue.length && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void dispatch({ type: "MoveQueueItem", from: idx, to: idx + 1 })
-                        }
-                        aria-label={t.moveDown}
-                        className="rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                      >
-                        <ArrowDown className="h-3 w-3" />
-                      </button>
-                    )}
+                    <span
+                      aria-label={t.dragToReorder}
+                      title={t.dragToReorder}
+                      className="flex shrink-0 cursor-grab active:cursor-grabbing items-center text-[var(--ink-muted)] opacity-60 group-hover:opacity-100"
+                    >
+                      <GripVertical className="h-3.5 w-3.5" />
+                    </span>
+                    <span className="w-4 text-center text-[11px] text-[var(--ink-muted)] tabular-nums">
+                      {idx + 1}
+                    </span>
                     <button
                       type="button"
-                      onClick={() => void dispatch({ type: "RemoveFromQueue", index: idx })}
-                      aria-label={t.removeFromQueue}
-                      className="rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] hover:text-red-400"
+                      onClick={() => void dispatch({ type: "PlayQueueIndex", index: idx })}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
                     >
-                      <X className="h-3 w-3" />
+                      <ArtworkImage
+                        src={track.thumbnail_url}
+                        alt={track.title}
+                        className="h-8 w-8"
+                        rounded="rounded"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs font-medium text-[var(--ink-primary)]">
+                          {track.title}
+                        </div>
+                        <div className="truncate text-[11px] text-[var(--ink-secondary)]">
+                          {track.artist}
+                        </div>
+                      </div>
                     </button>
+                    <div className="hidden group-hover:flex items-center gap-0.5">
+                      {idx > currentIdx + 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void dispatch({ type: "MoveQueueItem", from: idx, to: idx - 1 })
+                          }
+                          aria-label={t.moveUp}
+                          className="rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                        >
+                          <ArrowUp className="h-3 w-3" />
+                        </button>
+                      )}
+                      {idx + 1 < snapshot.queue.length && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void dispatch({ type: "MoveQueueItem", from: idx, to: idx + 1 })
+                          }
+                          aria-label={t.moveDown}
+                          className="rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                        >
+                          <ArrowDown className="h-3 w-3" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void dispatch({ type: "RemoveFromQueue", index: idx })}
+                        aria-label={t.removeFromQueue}
+                        className="rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] hover:text-red-400"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

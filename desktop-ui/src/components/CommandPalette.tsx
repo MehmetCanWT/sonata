@@ -6,11 +6,13 @@ import {
   Home,
   LayoutGrid,
   ListMusic,
+  ListPlus,
   MessageSquareQuote,
   Monitor,
   Moon,
   Music2,
   Pause,
+  PictureInPicture2,
   Play,
   Radio,
   Repeat,
@@ -85,6 +87,8 @@ export type CommandPaletteIconKind =
   | "settings"
   | "queue"
   | "lyrics"
+  | "miniPlayer"
+  | "saveQueue"
   | "timer"
   | "playPause"
   | "next"
@@ -100,7 +104,8 @@ export type CommandPaletteAction =
   | { type: "modal"; modal: Exclude<ActiveModal, null> }
   | { type: "theme"; mode: ThemeModePref }
   | { type: "toggleQueue" }
-  | { type: "toggleImmersive" };
+  | { type: "toggleImmersive" }
+  | { type: "toggleMiniMode" };
 
 export interface CommandPaletteItem {
   id: string;
@@ -127,6 +132,7 @@ export interface BuildCommandPaletteParams {
   t: UiStrings;
   queueOpen: boolean;
   immersiveOpen: boolean;
+  miniMode?: boolean;
 }
 
 const MAX_PLAYLIST_RESULTS = 6;
@@ -234,6 +240,7 @@ export function buildCommandPaletteSections({
   t,
   queueOpen,
   immersiveOpen,
+  miniMode = false,
 }: BuildCommandPaletteParams): CommandPaletteSection[] {
   const trimmedQuery = query.trim();
   const tokens = tokenizeQuery(trimmedQuery);
@@ -601,6 +608,17 @@ export function buildCommandPaletteSections({
       action: { type: "toggleImmersive" },
     },
     {
+      id: "toggle-mini-player",
+      section: "themeNav",
+      label: t.cmdToggleMiniPlayer,
+      subtitle: t.miniPlayer,
+      isActive: miniMode,
+      badge: miniMode ? t.cmdBadgeOn : t.cmdBadgeOff,
+      icon: "miniPlayer",
+      keywords: [t.cmdToggleMiniPlayer, t.miniPlayer],
+      action: { type: "toggleMiniMode" },
+    },
+    {
       id: "sleep-timer",
       section: "themeNav",
       label: t.sleepTimer,
@@ -688,6 +706,15 @@ export function buildCommandPaletteSections({
       keywords: [t.toggleMute, t.volume],
       action: { type: "dispatch", cmd: { type: "ToggleMute" } },
     },
+    {
+      id: "save-queue-as-playlist",
+      section: "playback",
+      label: t.cmdSaveQueueAsPlaylist,
+      subtitle: t.saveQueueAsPlaylistDesc,
+      icon: "saveQueue",
+      keywords: [t.cmdSaveQueueAsPlaylist, t.saveQueueAsPlaylist, t.playbackQueue, t.playlists],
+      action: { type: "modal", modal: { type: "saveQueueAsPlaylist" } },
+    },
   ];
 
   const filteredPlayback = playbackItems.filter((item) =>
@@ -761,6 +788,10 @@ function CommandItemIcon({
       return <Compass className={cls} />;
     case "lyrics":
       return <MessageSquareQuote className={cls} />;
+    case "miniPlayer":
+      return <PictureInPicture2 className={cls} />;
+    case "saveQueue":
+      return <ListPlus className={cls} />;
     case "timer":
       return <Timer className={cls} />;
     case "playPause":
@@ -783,12 +814,14 @@ export function CommandPalette() {
   const settings = useSonataStore((s) => s.settings);
   const activeModal = useSonataStore((s) => s.activeModal);
   const queueOpen = useSonataStore((s) => s.queueOpen);
+  const miniMode = useSonataStore((s) => s.miniMode);
   const immersiveOpen = useSonataStore((s) => s.immersiveOpen);
   const setModal = useSonataStore((s) => s.setModal);
   const dispatch = useSonataStore((s) => s.dispatch);
   const navigate = useSonataStore((s) => s.navigate);
   const setThemeMode = useSonataStore((s) => s.setThemeMode);
   const toggleQueue = useSonataStore((s) => s.toggleQueue);
+  const toggleMiniMode = useSonataStore((s) => s.toggleMiniMode);
   const setImmersiveOpen = useSonataStore((s) => s.setImmersiveOpen);
 
   const [query, setQuery] = useState("");
@@ -816,8 +849,9 @@ export function CommandPalette() {
         t,
         queueOpen,
         immersiveOpen,
+        miniMode,
       }),
-    [immersiveOpen, query, queueOpen, settings, snapshot, t],
+    [immersiveOpen, miniMode, query, queueOpen, settings, snapshot, t],
   );
 
   const flatItems = useMemo(() => flattenCommandPaletteItems(sections), [sections]);
@@ -855,6 +889,9 @@ export function CommandPalette() {
         break;
       case "toggleImmersive":
         setImmersiveOpen(!immersiveOpen);
+        break;
+      case "toggleMiniMode":
+        void toggleMiniMode();
         break;
     }
   };

@@ -273,7 +273,15 @@ export function Modals() {
   if (!activeModal || activeModal.type === "commandPalette") return null;
 
   return (
-    <Dialog open={true} onOpenChange={(open) => !open && setModal(null)}>
+    <Dialog
+      open={true}
+      onOpenChange={(open) => {
+        if (!open) {
+          setPlaylistName("");
+          setModal(null);
+        }
+      }}
+    >
       <DialogContent className={activeModal.type === "audioPipeline" ? "max-w-xl" : undefined}>
         {activeModal.type === "login" && (
           <>
@@ -340,6 +348,52 @@ export function Modals() {
                 </Button>
                 <Button type="submit" variant="accent">
                   {t.create}
+                </Button>
+              </div>
+            </form>
+          </>
+        )}
+
+        {activeModal.type === "saveQueueAsPlaylist" && (
+          <>
+            <DialogHeader>
+              <DialogTitle>{t.saveQueueAsPlaylistTitle}</DialogTitle>
+              <DialogDescription>{t.saveQueueAsPlaylistDesc}</DialogDescription>
+            </DialogHeader>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const name = playlistName.trim();
+                if (!name) return;
+                void dispatch({
+                  type: "SaveQueueAsPersonalPlaylist",
+                  name,
+                });
+                setPlaylistName("");
+                setModal(null);
+              }}
+              className="space-y-4"
+            >
+              <Input
+                autoFocus
+                value={playlistName}
+                onChange={(e) => setPlaylistName(e.target.value)}
+                placeholder={t.playlistNamePlaceholder}
+                aria-label={t.playlistNamePlaceholder}
+              />
+              <div className="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => {
+                    setPlaylistName("");
+                    setModal(null);
+                  }}
+                >
+                  {t.cancel}
+                </Button>
+                <Button type="submit" variant="accent" disabled={!playlistName.trim()}>
+                  {t.save}
                 </Button>
               </div>
             </form>

@@ -1348,4 +1348,259 @@ describe("Sonata Desktop UI", () => {
       });
     }
   });
+
+  it("toggles Mini-Player via TopBar, Shift+M, and Command Palette, invokes window_set_mini_mode, and preserves navigation state", async () => {
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    const invokeSpy = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "window_set_mini_mode") {
+        return Boolean(args?.enabled);
+      }
+      return undefined;
+    });
+    const originalState = useSonataStore.getState();
+    const originalTauriInternals = window.__TAURI_INTERNALS__;
+    const baseSnap = createEmptySnapshot();
+
+    window.__TAURI_INTERNALS__ = { invoke: invokeSpy };
+    useSonataStore.setState({
+      miniMode: false,
+      activeModal: null,
+      init: vi.fn().mockResolvedValue(() => {}),
+      dispatch: dispatchSpy,
+      currentEntry: {
+        key: "Album:test-album-1",
+        cmd: {
+          type: "OpenAlbum",
+          album_id: "test-album-1",
+          title: "Test Album",
+          artist: "Test Artist",
+          thumbnail_url: null,
+        },
+      },
+      navBack: [HOME_HISTORY_ENTRY],
+      snapshot: {
+        ...baseSnap,
+        active_nav: { kind: "Album", id: "test-album-1" },
+        album_detail: {
+          id: "test-album-1",
+          title: "Test Album",
+          artist: "Test Artist",
+          tracks: [],
+          is_saved: false,
+        },
+        paused: true,
+        position_secs: 30,
+        duration_secs: 180,
+        queue: [
+          {
+            id: "test-track-1",
+            title: "Mini Track One",
+            artist: "Test Artist",
+            album: "Test Album",
+            duration_secs: 180,
+            source: "YouTubeMusic",
+            liked: false,
+            is_explicit: false,
+          },
+        ],
+        current_index: 0,
+      },
+      progress: {
+        position_secs: 30,
+        duration_secs: 180,
+        paused: true,
+        loading_track: false,
+        playback_speed: 1,
+        syncedAtMs: performance.now(),
+      },
+    });
+
+    try {
+      render(<App />);
+
+      // TopBar Mini-Player button enables miniMode and invokes window_set_mini_mode(true)
+      const miniBtn = screen.getByRole("button", { name: "Mini-Player" });
+      fireEvent.click(miniBtn);
+
+      expect(await screen.findByTestId("mini-player-view")).toBeTruthy();
+      expect(invokeSpy).toHaveBeenCalledWith("window_set_mini_mode", { enabled: true }, undefined);
+      expect(screen.queryByLabelText("Sidebar navigation")).toBeNull();
+      expect(screen.getByText("Mini Track One")).toBeTruthy();
+      expect(screen.getByText("0:30 / 3:00")).toBeTruthy();
+
+      // MiniPlayer controls dispatch Prev, Play/Pause, Next, Like, and SeekAbsolute
+      fireEvent.click(screen.getByRole("button", { name: "Play" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({ type: "TogglePause" });
+
+      fireEvent.click(screen.getByRole("button", { name: "Next track" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({ type: "NextTrack" });
+
+      fireEvent.click(screen.getByRole("button", { name: "Previous track" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({ type: "PrevTrack" });
+
+      fireEvent.click(screen.getByRole("button", { name: "Like track" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "ToggleLike",
+        track: expect.objectContaining({ id: "test-track-1" }),
+      });
+
+      const miniSeek = screen.getByRole("slider", { name: "Playback position" });
+      vi.spyOn(miniSeek, "getBoundingClientRect").mockReturnValue({
+        left: 0,
+        top: 0,
+        width: 200,
+        height: 12,
+        right: 200,
+        bottom: 12,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+      fireEvent.click(miniSeek, { clientX: 100 });
+      expect(dispatchSpy).toHaveBeenCalledWith({ type: "SeekAbsolute", secs: 90 });
+
+      // Expand button restores full view & preserves Album navigation state
+      invokeSpy.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Expand window" }));
+      expect(await screen.findByLabelText("Sidebar navigation")).toBeTruthy();
+      expect(invokeSpy).toHaveBeenCalledWith("window_set_mini_mode", { enabled: false }, undefined);
+      expect(useSonataStore.getState().currentEntry.key).toBe("Album:test-album-1");
+      expect(useSonataStore.getState().navBack.map((e) => e.key)).toEqual(["Home"]);
+      expect(screen.getByText("Test Album")).toBeTruthy();
+
+      // Shift+M toggles Mini-Player without triggering ToggleMute
+      dispatchSpy.mockClear();
+      invokeSpy.mockClear();
+      fireEvent.keyDown(window, { key: "M", shiftKey: true });
+      expect(await screen.findByTestId("mini-player-view")).toBeTruthy();
+      expect(invokeSpy).toHaveBeenCalledWith("window_set_mini_mode", { enabled: true }, undefined);
+      expect(dispatchSpy).not.toHaveBeenCalledWith({ type: "ToggleMute" });
+
+      // Shift+M while typing in an input does NOT toggle Mini-Player
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      const paletteInput = await screen.findByRole("combobox", { name: "Command Palette" });
+      invokeSpy.mockClear();
+      fireEvent.keyDown(paletteInput, { key: "M", shiftKey: true });
+      expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === "window_set_mini_mode")).toEqual([]);
+
+      // Command Palette "Toggle Mini-Player" exits mini mode back to full view
+      fireEvent.change(paletteInput, { target: { value: "Toggle Mini-Player" } });
+      fireEvent.click(screen.getByRole("option", { name: /^Toggle Mini-Player/i }));
+      expect(await screen.findByLabelText("Sidebar navigation")).toBeTruthy();
+      expect(invokeSpy).toHaveBeenCalledWith("window_set_mini_mode", { enabled: false }, undefined);
+    } finally {
+      window.__TAURI_INTERNALS__ = originalTauriInternals;
+      useSonataStore.setState({
+        init: originalState.init,
+        dispatch: originalState.dispatch,
+        snapshot: originalState.snapshot,
+        progress: originalState.progress,
+        miniMode: false,
+        activeModal: null,
+        currentEntry: originalState.currentEntry,
+        navBack: originalState.navBack,
+        navForward: originalState.navForward,
+      });
+    }
+  });
+
+  it("reorders QueuePanel items via drag-and-drop and dispatches SaveQueueAsPersonalPlaylist from toolbar & modal", async () => {
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    const originalState = useSonataStore.getState();
+    const baseSnap = createEmptySnapshot();
+
+    useSonataStore.setState({
+      activeModal: null,
+      dispatch: dispatchSpy,
+      snapshot: {
+        ...baseSnap,
+        current_index: 0,
+        queue: [
+          {
+            id: "test-track-0",
+            title: "Current Song",
+            artist: "Test Artist",
+            album: "Test Album",
+            duration_secs: 180,
+            source: "YouTubeMusic",
+            liked: false,
+            is_explicit: false,
+          },
+          {
+            id: "test-track-1",
+            title: "Upcoming One",
+            artist: "Test Artist",
+            album: "Test Album",
+            duration_secs: 180,
+            source: "YouTubeMusic",
+            liked: false,
+            is_explicit: false,
+          },
+          {
+            id: "test-track-2",
+            title: "Upcoming Two",
+            artist: "Test Artist",
+            album: "Test Album",
+            duration_secs: 180,
+            source: "YouTubeMusic",
+            liked: false,
+            is_explicit: false,
+          },
+          {
+            id: "test-track-3",
+            title: "Upcoming Three",
+            artist: "Test Artist",
+            album: "Test Album",
+            duration_secs: 180,
+            source: "YouTubeMusic",
+            liked: false,
+            is_explicit: false,
+          },
+        ],
+      },
+    });
+
+    try {
+      render(
+        <>
+          <QueuePanel />
+          <Modals />
+        </>,
+      );
+
+      // Drag handle is present on upcoming rows and drag-and-drop dispatches MoveQueueItem
+      expect(screen.getAllByLabelText("Drag to reorder")).toHaveLength(3);
+      const row1 = screen.getByTestId("queue-upcoming-row-1");
+      const row3 = screen.getByTestId("queue-upcoming-row-3");
+
+      fireEvent.dragStart(row1);
+      fireEvent.dragOver(row3);
+      expect(row3.getAttribute("data-drop-target")).toBe("true");
+      fireEvent.drop(row3);
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "MoveQueueItem",
+        from: 1,
+        to: 3,
+      });
+
+      // Save Queue as Playlist button opens modal and dispatches SaveQueueAsPersonalPlaylist
+      fireEvent.click(screen.getByRole("button", { name: "Save Queue as Playlist" }));
+      expect(useSonataStore.getState().activeModal).toEqual({ type: "saveQueueAsPlaylist" });
+
+      const nameInput = await screen.findByPlaceholderText("Playlist name...");
+      fireEvent.change(nameInput, { target: { value: "  Test Queue Mix  " } });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SaveQueueAsPersonalPlaylist",
+        name: "Test Queue Mix",
+      });
+      expect(useSonataStore.getState().activeModal).toBeNull();
+    } finally {
+      useSonataStore.setState({
+        dispatch: originalState.dispatch,
+        snapshot: originalState.snapshot,
+        activeModal: null,
+      });
+    }
+  });
 });

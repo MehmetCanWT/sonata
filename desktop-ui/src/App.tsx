@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { CommandPalette } from "@/components/CommandPalette";
+import { MiniPlayerView } from "@/components/MiniPlayerView";
 import { Modals } from "@/components/Modals";
 import { PlayerDock } from "@/components/PlayerDock";
 import { QueuePanel } from "@/components/QueuePanel";
@@ -81,6 +82,8 @@ export function App() {
   const setSidebarOpen = useSonataStore((s) => s.setSidebarOpen);
   const queueOpen = useSonataStore((s) => s.queueOpen);
   const toggleQueue = useSonataStore((s) => s.toggleQueue);
+  const miniMode = useSonataStore((s) => s.miniMode);
+  const toggleMiniMode = useSonataStore((s) => s.toggleMiniMode);
   const immersiveOpen = useSonataStore((s) => s.immersiveOpen);
   const showWindowControls = useSonataStore((s) => s.showWindowControls);
   const activeNavKind = useSonataStore((s) => s.snapshot.active_nav.kind);
@@ -166,7 +169,10 @@ export function App() {
         void dispatch({ type: "SeekRelative", secs: 5 });
       } else if (e.key === "ArrowLeft") {
         void dispatch({ type: "SeekRelative", secs: -5 });
-      } else if (e.key.toLowerCase() === "m") {
+      } else if (e.key.toLowerCase() === "m" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        void toggleMiniMode();
+      } else if (e.key.toLowerCase() === "m" && !e.shiftKey) {
         void dispatch({ type: "ToggleMute" });
       } else if (e.key.toLowerCase() === "q") {
         toggleQueue();
@@ -189,10 +195,20 @@ export function App() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("mouseup", onMouseUp);
     };
-  }, [dispatch, goBack, goForward, navigate, setImmersiveOpen, toggleQueue]);
+  }, [dispatch, goBack, goForward, navigate, setImmersiveOpen, toggleMiniMode, toggleQueue]);
 
   const isHeroView =
     activeNavKind === "Artist" || activeNavKind === "Album" || activeNavKind === "Playlist";
+
+  if (miniMode) {
+    return (
+      <TooltipProvider delayDuration={350}>
+        <MiniPlayerView />
+        <Modals />
+        <CommandPalette />
+      </TooltipProvider>
+    );
+  }
 
   return (
     <TooltipProvider delayDuration={350}>
