@@ -385,4 +385,15 @@ export const TR: UiStrings = {
   cmdHintNavigate: "Gezin",
   cmdHintRun: "Çalıştır",
   cmdHintClose: "Kapat",
+
+  exportM3u8: "M3U8 Dışa Aktar",
+  exportJson: "JSON Dışa Aktar",
+  removeDuplicates: "Yinelenenleri Kaldır",
+  importPlaylist: "Çalma Listesi İçe Aktar (M3U8 / JSON)",
+  importedPlaylistDefault: "İçe Aktarılan Çalma Listesi",
+  playlistExported: "Çalma listesi dışa aktarıldı",
+  playlistImportTooLarge: "Çalma listesi dosyası 16 MB boyut sınırını aşıyor.",
+  playlistImportReadError: "Seçilen çalma listesi dosyası okunamadı.",
+  cmdImportPlaylist: "Çalma Listesi İçe Aktar (M3U8 / JSON)",
+  cmdRemoveDuplicates: "Yinelenenleri Kaldır",
 };

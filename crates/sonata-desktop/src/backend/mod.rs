@@ -381,6 +381,42 @@ pub(crate) fn validate_save_queue_as_playlist(
     Ok((clean.to_string(), queue.to_vec()))
 }
 
+pub(crate) fn format_dedup_status(
+    lang: sonata_runtime::i18n::AppLanguage,
+    playlist_name: &str,
+    removed: usize,
+) -> String {
+    let s = sonata_runtime::i18n::strings(lang);
+    if removed == 0 {
+        s.playlist_dedup_none.to_string()
+    } else {
+        format!(
+            "{}: {} ({removed})",
+            s.playlist_dedup_removed, playlist_name
+        )
+    }
+}
+
+pub(crate) fn sync_personal_playlists_state(
+    personal_playlists: &mut Vec<sonata_core::playlists::PersonalPlaylist>,
+    open_playlist_id: Option<&str>,
+    playlist_heading: &mut String,
+    playlist_cover_url: &mut Option<String>,
+    playlist_tracks: &mut Vec<Track>,
+    loaded: Vec<sonata_core::playlists::PersonalPlaylist>,
+) {
+    *personal_playlists = loaded;
+    if let Some(pid) = open_playlist_id {
+        if pid.starts_with(PERSONAL_PLAYLIST_ID_PREFIX) {
+            if let Some(pl) = personal_playlists.iter().find(|p| p.id == pid) {
+                *playlist_heading = pl.name.clone();
+                *playlist_cover_url = pl.tracks.iter().find_map(|t| t.thumbnail_url.clone());
+                *playlist_tracks = pl.tracks.clone();
+            }
+        }
+    }
+}
+
 pub(crate) fn default_audio_devices_for(
     lang: sonata_runtime::i18n::AppLanguage,
 ) -> Vec<AudioOutputDevice> {
@@ -2131,6 +2167,22 @@ impl BackendEngine {
             BackendCmd::SaveQueueAsPersonalPlaylist(name) => {
                 self.save_queue_as_personal_playlist(&name);
             }
+            BackendCmd::ImportPersonalPlaylist {
+                content,
+                fallback_name,
+            } => {
+                self.import_personal_playlist(content, fallback_name);
+            }
+            BackendCmd::DeduplicatePersonalPlaylist(playlist_id) => {
+                self.deduplicate_personal_playlist(&playlist_id);
+            }
+            BackendCmd::ExportPlaylist {
+                name,
+                tracks,
+                format,
+            } => {
+                self.export_playlist(name, tracks, format);
+            }
             BackendCmd::DeletePersonalPlaylist(playlist_id) => {
                 self.delete_personal_playlist(&playlist_id);
             }
@@ -3348,15 +3400,14 @@ impl BackendEngine {
                 );
             }
             InternalEvent::PersonalPlaylistsLoaded(playlists) => {
-                self.personal_playlists = playlists;
-                if let Some(pid) = self.playlist_id.clone() {
-                    if pid.starts_with(PERSONAL_PLAYLIST_ID_PREFIX) {
-                        if let Some(pl) = self.personal_playlists.iter().find(|p| p.id == pid) {
-                            self.playlist_heading = pl.name.clone();
-                            self.playlist_tracks = pl.tracks.clone();
-                        }
-                    }
-                }
+                sync_personal_playlists_state(
+                    &mut self.personal_playlists,
+                    self.playlist_id.as_deref(),
+                    &mut self.playlist_heading,
+                    &mut self.playlist_cover_url,
+                    &mut self.playlist_tracks,
+                    playlists,
+                );
             }
             InternalEvent::StatsDbOpened(db_opt) => {
                 self.stats_db = db_opt;
@@ -4485,5 +4536,93 @@ mod tests {
         assert_eq!(saved_tracks.len(), 2);
         assert_eq!(saved_tracks[0].id, "test-track-1");
         assert_eq!(saved_tracks[1].id, "test-track-2");
+    }
+
+    #[test]
+    fn personal_playlist_import_dedup_and_export_syncs_open_playlist_state() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "sonata_desktop_pl_io_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let paths = sonata_core::paths::CorePaths::new(root.join("config"), root.join("cache"));
+        let store = sonata_core::playlists::PersonalPlaylistStore::new(&paths);
+
+        let mut t1 = sample_track("test-track-1");
+        t1.title = "Signal".to_string();
+        t1.artist = "Test Artist".to_string();
+        let mut t1_dup = sample_track("test-track-2");
+        t1_dup.title = "Signal (Official Audio)".to_string();
+        t1_dup.artist = "Test Artist".to_string();
+        let mut t2 = sample_track("test-track-3");
+        t2.title = "Echo".to_string();
+        t2.artist = "Other Artist".to_string();
+
+        let m3u8 = sonata_core::playlists::export_playlist_m3u8("Road Mix", &[t1, t1_dup, t2]);
+        let imported = store
+            .import_content(&m3u8, "Fallback")
+            .expect("import playlist");
+        assert_eq!(imported.name, "Road Mix");
+        assert_eq!(imported.tracks.len(), 3);
+
+        let mut personal_playlists = store.list().expect("list");
+        let mut heading = String::new();
+        let mut cover = None;
+        let mut open_tracks = Vec::new();
+        let initial = personal_playlists.clone();
+        sync_personal_playlists_state(
+            &mut personal_playlists,
+            Some(&imported.id),
+            &mut heading,
+            &mut cover,
+            &mut open_tracks,
+            initial,
+        );
+        assert_eq!(heading, "Road Mix");
+        assert_eq!(open_tracks.len(), 3);
+
+        let (deduped, removed) = store.deduplicate(&imported.id).expect("dedup");
+        assert_eq!(removed, 1);
+        assert_eq!(deduped.tracks.len(), 2);
+
+        let reloaded = store.list().expect("list after dedup");
+        sync_personal_playlists_state(
+            &mut personal_playlists,
+            Some(&imported.id),
+            &mut heading,
+            &mut cover,
+            &mut open_tracks,
+            reloaded,
+        );
+        assert_eq!(open_tracks.len(), 2);
+        assert_eq!(personal_playlists[0].tracks.len(), 2);
+
+        let en_removed = format_dedup_status(
+            sonata_runtime::i18n::AppLanguage::En,
+            &deduped.name,
+            removed,
+        );
+        assert!(en_removed.contains("Removed duplicate tracks"));
+        assert!(en_removed.contains("Road Mix"));
+        assert_eq!(
+            format_dedup_status(sonata_runtime::i18n::AppLanguage::En, &deduped.name, 0),
+            "No duplicate tracks found"
+        );
+
+        let export_dir = root.join("exports");
+        let json_path = store
+            .export_to_file(&deduped.name, &open_tracks, "json", &export_dir)
+            .expect("export json");
+        assert!(json_path.exists());
+        let m3u_path = store
+            .export_to_file(&deduped.name, &open_tracks, "m3u8", &export_dir)
+            .expect("export m3u8");
+        assert!(m3u_path.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

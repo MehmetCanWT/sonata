@@ -935,6 +935,195 @@ impl App {
         });
     }
 
+    fn active_personal_playlist_id(&self) -> Option<String> {
+        if self.focus == FocusPane::Sidebar {
+            match self.sidebar_items.get(self.sidebar_idx) {
+                Some(SidebarEntry::PersonalPlaylist(ppl)) => return Some(ppl.id.clone()),
+                Some(
+                    SidebarEntry::Playlist(_)
+                    | SidebarEntry::Downloads
+                    | SidebarEntry::LocalSongs
+                    | SidebarEntry::LocalAlbum(_)
+                    | SidebarEntry::LocalFolder(_)
+                    | SidebarEntry::Server(_),
+                ) => return None,
+                _ => {}
+            }
+        }
+        self.current_playlist_id
+            .as_deref()
+            .filter(|id| id.starts_with(PERSONAL_PLAYLIST_ID_PREFIX))
+            .map(str::to_string)
+    }
+
+    fn active_playlist_export_target(&self) -> Option<(String, Vec<Track>)> {
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        if self.focus == FocusPane::Sidebar {
+            if let Some(SidebarEntry::PersonalPlaylist(ppl)) =
+                self.sidebar_items.get(self.sidebar_idx)
+            {
+                let live = self
+                    .personal_playlists
+                    .iter()
+                    .find(|p| p.id == ppl.id)
+                    .unwrap_or(ppl);
+                return Some((live.name.clone(), live.tracks.clone()));
+            }
+        }
+        if let Some(pid) = self.current_playlist_id.as_deref() {
+            if pid.starts_with(PERSONAL_PLAYLIST_ID_PREFIX) {
+                if let Some(pl) = self.personal_playlists.iter().find(|p| p.id == pid) {
+                    return Some((pl.name.clone(), pl.tracks.clone()));
+                }
+            }
+        }
+        if !self.visible_tracks.is_empty() {
+            let name = strip_heading_prefix(&self.tracks_heading);
+            let title = if name.is_empty() {
+                s.playlist.to_string()
+            } else {
+                name.to_string()
+            };
+            return Some((title, self.visible_tracks.clone()));
+        }
+        if !self.playback.queue.is_empty() {
+            return Some((s.playback_queue.to_string(), self.playback.queue.clone()));
+        }
+        None
+    }
+
+    pub fn import_playlist_from_path(&mut self, raw_path: &str) {
+        let lang = self.config.language;
+        let s = sonata_runtime::i18n::strings(lang);
+        let trimmed = raw_path.trim();
+        let unquoted = if trimmed.len() >= 2
+            && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+                || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+        {
+            &trimmed[1..trimmed.len() - 1]
+        } else {
+            trimmed
+        };
+        let clean = unquoted.trim();
+        if clean.is_empty() {
+            self.status_line = s.playlist_import_failed.to_string();
+            return;
+        }
+        let path = std::path::PathBuf::from(clean);
+        let paths = self.paths.clone();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let res = tokio::task::spawn_blocking(move || {
+                let store = PersonalPlaylistStore::new(&paths);
+                let imported = store.import_from_file(&path)?;
+                let all = store.list()?;
+                Ok::<_, sonata_core::error::CoreError>((imported, all))
+            })
+            .await;
+            let s = sonata_runtime::i18n::strings(lang);
+            match res {
+                Ok(Ok((playlist, all))) => {
+                    let _ = tx.send(AppEvent::PersonalPlaylistImported { playlist, all });
+                }
+                Ok(Err(err)) => {
+                    let _ = tx.send(AppEvent::StatusMessage(format!(
+                        "{}: {err}",
+                        s.playlist_import_failed
+                    )));
+                }
+                Err(err) => {
+                    let _ = tx.send(AppEvent::StatusMessage(format!(
+                        "{}: {err}",
+                        s.playlist_import_failed
+                    )));
+                }
+            }
+        });
+    }
+
+    pub fn export_active_playlist(&mut self, format: &str) {
+        let lang = self.config.language;
+        let s = sonata_runtime::i18n::strings(lang);
+        let Some((name, tracks)) = self.active_playlist_export_target() else {
+            self.status_line = s.playlist_empty.to_string();
+            return;
+        };
+        let out_dir = self.config.effective_downloads_dir().join("playlists");
+        let paths = self.paths.clone();
+        let fmt = format.to_string();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let res = tokio::task::spawn_blocking(move || {
+                let store = PersonalPlaylistStore::new(&paths);
+                store.export_to_file(&name, &tracks, &fmt, &out_dir)
+            })
+            .await;
+            let s = sonata_runtime::i18n::strings(lang);
+            match res {
+                Ok(Ok(out_path)) => {
+                    let _ = tx.send(AppEvent::StatusMessage(format!(
+                        "{}: {}",
+                        s.playlist_exported,
+                        out_path.display()
+                    )));
+                }
+                Ok(Err(err)) => {
+                    let _ = tx.send(AppEvent::StatusMessage(format!("{}: {err}", s.error_label)));
+                }
+                Err(err) => {
+                    let _ = tx.send(AppEvent::StatusMessage(format!("{}: {err}", s.error_label)));
+                }
+            }
+        });
+    }
+
+    pub fn deduplicate_active_personal_playlist(&mut self) {
+        let lang = self.config.language;
+        let s = sonata_runtime::i18n::strings(lang);
+        let Some(pid) = self.active_personal_playlist_id() else {
+            self.status_line = s.playlist_dedup_personal_only.to_string();
+            return;
+        };
+        let paths = self.paths.clone();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let res = tokio::task::spawn_blocking(move || {
+                let store = PersonalPlaylistStore::new(&paths);
+                let (updated, removed) = store.deduplicate(&pid)?;
+                let all = store.list()?;
+                Ok::<_, sonata_core::error::CoreError>((updated, removed, all))
+            })
+            .await;
+            let s = sonata_runtime::i18n::strings(lang);
+            match res {
+                Ok(Ok((updated, removed, all))) => {
+                    let _ = tx.send(AppEvent::PersonalPlaylistsLoaded(all));
+                    let msg = if removed == 0 {
+                        format!("{}: {}", s.playlist_dedup_none, updated.name)
+                    } else {
+                        format!(
+                            "{}: {} (-{removed})",
+                            s.playlist_dedup_removed, updated.name
+                        )
+                    };
+                    let _ = tx.send(AppEvent::StatusMessage(msg));
+                }
+                Ok(Err(err)) => {
+                    let _ = tx.send(AppEvent::StatusMessage(format!(
+                        "{}: {err}",
+                        s.personal_playlist_failed
+                    )));
+                }
+                Err(err) => {
+                    let _ = tx.send(AppEvent::StatusMessage(format!(
+                        "{}: {err}",
+                        s.personal_playlist_task_failed
+                    )));
+                }
+            }
+        });
+    }
+
     pub fn scan_local_music(&mut self) {
         if !self.config.local_music_enabled {
             self.local_scanning = false;
@@ -1708,6 +1897,19 @@ impl App {
             }
         }
     }
+}
+
+fn strip_heading_prefix(heading: &str) -> &str {
+    let trimmed = heading.trim();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some((_, after)) = rest.split_once("] ") {
+            let clean = after.trim();
+            if !clean.is_empty() {
+                return clean;
+            }
+        }
+    }
+    trimmed
 }
 
 fn build_tui_server_profile(

@@ -7,8 +7,9 @@ import {
   RefreshCw,
   Server,
   Trash2,
+  Upload,
 } from "lucide-react";
-import { useState } from "react";
+import { type ChangeEvent, useRef, useState } from "react";
 import { MediaCard } from "@/components/MediaCard";
 import { TrackRow } from "@/components/TrackRow";
 import { Badge } from "@/components/ui/badge";
@@ -16,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getStrings } from "@/lib/i18n";
+import { readPlaylistImportFile } from "@/lib/ipc";
 import { cn } from "@/lib/utils";
 import { type LibrarySection, useSonataStore } from "@/store/useSonataStore";
 
@@ -29,7 +31,34 @@ export function LibraryView() {
   const dispatch = useSonataStore((s) => s.dispatch);
 
   const [newDirInput, setNewDirInput] = useState("");
+  const [importError, setImportError] = useState<string | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const t = getStrings(snapshot.config.language);
+
+  const handleImportChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const file = input.files?.[0];
+    if (!file) return;
+    setImportError(null);
+    try {
+      const result = await readPlaylistImportFile(file, t.importedPlaylistDefault);
+      if (!result.ok) {
+        setImportError(
+          result.reason === "too_large"
+            ? t.playlistImportTooLarge
+            : t.playlistImportReadError,
+        );
+        return;
+      }
+      await dispatch({
+        type: "ImportPersonalPlaylist",
+        content: result.content,
+        fallback_name: result.fallback_name,
+      });
+    } finally {
+      input.value = "";
+    }
+  };
 
   const sections: Array<{ id: LibrarySection; label: string }> = [
     { id: "albums", label: t.albums },
@@ -148,7 +177,7 @@ export function LibraryView() {
 
       {librarySection === "all_playlists" && (
         <div className="space-y-4">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
               variant="secondary"
@@ -157,6 +186,23 @@ export function LibraryView() {
               <Plus className="h-3.5 w-3.5" />
               {t.newLocalPlaylist}
             </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => importInputRef.current?.click()}
+            >
+              <Upload className="h-3.5 w-3.5" />
+              {t.importPlaylist}
+            </Button>
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".m3u8,.m3u,.json"
+              aria-label={t.importPlaylist}
+              data-testid="library-import-playlist-input"
+              className="hidden"
+              onChange={(e) => void handleImportChange(e)}
+            />
             {snapshot.signed_in_browser && (
               <Button
                 size="sm"
@@ -168,6 +214,11 @@ export function LibraryView() {
               </Button>
             )}
           </div>
+          {importError && (
+            <p role="alert" className="text-xs text-red-400">
+              {importError}
+            </p>
+          )}
           <div className="grid grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-3">
             {snapshot.personal_playlists.map((pl) => (
               <MediaCard

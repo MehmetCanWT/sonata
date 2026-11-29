@@ -2,7 +2,9 @@ import {
   ArrowDownUp,
   BadgeCheck,
   Check,
+  CopyMinus,
   Download,
+  FileDown,
   MoreHorizontal,
   Music2,
   Pin,
@@ -11,7 +13,7 @@ import {
   Search,
   Shuffle,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ArtworkImage } from "@/components/ArtworkImage";
 import { TrackRow } from "@/components/TrackRow";
 import { Badge } from "@/components/ui/badge";
@@ -23,6 +25,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { getStrings } from "@/lib/i18n";
+import {
+  formatPlaylistExport,
+  sanitizePlaylistFilename,
+  triggerTextFileDownload,
+} from "@/lib/ipc";
 import { sanitizeAccentRgb, sanitizeAmbientBgRgb } from "@/lib/utils";
 import { useSonataStore } from "@/store/useSonataStore";
 
@@ -38,6 +45,8 @@ export function AlbumView({ mode }: AlbumViewProps) {
 
   const [filterText, setFilterText] = useState("");
   const [sortBy, setSortBy] = useState<"default" | "title" | "duration">("default");
+  const [exportingFormat, setExportingFormat] = useState<"m3u8" | "json" | null>(null);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   const t = getStrings(snapshot.config.language);
 
@@ -45,7 +54,9 @@ export function AlbumView({ mode }: AlbumViewProps) {
   const isPlaylist = mode === "playlist";
   const loading = isPlaylist ? snapshot.playlist_loading : snapshot.album_loading;
 
-  const id = isPlaylist ? (snapshot.playlist_id ?? "") : (album?.id ?? "");
+  const navPlaylistId = snapshot.active_nav.kind === "Playlist" ? snapshot.active_nav.id : "";
+  const id = isPlaylist ? (snapshot.playlist_id || navPlaylistId) : (album?.id ?? "");
+  const isPersonalPlaylist = isPlaylist && id.startsWith("personal:");
   const title = isPlaylist ? snapshot.playlist_heading : (album?.title ?? t.albumLabel);
   const subtitle = isPlaylist ? snapshot.playlist_subtitle : (album?.artist ?? "");
   const coverUrl = isPlaylist
@@ -55,6 +66,29 @@ export function AlbumView({ mode }: AlbumViewProps) {
   const year = isPlaylist ? null : album?.year;
   const isSaved = album?.is_saved ?? false;
   const isPinned = settings.pinned_collections.some((p) => p.id === id);
+
+  useEffect(() => {
+    setExportNotice(null);
+  }, [id, mode]);
+
+  const handleExport = async (format: "m3u8" | "json") => {
+    const playlistName = title.trim() || t.playlistLabel;
+    setExportingFormat(format);
+    setExportNotice(null);
+    try {
+      const content = await formatPlaylistExport(playlistName, tracks, format);
+      const safeBase = sanitizePlaylistFilename(playlistName);
+      const mimeType =
+        format === "json"
+          ? "application/json;charset=utf-8"
+          : "application/vnd.apple.mpegurl;charset=utf-8";
+      triggerTextFileDownload(`${safeBase}.${format}`, content, mimeType);
+      await dispatch({ type: "ExportPlaylist", name: playlistName, tracks, format });
+      setExportNotice(`${t.playlistExported} (${safeBase}.${format})`);
+    } finally {
+      setExportingFormat(null);
+    }
+  };
 
   const filteredTracks = useMemo(() => {
     const q = filterText.trim().toLowerCase();
@@ -180,7 +214,7 @@ export function AlbumView({ mode }: AlbumViewProps) {
                 </Button>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {!isPlaylist && album && (
                   <Button
                     size="pill"
@@ -190,6 +224,45 @@ export function AlbumView({ mode }: AlbumViewProps) {
                     {isSaved ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
                     {isSaved ? t.saved : t.add}
                   </Button>
+                )}
+
+                {isPlaylist && (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={tracks.length === 0 || exportingFormat !== null}
+                      onClick={() => void handleExport("m3u8")}
+                    >
+                      <FileDown className="h-3.5 w-3.5" />
+                      {t.exportM3u8}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={tracks.length === 0 || exportingFormat !== null}
+                      onClick={() => void handleExport("json")}
+                    >
+                      <FileDown className="h-3.5 w-3.5" />
+                      {t.exportJson}
+                    </Button>
+                    {isPersonalPlaylist && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={tracks.length === 0}
+                        onClick={() =>
+                          void dispatch({
+                            type: "DeduplicatePersonalPlaylist",
+                            id,
+                          })
+                        }
+                      >
+                        <CopyMinus className="h-3.5 w-3.5" />
+                        {t.removeDuplicates}
+                      </Button>
+                    )}
+                  </>
                 )}
 
                 <DropdownMenu>
@@ -236,6 +309,11 @@ export function AlbumView({ mode }: AlbumViewProps) {
                 </DropdownMenu>
               </div>
             </div>
+            {exportNotice && (
+              <p role="status" className="text-xs text-[var(--ink-secondary)]">
+                {exportNotice}
+              </p>
+            )}
           </div>
         </div>
       </div>

@@ -1,15 +1,21 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App } from "@/App";
-import { buildCommandPaletteSections } from "@/components/CommandPalette";
+import { buildCommandPaletteSections, CommandPalette } from "@/components/CommandPalette";
 import { Modals } from "@/components/Modals";
 import { PlayerDock } from "@/components/PlayerDock";
 import { QueuePanel } from "@/components/QueuePanel";
+import { AlbumView } from "@/views/AlbumView";
 import { ArtistView } from "@/views/ArtistView";
 import { ImmersiveLyricsView } from "@/views/ImmersiveLyricsView";
+import { LibraryView } from "@/views/LibraryView";
 import { isSafeReleaseUrl, SettingsView } from "@/views/SettingsView";
 import { getStrings } from "@/i18n";
-import { createEmptySnapshot } from "@/lib/ipc";
+import {
+  createEmptySnapshot,
+  formatPlaylistExport,
+  MAX_PLAYLIST_IMPORT_BYTES,
+} from "@/lib/ipc";
 import {
   buildKaraokeTokens,
   computeTokenProgress,
@@ -1600,6 +1606,240 @@ describe("Sonata Desktop UI", () => {
         dispatch: originalState.dispatch,
         snapshot: originalState.snapshot,
         activeModal: null,
+      });
+    }
+  });
+
+  it("exports playlists as M3U8/JSON with Blob download and dispatches DeduplicatePersonalPlaylist on personal playlists", async () => {
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    const originalState = useSonataStore.getState();
+    const originalTauriInternals = window.__TAURI_INTERNALS__;
+    const originalCreateObjectUrl = URL.createObjectURL;
+    const originalRevokeObjectUrl = URL.revokeObjectURL;
+
+    const createObjectUrlSpy = vi.fn(() => "blob:test-playlist");
+    const revokeObjectUrlSpy = vi.fn();
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    URL.createObjectURL = createObjectUrlSpy;
+    URL.revokeObjectURL = revokeObjectUrlSpy;
+    window.__TAURI_INTERNALS__ = undefined;
+
+    const baseSnap = createEmptySnapshot();
+    const sampleTracks = [
+      {
+        id: "test-track-1",
+        title: "Test Track One",
+        artist: "Test Artist",
+        album: "Test Album",
+        duration_secs: 185,
+        source: "YouTubeMusic" as const,
+        liked: false,
+        is_explicit: false,
+      },
+      {
+        id: "local:%2Fmusic%2Ftest-track-2.flac",
+        title: "Test Track One",
+        artist: "Test Artist",
+        album: "Test Album",
+        duration_secs: 185,
+        source: "YouTubeMusic" as const,
+        liked: false,
+        is_explicit: false,
+      },
+    ];
+
+    useSonataStore.setState({
+      dispatch: dispatchSpy,
+      snapshot: {
+        ...baseSnap,
+        active_nav: { kind: "Playlist", id: "personal:test-pl-1" },
+        playlist_id: "personal:test-pl-1",
+        playlist_heading: "Test Personal Mix",
+        playlist_subtitle: "2 songs",
+        playlist_editable: true,
+        playlist_tracks: sampleTracks,
+      },
+    });
+
+    try {
+      const m3u8Text = await formatPlaylistExport("Test Personal Mix", sampleTracks, "m3u8");
+      expect(m3u8Text).toContain("#EXTM3U");
+      expect(m3u8Text).toContain("#PLAYLIST:Test Personal Mix");
+      expect(m3u8Text).toContain("#EXT-SONATA-ID:test-track-1");
+      expect(m3u8Text).toContain("https://music.youtube.com/watch?v=test-track-1");
+      expect(m3u8Text).toContain("/music/test-track-2.flac");
+
+      const jsonText = await formatPlaylistExport("Test Personal Mix", sampleTracks, "json");
+      const parsed = JSON.parse(jsonText) as { version: number; name: string; tracks: unknown[] };
+      expect(parsed.version).toBe(1);
+      expect(parsed.name).toBe("Test Personal Mix");
+      expect(parsed.tracks).toHaveLength(2);
+
+      render(<AlbumView mode="playlist" />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Export M3U8" }));
+      await waitFor(() => {
+        expect(dispatchSpy).toHaveBeenCalledWith({
+          type: "ExportPlaylist",
+          name: "Test Personal Mix",
+          tracks: sampleTracks,
+          format: "m3u8",
+        });
+      });
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:test-playlist");
+      expect(screen.getByRole("status").textContent).toContain("Playlist exported");
+
+      fireEvent.click(screen.getByRole("button", { name: "Export JSON" }));
+      await waitFor(() => {
+        expect(dispatchSpy).toHaveBeenCalledWith({
+          type: "ExportPlaylist",
+          name: "Test Personal Mix",
+          tracks: sampleTracks,
+          format: "json",
+        });
+      });
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(2);
+      expect(revokeObjectUrlSpy).toHaveBeenCalledTimes(2);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(2);
+
+      fireEvent.click(screen.getByRole("button", { name: "Remove Duplicates" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "DeduplicatePersonalPlaylist",
+        id: "personal:test-pl-1",
+      });
+
+      // Remote playlist keeps export actions and hides personal-only Remove Duplicates
+      cleanup();
+      useSonataStore.setState({
+        snapshot: {
+          ...baseSnap,
+          active_nav: { kind: "Playlist", id: "PL_remote_test" },
+          playlist_id: "PL_remote_test",
+          playlist_heading: "Test Remote Playlist",
+          playlist_tracks: sampleTracks,
+        },
+      });
+      render(<AlbumView mode="playlist" />);
+      expect(screen.getByRole("button", { name: "Export M3U8" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Export JSON" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Remove Duplicates" })).toBeNull();
+    } finally {
+      anchorClickSpy.mockRestore();
+      URL.createObjectURL = originalCreateObjectUrl;
+      URL.revokeObjectURL = originalRevokeObjectUrl;
+      window.__TAURI_INTERNALS__ = originalTauriInternals;
+      useSonataStore.setState({
+        dispatch: originalState.dispatch,
+        snapshot: originalState.snapshot,
+      });
+    }
+  });
+
+  it("imports M3U8/JSON playlist files in LibraryView and dispatches ImportPersonalPlaylist & Command Palette actions", async () => {
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    const originalState = useSonataStore.getState();
+    const baseSnap = createEmptySnapshot();
+
+    useSonataStore.setState({
+      dispatch: dispatchSpy,
+      librarySection: "all_playlists",
+      activeModal: null,
+      snapshot: {
+        ...baseSnap,
+        active_nav: { kind: "Playlist", id: "personal:test-pl-2" },
+        playlist_id: "personal:test-pl-2",
+        playlist_heading: "Test Personal Playlist",
+      },
+    });
+
+    try {
+      const { unmount } = render(<LibraryView />);
+      const fileInput = screen.getByTestId("library-import-playlist-input") as HTMLInputElement;
+      expect(fileInput.accept).toBe(".m3u8,.m3u,.json");
+
+      const m3uContent = "#EXTM3U\n#EXTINF:180,Test Artist - Test Song\nhttps://music.youtube.com/watch?v=test-track-1\n";
+      const validFile = new File([m3uContent], "Test Imported Mix.m3u8", {
+        type: "application/vnd.apple.mpegurl",
+      });
+      fireEvent.change(fileInput, { target: { files: [validFile] } });
+
+      await waitFor(() => {
+        expect(dispatchSpy).toHaveBeenCalledWith({
+          type: "ImportPersonalPlaylist",
+          content: m3uContent,
+          fallback_name: "Test Imported Mix",
+        });
+      });
+
+      // Oversized file (> 16 MiB) is rejected with localized alert without dispatching
+      dispatchSpy.mockClear();
+      const oversizedFile = new File(["x"], "too-big.json", { type: "application/json" });
+      Object.defineProperty(oversizedFile, "size", { value: MAX_PLAYLIST_IMPORT_BYTES + 1 });
+      fireEvent.change(fileInput, { target: { files: [oversizedFile] } });
+      expect(await screen.findByRole("alert")).toBeTruthy();
+      expect(dispatchSpy).not.toHaveBeenCalled();
+
+      unmount();
+
+      // Command Palette includes Import Playlist and personal-only Remove Duplicates
+      const en = getStrings("en");
+      const sectionsPersonal = buildCommandPaletteSections({
+        snapshot: useSonataStore.getState().snapshot,
+        settings: originalState.settings,
+        query: "",
+        t: en,
+        queueOpen: true,
+        immersiveOpen: false,
+      });
+      const playlistActionIds =
+        sectionsPersonal.find((s) => s.id === "themeNav")?.items.map((i) => i.id) ?? [];
+      expect(playlistActionIds).toContain("import-playlist");
+      expect(playlistActionIds).toContain("deduplicate-personal-playlist");
+
+      const sectionsHome = buildCommandPaletteSections({
+        snapshot: baseSnap,
+        settings: originalState.settings,
+        query: "",
+        t: en,
+        queueOpen: true,
+        immersiveOpen: false,
+      });
+      const homePlaylistIds =
+        sectionsHome.find((s) => s.id === "themeNav")?.items.map((i) => i.id) ?? [];
+      expect(homePlaylistIds).toContain("import-playlist");
+      expect(homePlaylistIds).not.toContain("deduplicate-personal-playlist");
+
+      // Executing Remove Duplicates from Command Palette dispatches DeduplicatePersonalPlaylist
+      useSonataStore.setState({ activeModal: { type: "commandPalette" } });
+      render(<CommandPalette />);
+      const paletteInput = await screen.findByRole("combobox", { name: "Command Palette" });
+      fireEvent.change(paletteInput, { target: { value: "Remove Duplicates" } });
+      fireEvent.click(screen.getByRole("option", { name: /^Remove Duplicates/i }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "DeduplicatePersonalPlaylist",
+        id: "personal:test-pl-2",
+      });
+
+      // Executing Import Playlist from Command Palette navigates to Library Playlists
+      useSonataStore.setState({ activeModal: { type: "commandPalette" }, librarySection: "albums" });
+      render(<CommandPalette />);
+      const importQueryInput = await screen.findByRole("combobox", { name: "Command Palette" });
+      fireEvent.change(importQueryInput, { target: { value: "Import Playlist" } });
+      fireEvent.click(screen.getByRole("option", { name: /^Import Playlist/i }));
+      expect(useSonataStore.getState().currentEntry.key).toBe("Library:all_playlists");
+      expect(useSonataStore.getState().librarySection).toBe("all_playlists");
+    } finally {
+      useSonataStore.setState({
+        dispatch: originalState.dispatch,
+        snapshot: originalState.snapshot,
+        librarySection: originalState.librarySection,
+        activeModal: null,
+        currentEntry: originalState.currentEntry,
+        navBack: originalState.navBack,
+        navForward: originalState.navForward,
       });
     }
   });

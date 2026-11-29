@@ -506,6 +506,9 @@ pub enum ActiveModal {
     ImageWarning(usize),
     ThemePicker(usize, String),
     SpotifyImport(String),
+    ImportPlaylist {
+        buf: String,
+    },
     AddToPlaylist(usize),
     CreatePlaylist {
         buf: String,
@@ -671,6 +674,10 @@ pub enum AppEvent {
         scan: LocalScanResult,
     },
     PersonalPlaylistsLoaded(Vec<PersonalPlaylist>),
+    PersonalPlaylistImported {
+        playlist: PersonalPlaylist,
+        all: Vec<PersonalPlaylist>,
+    },
     StatsDbOpened(Option<StatsDb>),
     StatsLoaded {
         window: StatsWindow,

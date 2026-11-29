@@ -1365,6 +1365,18 @@ pub enum BackendCmdDto {
     SaveQueueAsPersonalPlaylist {
         name: String,
     },
+    ImportPersonalPlaylist {
+        content: String,
+        fallback_name: String,
+    },
+    DeduplicatePersonalPlaylist {
+        id: String,
+    },
+    ExportPlaylist {
+        name: String,
+        tracks: Vec<Track>,
+        format: String,
+    },
     DeletePersonalPlaylist {
         id: String,
     },
@@ -1653,6 +1665,25 @@ impl From<BackendCmdDto> for BackendCmd {
             BackendCmdDto::SaveQueueAsPersonalPlaylist { name } => {
                 Self::SaveQueueAsPersonalPlaylist(name)
             }
+            BackendCmdDto::ImportPersonalPlaylist {
+                content,
+                fallback_name,
+            } => Self::ImportPersonalPlaylist {
+                content,
+                fallback_name,
+            },
+            BackendCmdDto::DeduplicatePersonalPlaylist { id } => {
+                Self::DeduplicatePersonalPlaylist(id)
+            }
+            BackendCmdDto::ExportPlaylist {
+                name,
+                tracks,
+                format,
+            } => Self::ExportPlaylist {
+                name,
+                tracks,
+                format,
+            },
             BackendCmdDto::DeletePersonalPlaylist { id } => Self::DeletePersonalPlaylist(id),
             BackendCmdDto::EditPlaylist { playlist_id, title } => Self::EditPlaylist {
                 playlist_id,
@@ -1975,6 +2006,11 @@ fn snapshot_structure_fingerprint(snap: &DesktopSnapshot) -> u64 {
     snap.server_tracks.len().hash(&mut h);
     snap.local_scan.tracks.len().hash(&mut h);
     snap.personal_playlists.len().hash(&mut h);
+    for pl in &snap.personal_playlists {
+        pl.id.hash(&mut h);
+        pl.name.hash(&mut h);
+        pl.tracks.len().hash(&mut h);
+    }
     snap.stats_summary.total_plays.hash(&mut h);
     snap.stats_window.hash(&mut h);
     h.finish()
@@ -2086,6 +2122,21 @@ pub fn update_desktop_settings(
 #[tauri::command]
 pub fn get_platform() -> &'static str {
     std::env::consts::OS
+}
+
+#[tauri::command]
+pub fn format_playlist_export(
+    name: String,
+    tracks: Vec<Track>,
+    format: String,
+) -> Result<String, String> {
+    match format.trim().to_ascii_lowercase().as_str() {
+        "m3u8" | "m3u" => Ok(sonata_core::playlists::export_playlist_m3u8(&name, &tracks)),
+        "json" => {
+            sonata_core::playlists::export_playlist_json(&name, &tracks).map_err(|e| e.to_string())
+        }
+        other => Err(format!("unsupported playlist export format `{other}`")),
+    }
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -3062,5 +3113,72 @@ mod tests {
         assert_eq!(clamped.x, None);
         assert_eq!(clamped.y, None);
         assert!(!clamped.maximized);
+    }
+
+    #[test]
+    fn playlist_import_dedup_export_dtos_deserialize_and_format_command_works() {
+        let import_dto: BackendCmdDto = serde_json::from_str(
+            r##"{"type":"ImportPersonalPlaylist","content":"#EXTM3U\nhttps://music.youtube.com/watch?v=test-track-1\n","fallback_name":"Imported"}"##,
+        )
+        .expect("deserialize ImportPersonalPlaylist");
+        assert!(matches!(
+            BackendCmd::from(import_dto),
+            BackendCmd::ImportPersonalPlaylist { content, fallback_name }
+                if content.contains("test-track-1") && fallback_name == "Imported"
+        ));
+
+        let dedup_dto: BackendCmdDto =
+            serde_json::from_str(r#"{"type":"DeduplicatePersonalPlaylist","id":"personal:pl-1"}"#)
+                .expect("deserialize DeduplicatePersonalPlaylist");
+        assert!(matches!(
+            BackendCmd::from(dedup_dto),
+            BackendCmd::DeduplicatePersonalPlaylist(id) if id == "personal:pl-1"
+        ));
+
+        let export_dto: BackendCmdDto = serde_json::from_str(
+            r#"{"type":"ExportPlaylist","name":"Road Mix","tracks":[],"format":"m3u8"}"#,
+        )
+        .expect("deserialize ExportPlaylist");
+        assert!(matches!(
+            BackendCmd::from(export_dto),
+            BackendCmd::ExportPlaylist { name, tracks, format }
+                if name == "Road Mix" && tracks.is_empty() && format == "m3u8"
+        ));
+
+        let track = Track {
+            id: "test-track-1".to_string(),
+            title: "Test Song".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            album_id: None,
+            duration_secs: Some(210),
+            thumbnail_url: None,
+            liked: false,
+            set_video_id: None,
+            audio_badge: None,
+            is_explicit: false,
+            source: ProviderSource::YouTubeMusic,
+        };
+
+        let m3u8 = format_playlist_export(
+            "Road Mix".to_string(),
+            vec![track.clone()],
+            "m3u8".to_string(),
+        )
+        .expect("format m3u8");
+        assert!(m3u8.starts_with("#EXTM3U\n#PLAYLIST:Road Mix\n"));
+        assert!(m3u8.contains("#EXT-SONATA-ID:test-track-1"));
+        assert!(m3u8.contains("https://music.youtube.com/watch?v=test-track-1"));
+
+        let json = format_playlist_export("Road Mix".to_string(), vec![track], "json".to_string())
+            .expect("format json");
+        let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid json export");
+        assert_eq!(parsed["version"], 1);
+        assert_eq!(parsed["name"], "Road Mix");
+        assert_eq!(parsed["tracks"][0]["id"], "test-track-1");
+
+        let err = format_playlist_export("Road Mix".to_string(), vec![], "csv".to_string())
+            .expect_err("unsupported format must error");
+        assert!(err.contains("csv"));
     }
 }

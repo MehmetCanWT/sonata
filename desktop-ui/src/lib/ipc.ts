@@ -4,6 +4,7 @@ import type {
   BackendStreamEvent,
   DesktopSettingsDto,
   PlatformKind,
+  Track,
   UiSnapshotDto,
 } from "@/types/sonata";
 
@@ -153,6 +154,154 @@ export async function windowSetMiniMode(enabled: boolean): Promise<boolean> {
   if (!isTauriRuntime()) return enabled;
   const result = await invoke<boolean>("window_set_mini_mode", { enabled });
   return typeof result === "boolean" ? result : enabled;
+}
+
+export const MAX_PLAYLIST_IMPORT_BYTES = 16 * 1024 * 1024;
+
+function stripCrlf(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").trim();
+}
+
+function formatTrackExportUri(trackId: string): string {
+  const trimmed = stripCrlf(trackId);
+  if (trimmed.startsWith("local:")) {
+    try {
+      return decodeURIComponent(trimmed.slice("local:".length));
+    } catch {
+      return trimmed;
+    }
+  }
+  const hasExternalPrefix =
+    trimmed.startsWith("jellyfin:") ||
+    trimmed.startsWith("subsonic:") ||
+    trimmed.startsWith("smb:") ||
+    trimmed.startsWith("webdav:") ||
+    trimmed.startsWith("spotify:");
+  if (hasExternalPrefix || !trimmed) {
+    return trimmed;
+  }
+  return `https://music.youtube.com/watch?v=${encodeURIComponent(trimmed)}`;
+}
+
+export function sanitizePlaylistFilename(name: string): string {
+  const withoutControl = Array.from(name, (ch) => (ch.charCodeAt(0) < 32 ? "_" : ch)).join("");
+  const cleaned = withoutControl
+    .replace(/[<>:"/\\|?*]/g, "_")
+    .trim()
+    .replace(/^[._\s]+|[._\s]+$/g, "");
+  return cleaned || "playlist";
+}
+
+export function derivePlaylistFallbackName(filename: string, defaultName: string): string {
+  const base = filename.split(/[\\/]/).pop() ?? "";
+  const stem = base.replace(/\.[^.]+$/, "").trim();
+  return stem || defaultName;
+}
+
+export async function formatPlaylistExport(
+  name: string,
+  tracks: Track[],
+  format: "m3u8" | "json",
+): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>("format_playlist_export", { name, tracks, format });
+  }
+  const cleanName = stripCrlf(name) || "Playlist";
+  if (format === "json") {
+    return JSON.stringify(
+      {
+        version: 1,
+        name: cleanName,
+        exported_at_epoch_secs: Math.floor(Date.now() / 1000),
+        tracks,
+      },
+      null,
+      2,
+    );
+  }
+  const lines = ["#EXTM3U", `#PLAYLIST:${cleanName}`];
+  for (const track of tracks) {
+    const duration =
+      track.duration_secs != null && Number.isFinite(track.duration_secs)
+        ? Math.round(track.duration_secs)
+        : -1;
+    const artist = stripCrlf(track.artist);
+    const title = stripCrlf(track.title);
+    const id = stripCrlf(track.id);
+    const album = stripCrlf(track.album);
+    lines.push(`#EXTINF:${duration},${artist} - ${title}`);
+    lines.push(`#EXT-SONATA-ID:${id}`);
+    if (album) {
+      lines.push(`#EXT-SONATA-ALBUM:${album}`);
+    }
+    lines.push(formatTrackExportUri(id));
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export function triggerTextFileDownload(
+  filename: string,
+  content: string,
+  mimeType: string,
+): void {
+  if (
+    typeof document === "undefined" ||
+    typeof URL === "undefined" ||
+    typeof URL.createObjectURL !== "function"
+  ) {
+    return;
+  }
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.rel = "noopener";
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    if (typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(url);
+    }
+  }
+}
+
+export type PlaylistImportReadResult =
+  | { ok: true; content: string; fallback_name: string }
+  | { ok: false; reason: "too_large" | "read_error" };
+
+function readFileAsText(file: File): Promise<string> {
+  if (typeof file.text === "function") {
+    return file.text();
+  }
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => reject(reader.error ?? new Error("Failed to read file"));
+    reader.readAsText(file);
+  });
+}
+
+export async function readPlaylistImportFile(
+  file: File,
+  defaultName: string,
+): Promise<PlaylistImportReadResult> {
+  if (file.size > MAX_PLAYLIST_IMPORT_BYTES) {
+    return { ok: false, reason: "too_large" };
+  }
+  try {
+    const content = await readFileAsText(file);
+    return {
+      ok: true,
+      content,
+      fallback_name: derivePlaylistFallbackName(file.name, defaultName),
+    };
+  } catch {
+    return { ok: false, reason: "read_error" };
+  }
 }
 
 export function createEmptySnapshot(): UiSnapshotDto {

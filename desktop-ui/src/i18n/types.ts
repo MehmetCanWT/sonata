@@ -385,4 +385,16 @@ export interface UiStrings {
   cmdHintNavigate: string;
   cmdHintRun: string;
   cmdHintClose: string;
+
+  // Playlist Import, Export & Deduplicate
+  exportM3u8: string;
+  exportJson: string;
+  removeDuplicates: string;
+  importPlaylist: string;
+  importedPlaylistDefault: string;
+  playlistExported: string;
+  playlistImportTooLarge: string;
+  playlistImportReadError: string;
+  cmdImportPlaylist: string;
+  cmdRemoveDuplicates: string;
 }

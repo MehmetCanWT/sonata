@@ -34,6 +34,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &App) {
         ActiveModal::ImageWarning(selected) => render_image_warning(frame, area, app, *selected),
         ActiveModal::ThemePicker(selected, _) => render_theme_picker(frame, area, app, *selected),
         ActiveModal::SpotifyImport(input) => render_spotify_import(frame, area, app, input),
+        ActiveModal::ImportPlaylist { buf } => render_import_playlist(frame, area, app, buf),
         ActiveModal::AddToPlaylist(selected) => render_add_to_playlist(frame, area, app, *selected),
         ActiveModal::CreatePlaylist { buf, personal } => {
             render_create_playlist(frame, area, app, buf, *personal)
@@ -239,6 +240,27 @@ fn render_spotify_import(frame: &mut Frame<'_>, area: Rect, app: &App, input: &s
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(app.theme.success))
+            .style(Style::default().bg(app.theme.surface).fg(app.theme.fg)),
+    );
+    frame.render_widget(p, popup);
+}
+
+fn render_import_playlist(frame: &mut Frame<'_>, area: Rect, app: &App, input: &str) {
+    let s = sonata_runtime::i18n::strings(app.config.language);
+    let popup = sized_popup(44, 76, 8, area);
+    frame.render_widget(Clear, popup);
+
+    let text = format!(
+        "{}\n\n> {input}▏\n\n{}",
+        s.tui_import_playlist_prompt, s.tui_import_playlist_hint
+    );
+    let p = Paragraph::new(text).wrap(Wrap { trim: false }).block(
+        Block::default()
+            .title(format!(" {} ", s.personal_playlists))
+            .title_alignment(Alignment::Center)
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(app.theme.accent))
             .style(Style::default().bg(app.theme.surface).fg(app.theme.fg)),
     );
     frame.render_widget(p, popup);
@@ -1176,8 +1198,9 @@ fn localized_help_lines(lang: sonata_runtime::i18n::AppLanguage) -> Vec<String> 
     let mut lines: Vec<String> = s.tui_help_lines.iter().map(|l| (*l).to_string()).collect();
     let insert_idx = lines.len().saturating_sub(1);
     lines.insert(insert_idx, s.tui_help_lyrics_offset.to_string());
-    lines.insert(insert_idx + 1, eq_line);
-    lines.insert(insert_idx + 2, pipe_line);
+    lines.insert(insert_idx + 1, s.tui_help_playlist_io.to_string());
+    lines.insert(insert_idx + 2, eq_line);
+    lines.insert(insert_idx + 3, pipe_line);
     lines
 }
 
@@ -3281,6 +3304,49 @@ mod tests {
                 lines.iter().any(|line| line == s.tui_help_lyrics_offset),
                 "missing localized lyrics offset help line for {lang:?}"
             );
+            assert!(
+                lines.iter().any(|line| line == s.tui_help_playlist_io),
+                "missing localized playlist IO help line for {lang:?}"
+            );
         }
+    }
+
+    #[tokio::test]
+    async fn import_playlist_modal_renders_localized_prompt_and_hint() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+        use sonata_runtime::config::AppConfig;
+        use sonata_runtime::i18n::{strings, AppLanguage};
+
+        let render_screen = |app: &crate::app::App, w: u16, h: u16| -> String {
+            let mut term = Terminal::new(TestBackend::new(w, h)).expect("terminal");
+            term.draw(|f| super::render(f, f.area(), app))
+                .expect("draw import modal");
+            (0..h)
+                .map(|y| {
+                    (0..w)
+                        .map(|x| term.backend().buffer()[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        let cfg = AppConfig {
+            language: AppLanguage::Tr,
+            ..Default::default()
+        };
+        let (mut app, _srx, _arx) = crate::app::App::new_for_test(cfg);
+        app.modal = crate::app::ActiveModal::ImportPlaylist {
+            buf: "/tmp/test-list.m3u8".to_string(),
+        };
+        let s = strings(AppLanguage::Tr);
+        let screen = render_screen(&app, 84, 24);
+        assert!(screen.contains(s.personal_playlists));
+        assert!(screen.contains(s.tui_import_playlist_prompt));
+        assert!(screen.contains("> /tmp/test-list.m3u8"));
+        assert!(screen.contains(s.tui_import_playlist_hint));
+
+        let _ = render_screen(&app, 28, 8);
     }
 }

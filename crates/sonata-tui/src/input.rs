@@ -245,6 +245,27 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             }
             return;
         }
+        ActiveModal::ImportPlaylist { buf } => {
+            match key.code {
+                KeyCode::Esc => app.modal = ActiveModal::None,
+                KeyCode::Backspace => {
+                    buf.pop();
+                }
+                KeyCode::Enter => {
+                    let path = buf.clone();
+                    app.modal = ActiveModal::None;
+                    app.import_playlist_from_path(&path);
+                }
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    buf.push(c);
+                }
+                _ => {}
+            }
+            return;
+        }
         ActiveModal::AddToPlaylist(sel) => {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => app.modal = ActiveModal::None,
@@ -969,6 +990,10 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             app.modal = ActiveModal::ThemePicker(cur_idx, app.theme.name.clone());
         }
         KeyCode::Char('i') => app.modal = ActiveModal::SpotifyImport(String::new()),
+        KeyCode::Char('u') => app.modal = ActiveModal::ImportPlaylist { buf: String::new() },
+        KeyCode::Char('M') => app.export_active_playlist("m3u8"),
+        KeyCode::Char('J') => app.export_active_playlist("json"),
+        KeyCode::Char('U') => app.deduplicate_active_personal_playlist(),
         KeyCode::Char('d') => app.toggle_download_selected_track(),
         KeyCode::Char('D') => app.toggle_download_visible_collection(),
         KeyCode::Char('y') => app.toggle_like_selected(),
@@ -1616,5 +1641,147 @@ mod tests {
         handle_key(&mut app, key(KeyCode::Char('\\')));
         assert_eq!(app.search_query, "{}\\");
         assert_eq!(app.lyrics_offset_ms, 0);
+    }
+
+    #[tokio::test]
+    async fn playlist_io_import_export_and_dedup_keybindings_without_search_collision() {
+        use crate::app::FocusPane;
+        use std::time::Duration;
+
+        let (mut app, _srx, mut arx) = App::new_for_test(AppConfig::default());
+        let s = sonata_runtime::i18n::strings(app.config.language);
+        app.focus = FocusPane::Tracks;
+
+        let temp_root = app.test_temp_root.clone().expect("temp root");
+        let import_path = temp_root.join("test-mix.m3u8");
+        let m3u8_content = "\
+#EXTM3U
+#PLAYLIST:Test Mix
+#EXTINF:180,Test Artist - Test Song One
+#EXT-SONATA-ID:test-track-1
+https://music.youtube.com/watch?v=test-track-1
+#EXTINF:180,Test Artist - Test Song One (Official Audio)
+#EXT-SONATA-ID:test-track-dup
+https://music.youtube.com/watch?v=test-track-dup
+#EXTINF:200,Test Artist - Test Song Two
+#EXT-SONATA-ID:test-track-2
+https://music.youtube.com/watch?v=test-track-2
+";
+        std::fs::write(&import_path, m3u8_content).expect("write test m3u8");
+
+        // 'u' opens ImportPlaylist modal; typing and Esc cancels cleanly.
+        handle_key(&mut app, key(KeyCode::Char('u')));
+        assert_eq!(
+            app.modal,
+            ActiveModal::ImportPlaylist { buf: String::new() }
+        );
+        handle_key(&mut app, key(KeyCode::Char('a')));
+        handle_key(&mut app, key(KeyCode::Backspace));
+        handle_key(&mut app, key(KeyCode::Esc));
+        assert_eq!(app.modal, ActiveModal::None);
+        assert!(app.personal_playlists.is_empty());
+
+        // 'u' -> enter path -> Enter imports playlist and opens it.
+        handle_key(&mut app, key(KeyCode::Char('u')));
+        for ch in import_path.to_string_lossy().chars() {
+            handle_key(&mut app, key(KeyCode::Char(ch)));
+        }
+        handle_key(&mut app, key(KeyCode::Enter));
+        assert_eq!(app.modal, ActiveModal::None);
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline && app.personal_playlists.is_empty() {
+            if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(50), arx.recv()).await
+            {
+                app.handle_app_event(ev);
+            }
+        }
+        assert_eq!(app.personal_playlists.len(), 1);
+        assert_eq!(app.personal_playlists[0].name, "Test Mix");
+        assert_eq!(
+            app.current_playlist_id.as_deref(),
+            Some(app.personal_playlists[0].id.as_str())
+        );
+        assert_eq!(app.visible_tracks.len(), 3);
+        assert!(app.status_line.contains(s.playlist_imported));
+
+        // 'U' deduplicates active personal playlist and refreshes visible tracks.
+        handle_key(&mut app, key(KeyCode::Char('U')));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline
+            && (!app.status_line.contains(s.playlist_dedup_removed)
+                || app.visible_tracks.len() != 2)
+        {
+            if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(50), arx.recv()).await
+            {
+                app.handle_app_event(ev);
+            }
+        }
+        assert_eq!(app.visible_tracks.len(), 2);
+        assert_eq!(app.personal_playlists[0].tracks.len(), 2);
+        assert!(app.status_line.contains(s.playlist_dedup_removed));
+
+        // Second 'U' reports no duplicates found.
+        handle_key(&mut app, key(KeyCode::Char('U')));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline
+            && !app.status_line.contains(s.playlist_dedup_none)
+        {
+            if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(50), arx.recv()).await
+            {
+                app.handle_app_event(ev);
+            }
+        }
+        assert!(app.status_line.contains(s.playlist_dedup_none));
+
+        // 'M' exports M3U8 and 'J' exports JSON into downloads_dir/playlists.
+        let export_dir = app.config.effective_downloads_dir().join("playlists");
+        handle_key(&mut app, key(KeyCode::Char('M')));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline
+            && !app.status_line.contains(s.playlist_exported)
+        {
+            if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(50), arx.recv()).await
+            {
+                app.handle_app_event(ev);
+            }
+        }
+        let m3u8_out = export_dir.join("Test Mix.m3u8");
+        assert!(m3u8_out.is_file());
+        let m3u8_written = std::fs::read_to_string(&m3u8_out).expect("read exported m3u8");
+        assert!(m3u8_written.contains("#EXTM3U"));
+        assert!(m3u8_written.contains("#PLAYLIST:Test Mix"));
+        assert!(app.status_line.contains(s.playlist_exported));
+
+        app.status_line.clear();
+        handle_key(&mut app, key(KeyCode::Char('J')));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline
+            && !app.status_line.contains(s.playlist_exported)
+        {
+            if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(50), arx.recv()).await
+            {
+                app.handle_app_event(ev);
+            }
+        }
+        let json_out = export_dir.join("Test Mix.json");
+        assert!(json_out.is_file());
+        let json_written = std::fs::read_to_string(&json_out).expect("read exported json");
+        assert!(json_written.contains("\"version\": 1"));
+        assert!(json_written.contains("Test Mix"));
+        assert!(app.status_line.contains(s.playlist_exported));
+
+        // 'U' on a non-personal playlist shows localized personal-only notice.
+        app.current_playlist_id = Some("VLPL_TEST".to_string());
+        handle_key(&mut app, key(KeyCode::Char('U')));
+        assert_eq!(app.status_line, s.playlist_dedup_personal_only);
+
+        // SearchInput continues to accept 'u', 'M', 'J', 'U' literally.
+        app.focus = FocusPane::SearchInput;
+        for ch in ['u', 'M', 'J', 'U'] {
+            handle_key(&mut app, key(KeyCode::Char(ch)));
+        }
+        assert_eq!(app.search_query, "uMJU");
+        assert_eq!(app.modal, ActiveModal::None);
     }
 }

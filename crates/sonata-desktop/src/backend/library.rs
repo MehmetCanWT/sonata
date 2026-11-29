@@ -2352,6 +2352,135 @@ impl BackendEngine {
         });
     }
 
+    pub(super) fn import_personal_playlist(&mut self, content: String, fallback_name: String) {
+        let lang = self.ytm_language;
+        if content.len() > sonata_core::playlists::MAX_PLAYLIST_IMPORT_BYTES {
+            let s = sonata_runtime::i18n::strings(lang);
+            self.status_line = s.playlist_import_failed.to_string();
+            return;
+        }
+        let paths = self.paths.clone();
+        let int_tx = self.int_tx.clone();
+        tokio::spawn(async move {
+            let res = tokio::task::spawn_blocking(move || {
+                let store = PersonalPlaylistStore::new(&paths);
+                let created = store.import_content(&content, &fallback_name)?;
+                let all = store.list()?;
+                Ok::<_, sonata_core::error::CoreError>((created, all))
+            })
+            .await;
+            match res {
+                Ok(Ok((created, all))) => {
+                    let s = sonata_runtime::i18n::strings(lang);
+                    let _ = int_tx.send(InternalEvent::PersonalPlaylistsLoaded(all));
+                    let _ = int_tx.send(InternalEvent::StatusMessage(format!(
+                        "{}: {} ({})",
+                        s.playlist_imported,
+                        created.name,
+                        created.tracks.len()
+                    )));
+                }
+                Ok(Err(e)) => {
+                    let s = sonata_runtime::i18n::strings(lang);
+                    let _ = int_tx.send(InternalEvent::StatusMessage(format!(
+                        "{}: {e}",
+                        s.playlist_import_failed
+                    )));
+                }
+                Err(e) => {
+                    let s = sonata_runtime::i18n::strings(lang);
+                    let _ = int_tx.send(InternalEvent::StatusMessage(format!(
+                        "{}: {e}",
+                        s.personal_playlist_task_failed
+                    )));
+                }
+            }
+        });
+    }
+
+    pub(super) fn deduplicate_personal_playlist(&mut self, playlist_id: &str) {
+        let lang = self.ytm_language;
+        if !playlist_id.starts_with(PERSONAL_PLAYLIST_ID_PREFIX) {
+            let s = sonata_runtime::i18n::strings(lang);
+            self.status_line = s.playlist_dedup_personal_only.to_string();
+            return;
+        }
+        let paths = self.paths.clone();
+        let pid = playlist_id.to_string();
+        let int_tx = self.int_tx.clone();
+        tokio::spawn(async move {
+            let res = tokio::task::spawn_blocking(move || {
+                let store = PersonalPlaylistStore::new(&paths);
+                let (updated, removed) = store.deduplicate(&pid)?;
+                let all = store.list()?;
+                Ok::<_, sonata_core::error::CoreError>((updated, removed, all))
+            })
+            .await;
+            match res {
+                Ok(Ok((updated, removed, all))) => {
+                    let _ = int_tx.send(InternalEvent::PersonalPlaylistsLoaded(all));
+                    let _ = int_tx.send(InternalEvent::StatusMessage(super::format_dedup_status(
+                        lang,
+                        &updated.name,
+                        removed,
+                    )));
+                }
+                Ok(Err(e)) => {
+                    let s = sonata_runtime::i18n::strings(lang);
+                    let _ = int_tx.send(InternalEvent::StatusMessage(format!(
+                        "{}: {e}",
+                        s.personal_playlist_failed
+                    )));
+                }
+                Err(e) => {
+                    let s = sonata_runtime::i18n::strings(lang);
+                    let _ = int_tx.send(InternalEvent::StatusMessage(format!(
+                        "{}: {e}",
+                        s.personal_playlist_task_failed
+                    )));
+                }
+            }
+        });
+    }
+
+    pub(super) fn export_playlist(&mut self, name: String, tracks: Vec<Track>, format: String) {
+        let lang = self.ytm_language;
+        let paths = self.paths.clone();
+        let export_dir = self.config.effective_downloads_dir().join("playlists");
+        let int_tx = self.int_tx.clone();
+        tokio::spawn(async move {
+            let res = tokio::task::spawn_blocking(move || {
+                let store = PersonalPlaylistStore::new(&paths);
+                store.export_to_file(&name, &tracks, &format, &export_dir)
+            })
+            .await;
+            match res {
+                Ok(Ok(path)) => {
+                    let s = sonata_runtime::i18n::strings(lang);
+                    let _ = int_tx.send(InternalEvent::StatusMessage(format!(
+                        "{}: {}",
+                        s.playlist_exported,
+                        path.display()
+                    )));
+                }
+                Ok(Err(e)) => {
+                    let s = sonata_runtime::i18n::strings(lang);
+                    let _ = int_tx.send(InternalEvent::StatusMessage(format!(
+                        "{}: {e}",
+                        s.personal_playlist_failed
+                    )));
+                }
+                Err(e) => {
+                    let s = sonata_runtime::i18n::strings(lang);
+                    let _ = int_tx.send(InternalEvent::StatusMessage(format!(
+                        "{}: {e}",
+                        s.personal_playlist_task_failed
+                    )));
+                }
+            }
+        });
+    }
+
     pub(super) fn rename_personal_playlist(&mut self, playlist_id: &str, name: &str) {
         let clean = name.trim().to_string();
         if clean.is_empty() {

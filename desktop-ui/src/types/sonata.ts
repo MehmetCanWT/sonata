@@ -566,6 +566,9 @@ export type BackendCmdDto =
   | { type: "CreateYtmPlaylist"; name: string }
   | { type: "CreatePersonalPlaylist"; name: string }
   | { type: "SaveQueueAsPersonalPlaylist"; name: string }
+  | { type: "ImportPersonalPlaylist"; content: string; fallback_name: string }
+  | { type: "DeduplicatePersonalPlaylist"; id: string }
+  | { type: "ExportPlaylist"; name: string; tracks: Track[]; format: "m3u8" | "json" }
   | { type: "DeletePersonalPlaylist"; id: string }
   | { type: "EditPlaylist"; playlist_id: string; title?: string | null }
   | { type: "AddTrackToPlaylist"; track: Track; playlist_id: string; playlist_name: string }

@@ -2,6 +2,7 @@ import {
   Activity,
   Clock,
   Compass,
+  CopyMinus,
   HardDrive,
   Home,
   LayoutGrid,
@@ -27,10 +28,11 @@ import {
   Sun,
   Timer,
   TrendingUp,
+  Upload,
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import {
   Dialog,
@@ -46,6 +48,7 @@ import {
   normalizeEqBands,
 } from "@/lib/audioPipeline";
 import { getStrings, type UiStrings } from "@/lib/i18n";
+import { readPlaylistImportFile } from "@/lib/ipc";
 import { cn } from "@/lib/utils";
 import { type ActiveModal, useSonataStore } from "@/store/useSonataStore";
 import type {
@@ -89,6 +92,8 @@ export type CommandPaletteIconKind =
   | "lyrics"
   | "miniPlayer"
   | "saveQueue"
+  | "importPlaylist"
+  | "deduplicate"
   | "timer"
   | "playPause"
   | "next"
@@ -105,7 +110,8 @@ export type CommandPaletteAction =
   | { type: "theme"; mode: ThemeModePref }
   | { type: "toggleQueue" }
   | { type: "toggleImmersive" }
-  | { type: "toggleMiniMode" };
+  | { type: "toggleMiniMode" }
+  | { type: "importPlaylist" };
 
 export interface CommandPaletteItem {
   id: string;
@@ -629,6 +635,35 @@ export function buildCommandPaletteSections({
       keywords: [t.sleepTimer],
       action: { type: "modal", modal: { type: "sleepTimer" } },
     },
+    {
+      id: "import-playlist",
+      section: "themeNav",
+      label: t.cmdImportPlaylist,
+      subtitle: t.playlists,
+      icon: "importPlaylist",
+      keywords: [t.cmdImportPlaylist, t.importPlaylist, t.playlists, "m3u8", "json"],
+      action: { type: "importPlaylist" },
+    },
+    ...(snapshot.active_nav.kind === "Playlist" &&
+    (snapshot.playlist_id || snapshot.active_nav.id).startsWith("personal:")
+      ? [
+          {
+            id: "deduplicate-personal-playlist",
+            section: "themeNav" as const,
+            label: t.cmdRemoveDuplicates,
+            subtitle: snapshot.playlist_heading || t.playlistLabel,
+            icon: "deduplicate" as const,
+            keywords: [t.cmdRemoveDuplicates, t.removeDuplicates, t.playlists],
+            action: {
+              type: "dispatch" as const,
+              cmd: {
+                type: "DeduplicatePersonalPlaylist" as const,
+                id: snapshot.playlist_id || snapshot.active_nav.id,
+              },
+            },
+          },
+        ]
+      : []),
   ];
 
   const filteredThemeNav = themeNavItems.filter((item) =>
@@ -792,6 +827,10 @@ function CommandItemIcon({
       return <PictureInPicture2 className={cls} />;
     case "saveQueue":
       return <ListPlus className={cls} />;
+    case "importPlaylist":
+      return <Upload className={cls} />;
+    case "deduplicate":
+      return <CopyMinus className={cls} />;
     case "timer":
       return <Timer className={cls} />;
     case "playPause":
@@ -827,6 +866,7 @@ export function CommandPalette() {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const itemRefs = useRef(new Map<string, HTMLButtonElement>());
 
   const isOpen = activeModal?.type === "commandPalette";
@@ -893,6 +933,28 @@ export function CommandPalette() {
       case "toggleMiniMode":
         void toggleMiniMode();
         break;
+      case "importPlaylist":
+        void navigate({ kind: "Library" }, "all_playlists");
+        importInputRef.current?.click();
+        break;
+    }
+  };
+
+  const handleImportFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const result = await readPlaylistImportFile(file, t.importedPlaylistDefault);
+      if (result.ok) {
+        await dispatch({
+          type: "ImportPersonalPlaylist",
+          content: result.content,
+          fallback_name: result.fallback_name,
+        });
+      }
+    } finally {
+      input.value = "";
     }
   };
 
@@ -919,7 +981,17 @@ export function CommandPalette() {
   let runningIndex = 0;
 
   return (
-    <Dialog open={isOpen} onOpenChange={(open) => !open && setModal(null)}>
+    <>
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".m3u8,.m3u,.json"
+        aria-label={t.importPlaylist}
+        data-testid="command-palette-import-input"
+        className="hidden"
+        onChange={(e) => void handleImportFileChange(e)}
+      />
+      <Dialog open={isOpen} onOpenChange={(open) => !open && setModal(null)}>
       <DialogContent
         aria-label={t.cmdPaletteTitle}
         className="max-w-xl gap-0 overflow-hidden border-[var(--border-strong)] bg-[var(--bg-surface)] p-0 shadow-2xl"
@@ -1057,5 +1129,6 @@ export function CommandPalette() {
         </div>
       </DialogContent>
     </Dialog>
+    </>
   );
 }

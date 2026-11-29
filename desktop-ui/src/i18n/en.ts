@@ -385,4 +385,15 @@ export const EN: UiStrings = {
   cmdHintNavigate: "Navigate",
   cmdHintRun: "Run",
   cmdHintClose: "Close",
+
+  exportM3u8: "Export M3U8",
+  exportJson: "Export JSON",
+  removeDuplicates: "Remove Duplicates",
+  importPlaylist: "Import Playlist (M3U8 / JSON)",
+  importedPlaylistDefault: "Imported Playlist",
+  playlistExported: "Playlist exported",
+  playlistImportTooLarge: "Playlist file exceeds the 16 MB size limit.",
+  playlistImportReadError: "Could not read the selected playlist file.",
+  cmdImportPlaylist: "Import Playlist (M3U8 / JSON)",
+  cmdRemoveDuplicates: "Remove Duplicates",
 };

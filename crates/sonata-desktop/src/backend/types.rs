@@ -175,6 +175,16 @@ pub enum BackendCmd {
     CreateYtmPlaylist(String),
     CreatePersonalPlaylist(String),
     SaveQueueAsPersonalPlaylist(String),
+    ImportPersonalPlaylist {
+        content: String,
+        fallback_name: String,
+    },
+    DeduplicatePersonalPlaylist(String),
+    ExportPlaylist {
+        name: String,
+        tracks: Vec<Track>,
+        format: String,
+    },
     DeletePersonalPlaylist(String),
     EditPlaylist {
         playlist_id: String,

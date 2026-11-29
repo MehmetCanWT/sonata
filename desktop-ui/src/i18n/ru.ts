@@ -385,4 +385,15 @@ export const RU: UiStrings = {
   cmdHintNavigate: "Навигация",
   cmdHintRun: "Выполнить",
   cmdHintClose: "Закрыть",
+
+  exportM3u8: "Экспорт M3U8",
+  exportJson: "Экспорт JSON",
+  removeDuplicates: "Удалить дубликаты",
+  importPlaylist: "Импорт плейлиста (M3U8 / JSON)",
+  importedPlaylistDefault: "Импортированный плейлист",
+  playlistExported: "Плейлист экспортирован",
+  playlistImportTooLarge: "Файл плейлиста превышает ограничение размера 16 МБ.",
+  playlistImportReadError: "Не удалось прочитать выбранный файл плейлиста.",
+  cmdImportPlaylist: "Импорт плейлиста (M3U8 / JSON)",
+  cmdRemoveDuplicates: "Удалить дубликаты",
 };

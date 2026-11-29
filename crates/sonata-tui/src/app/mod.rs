@@ -1187,13 +1187,48 @@ impl App {
                         if let Some(pl) = self.personal_playlists.iter().find(|p| p.id == pid) {
                             self.tracks_heading = format!("[{}] {}", s.personal_tag, pl.name);
                             self.visible_tracks = pl.tracks.clone();
+                            if self.visible_tracks.is_empty() {
+                                self.track_table_state.select(None);
+                            } else if self
+                                .track_table_state
+                                .selected()
+                                .is_some_and(|idx| idx >= self.visible_tracks.len())
+                            {
+                                self.track_table_state
+                                    .select(Some(self.visible_tracks.len() - 1));
+                            }
                         } else {
                             self.current_playlist_id = None;
                             self.visible_tracks.clear();
+                            self.track_table_state.select(None);
                         }
                     }
                 }
                 self.rebuild_sidebar();
+            }
+            AppEvent::PersonalPlaylistImported { playlist, all } => {
+                self.personal_playlists = all;
+                let s = sonata_runtime::i18n::strings(self.config.language);
+                self.tracks_req_id = self.tracks_req_id.wrapping_add(1);
+                self.current_playlist_id = Some(playlist.id.clone());
+                self.tracks_heading = format!("[{}] {}", s.personal_tag, playlist.name);
+                self.visible_tracks = playlist.tracks.clone();
+                self.track_table_state
+                    .select((!self.visible_tracks.is_empty()).then_some(0));
+                self.rebuild_sidebar();
+                if let Some(idx) = self.sidebar_items.iter().position(|entry| {
+                    matches!(entry, SidebarEntry::PersonalPlaylist(p) if p.id == playlist.id)
+                }) {
+                    self.sidebar_idx = idx;
+                    self.sidebar_state.select(Some(idx));
+                }
+                self.status_line = format!(
+                    "{}: {} ({} {})",
+                    s.playlist_imported,
+                    playlist.name,
+                    self.visible_tracks.len(),
+                    s.tracks
+                );
             }
             AppEvent::ServerBrowseLoaded {
                 req_id,
