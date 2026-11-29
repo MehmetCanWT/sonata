@@ -26,3 +26,7 @@ export function getStrings(lang: AppLanguage): UiStrings {
 export function getLanguageLabel(lang: AppLanguage): string {
   return SUPPORTED_LANGUAGES.find((entry) => entry.code === lang)?.label ?? "English";
 }
+
+export function formatMixingLoopBars(lang: AppLanguage, bars: number): string {
+  return getStrings(lang).mixingLoopBars.replace("{bars}", String(bars));
+}

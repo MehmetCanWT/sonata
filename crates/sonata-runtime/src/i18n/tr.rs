@@ -739,4 +739,8 @@ Net HD albüm kapakları için Ghostty, Kitty, WezTerm veya Foot kullanın.",
     automix_models_download_failed: "Automix ONNX modelleri indirilemedi",
     automix_models_delete_failed: "Automix ONNX modelleri silinemedi",
     automix_models_downloading_notice: "Automix ONNX modelleri indiriliyor...",
+    mixing_label: "Karıştırılıyor",
+    mixing_loop_bars: "{bars} ölçü LoopMix",
+    mixing_beat_sync: "Ritim Senkron",
+    mixing_crossfade: "Çapraz Geçiş",
 };

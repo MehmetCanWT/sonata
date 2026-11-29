@@ -769,6 +769,7 @@ impl BackendEngine {
                     self.playback.position_secs = 0.0;
                     self.playback.stream_badge = s.badge_finished.to_string();
                     self.status_line = s.queue_finished.to_string();
+                    self.mixing_state = None;
                     self.discord_rpc.try_clear_activity();
                 }
             }
@@ -795,6 +796,7 @@ impl BackendEngine {
                 self.last_lyrics_export_key = None;
                 self.playback.position_secs = 0.0;
                 self.playback.stream_badge = s.badge_stopped.to_string();
+                self.mixing_state = None;
                 self.discord_rpc.try_clear_activity();
             }
             SessionEvent::PlaybackError {
@@ -862,6 +864,9 @@ impl BackendEngine {
                 self.audio_pipeline = telemetry;
                 self.notify_audio_fallback_if_new(prev_fallback);
                 self.maybe_apply_auto_eq_for_device(&active_device).await;
+            }
+            SessionEvent::MixingStateChanged(state) => {
+                self.mixing_state = state;
             }
         }
     }

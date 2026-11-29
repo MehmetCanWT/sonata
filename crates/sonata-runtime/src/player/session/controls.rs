@@ -7,9 +7,11 @@
 //! 3. **Video Mode**: switches audio-only and video playback while preserving position and headers.
 
 use super::quality::AudioQualityTracker;
-use super::{InternalResult, PrecacheNotice, SessionActor, SessionEvent};
+use super::{InternalResult, MixingState, PrecacheNotice, SessionActor, SessionEvent};
 use crate::player::mpv::clamp_playback_speed;
-use sonata_core::automix::{TransitionKind, TransitionPlan, MAX_AUTOMIX_OVERLAP_SECS};
+use sonata_core::automix::{
+    compute_tempo_ramp_ratio, TransitionKind, TransitionPlan, MAX_AUTOMIX_OVERLAP_SECS,
+};
 use sonata_core::player::coordinator::{PlaybackCommand, PlaybackCoordinator, PlaybackTransition};
 use sonata_core::player::crossfade::{
     compute_equal_power_volumes, equal_power_fade_in, equal_power_fade_out,
@@ -90,6 +92,31 @@ pub(super) struct DualOverlapState {
     pub paused_elapsed_secs: f64,
     pub outgoing_last_vol: Option<u8>,
     pub incoming_last_vol: Option<u8>,
+    pub tempo_ramp_start_ratio: f64,
+    pub loop_mix_bars: Option<u8>,
+    pub out_bpm: Option<f64>,
+    pub in_bpm: Option<f64>,
+    pub outgoing_title: String,
+    pub incoming_title: String,
+    pub kind_label: String,
+    pub last_emitted_progress: f32,
+}
+
+impl DualOverlapState {
+    pub(super) fn to_mixing_state(&self, progress: f32, current_tempo_ratio: f64) -> MixingState {
+        MixingState {
+            active: true,
+            kind: self.kind_label.clone(),
+            outgoing_title: self.outgoing_title.clone(),
+            incoming_title: self.incoming_title.clone(),
+            progress: progress.clamp(0.0, 1.0),
+            duration_secs: self.duration_secs,
+            out_bpm: self.out_bpm,
+            in_bpm: self.in_bpm,
+            current_tempo_ratio,
+            loop_bars: self.loop_mix_bars,
+        }
+    }
 }
 
 impl SessionActor {
@@ -129,10 +156,16 @@ impl SessionActor {
             .is_some_and(|t| t.pre_fade_volume.is_some())
     }
 
-    pub(super) fn cancel_crossfade(&mut self, restore_volume: bool) {
-        let had_dual_overlap = self.dual_overlap.take().is_some();
-        if had_dual_overlap {
+    pub(super) async fn cancel_crossfade(&mut self, restore_volume: bool) {
+        let removed_overlap = self.dual_overlap.take();
+        let had_dual_overlap = removed_overlap.is_some();
+        if let Some(overlap) = removed_overlap {
+            if overlap.loop_mix_bars.is_some() {
+                self.driver.set_outgoing_ab_loop(None, None);
+            }
             self.driver.stop_outgoing();
+            self.driver.set_speed(self.playback_speed);
+            self.emit(SessionEvent::MixingStateChanged(None)).await;
         }
         let was_fading =
             self.crossfade_exit_active || self.crossfade_entry.is_some() || had_dual_overlap;
@@ -398,7 +431,15 @@ impl SessionActor {
             return;
         };
 
-        let (in_cue_secs, overlap_secs) = match transition_plan {
+        let (
+            in_cue_secs,
+            overlap_secs,
+            kind_label,
+            tempo_ramp_start_ratio,
+            loop_mix_plan,
+            out_bpm,
+            in_bpm,
+        ) = match transition_plan {
             Some(ref plan) if self.automix_enabled => match plan.kind {
                 TransitionKind::Bypass(_) => return,
                 TransitionKind::BeatAlignedCrossfade => {
@@ -409,22 +450,75 @@ impl SessionActor {
                         .overlap_secs
                         .min(remaining)
                         .clamp(MIN_OVERLAP_SECS.min(remaining), MAX_AUTOMIX_OVERLAP_SECS);
-                    (plan.in_cue_secs.max(0.0), overlap)
+                    (
+                        plan.in_cue_secs.max(0.0),
+                        overlap,
+                        "beat_sync".to_string(),
+                        plan.tempo_ramp_start_ratio,
+                        None,
+                        plan.out_bpm,
+                        plan.in_bpm,
+                    )
+                }
+                TransitionKind::LoopMix => {
+                    if cur_pos < plan.out_cue_secs || remaining <= 0.2 {
+                        return;
+                    }
+                    let overlap = if plan.loop_mix.is_some() {
+                        plan.overlap_secs
+                            .clamp(MIN_OVERLAP_SECS, MAX_AUTOMIX_OVERLAP_SECS)
+                    } else {
+                        plan.overlap_secs
+                            .min(remaining)
+                            .clamp(MIN_OVERLAP_SECS.min(remaining), MAX_AUTOMIX_OVERLAP_SECS)
+                    };
+                    (
+                        plan.in_cue_secs.max(0.0),
+                        overlap,
+                        "loop_mix".to_string(),
+                        plan.tempo_ramp_start_ratio,
+                        plan.loop_mix.clone(),
+                        plan.out_bpm,
+                        plan.in_bpm,
+                    )
                 }
                 TransitionKind::PlainCrossfadeFallback => {
                     if remaining > fade_secs {
                         return;
                     }
-                    (0.0, remaining.clamp(MIN_OVERLAP_SECS, fade_secs))
+                    (
+                        0.0,
+                        remaining.clamp(MIN_OVERLAP_SECS, fade_secs),
+                        "crossfade".to_string(),
+                        1.0,
+                        None,
+                        None,
+                        None,
+                    )
                 }
             },
             _ => {
                 if remaining > fade_secs {
                     return;
                 }
-                (0.0, remaining.clamp(MIN_OVERLAP_SECS, fade_secs))
+                (
+                    0.0,
+                    remaining.clamp(MIN_OVERLAP_SECS, fade_secs),
+                    "crossfade".to_string(),
+                    1.0,
+                    None,
+                    None,
+                    None,
+                )
             }
         };
+
+        let outgoing_title = self
+            .playback
+            .current_track()
+            .map(|t| t.title.clone())
+            .unwrap_or_default();
+        let incoming_title = next_track.title.clone();
 
         if let Err(err) = self
             .driver
@@ -445,6 +539,20 @@ impl SessionActor {
             }
             return;
         }
+
+        if let Some(ref lm) = loop_mix_plan {
+            self.driver
+                .set_outgoing_ab_loop(Some(lm.loop_start_secs), Some(lm.loop_end_secs));
+        }
+
+        let initial_tempo_ratio = if (tempo_ramp_start_ratio - 1.0).abs() >= 1e-4 {
+            let ratio = compute_tempo_ramp_ratio(tempo_ramp_start_ratio, 1.0, 0.0);
+            self.driver
+                .set_speed(clamp_playback_speed(self.playback_speed * ratio));
+            ratio
+        } else {
+            1.0
+        };
 
         self.prepared_crossfade_next = None;
         self.crossfade_exit_active = false;
@@ -490,7 +598,7 @@ impl SessionActor {
         self.begin_audio_quality_tracking(generation, &next_track.id, Some(&next_track), &stream);
 
         let now = Instant::now();
-        self.dual_overlap = Some(DualOverlapState {
+        let overlap_state = DualOverlapState {
             started_at: now,
             duration_secs: overlap_secs,
             waiting_for_playback_start: true,
@@ -498,7 +606,17 @@ impl SessionActor {
             paused_elapsed_secs: 0.0,
             outgoing_last_vol: Some(self.playback.volume),
             incoming_last_vol: Some(0),
-        });
+            tempo_ramp_start_ratio,
+            loop_mix_bars: loop_mix_plan.as_ref().map(|lm| lm.bar_count),
+            out_bpm,
+            in_bpm,
+            outgoing_title,
+            incoming_title,
+            kind_label,
+            last_emitted_progress: 0.0,
+        };
+        let initial_mixing = overlap_state.to_mixing_state(0.0, initial_tempo_ratio);
+        self.dual_overlap = Some(overlap_state);
 
         self.publish_progress();
         self.maybe_emit_audio_pipeline().await;
@@ -517,9 +635,11 @@ impl SessionActor {
             resume_at: in_cue_secs,
         })
         .await;
+        self.emit(SessionEvent::MixingStateChanged(Some(initial_mixing)))
+            .await;
     }
 
-    pub(super) fn tick_dual_overlap(&mut self) {
+    pub(super) async fn tick_dual_overlap(&mut self) {
         if self.playback.paused || self.muted || self.sleep_timer_fading() {
             return;
         }
@@ -546,9 +666,17 @@ impl SessionActor {
         };
 
         if progress >= 1.0 {
-            self.dual_overlap = None;
+            let overlap = self
+                .dual_overlap
+                .take()
+                .expect("dual overlap checked above");
+            if overlap.loop_mix_bars.is_some() {
+                self.driver.set_outgoing_ab_loop(None, None);
+            }
             self.driver.stop_outgoing();
             self.driver.set_volume(self.playback.volume);
+            self.driver.set_speed(self.playback_speed);
+            self.emit(SessionEvent::MixingStateChanged(None)).await;
             return;
         }
 
@@ -561,9 +689,30 @@ impl SessionActor {
             overlap.incoming_last_vol = Some(in_v);
             self.driver.set_volume(in_v);
         }
+
+        let current_tempo_ratio = if (overlap.tempo_ramp_start_ratio - 1.0).abs() >= 1e-4 {
+            let ratio = compute_tempo_ramp_ratio(overlap.tempo_ramp_start_ratio, 1.0, progress);
+            self.driver
+                .set_speed(clamp_playback_speed(self.playback_speed * ratio));
+            ratio
+        } else {
+            1.0
+        };
+
+        let progress_f32 = progress as f32;
+        let mixing_update = if (progress_f32 - overlap.last_emitted_progress).abs() >= 0.05 {
+            overlap.last_emitted_progress = progress_f32;
+            Some(overlap.to_mixing_state(progress_f32, current_tempo_ratio))
+        } else {
+            None
+        };
+        if let Some(state) = mixing_update {
+            self.emit(SessionEvent::MixingStateChanged(Some(state)))
+                .await;
+        }
     }
 
-    pub(super) fn tick_crossfade(&mut self) {
+    pub(super) async fn tick_crossfade(&mut self) {
         if self.dual_overlap.is_some() || self.muted || self.sleep_timer_fading() {
             return;
         }
@@ -574,7 +723,7 @@ impl SessionActor {
         let fade_secs = self.effective_crossfade_secs();
         let base_volume = self.playback.volume;
         if self.crossfade_entry.is_some() && fade_secs == 0 {
-            self.cancel_crossfade(true);
+            self.cancel_crossfade(true).await;
             return;
         }
         if let Some(entry) = self.crossfade_entry.as_mut() {
@@ -600,7 +749,7 @@ impl SessionActor {
         } = self.evaluate_current_crossfade_policy()
         else {
             if self.crossfade_exit_active {
-                self.cancel_crossfade(true);
+                self.cancel_crossfade(true).await;
             }
             return;
         };
@@ -628,7 +777,7 @@ impl SessionActor {
                 self.driver.set_volume(vol);
             }
         } else if self.crossfade_exit_active {
-            self.cancel_crossfade(true);
+            self.cancel_crossfade(true).await;
         }
     }
 
@@ -663,7 +812,7 @@ impl SessionActor {
         let clamped = vol.min(100);
         self.muted = false;
         self.playback.volume = clamped;
-        self.cancel_crossfade(false);
+        self.cancel_crossfade(false).await;
         if let Some(timer) = self.sleep_timer.as_mut() {
             if timer.pre_fade_volume.is_some() {
                 timer.pre_fade_volume = Some(clamped);
@@ -677,7 +826,7 @@ impl SessionActor {
     pub(super) async fn set_muted(&mut self, muted: bool) {
         self.muted = muted;
         if muted {
-            self.cancel_crossfade(false);
+            self.cancel_crossfade(false).await;
         }
         let effective = if self.muted { 0 } else { self.playback.volume };
         self.driver.set_volume(effective);
@@ -710,7 +859,7 @@ impl SessionActor {
             prep.inflight_automix = false;
         }
         if self.effective_crossfade_secs() == 0 {
-            self.cancel_crossfade(true);
+            self.cancel_crossfade(true).await;
             self.prepared_crossfade_next = None;
             self.driver.teardown_secondary_deck().await;
         }
@@ -795,7 +944,7 @@ impl SessionActor {
         self.playback_tasks.restart();
         self.upgrading_quality = false;
         if enabled {
-            self.cancel_crossfade(true);
+            self.cancel_crossfade(true).await;
             self.prepared_crossfade_next = None;
             self.driver.teardown_secondary_deck().await;
             if self.pre_video_audio_stream.is_none() {
@@ -939,12 +1088,12 @@ impl SessionActor {
             self.pos_anchor = None;
         }
         if self.dual_overlap.is_some() {
-            self.cancel_crossfade(true);
+            self.cancel_crossfade(true).await;
         } else if self.crossfade_exit_active {
             let remaining = (self.playback.duration_secs - clamped).max(0.0);
             match self.evaluate_current_crossfade_policy() {
                 CrossfadeDecision::Apply { duration_secs } if remaining <= duration_secs => {}
-                _ => self.cancel_crossfade(true),
+                _ => self.cancel_crossfade(true).await,
             }
         }
         self.driver.seek_absolute(clamped);

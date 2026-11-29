@@ -65,7 +65,7 @@ use sonata_runtime::hyprland;
 use sonata_runtime::media;
 use sonata_runtime::player::mpv::{audio_backend_supports_exclusive, is_bit_transparent_dsp};
 use sonata_runtime::player::{
-    AudioOutputDevice, AudioPipelineTelemetry, DualDeckMpvDriver, NoopAudioDriver,
+    AudioOutputDevice, AudioPipelineTelemetry, DualDeckMpvDriver, MixingState, NoopAudioDriver,
     PlaybackAudioDriver, PlaybackSession, PlaybackSessionConfig, PlaybackSessionHandle,
     PlaybackStreamSource, SessionCommand, SessionPolicy,
 };
@@ -671,6 +671,7 @@ pub fn spawn_backend(win_tx: mpsc::UnboundedSender<UiWindowCmd>) -> anyhow::Resu
         automix_models_downloading: false,
         automix_models_total_bytes: initial_automix_status.total_bytes,
         automix_models_error: initial_automix_status.last_error,
+        mixing_state: None,
     });
 
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -830,6 +831,7 @@ struct BackendEngine {
     pub(super) bit_transparent_dsp: bool,
     pub(super) audio_devices: Vec<AudioOutputDevice>,
     pub(super) audio_pipeline: AudioPipelineTelemetry,
+    pub(super) mixing_state: Option<MixingState>,
     pub(super) last_auto_eq_device: Option<String>,
     pub(super) sleep_timer_deadline: Option<Instant>,
     pub(super) video_mode: bool,
@@ -1142,6 +1144,7 @@ async fn run_backend_loop(
         bit_transparent_dsp: initial_bit_transparent_dsp,
         audio_devices: initial_audio_devices,
         audio_pipeline: initial_audio_pipeline,
+        mixing_state: None,
         last_auto_eq_device: None,
         sleep_timer_deadline: None,
         video_mode: false,
@@ -3978,6 +3981,7 @@ impl BackendEngine {
             automix_models_downloading,
             automix_models_total_bytes: automix_status.total_bytes,
             automix_models_error,
+            mixing_state: self.mixing_state.clone(),
         });
 
         if self.window_visible {
@@ -4208,6 +4212,7 @@ mod tests {
             automix_models_downloading: false,
             automix_models_total_bytes: 0,
             automix_models_error: None,
+            mixing_state: None,
         }
     }
 
@@ -5050,6 +5055,7 @@ mod tests {
                 },
             ],
             audio_pipeline: initial_audio_pipeline(&config),
+            mixing_state: None,
             last_auto_eq_device: None,
             sleep_timer_deadline: None,
             video_mode: false,

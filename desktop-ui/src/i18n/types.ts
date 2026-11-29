@@ -407,4 +407,9 @@ export interface UiStrings {
   automixModelsDownloading: string;
   automixDownloadModels: string;
   automixDeleteModels: string;
+  mixingLabel: string;
+  mixingLoopBars: string;
+  mixingBeatSync: string;
+  mixingCrossfade: string;
+  mixingBpmUnit: string;
 }

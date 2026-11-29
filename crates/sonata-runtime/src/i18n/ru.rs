@@ -737,4 +737,8 @@ pub const RU: UiStrings = UiStrings {
     automix_models_download_failed: "Не удалось скачать ONNX-модели автомикса",
     automix_models_delete_failed: "Не удалось удалить ONNX-модели автомикса",
     automix_models_downloading_notice: "Загрузка ONNX-моделей автомикса...",
+    mixing_label: "Сведение",
+    mixing_loop_bars: "{bars} такт. LoopMix",
+    mixing_beat_sync: "Синхр. бита",
+    mixing_crossfade: "Кроссфейд",
 };

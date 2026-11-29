@@ -469,6 +469,20 @@ export interface UiSnapshotDto {
   automix_models_downloading: boolean;
   automix_models_total_bytes: number;
   automix_models_error?: string | null;
+  mixing_state?: MixingStateDto | null;
+}
+
+export interface MixingStateDto {
+  active: boolean;
+  kind: string;
+  outgoing_title: string;
+  incoming_title: string;
+  progress: number;
+  duration_secs: number;
+  out_bpm?: number | null;
+  in_bpm?: number | null;
+  current_tempo_ratio: number;
+  loop_bars?: number | null;
 }
 
 export type DesktopSnapshotDto = UiSnapshotDto;

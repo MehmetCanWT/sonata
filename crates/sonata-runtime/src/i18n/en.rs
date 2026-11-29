@@ -735,4 +735,8 @@ For crisp HD album artwork, use Ghostty, Kitty, WezTerm, or Foot.",
     automix_models_download_failed: "Failed to download Automix ONNX models",
     automix_models_delete_failed: "Failed to delete Automix ONNX models",
     automix_models_downloading_notice: "Downloading Automix ONNX models...",
+    mixing_label: "Mixing",
+    mixing_loop_bars: "{bars}-bar LoopMix",
+    mixing_beat_sync: "Beat Sync",
+    mixing_crossfade: "Crossfade",
 };

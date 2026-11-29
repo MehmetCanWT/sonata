@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { ArtworkImage } from "@/components/ArtworkImage";
 import { Slider } from "@/components/ui/slider";
-import { getStrings } from "@/i18n";
+import { formatMixingLoopBars, getStrings } from "@/i18n";
 import {
   cn,
   formatDuration,
@@ -94,6 +94,44 @@ export function PlayerDock({ compact = false }: PlayerDockProps) {
       )}
       style={{ boxShadow: "var(--dock-shadow)" }}
     >
+      {snapshot.mixing_state?.active && (
+        <div
+          data-testid="mixing-indicator-pill"
+          className="mb-2 flex items-center gap-2.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-capsule)] px-3 py-1 text-[11px] text-[var(--ink-secondary)]"
+        >
+          <span
+            className={cn(
+              "size-1.5 shrink-0 rounded-full bg-[var(--accent)]",
+              !snapshot.config.reduce_motion && "animate-pulse",
+            )}
+          />
+          <span className="font-semibold text-[var(--ink-primary)]">{t.mixingLabel}</span>
+          <span className="text-[var(--ink-muted)]">
+            {snapshot.mixing_state.kind === "loop_mix" && snapshot.mixing_state.loop_bars != null
+              ? formatMixingLoopBars(snapshot.config.language, snapshot.mixing_state.loop_bars)
+              : snapshot.mixing_state.kind === "beat_sync"
+                ? t.mixingBeatSync
+                : t.mixingCrossfade}
+          </span>
+          {snapshot.mixing_state.out_bpm != null && snapshot.mixing_state.in_bpm != null && (
+            <span className="tabular-nums text-[var(--ink-muted)]">
+              {`${Math.round(snapshot.mixing_state.out_bpm)} → ${Math.round(snapshot.mixing_state.in_bpm)} ${t.mixingBpmUnit}`}
+            </span>
+          )}
+          <div className="ml-auto h-1 w-16 overflow-hidden rounded-full bg-[var(--border-strong)]">
+            <div
+              className={cn(
+                "h-full rounded-full bg-[var(--accent)]",
+                !snapshot.config.reduce_motion && "transition-[width] duration-150 ease-linear",
+              )}
+              style={{
+                width: `${Math.round(Math.max(0, Math.min(1, snapshot.mixing_state.progress)) * 100)}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Top interactive scrub track + timestamps */}
       <PlayerScrubBar
         durSecs={durSecs}

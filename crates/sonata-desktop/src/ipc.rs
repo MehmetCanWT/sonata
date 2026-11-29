@@ -33,7 +33,7 @@ use sonata_runtime::connect::{PairedDeviceInfo, PendingPairRequest};
 use sonata_runtime::discord::DiscordRpcStatus;
 use sonata_runtime::downloads::{DownloadedCollection, DownloadedTrack};
 use sonata_runtime::i18n::AppLanguage;
-use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry};
+use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry, MixingState};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -744,6 +744,37 @@ impl From<&AudioPipelineTelemetry> for AudioPipelineDto {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct MixingStateDto {
+    pub active: bool,
+    pub kind: String,
+    pub outgoing_title: String,
+    pub incoming_title: String,
+    pub progress: f32,
+    pub duration_secs: f64,
+    pub out_bpm: Option<f64>,
+    pub in_bpm: Option<f64>,
+    pub current_tempo_ratio: f64,
+    pub loop_bars: Option<u8>,
+}
+
+impl From<&MixingState> for MixingStateDto {
+    fn from(m: &MixingState) -> Self {
+        Self {
+            active: m.active,
+            kind: m.kind.clone(),
+            outgoing_title: m.outgoing_title.clone(),
+            incoming_title: m.incoming_title.clone(),
+            progress: m.progress,
+            duration_secs: m.duration_secs,
+            out_bpm: m.out_bpm,
+            in_bpm: m.in_bpm,
+            current_tempo_ratio: m.current_tempo_ratio,
+            loop_bars: m.loop_bars,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CustomEqPresetDto {
     pub name: String,
@@ -993,6 +1024,7 @@ pub struct UiSnapshotDto {
     pub automix_models_downloading: bool,
     pub automix_models_total_bytes: u64,
     pub automix_models_error: Option<String>,
+    pub mixing_state: Option<MixingStateDto>,
 }
 
 fn sanitize_server_profile(profile: &ServerProfile) -> ServerProfile {
@@ -1182,6 +1214,7 @@ impl From<&DesktopSnapshot> for UiSnapshotDto {
             automix_models_downloading: s.automix_models_downloading,
             automix_models_total_bytes: s.automix_models_total_bytes,
             automix_models_error: s.automix_models_error.clone(),
+            mixing_state: s.mixing_state.as_ref().map(MixingStateDto::from),
         }
     }
 }
@@ -1955,6 +1988,21 @@ fn snapshot_structure_fingerprint(snap: &DesktopSnapshot) -> u64 {
     snap.automix_models_downloading.hash(&mut h);
     snap.automix_models_total_bytes.hash(&mut h);
     snap.automix_models_error.hash(&mut h);
+    if let Some(ref ms) = snap.mixing_state {
+        true.hash(&mut h);
+        ms.active.hash(&mut h);
+        ms.kind.hash(&mut h);
+        ms.outgoing_title.hash(&mut h);
+        ms.incoming_title.hash(&mut h);
+        ms.progress.to_bits().hash(&mut h);
+        ms.duration_secs.to_bits().hash(&mut h);
+        ms.out_bpm.map(f64::to_bits).hash(&mut h);
+        ms.in_bpm.map(f64::to_bits).hash(&mut h);
+        ms.current_tempo_ratio.to_bits().hash(&mut h);
+        ms.loop_bars.hash(&mut h);
+    } else {
+        false.hash(&mut h);
+    }
     snap.config.eq_enabled.hash(&mut h);
     for band in sanitize_eq_bands(snap.config.eq_bands_db) {
         band.to_bits().hash(&mut h);
@@ -2714,6 +2762,7 @@ mod tests {
             automix_models_downloading: false,
             automix_models_total_bytes: 0,
             automix_models_error: None,
+            mixing_state: None,
         }
     }
 

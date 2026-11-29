@@ -405,4 +405,9 @@ export const EN: UiStrings = {
   automixModelsDownloading: "Downloading...",
   automixDownloadModels: "Download models",
   automixDeleteModels: "Delete models",
+  mixingLabel: "Mixing",
+  mixingLoopBars: "{bars}-bar LoopMix",
+  mixingBeatSync: "Beat Sync",
+  mixingCrossfade: "Crossfade",
+  mixingBpmUnit: "BPM",
 };

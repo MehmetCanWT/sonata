@@ -60,6 +60,7 @@ enum TestDriverCall {
     },
     OutgoingVolume(u8),
     OutgoingPaused(bool),
+    OutgoingAbLoop(Option<f64>, Option<f64>),
     StopOutgoing,
     Shutdown,
 }
@@ -276,6 +277,13 @@ impl PlaybackAudioDriver for RecordingDriver {
             .lock()
             .expect("driver lock")
             .push(TestDriverCall::OutgoingPaused(paused));
+    }
+
+    fn set_outgoing_ab_loop(&self, start_secs: Option<f64>, end_secs: Option<f64>) {
+        self.calls
+            .lock()
+            .expect("driver lock")
+            .push(TestDriverCall::OutgoingAbLoop(start_secs, end_secs));
     }
 
     fn stop_outgoing(&self) {
@@ -2331,6 +2339,342 @@ async fn automix_beat_aligned_cueing_and_plain_crossfade_fallback() {
             initial_volume: 0,
         } if url == "https://example.com/automix.webm"
     )));
+
+    session.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn automix_tempo_ramp_glides_speed_and_restores_on_completion_and_cancel() {
+    use crate::automix::AutomixService;
+    use sonata_core::automix::{TrackAnalysis, AUTOMIX_ANALYSIS_VERSION};
+    use sonata_core::cache::CacheDb;
+
+    let tmp = TempTestDir::new("session_automix_tempo_ramp");
+    let db = CacheDb::open_at(&tmp.path().join("cache.db")).expect("open cache db");
+    let automix = AutomixService::new(tmp.path().join("models"), Some(db));
+
+    // Outgoing 180s @ 120 BPM (clean outro 176..180s -> 4s overlap); Incoming @ 126 BPM -> ratio ~0.9524.
+    let mut out_vocals = vec![0.05f32; 180];
+    for v in &mut out_vocals[10..176] {
+        *v = 0.85;
+    }
+    let mut in_vocals = vec![0.05f32; 180];
+    for v in &mut in_vocals[16..170] {
+        *v = 0.85;
+    }
+
+    let make_analysis = |id: &str, bpm: f64, vocal_activity: Vec<f32>, outro: Option<f64>| {
+        let step = 60.0 / bpm;
+        let count = (180.0 / step).floor() as usize;
+        let mut beats = Vec::with_capacity(count);
+        let mut downbeats = Vec::new();
+        for i in 0..count {
+            let t = (i as f64) * step;
+            beats.push(t);
+            if i % 4 == 0 {
+                downbeats.push(t);
+            }
+        }
+        TrackAnalysis {
+            track_id: id.to_string(),
+            analysis_version: AUTOMIX_ANALYSIS_VERSION,
+            duration_secs: 180.0,
+            bpm: Some(bpm),
+            beats,
+            downbeats,
+            vocal_activity,
+            intro_end_secs: Some(16.0),
+            outro_start_secs: outro,
+            loudness_rms_db: -12.0,
+            analyzed_at: 1_700_000_000,
+        }
+    };
+
+    automix
+        .save_analysis(make_analysis(
+            "tr-1",
+            120.0,
+            out_vocals.clone(),
+            Some(176.0),
+        ))
+        .await;
+    automix
+        .save_analysis(make_analysis("tr-2", 126.0, in_vocals.clone(), Some(170.0)))
+        .await;
+    automix
+        .save_analysis(make_analysis("tr-3", 120.0, in_vocals, Some(170.0)))
+        .await;
+
+    let driver = Arc::new(RecordingDriver::dual_deck());
+    let source = Arc::new(StaticSource {
+        stream: ResolvedStream {
+            url: "https://example.com/tempo.webm".to_string(),
+            badge: "OPUS 256kbps".to_string(),
+            headers: Vec::new(),
+        },
+    });
+    let (mpv_tx, mpv_rx) = mpsc::channel(64);
+    let cfg = fast_test_config().with_automix_service(automix);
+    let mut session = PlaybackSession::spawn(
+        cfg,
+        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
+        source,
+        mpv_rx,
+    );
+
+    session
+        .handle
+        .send(SessionCommand::SetCrossfade(3))
+        .await
+        .unwrap();
+    session
+        .handle
+        .send(SessionCommand::SetAutomix(true))
+        .await
+        .unwrap();
+    session
+        .handle
+        .send(SessionCommand::PlayQueue {
+            tracks: vec![
+                make_track_with_album("tr-1", "Album A", 180),
+                make_track_with_album("tr-2", "Album B", 180),
+                make_track_with_album("tr-3", "Album C", 180),
+            ],
+            start_index: 0,
+            push_history: false,
+        })
+        .await
+        .unwrap();
+
+    recv_event_matching(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "tr-1"),
+    )
+    .await;
+    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    mpv_tx.send(MpvEvent::Duration(180.0)).await.unwrap();
+    driver.clear_calls();
+
+    // Enter lookahead -> trigger overlap at 176.5s.
+    mpv_tx.send(MpvEvent::Position(160.0)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    mpv_tx.send(MpvEvent::Position(176.5)).await.unwrap();
+
+    let mixing_start = recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::MixingStateChanged(Some(_)))
+    })
+    .await;
+    if let SessionEvent::MixingStateChanged(Some(ms)) = mixing_start {
+        assert!(ms.active);
+        assert_eq!(ms.kind, "beat_sync");
+        assert_eq!(ms.out_bpm, Some(120.0));
+        assert_eq!(ms.in_bpm, Some(126.0));
+        assert!(ms.current_tempo_ratio < 0.97);
+    } else {
+        panic!("expected MixingStateChanged(Some)");
+    }
+
+    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    let mixing_end = recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::MixingStateChanged(None))
+    })
+    .await;
+    assert!(matches!(mixing_end, SessionEvent::MixingStateChanged(None)));
+
+    let speeds: Vec<f64> = driver
+        .calls()
+        .iter()
+        .filter_map(|c| match c {
+            TestDriverCall::Speed(s) => Some(*s),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        speeds.iter().any(|&s| s < 0.97),
+        "expected ramped tempo speed < 0.97 during overlap, got {speeds:?}"
+    );
+    assert_eq!(speeds.last().copied(), Some(1.0));
+
+    // Verify cancellation during overlap restores user's custom playback_speed and emits MixingStateChanged(None).
+    session
+        .handle
+        .send(SessionCommand::SetPlaybackSpeed(1.25))
+        .await
+        .unwrap();
+    mpv_tx.send(MpvEvent::Duration(180.0)).await.unwrap();
+    mpv_tx.send(MpvEvent::Position(160.0)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    driver.clear_calls();
+
+    mpv_tx.send(MpvEvent::Position(177.2)).await.unwrap();
+    recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::MixingStateChanged(Some(_)))
+    })
+    .await;
+    session
+        .handle
+        .send(SessionCommand::SeekAbsolute(15.0))
+        .await
+        .unwrap();
+    recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::MixingStateChanged(None))
+    })
+    .await;
+    let cancel_calls = driver.calls();
+    assert!(cancel_calls.contains(&TestDriverCall::StopOutgoing));
+    assert_eq!(
+        cancel_calls
+            .iter()
+            .filter_map(|c| match c {
+                TestDriverCall::Speed(s) => Some(*s),
+                _ => None,
+            })
+            .next_back(),
+        Some(1.25)
+    );
+
+    session.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn automix_loopmix_engages_and_clears_outgoing_ab_loop() {
+    use crate::automix::AutomixService;
+    use sonata_core::automix::{TrackAnalysis, AUTOMIX_ANALYSIS_VERSION};
+    use sonata_core::cache::CacheDb;
+
+    let tmp = TempTestDir::new("session_automix_loopmix");
+    let db = CacheDb::open_at(&tmp.path().join("cache.db")).expect("open cache db");
+    let automix = AutomixService::new(tmp.path().join("models"), Some(db));
+
+    // Outgoing 180s @ 120 BPM: clean 2-bar instrumental bridge at 140..144s, heavy vocals elsewhere,
+    // short 2s natural tail (< target 8s overlap) so TransitionPlanner picks TransitionKind::LoopMix.
+    let mut out_vocals = vec![0.85f32; 180];
+    for v in &mut out_vocals[140..144] {
+        *v = 0.05;
+    }
+    for v in &mut out_vocals[178..180] {
+        *v = 0.05;
+    }
+    let mut in_vocals = vec![0.05f32; 180];
+    for v in &mut in_vocals[16..170] {
+        *v = 0.85;
+    }
+
+    let make_analysis = |id: &str, vocal_activity: Vec<f32>, outro: Option<f64>| {
+        let mut beats = Vec::new();
+        let mut downbeats = Vec::new();
+        for i in 0..360 {
+            let t = (i as f64) * 0.5;
+            beats.push(t);
+            if i % 4 == 0 {
+                downbeats.push(t);
+            }
+        }
+        TrackAnalysis {
+            track_id: id.to_string(),
+            analysis_version: AUTOMIX_ANALYSIS_VERSION,
+            duration_secs: 180.0,
+            bpm: Some(120.0),
+            beats,
+            downbeats,
+            vocal_activity,
+            intro_end_secs: Some(16.0),
+            outro_start_secs: outro,
+            loudness_rms_db: -12.0,
+            analyzed_at: 1_700_000_000,
+        }
+    };
+
+    automix
+        .save_analysis(make_analysis("lm-1", out_vocals, Some(178.0)))
+        .await;
+    automix
+        .save_analysis(make_analysis("lm-2", in_vocals, Some(170.0)))
+        .await;
+
+    let driver = Arc::new(RecordingDriver::dual_deck());
+    let source = Arc::new(StaticSource {
+        stream: ResolvedStream {
+            url: "https://example.com/loopmix.webm".to_string(),
+            badge: "OPUS 256kbps".to_string(),
+            headers: Vec::new(),
+        },
+    });
+    let (mpv_tx, mpv_rx) = mpsc::channel(64);
+    let cfg = fast_test_config().with_automix_service(automix);
+    let mut session = PlaybackSession::spawn(
+        cfg,
+        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
+        source,
+        mpv_rx,
+    );
+
+    session
+        .handle
+        .send(SessionCommand::SetCrossfade(8))
+        .await
+        .unwrap();
+    session
+        .handle
+        .send(SessionCommand::SetAutomix(true))
+        .await
+        .unwrap();
+    session
+        .handle
+        .send(SessionCommand::PlayQueue {
+            tracks: vec![
+                make_track_with_album("lm-1", "Album A", 180),
+                make_track_with_album("lm-2", "Album B", 180),
+            ],
+            start_index: 0,
+            push_history: false,
+        })
+        .await
+        .unwrap();
+
+    recv_event_matching(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "lm-1"),
+    )
+    .await;
+    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    mpv_tx.send(MpvEvent::Duration(180.0)).await.unwrap();
+    driver.clear_calls();
+
+    // Enter lookahead and reach the LoopMix out_cue_secs (140s).
+    mpv_tx.send(MpvEvent::Position(136.0)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    mpv_tx.send(MpvEvent::Position(140.5)).await.unwrap();
+
+    let mixing_ev = recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::MixingStateChanged(Some(_)))
+    })
+    .await;
+    if let SessionEvent::MixingStateChanged(Some(ms)) = mixing_ev {
+        assert_eq!(ms.kind, "loop_mix");
+        assert!(ms.loop_bars.is_some());
+    } else {
+        panic!("expected MixingStateChanged(Some) for LoopMix");
+    }
+
+    assert!(driver.calls().iter().any(|c| matches!(
+        c,
+        TestDriverCall::OutgoingAbLoop(Some(a), Some(b)) if *b > *a
+    )));
+
+    // Cancel via SeekAbsolute -> must clear A-B loop and stop outgoing.
+    session
+        .handle
+        .send(SessionCommand::SeekAbsolute(5.0))
+        .await
+        .unwrap();
+    recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::MixingStateChanged(None))
+    })
+    .await;
+    let calls = driver.calls();
+    assert!(calls.contains(&TestDriverCall::OutgoingAbLoop(None, None)));
+    assert!(calls.contains(&TestDriverCall::StopOutgoing));
 
     session.handle.shutdown().await;
 }

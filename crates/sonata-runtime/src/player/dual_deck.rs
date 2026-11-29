@@ -453,8 +453,15 @@ impl PlaybackAudioDriver for DualDeckMpvDriver {
         }
     }
 
+    fn set_outgoing_ab_loop(&self, start_secs: Option<f64>, end_secs: Option<f64>) {
+        if let Some(out) = self.outgoing_controller() {
+            out.set_ab_loop(start_secs, end_secs);
+        }
+    }
+
     fn stop_outgoing(&self) {
         if let Some(out) = self.outgoing_controller() {
+            out.set_ab_loop(None, None);
             out.stop();
         }
     }

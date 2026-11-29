@@ -44,8 +44,8 @@ use sonata_runtime::connect::{
 };
 use sonata_runtime::hyprland;
 use sonata_runtime::player::{
-    mpv::audio_backend_supports_exclusive, AudioOutputDevice, AudioPipelineTelemetry, MpvEvent,
-    PlaybackAudioDriver, PlaybackSession, PlaybackSessionConfig, PlaybackSessionHandle,
+    mpv::audio_backend_supports_exclusive, AudioOutputDevice, AudioPipelineTelemetry, MixingState,
+    MpvEvent, PlaybackAudioDriver, PlaybackSession, PlaybackSessionConfig, PlaybackSessionHandle,
     PlaybackStreamSource, SessionCommand, SessionEvent, SessionPolicy,
 };
 use sonata_runtime::process::LinuxStreamResolver;
@@ -214,6 +214,7 @@ pub struct App {
     pub automix_service: AutomixService,
     pub automix_downloading: bool,
     pub automix_error: Option<String>,
+    pub mixing_state: Option<MixingState>,
     #[cfg(test)]
     pub(crate) suppress_config_save: bool,
     #[cfg(test)]
@@ -593,6 +594,7 @@ impl App {
             automix_service,
             automix_downloading: false,
             automix_error: None,
+            mixing_state: None,
             #[cfg(test)]
             suppress_config_save: false,
             #[cfg(test)]

@@ -36,7 +36,7 @@ use sonata_runtime::downloads::{DownloadCollectionRef, DownloadedCollection, Dow
 use sonata_runtime::i18n::AppLanguage;
 use sonata_runtime::media::NowPlayingAudioTelemetry;
 use sonata_runtime::player::mpv::is_bit_transparent_dsp;
-use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry};
+use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry, MixingState};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -460,6 +460,7 @@ pub struct DesktopSnapshot {
     pub automix_models_downloading: bool,
     pub automix_models_total_bytes: u64,
     pub automix_models_error: Option<String>,
+    pub mixing_state: Option<MixingState>,
 }
 
 /// Active source tab shown in the Desktop Library view.
@@ -1718,6 +1719,7 @@ mod tests {
             automix_models_downloading: false,
             automix_models_total_bytes: 0,
             automix_models_error: None,
+            mixing_state: None,
         }
     }
 

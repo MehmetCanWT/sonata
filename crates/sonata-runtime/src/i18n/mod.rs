@@ -774,6 +774,17 @@ pub struct UiStrings {
     pub automix_models_download_failed: &'static str,
     pub automix_models_delete_failed: &'static str,
     pub automix_models_downloading_notice: &'static str,
+    pub mixing_label: &'static str,
+    pub mixing_loop_bars: &'static str,
+    pub mixing_beat_sync: &'static str,
+    pub mixing_crossfade: &'static str,
+}
+
+/// Formats a localized LoopMix bar-count label (e.g. `4-bar LoopMix`).
+pub fn format_mixing_loop_bars(lang: AppLanguage, bars: u8) -> String {
+    strings(lang)
+        .mixing_loop_bars
+        .replace("{bars}", &bars.to_string())
 }
 
 /// Translates common YouTube Music mood and genre chip/tile titles into `Tr` / `Ru`.
@@ -1886,6 +1897,14 @@ mod tests {
             assert!(!s.automix_models_download_failed.is_empty());
             assert!(!s.automix_models_delete_failed.is_empty());
             assert!(!s.automix_models_downloading_notice.is_empty());
+            assert!(!s.mixing_label.is_empty());
+            assert!(!s.mixing_loop_bars.is_empty());
+            assert!(!s.mixing_beat_sync.is_empty());
+            assert!(!s.mixing_crossfade.is_empty());
+            assert!(super::format_mixing_loop_bars(lang, 4).contains('4'));
         }
+        assert_eq!(strings(AppLanguage::En).mixing_label, "Mixing");
+        assert_eq!(strings(AppLanguage::Tr).mixing_label, "Karıştırılıyor");
+        assert_eq!(strings(AppLanguage::Ru).mixing_label, "Сведение");
     }
 }

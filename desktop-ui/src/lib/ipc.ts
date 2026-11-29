@@ -468,5 +468,6 @@ export function createEmptySnapshot(): UiSnapshotDto {
     automix_models_downloading: false,
     automix_models_total_bytes: 0,
     automix_models_error: null,
+    mixing_state: null,
   };
 }

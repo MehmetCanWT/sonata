@@ -405,4 +405,9 @@ export const TR: UiStrings = {
   automixModelsDownloading: "İndiriliyor...",
   automixDownloadModels: "Modelleri indir",
   automixDeleteModels: "Modelleri sil",
+  mixingLabel: "Karıştırılıyor",
+  mixingLoopBars: "{bars} ölçü LoopMix",
+  mixingBeatSync: "Ritim Senkron",
+  mixingCrossfade: "Çapraz Geçiş",
+  mixingBpmUnit: "BPM",
 };

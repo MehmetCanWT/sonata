@@ -42,6 +42,32 @@ pub const SKIP_SILENCE_AF_FILTER: &str =
 pub const DYNAMIC_LOUDNORM_AF_FILTER: &str =
     "@sonata_loudnorm:lavfi=[loudnorm=I=-14:TP=-1.5:LRA=11]";
 
+/// Builds `mpv` IPC `set_property` commands for `ab-loop-a` and `ab-loop-b` (`"no"` when cleared or invalid).
+pub(crate) fn build_ab_loop_commands(start_secs: Option<f64>, end_secs: Option<f64>) -> [Value; 2] {
+    let valid_pair = match (start_secs, end_secs) {
+        (Some(a), Some(b)) => a.is_finite() && b.is_finite() && a >= 0.0 && b > a,
+        _ => true,
+    };
+    let (a_val, b_val) = if valid_pair {
+        (
+            match start_secs {
+                Some(s) if s.is_finite() && s >= 0.0 => json!(s),
+                _ => json!("no"),
+            },
+            match end_secs {
+                Some(e) if e.is_finite() && e >= 0.0 => json!(e),
+                _ => json!("no"),
+            },
+        )
+    } else {
+        (json!("no"), json!("no"))
+    };
+    [
+        json!(["set_property", "ab-loop-a", a_val]),
+        json!(["set_property", "ab-loop-b", b_val]),
+    ]
+}
+
 /// Clamps playback speed to `[0.5, 2.0]`, defaulting non-finite inputs to `1.0`.
 pub fn clamp_playback_speed(speed: f64) -> f64 {
     if !speed.is_finite() {
@@ -1377,6 +1403,13 @@ impl MpvController {
         self.send(json!(["set_property", "speed", clamped]));
     }
 
+    /// Sets or clears `mpv`'s `ab-loop-a` and `ab-loop-b` loop points (`"no"` when `None`).
+    pub fn set_ab_loop(&self, start_secs: Option<f64>, end_secs: Option<f64>) {
+        for cmd in build_ab_loop_commands(start_secs, end_secs) {
+            self.send(cmd);
+        }
+    }
+
     fn apply_filter_plan(&self, plan: MpvFilterUpdatePlan) {
         for cmd in plan.ipc_commands {
             self.send(cmd);
@@ -1975,6 +2008,18 @@ mod tests {
         assert_eq!(clamp_playback_speed(1.25), 1.25);
         assert_eq!(clamp_playback_speed(3.5), 2.0);
         assert_eq!(clamp_playback_speed(f64::NAN), 1.0);
+
+        let ab_set = super::build_ab_loop_commands(Some(120.5), Some(128.5));
+        assert_eq!(ab_set[0], json!(["set_property", "ab-loop-a", 120.5]));
+        assert_eq!(ab_set[1], json!(["set_property", "ab-loop-b", 128.5]));
+
+        let ab_clear = super::build_ab_loop_commands(None, None);
+        assert_eq!(ab_clear[0], json!(["set_property", "ab-loop-a", "no"]));
+        assert_eq!(ab_clear[1], json!(["set_property", "ab-loop-b", "no"]));
+
+        let ab_invalid = super::build_ab_loop_commands(Some(10.0), Some(5.0));
+        assert_eq!(ab_invalid[0], json!(["set_property", "ab-loop-a", "no"]));
+        assert_eq!(ab_invalid[1], json!(["set_property", "ab-loop-b", "no"]));
 
         assert_eq!(skip_silence_af_filter(false, false), "");
         assert_eq!(skip_silence_af_filter(true, false), SKIP_SILENCE_AF_FILTER);

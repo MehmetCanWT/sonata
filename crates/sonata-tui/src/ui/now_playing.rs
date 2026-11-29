@@ -113,6 +113,32 @@ pub fn format_dsp_status_badge(input: DspStatusInput<'_>) -> (String, bool) {
     }
 }
 
+/// Formats a localized active Automix / dual-deck Mixing badge showing mode, optional BPM glide,
+/// LoopMix bar count, and overlap completion percentage.
+pub fn format_mixing_status_badge(
+    lang: sonata_runtime::i18n::AppLanguage,
+    mixing: &sonata_runtime::player::MixingState,
+) -> String {
+    let s = sonata_runtime::i18n::strings(lang);
+    let mut parts = vec![s.mixing_label.to_string()];
+    let kind_label = match (mixing.kind.as_str(), mixing.loop_bars) {
+        ("loop_mix", Some(bars)) => sonata_runtime::i18n::format_mixing_loop_bars(lang, bars),
+        ("beat_sync", _) => s.mixing_beat_sync.to_string(),
+        _ => s.mixing_crossfade.to_string(),
+    };
+    parts.push(kind_label);
+    if let (Some(out_bpm), Some(in_bpm)) = (mixing.out_bpm, mixing.in_bpm) {
+        parts.push(format!(
+            "{}→{} BPM",
+            out_bpm.round() as u32,
+            in_bpm.round() as u32
+        ));
+    }
+    let pct = (mixing.progress.clamp(0.0, 1.0) * 100.0).round() as u8;
+    parts.push(format!("{pct}%"));
+    parts.join(" · ")
+}
+
 fn truncate_badge_label(text: &str, max_chars: usize) -> String {
     if max_chars == 0 {
         return String::new();
@@ -155,29 +181,40 @@ pub fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         .style(Style::default().bg(app.theme.surface).fg(app.theme.fg));
 
     if area.width >= 16 && area.height >= 4 {
-        let (dsp_badge, bit_transparent) = format_dsp_status_badge(DspStatusInput {
-            lang: app.config.language,
-            skip_silence: app.config.skip_silence,
-            video_mode: app.video_mode,
-            eq_enabled: app.config.eq_enabled,
-            eq_bands_db: &app.config.eq_bands_db,
-            normalization_mode: app.config.normalization_mode,
-            playback_speed: app.playback_speed,
-            crossfade_secs: sonata_runtime::config::sanitize_crossfade_secs(
-                app.config.crossfade_secs,
-            ),
-            audio_exclusive: app.config.audio_exclusive,
-        });
         let max_badge_chars = area.width.saturating_sub(6) as usize;
-        let badge_text = truncate_badge_label(&dsp_badge, max_badge_chars);
-        if !badge_text.is_empty() {
-            let badge_style = if bit_transparent {
-                Style::default().fg(app.theme.success)
+        let (badge_text, badge_style) =
+            if let Some(mixing) = app.mixing_state.as_ref().filter(|m| m.active) {
+                let raw = format_mixing_status_badge(app.config.language, mixing);
+                (
+                    truncate_badge_label(&raw, max_badge_chars),
+                    Style::default()
+                        .fg(app.theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                )
             } else {
-                Style::default()
-                    .fg(app.theme.accent)
-                    .add_modifier(Modifier::BOLD)
+                let (dsp_badge, bit_transparent) = format_dsp_status_badge(DspStatusInput {
+                    lang: app.config.language,
+                    skip_silence: app.config.skip_silence,
+                    video_mode: app.video_mode,
+                    eq_enabled: app.config.eq_enabled,
+                    eq_bands_db: &app.config.eq_bands_db,
+                    normalization_mode: app.config.normalization_mode,
+                    playback_speed: app.playback_speed,
+                    crossfade_secs: sonata_runtime::config::sanitize_crossfade_secs(
+                        app.config.crossfade_secs,
+                    ),
+                    audio_exclusive: app.config.audio_exclusive,
+                });
+                let style = if bit_transparent {
+                    Style::default().fg(app.theme.success)
+                } else {
+                    Style::default()
+                        .fg(app.theme.accent)
+                        .add_modifier(Modifier::BOLD)
+                };
+                (truncate_badge_label(&dsp_badge, max_badge_chars), style)
             };
+        if !badge_text.is_empty() {
             block = block.title_bottom(
                 Line::from(Span::styled(format!(" {badge_text} "), badge_style))
                     .alignment(Alignment::Center),
@@ -1368,5 +1405,61 @@ mod tests {
         );
         assert!(!first_bold_neg);
         assert!(second_bold_neg);
+    }
+
+    #[tokio::test]
+    async fn render_artwork_shows_localized_mixing_badge_when_active() {
+        use ratatui::backend::TestBackend;
+        use ratatui::layout::Rect;
+        use ratatui::Terminal;
+        use sonata_runtime::config::AppConfig;
+        use sonata_runtime::i18n::AppLanguage;
+        use sonata_runtime::player::MixingState;
+
+        let mixing = MixingState {
+            active: true,
+            kind: "loop_mix".to_string(),
+            outgoing_title: "Test A".to_string(),
+            incoming_title: "Test B".to_string(),
+            progress: 0.45,
+            duration_secs: 8.0,
+            out_bpm: Some(124.0),
+            in_bpm: Some(126.0),
+            current_tempo_ratio: 0.99,
+            loop_bars: Some(4),
+        };
+        assert_eq!(
+            super::format_mixing_status_badge(AppLanguage::En, &mixing),
+            "Mixing · 4-bar LoopMix · 124→126 BPM · 45%"
+        );
+        assert!(
+            super::format_mixing_status_badge(AppLanguage::Tr, &mixing).contains("Karıştırılıyor")
+        );
+        assert!(super::format_mixing_status_badge(AppLanguage::Ru, &mixing).contains("Сведение"));
+
+        let (mut app, _srx, _arx) = crate::app::App::new_for_test(AppConfig::default());
+        app.mixing_state = Some(mixing);
+
+        let mut term = Terminal::new(TestBackend::new(56, 14)).expect("test terminal");
+        term.draw(|frame| {
+            super::render_artwork(frame, Rect::new(0, 0, 56, 14), &mut app);
+        })
+        .expect("draw mixing artwork");
+        let buf = term.backend().buffer();
+        let bottom_row: String = (0..56).map(|x| buf[(x, 13)].symbol()).collect();
+        assert!(
+            bottom_row.contains("Mixing · 4-bar LoopMix · 124→126 BPM · 45%"),
+            "expected active mixing badge in bottom border, got: {bottom_row}"
+        );
+
+        app.mixing_state = None;
+        term.draw(|frame| {
+            super::render_artwork(frame, Rect::new(0, 0, 56, 14), &mut app);
+        })
+        .expect("draw idle artwork");
+        let idle_bottom: String = (0..56)
+            .map(|x| term.backend().buffer()[(x, 13)].symbol())
+            .collect();
+        assert!(!idle_bottom.contains("Mixing"));
     }
 }

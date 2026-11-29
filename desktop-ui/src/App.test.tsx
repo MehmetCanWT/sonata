@@ -1926,4 +1926,40 @@ describe("Sonata Desktop UI", () => {
       useSonataStore.setState({ dispatch: originalDispatch });
     }
   });
+
+  it("renders Mixing indicator pill with BPM glide and LoopMix badge when active and hides when null", () => {
+    const baseSnap = createEmptySnapshot();
+    useSonataStore.setState({ snapshot: { ...baseSnap, mixing_state: null } });
+
+    const { rerender } = render(<PlayerDock />);
+    expect(screen.queryByTestId("mixing-indicator-pill")).toBeNull();
+
+    useSonataStore.setState({
+      snapshot: {
+        ...baseSnap,
+        mixing_state: {
+          active: true,
+          kind: "loop_mix",
+          outgoing_title: "Test Track A",
+          incoming_title: "Test Track B",
+          progress: 0.5,
+          duration_secs: 8,
+          out_bpm: 124,
+          in_bpm: 126,
+          current_tempo_ratio: 0.99,
+          loop_bars: 4,
+        },
+      },
+    });
+    rerender(<PlayerDock />);
+
+    const pill = screen.getByTestId("mixing-indicator-pill");
+    expect(pill.textContent).toContain("Mixing");
+    expect(pill.textContent).toContain("4-bar LoopMix");
+    expect(pill.textContent).toContain("124 → 126 BPM");
+
+    useSonataStore.setState({ snapshot: { ...baseSnap, mixing_state: null } });
+    rerender(<PlayerDock />);
+    expect(screen.queryByTestId("mixing-indicator-pill")).toBeNull();
+  });
 });

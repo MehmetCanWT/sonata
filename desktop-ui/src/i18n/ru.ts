@@ -405,4 +405,9 @@ export const RU: UiStrings = {
   automixModelsDownloading: "Загрузка...",
   automixDownloadModels: "Скачать модели",
   automixDeleteModels: "Удалить модели",
+  mixingLabel: "Сведение",
+  mixingLoopBars: "{bars} такт. LoopMix",
+  mixingBeatSync: "Синхр. бита",
+  mixingCrossfade: "Кроссфейд",
+  mixingBpmUnit: "BPM",
 };

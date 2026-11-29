@@ -1075,6 +1075,7 @@ impl App {
                     self.playback.loading_track = false;
                     self.playback.position_secs = 0.0;
                     self.playback.stream_badge = s.badge_finished.to_string();
+                    self.mixing_state = None;
                     self.discord_rpc.try_clear_activity();
                 }
             }
@@ -1090,6 +1091,7 @@ impl App {
                 self.playback.loading_track = false;
                 self.playback.position_secs = 0.0;
                 self.playback.stream_badge = s.badge_stopped.to_string();
+                self.mixing_state = None;
                 self.discord_rpc.try_clear_activity();
             }
             SessionEvent::PlaybackError {
@@ -1169,6 +1171,9 @@ impl App {
                     self.status_line = s.output_device_fallback_notice.to_string();
                 }
                 self.apply_auto_eq_for_active_device();
+            }
+            SessionEvent::MixingStateChanged(state) => {
+                self.mixing_state = state;
             }
         }
     }
