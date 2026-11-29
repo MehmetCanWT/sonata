@@ -16,8 +16,8 @@ use crate::backend::{spawn_backend, BackendCmd, UiWindowCmd};
 use crate::integrations::tray::is_tray_active;
 use crate::ipc::{
     dispatch_cmd, get_desktop_settings, get_platform, should_show_window_controls, subscribe_state,
-    update_desktop_settings, window_close, window_minimize, window_start_dragging,
-    window_toggle_fullscreen, window_toggle_maximize, AppState,
+    update_desktop_settings, window_close, window_minimize, window_set_mini_mode,
+    window_start_dragging, window_toggle_fullscreen, window_toggle_maximize, AppState,
 };
 use crate::settings::DesktopSettings;
 use sonata_runtime::config::AppConfig;
@@ -334,6 +334,7 @@ fn main() -> anyhow::Result<()> {
             window_close,
             window_start_dragging,
             window_toggle_fullscreen,
+            window_set_mini_mode,
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -404,6 +405,7 @@ fn main() -> anyhow::Result<()> {
                 backend: backend.clone(),
                 win_tx: win_tx.clone(),
                 settings: Mutex::new(desktop_settings.clone()),
+                mini_restore_bounds: Mutex::new(None),
             });
 
             let app_win = handle.clone();

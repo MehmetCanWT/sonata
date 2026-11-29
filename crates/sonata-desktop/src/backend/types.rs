@@ -174,6 +174,7 @@ pub enum BackendCmd {
     },
     CreateYtmPlaylist(String),
     CreatePersonalPlaylist(String),
+    SaveQueueAsPersonalPlaylist(String),
     DeletePersonalPlaylist(String),
     EditPlaylist {
         playlist_id: String,

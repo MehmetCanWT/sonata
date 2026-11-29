@@ -365,6 +365,22 @@ pub(crate) fn apply_lyrics_offset_update(
     clamped
 }
 
+pub(crate) fn validate_save_queue_as_playlist(
+    queue: &[Track],
+    name: &str,
+    lang: sonata_runtime::i18n::AppLanguage,
+) -> Result<(String, Vec<Track>), String> {
+    let s = sonata_runtime::i18n::strings(lang);
+    if queue.is_empty() {
+        return Err(s.queue_save_empty_err.to_string());
+    }
+    let clean = name.trim();
+    if clean.is_empty() {
+        return Err(s.queue_save_name_empty_err.to_string());
+    }
+    Ok((clean.to_string(), queue.to_vec()))
+}
+
 pub(crate) fn default_audio_devices_for(
     lang: sonata_runtime::i18n::AppLanguage,
 ) -> Vec<AudioOutputDevice> {
@@ -2111,6 +2127,9 @@ impl BackendEngine {
             }
             BackendCmd::CreatePersonalPlaylist(title) => {
                 self.create_personal_playlist(&title);
+            }
+            BackendCmd::SaveQueueAsPersonalPlaylist(name) => {
+                self.save_queue_as_personal_playlist(&name);
             }
             BackendCmd::DeletePersonalPlaylist(playlist_id) => {
                 self.delete_personal_playlist(&playlist_id);
@@ -4434,5 +4453,37 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
         let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));
         let _ = std::fs::remove_file(format!("{}-shm", tmp.display()));
+    }
+
+    #[test]
+    fn save_queue_as_playlist_validates_queue_and_name_in_all_languages() {
+        let track = sample_track("test-track-1");
+        for lang in [
+            sonata_runtime::i18n::AppLanguage::En,
+            sonata_runtime::i18n::AppLanguage::Tr,
+            sonata_runtime::i18n::AppLanguage::Ru,
+        ] {
+            let s = sonata_runtime::i18n::strings(lang);
+            let empty_queue_err = validate_save_queue_as_playlist(&[], "My Queue", lang)
+                .expect_err("empty queue must fail");
+            assert_eq!(empty_queue_err, s.queue_save_empty_err);
+
+            let empty_name_err =
+                validate_save_queue_as_playlist(std::slice::from_ref(&track), "   ", lang)
+                    .expect_err("blank name must fail");
+            assert_eq!(empty_name_err, s.queue_save_name_empty_err);
+        }
+
+        let tracks = vec![sample_track("test-track-1"), sample_track("test-track-2")];
+        let (clean, saved_tracks) = validate_save_queue_as_playlist(
+            &tracks,
+            "  Late Night Mix  ",
+            sonata_runtime::i18n::AppLanguage::En,
+        )
+        .expect("valid queue and name");
+        assert_eq!(clean, "Late Night Mix");
+        assert_eq!(saved_tracks.len(), 2);
+        assert_eq!(saved_tracks[0].id, "test-track-1");
+        assert_eq!(saved_tracks[1].id, "test-track-2");
     }
 }

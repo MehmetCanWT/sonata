@@ -2304,6 +2304,54 @@ impl BackendEngine {
         });
     }
 
+    pub(super) fn save_queue_as_personal_playlist(&mut self, name: &str) {
+        let lang = self.ytm_language;
+        let (clean, tracks) =
+            match super::validate_save_queue_as_playlist(&self.playback.queue, name, lang) {
+                Ok(pair) => pair,
+                Err(err_status) => {
+                    self.status_line = err_status;
+                    return;
+                }
+            };
+        let paths = self.paths.clone();
+        let int_tx = self.int_tx.clone();
+        self.status_line = sonata_runtime::i18n::fmt_creating_personal_playlist(lang, &clean);
+        tokio::spawn(async move {
+            let res = tokio::task::spawn_blocking(move || {
+                let store = PersonalPlaylistStore::new(&paths);
+                let created = store.create_with_tracks(&clean, &tracks)?;
+                let all = store.list()?;
+                Ok::<_, sonata_core::error::CoreError>((created, all))
+            })
+            .await;
+            match res {
+                Ok(Ok((created, all))) => {
+                    let s = sonata_runtime::i18n::strings(lang);
+                    let _ = int_tx.send(InternalEvent::PersonalPlaylistsLoaded(all));
+                    let _ = int_tx.send(InternalEvent::StatusMessage(format!(
+                        "{}: {}",
+                        s.queue_saved_as_playlist, created.name
+                    )));
+                }
+                Ok(Err(e)) => {
+                    let s = sonata_runtime::i18n::strings(lang);
+                    let _ = int_tx.send(InternalEvent::StatusMessage(format!(
+                        "{}: {e}",
+                        s.personal_playlist_failed
+                    )));
+                }
+                Err(e) => {
+                    let s = sonata_runtime::i18n::strings(lang);
+                    let _ = int_tx.send(InternalEvent::StatusMessage(format!(
+                        "{}: {e}",
+                        s.personal_playlist_task_failed
+                    )));
+                }
+            }
+        });
+    }
+
     pub(super) fn rename_personal_playlist(&mut self, playlist_id: &str, name: &str) {
         let clean = name.trim().to_string();
         if clean.is_empty() {

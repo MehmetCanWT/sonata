@@ -706,4 +706,8 @@ pub const RU: UiStrings = UiStrings {
     lyrics_offset_updated: "Смещение текста обновлено",
     lyrics_offset_reset: "Смещение текста сброшено",
     tui_help_lyrics_offset: "Синхр. тек.: { / }         Сдвиг ±100мс   |  \\         Сброс (0мс)",
+
+    queue_saved_as_playlist: "Очередь сохранена как плейлист",
+    queue_save_empty_err: "Очередь воспроизведения пуста",
+    queue_save_name_empty_err: "Название плейлиста не может быть пустым",
 };

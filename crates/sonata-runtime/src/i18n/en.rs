@@ -704,4 +704,8 @@ For crisp HD album artwork, use Ghostty, Kitty, WezTerm, or Foot.",
     lyrics_offset_updated: "Lyrics sync offset updated",
     lyrics_offset_reset: "Lyrics sync offset reset",
     tui_help_lyrics_offset: "Lyrics Sync: { / }         Offset ±100ms |  \\         Reset 0ms",
+
+    queue_saved_as_playlist: "Saved queue as playlist",
+    queue_save_empty_err: "Queue is empty",
+    queue_save_name_empty_err: "Playlist name cannot be empty",
 };

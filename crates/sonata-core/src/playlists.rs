@@ -158,6 +158,25 @@ impl PersonalPlaylistStore {
 
     /// Creates a new empty personal playlist and persists it atomically.
     pub fn create(&self, name: &str) -> Result<PersonalPlaylist, CoreError> {
+        self.create_inner(name, Vec::new())
+    }
+
+    /// Creates a new personal playlist pre-populated with `tracks` in order via a single atomic write.
+    pub fn create_with_tracks(
+        &self,
+        name: &str,
+        tracks: &[Track],
+    ) -> Result<PersonalPlaylist, CoreError> {
+        if tracks.is_empty() {
+            return Err(CoreError::invalid_response(
+                "playlists",
+                "personal playlist tracks cannot be empty",
+            ));
+        }
+        self.create_inner(name, tracks.to_vec())
+    }
+
+    fn create_inner(&self, name: &str, tracks: Vec<Track>) -> Result<PersonalPlaylist, CoreError> {
         let clean = name.trim();
         if clean.is_empty() {
             return Err(CoreError::invalid_response(
@@ -175,7 +194,7 @@ impl PersonalPlaylistStore {
         let created = PersonalPlaylist {
             id: generate_playlist_id(),
             name: clean.to_string(),
-            tracks: Vec::new(),
+            tracks,
             created_at_epoch_secs: now,
             updated_at_epoch_secs: now,
         };
@@ -498,6 +517,47 @@ mod tests {
         assert!(store.delete(&p1.id).expect("delete"));
         assert!(!store.delete(&p1.id).expect("delete missing"));
         assert!(store.list().expect("list after delete").is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn create_with_tracks_validates_inputs_and_preserves_order_atomically() {
+        let root = unique_temp_root("create_with_tracks");
+        let paths = CorePaths::for_app_roots(root.join("cfg"), root.join("cache"));
+        let store = PersonalPlaylistStore::new(&paths);
+
+        let t1 = sample_track("test-track-1", "First");
+        let t2 = sample_track("local:%2Fmusic%2Fsecond.flac", "Second");
+        let t3 = sample_track("test-track-3", "Third");
+
+        assert!(store
+            .create_with_tracks("   ", std::slice::from_ref(&t1))
+            .is_err());
+        assert!(store.create_with_tracks("Queue Mix", &[]).is_err());
+        assert!(store.list().expect("list remains empty").is_empty());
+
+        let created = store
+            .create_with_tracks("  Night Queue  ", &[t1.clone(), t2.clone(), t3.clone()])
+            .expect("create_with_tracks succeeds");
+        assert!(created.id.starts_with(PERSONAL_PLAYLIST_ID_PREFIX));
+        assert_eq!(created.name, "Night Queue");
+        assert_eq!(
+            created
+                .tracks
+                .iter()
+                .map(|t| t.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "test-track-1",
+                "local:%2Fmusic%2Fsecond.flac",
+                "test-track-3"
+            ]
+        );
+
+        let persisted = store.list().expect("read persisted playlists");
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(persisted[0], created);
 
         let _ = fs::remove_dir_all(&root);
     }

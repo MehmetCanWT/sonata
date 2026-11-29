@@ -707,4 +707,8 @@ Net HD albüm kapakları için Ghostty, Kitty, WezTerm veya Foot kullanın.",
     lyrics_offset_updated: "Söz senkron ayarı güncellendi",
     lyrics_offset_reset: "Söz senkron ayarı sıfırlandı",
     tui_help_lyrics_offset: "Söz Senkron: { / }         Kaydır ±100ms  |  \\         Sıfırla (0ms)",
+
+    queue_saved_as_playlist: "Sıra çalma listesi olarak kaydedildi",
+    queue_save_empty_err: "Oynatma sırası boş",
+    queue_save_name_empty_err: "Çalma listesi adı boş olamaz",
 };

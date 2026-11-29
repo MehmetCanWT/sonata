@@ -741,6 +741,11 @@ pub struct UiStrings {
     pub lyrics_offset_updated: &'static str,
     pub lyrics_offset_reset: &'static str,
     pub tui_help_lyrics_offset: &'static str,
+
+    // Save Queue as Playlist
+    pub queue_saved_as_playlist: &'static str,
+    pub queue_save_empty_err: &'static str,
+    pub queue_save_name_empty_err: &'static str,
 }
 
 /// Translates common YouTube Music mood and genre chip/tile titles into `Tr` / `Ru`.
@@ -1826,6 +1831,9 @@ mod tests {
             assert!(!s.device_eq_unbound_notice.is_empty());
             assert!(!s.device_eq_bind_failed.is_empty());
             assert!(!s.device_auto_eq_applied.is_empty());
+            assert!(!s.queue_saved_as_playlist.is_empty());
+            assert!(!s.queue_save_empty_err.is_empty());
+            assert!(!s.queue_save_name_empty_err.is_empty());
         }
     }
 }

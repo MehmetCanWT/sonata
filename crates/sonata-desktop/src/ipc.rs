@@ -41,10 +41,29 @@ use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
+pub const MINI_WINDOW_WIDTH: f64 = 392.0;
+pub const MINI_WINDOW_HEIGHT: f64 = 132.0;
+pub const MINI_WINDOW_MIN_WIDTH: f64 = 340.0;
+pub const MINI_WINDOW_MIN_HEIGHT: f64 = 118.0;
+pub const FULL_WINDOW_MIN_WIDTH: f64 = 780.0;
+pub const FULL_WINDOW_MIN_HEIGHT: f64 = 540.0;
+pub const FULL_WINDOW_DEFAULT_WIDTH: f64 = 1280.0;
+pub const FULL_WINDOW_DEFAULT_HEIGHT: f64 = 820.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SavedWindowBounds {
+    pub width: f64,
+    pub height: f64,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub maximized: bool,
+}
+
 pub struct AppState {
     pub backend: BackendHandle,
     pub win_tx: tokio::sync::mpsc::UnboundedSender<UiWindowCmd>,
     pub settings: Mutex<DesktopSettings>,
+    pub mini_restore_bounds: Mutex<Option<SavedWindowBounds>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1343,6 +1362,9 @@ pub enum BackendCmdDto {
     CreatePersonalPlaylist {
         name: String,
     },
+    SaveQueueAsPersonalPlaylist {
+        name: String,
+    },
     DeletePersonalPlaylist {
         id: String,
     },
@@ -1628,6 +1650,9 @@ impl From<BackendCmdDto> for BackendCmd {
             },
             BackendCmdDto::CreateYtmPlaylist { name } => Self::CreateYtmPlaylist(name),
             BackendCmdDto::CreatePersonalPlaylist { name } => Self::CreatePersonalPlaylist(name),
+            BackendCmdDto::SaveQueueAsPersonalPlaylist { name } => {
+                Self::SaveQueueAsPersonalPlaylist(name)
+            }
             BackendCmdDto::DeletePersonalPlaylist { id } => Self::DeletePersonalPlaylist(id),
             BackendCmdDto::EditPlaylist { playlist_id, title } => Self::EditPlaylist {
                 playlist_id,
@@ -2179,6 +2204,127 @@ pub fn window_toggle_fullscreen(app: AppHandle) -> Result<bool, String> {
         return Ok(next);
     }
     Ok(false)
+}
+
+fn compute_saved_window_bounds(
+    physical_size: Option<(u32, u32)>,
+    scale_factor: Option<f64>,
+    outer_position: Option<(i32, i32)>,
+    maximized: bool,
+) -> SavedWindowBounds {
+    let scale = scale_factor
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or(1.0);
+    let (width, height) = physical_size
+        .map(|(w, h)| {
+            (
+                (f64::from(w) / scale).max(FULL_WINDOW_MIN_WIDTH),
+                (f64::from(h) / scale).max(FULL_WINDOW_MIN_HEIGHT),
+            )
+        })
+        .unwrap_or((FULL_WINDOW_DEFAULT_WIDTH, FULL_WINDOW_DEFAULT_HEIGHT));
+    SavedWindowBounds {
+        width,
+        height,
+        x: outer_position.map(|(x, _)| x),
+        y: outer_position.map(|(_, y)| y),
+        maximized,
+    }
+}
+
+fn resolve_restore_window_bounds(
+    saved: Option<SavedWindowBounds>,
+) -> (f64, f64, Option<(i32, i32)>, bool) {
+    match saved {
+        Some(bounds) => (
+            bounds.width.max(FULL_WINDOW_MIN_WIDTH),
+            bounds.height.max(FULL_WINDOW_MIN_HEIGHT),
+            bounds.x.zip(bounds.y),
+            bounds.maximized,
+        ),
+        None => (
+            FULL_WINDOW_DEFAULT_WIDTH,
+            FULL_WINDOW_DEFAULT_HEIGHT,
+            None,
+            false,
+        ),
+    }
+}
+
+#[tauri::command]
+pub fn window_set_mini_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<bool, String> {
+    let Some(win) = app.get_webview_window("main") else {
+        return Ok(false);
+    };
+
+    if enabled {
+        if win.is_fullscreen().unwrap_or(false) {
+            win.set_fullscreen(false).map_err(|e| e.to_string())?;
+        }
+        let was_maximized = win.is_maximized().unwrap_or(false);
+        let captured_size = win.inner_size().ok().map(|s| (s.width, s.height));
+        let captured_scale = win.scale_factor().ok();
+        let captured_pos = win.outer_position().ok().map(|p| (p.x, p.y));
+        if was_maximized {
+            win.unmaximize().map_err(|e| e.to_string())?;
+        }
+        {
+            let mut guard = state
+                .mini_restore_bounds
+                .lock()
+                .map_err(|_| "window bounds lock poisoned".to_string())?;
+            if guard.is_none() {
+                *guard = Some(compute_saved_window_bounds(
+                    captured_size,
+                    captured_scale,
+                    captured_pos,
+                    was_maximized,
+                ));
+            }
+        }
+        win.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize::new(
+            MINI_WINDOW_MIN_WIDTH,
+            MINI_WINDOW_MIN_HEIGHT,
+        ))))
+        .map_err(|e| e.to_string())?;
+        win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+            MINI_WINDOW_WIDTH,
+            MINI_WINDOW_HEIGHT,
+        )))
+        .map_err(|e| e.to_string())?;
+        win.set_always_on_top(true).map_err(|e| e.to_string())?;
+        Ok(true)
+    } else {
+        let saved = {
+            let mut guard = state
+                .mini_restore_bounds
+                .lock()
+                .map_err(|_| "window bounds lock poisoned".to_string())?;
+            guard.take()
+        };
+        win.set_always_on_top(false).map_err(|e| e.to_string())?;
+        win.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize::new(
+            FULL_WINDOW_MIN_WIDTH,
+            FULL_WINDOW_MIN_HEIGHT,
+        ))))
+        .map_err(|e| e.to_string())?;
+        let (width, height, pos, maximized) = resolve_restore_window_bounds(saved);
+        win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(width, height)))
+            .map_err(|e| e.to_string())?;
+        if let Some((x, y)) = pos {
+            let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+                x, y,
+            )));
+        }
+        if maximized {
+            win.maximize().map_err(|e| e.to_string())?;
+        }
+        Ok(false)
+    }
 }
 
 #[cfg(test)]
@@ -2868,5 +3014,53 @@ mod tests {
         let dto_json =
             serde_json::to_value(UiSnapshotDto::from(&shifted)).expect("serialize UiSnapshotDto");
         assert_eq!(dto_json["lyrics_offset_ms"], serde_json::json!(300));
+    }
+
+    #[test]
+    fn save_queue_as_personal_playlist_dto_deserializes_and_maps() {
+        let dto: BackendCmdDto =
+            serde_json::from_str(r#"{"type":"SaveQueueAsPersonalPlaylist","name":"Night Queue"}"#)
+                .expect("deserialize SaveQueueAsPersonalPlaylist");
+        assert!(matches!(
+            BackendCmd::from(dto),
+            BackendCmd::SaveQueueAsPersonalPlaylist(name) if name == "Night Queue"
+        ));
+    }
+
+    #[test]
+    fn mini_mode_saved_window_bounds_converts_hidpi_and_restores_fallbacks() {
+        let saved =
+            compute_saved_window_bounds(Some((2560, 1640)), Some(2.0), Some((120, 80)), true);
+        assert_eq!(
+            saved,
+            SavedWindowBounds {
+                width: 1280.0,
+                height: 820.0,
+                x: Some(120),
+                y: Some(80),
+                maximized: true,
+            }
+        );
+
+        assert_eq!(
+            resolve_restore_window_bounds(Some(saved)),
+            (1280.0, 820.0, Some((120, 80)), true)
+        );
+        assert_eq!(
+            resolve_restore_window_bounds(None),
+            (
+                FULL_WINDOW_DEFAULT_WIDTH,
+                FULL_WINDOW_DEFAULT_HEIGHT,
+                None,
+                false
+            )
+        );
+
+        let clamped = compute_saved_window_bounds(Some((400, 300)), Some(0.0), None, false);
+        assert_eq!(clamped.width, FULL_WINDOW_MIN_WIDTH);
+        assert_eq!(clamped.height, FULL_WINDOW_MIN_HEIGHT);
+        assert_eq!(clamped.x, None);
+        assert_eq!(clamped.y, None);
+        assert!(!clamped.maximized);
     }
 }
