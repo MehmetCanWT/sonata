@@ -110,7 +110,7 @@ val EnglishEcosystemStrings = EcosystemStrings(
     crossfadeDescription = "Smoothly blend the end of one track into the next (0–12s)",
     crossfadeOff = "Off",
     crossfadeSecondsValue = { sec -> if (sec <= 0) "Off" else "${sec}s" },
-    crossfadeVideoBypassHint = "Crossfade is automatically paused during Music Video playback",
+    crossfadeVideoBypassHint = "Crossfade is automatically bypassed during Music Video and consecutive same-album playback",
 
     connectTitle = "Sonata Connect",
     connectSubtitle = "Discover and control Sonata desktop or terminal players over LAN",
@@ -200,7 +200,7 @@ val TurkishEcosystemStrings = EcosystemStrings(
     crossfadeDescription = "Parça sonunu bir sonrakiyle yumuşakça birleştir (0–12 sn)",
     crossfadeOff = "Kapalı",
     crossfadeSecondsValue = { sec -> if (sec <= 0) "Kapalı" else "${sec} sn" },
-    crossfadeVideoBypassHint = "Müzik Videosu modunda crossfade otomatik olarak devre dışı bırakılır",
+    crossfadeVideoBypassHint = "Müzik Videosu ve aynı albümün ardışık parçalarında crossfade otomatik olarak atlanır",
 
     connectTitle = "Sonata Connect",
     connectSubtitle = "Yerel ağdaki Sonata masaüstü ve terminal oynatıcılarını keşfet ve yönet",
@@ -290,7 +290,7 @@ val RussianEcosystemStrings = EcosystemStrings(
     crossfadeDescription = "Плавное наложение конца одного трека на начало следующего (0–12 с)",
     crossfadeOff = "Выкл",
     crossfadeSecondsValue = { sec -> if (sec <= 0) "Выкл" else "${sec} с" },
-    crossfadeVideoBypassHint = "Кроссфейд автоматически отключается в режиме видеоклипа",
+    crossfadeVideoBypassHint = "Кроссфейд автоматически пропускается в режиме видеоклипа и между соседними треками одного альбома",
 
     connectTitle = "Sonata Connect",
     connectSubtitle = "Поиск и управление плеерами Sonata на ПК и в терминале по локальной сети",

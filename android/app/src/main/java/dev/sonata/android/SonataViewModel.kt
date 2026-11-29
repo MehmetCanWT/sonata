@@ -114,6 +114,7 @@ import dev.sonata.android.ui.i18n.localizeMoodTitle
 import dev.sonata.android.ui.i18n.resolveSonataStrings
 import dev.sonata.android.ui.i18n.sourcesStrings
 import dev.sonata.android.ui.screens.ServerDiagnosticState
+import dev.sonata.android.playback.CrossfadePolicy
 import dev.sonata.android.playback.LiveAutoDataProvider
 import dev.sonata.android.playback.PlaybackEligibility
 import dev.sonata.android.playback.PlaybackGenerationCounter
@@ -670,6 +671,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         speculativePrefetchJob?.cancel()
         replayGainJob?.cancel()
         videoSwitchJob?.cancel()
+        crossfadeStageJob?.cancel()
+        crossfadeStageJob = null
+        crossfadeStagedTargetKey = null
+        pendingCrossfadeShuffledTrackId = null
+        PlaybackAudioBridge.cancelActiveCrossfade()
+        PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
         runCatching { controller?.pause() }
     }
 
@@ -686,6 +693,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     internal var sleepTimerJob: Job? = null
     internal var refreshJob: Job? = null
     internal var speculativePrefetchJob: Job? = null
+    internal var crossfadeStageJob: Job? = null
     private var searchDebounceJob: Job? = null
     internal var searchJob: Job? = null
     private var recoveryJob: Job? = null
@@ -696,6 +704,9 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     private var lyricsFetchedForTrackId: String? = null
     private var activeQueuePlaylistId: String? = null
     private val playedTrackIdsInCurrentQueue = linkedSetOf<String>()
+    @Volatile private var crossfadeStagedTargetKey: String? = null
+    @Volatile private var pendingCrossfadeShuffledTrackId: String? = null
+    @Volatile private var pendingCrossfadeShuffledGeneration: Long = 0L
     @Volatile internal var prefetchedAutoplaySeedKey: String? = null
     @Volatile internal var prefetchedAutoplayTracks: List<AndroidTrack> = emptyList()
     @Volatile internal var sleepAtEndOfTrack: Boolean = false
@@ -1198,6 +1209,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     old.stopMusicOnClose != prefsState.stopMusicOnClose
                 ) {
                     applyAudioSettings(prefsState)
+                    if (old == null ||
+                        old.crossfadeEnabled != prefsState.crossfadeEnabled ||
+                        old.crossfadeSeconds != prefsState.crossfadeSeconds
+                    ) {
+                        stageCrossfadeNextIfEligible()
+                    }
                     if (old != null &&
                         old.normalizationMode != prefsState.normalizationMode &&
                         (prefsState.normalizationMode == NormalizationMode.REPLAYGAIN_TRACK ||
@@ -1580,6 +1597,9 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         PlaybackQueueBridge.onTrackEnded = {
             val gen = playbackGeneration.current
             viewModelScope.launch { onTrackEnded(gen) }
+        }
+        PlaybackQueueBridge.onCrossfadeCommitted = { trackId ->
+            handleCrossfadeCommitted(trackId)
         }
     }
 
@@ -2021,6 +2041,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                         if (preferences.state.value.repeatMode != repeatMode) {
                             preferences.update { it.copy(repeatMode = repeatMode) }
                         }
+                        stageCrossfadeNextIfEligible()
                     }
 
                     override fun onPositionDiscontinuity(
@@ -2353,6 +2374,11 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         preferences.update(transform)
         val newSettings = preferences.state.value
         applyAudioSettings(newSettings)
+        if (oldSettings.crossfadeEnabled != newSettings.crossfadeEnabled ||
+            oldSettings.crossfadeSeconds != newSettings.crossfadeSeconds
+        ) {
+            stageCrossfadeNextIfEligible()
+        }
         if (oldSettings.smartOfflineSyncEnabled != newSettings.smartOfflineSyncEnabled ||
             oldSettings.smartSyncPinnedPlaylists != newSettings.smartSyncPinnedPlaylists ||
             oldSettings.smartSyncLikedSongs != newSettings.smartSyncLikedSongs ||
@@ -2614,6 +2640,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                         canvasJob?.cancel()
                         musicVideoProbeJob?.cancel()
                         upgradeJob?.cancel()
+                        crossfadeStageJob?.cancel()
+                        crossfadeStageJob = null
+                        crossfadeStagedTargetKey = null
+                        pendingCrossfadeShuffledTrackId = null
+                        PlaybackAudioBridge.cancelActiveCrossfade()
+                        PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
                         PlaybackAudioBridge.clearEndedTransitionSuppression()
                         AudioPipelineBus.reset()
                         viewModelScope.launch(Dispatchers.Main) {
@@ -3045,6 +3077,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             } finally {
                 inFlightPrefetch.remove(track.id)
             }
+            stageCrossfadeNextIfEligible()
         }
     }
 
@@ -3077,6 +3110,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         replayGainJob?.cancel()
         musicVideoProbeJob?.cancel()
         videoSwitchJob?.cancel()
+        crossfadeStageJob?.cancel()
+        crossfadeStageJob = null
+        crossfadeStagedTargetKey = null
+        pendingCrossfadeShuffledTrackId = null
+        PlaybackAudioBridge.cancelActiveCrossfade()
+        PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
         val generation = playbackGeneration.next()
         scrobbleAndStatsTracker.onTrackStarted(
             generation = generation,
@@ -3251,6 +3290,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 resolveReplayGainForOfflineUri(track, offlineUri, generation)
                 reportTrackPlaybackToYtm(track, playbackPlaylistId)
+                stageCrossfadeNextIfEligible()
                 if (localMediaUri == null) {
                     val engine = requireEngine()
                     launchBackgroundQualityUpgrade(
@@ -3452,6 +3492,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                         ?: stream.badge
                     saveActiveTrackToPrefs(effectiveTrack, committedBadge)
                     reportTrackPlaybackToYtm(effectiveTrack, playbackPlaylistId)
+                    stageCrossfadeNextIfEligible()
 
                     // Delay upcoming queue prefetch so ExoPlayer gets full bandwidth for instant audio start.
                     val upcoming = PlaybackEligibility.selectUpcomingPrecacheCandidates(
@@ -3490,6 +3531,16 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                 }
+        }
+    }
+
+    internal fun resolveReplayGainForTrack(
+        track: AndroidTrack,
+        generation: Long = playbackGeneration.current,
+    ) {
+        val offlineUri = downloadManager.localUriFor(track.id) ?: resolveLocalContentUri(track.id)
+        if (offlineUri != null) {
+            resolveReplayGainForOfflineUri(track, offlineUri, generation)
         }
     }
 
@@ -3867,6 +3918,9 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             delay(1_200L)
             if (!isActive || !playbackGeneration.isCurrent(generation)) return@launch
             fetchEndlessContinuation(queue, currentIndex)
+            if (isActive && playbackGeneration.isCurrent(generation)) {
+                stageCrossfadeNextIfEligible()
+            }
         }
     }
 
@@ -3967,6 +4021,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         if (sleepAtEndOfTrack) {
             sleepAtEndOfTrack = false
             _sleepTimerRemainingMinutes.value = null
+            crossfadeStageJob?.cancel()
+            crossfadeStageJob = null
+            crossfadeStagedTargetKey = null
+            pendingCrossfadeShuffledTrackId = null
+            PlaybackAudioBridge.cancelActiveCrossfade()
+            PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
             PlaybackAudioBridge.clearEndedTransitionSuppression()
             controller?.pause()
             playbackClock.onSeek(0L)
@@ -4010,9 +4070,434 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         } else if (!personalOnly && settings.value.autoplayEnabled && state.activeTrack != null) {
             triggerEndlessContinuation(state, endedGeneration, stopWhenEmpty = true)
         } else {
+            crossfadeStageJob?.cancel()
+            crossfadeStageJob = null
+            crossfadeStagedTargetKey = null
+            pendingCrossfadeShuffledTrackId = null
+            PlaybackAudioBridge.cancelActiveCrossfade()
+            PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
             PlaybackAudioBridge.clearEndedTransitionSuppression()
             playbackClock.onSeek(0L)
             _uiState.update { it.copy(isPlaying = false) }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    internal fun stageCrossfadeNextIfEligible() {
+        val currentSettings = settings.value
+        val state = _uiState.value
+        val activeTrack = state.activeTrack
+        if (isRemoteConnectActive() ||
+            !currentSettings.crossfadeEnabled ||
+            clampCrossfadeSeconds(currentSettings.crossfadeSeconds) <= 0 ||
+            state.videoModeEnabled ||
+            state.repeatMode == Player.REPEAT_MODE_ONE ||
+            activeTrack == null ||
+            sleepAtEndOfTrack
+        ) {
+            crossfadeStageJob?.cancel()
+            crossfadeStageJob = null
+            crossfadeStagedTargetKey = null
+            pendingCrossfadeShuffledTrackId = null
+            PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
+            return
+        }
+
+        val personalOnly = currentSettings.personalOnlyMode
+        val activeQueue = if (personalOnly) {
+            state.queue.filter { isPersonalTrackId(it.id) }
+        } else {
+            state.queue
+        }
+        val activeIdx = if (personalOnly) {
+            activeQueue.indexOfFirst { it.id == activeTrack.id }
+        } else {
+            state.queueIndex
+        }
+        val generation = playbackGeneration.current
+
+        var fromAutoplay = false
+        var nextIndex: Int? = null
+        var nextTrack: AndroidTrack? = null
+
+        if (state.shuffleEnabled && activeQueue.size > 1) {
+            val existingShuffledId = if (pendingCrossfadeShuffledGeneration == generation) {
+                pendingCrossfadeShuffledTrackId
+            } else {
+                null
+            }
+            val existingShuffledIdx = existingShuffledId
+                ?.takeIf { it != activeTrack.id }
+                ?.let { targetId ->
+                    activeQueue.indexOfFirst {
+                        it.id == targetId &&
+                            (state.repeatMode != Player.REPEAT_MODE_OFF || it.id !in playedTrackIdsInCurrentQueue)
+                    }
+                }
+                ?.takeIf { it >= 0 }
+            if (existingShuffledIdx != null) {
+                nextIndex = existingShuffledIdx
+                nextTrack = activeQueue[existingShuffledIdx]
+            } else if (state.repeatMode == Player.REPEAT_MODE_OFF) {
+                val unplayed = activeQueue.indices.filter { idx ->
+                    idx != activeIdx && activeQueue[idx].id !in playedTrackIdsInCurrentQueue
+                }
+                if (unplayed.isNotEmpty()) {
+                    val chosen = unplayed[Random.nextInt(unplayed.size)]
+                    nextIndex = chosen
+                    nextTrack = activeQueue[chosen]
+                    pendingCrossfadeShuffledTrackId = nextTrack.id
+                    pendingCrossfadeShuffledGeneration = generation
+                }
+            } else {
+                val chosen = PlaybackEligibility.resolveNextIndex(
+                    queueSize = activeQueue.size,
+                    queueIndex = activeIdx,
+                    repeatMode = state.repeatMode,
+                    shuffleEnabled = true,
+                )
+                if (chosen != null && chosen in activeQueue.indices) {
+                    nextIndex = chosen
+                    nextTrack = activeQueue[chosen]
+                    pendingCrossfadeShuffledTrackId = nextTrack.id
+                    pendingCrossfadeShuffledGeneration = generation
+                }
+            }
+        } else {
+            pendingCrossfadeShuffledTrackId = null
+            val resolvedIdx = PlaybackEligibility.resolveNextIndex(
+                queueSize = activeQueue.size,
+                queueIndex = activeIdx,
+                repeatMode = state.repeatMode,
+                shuffleEnabled = false,
+            )
+            if (resolvedIdx != null && resolvedIdx in activeQueue.indices) {
+                nextIndex = resolvedIdx
+                nextTrack = activeQueue[resolvedIdx]
+            }
+        }
+
+        if (nextTrack == null &&
+            !personalOnly &&
+            currentSettings.autoplayEnabled &&
+            state.repeatMode == Player.REPEAT_MODE_OFF
+        ) {
+            val existingIds = activeQueue.mapTo(HashSet(activeQueue.size)) { it.id }
+            val candidate = prefetchedAutoplayTracks.firstOrNull {
+                it.id.isNotBlank() && it.id !in existingIds && it.id != activeTrack.id
+            }
+            if (candidate != null) {
+                fromAutoplay = true
+                nextTrack = candidate
+                nextIndex = activeQueue.size
+            }
+        }
+
+        if (nextTrack == null || (personalOnly && !isPersonalTrackId(nextTrack.id))) {
+            crossfadeStageJob?.cancel()
+            crossfadeStageJob = null
+            crossfadeStagedTargetKey = null
+            PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
+            return
+        }
+
+        val sameAlbum = CrossfadePolicy.isConsecutiveSameAlbum(
+            currentTrackId = activeTrack.id,
+            currentAlbum = activeTrack.album,
+            currentAlbumId = activeTrack.albumId,
+            nextTrackId = nextTrack.id,
+            nextAlbum = nextTrack.album,
+            nextAlbumId = nextTrack.albumId,
+            currentIndex = activeIdx,
+            nextIndex = if (fromAutoplay) -1 else (nextIndex ?: -1),
+            shuffleEnabled = state.shuffleEnabled,
+        )
+        if (sameAlbum) {
+            crossfadeStageJob?.cancel()
+            crossfadeStageJob = null
+            crossfadeStagedTargetKey = "$generation:${nextTrack.id}:bypassed"
+            val placeholder = MediaItem.Builder().setMediaId(nextTrack.id).build()
+            PlaybackAudioBridge.stageCrossfadeNext(nextTrack.id, placeholder, bypassed = true)
+            return
+        }
+
+        val readyKey = "$generation:${nextTrack.id}:ready"
+        val alreadyStaged = PlaybackAudioBridge.currentStagedCrossfadeNext()
+        if (crossfadeStagedTargetKey == readyKey &&
+            alreadyStaged?.trackId == nextTrack.id &&
+            !alreadyStaged.bypassed
+        ) {
+            return
+        }
+
+        if (alreadyStaged != null && alreadyStaged.trackId != nextTrack.id) {
+            PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
+        }
+
+        val resolvingKey = "$generation:${nextTrack.id}:resolving"
+        if (crossfadeStagedTargetKey == resolvingKey && crossfadeStageJob?.isActive == true) {
+            return
+        }
+        crossfadeStageJob?.cancel()
+        crossfadeStagedTargetKey = resolvingKey
+
+        val targetTrack = nextTrack
+        crossfadeStageJob = viewModelScope.launch(Dispatchers.IO) {
+            if (!isActive || !playbackGeneration.isCurrent(generation)) return@launch
+
+            val localMediaUri = resolveLocalContentUri(targetTrack.id)
+            val offlineUri = downloadManager.localUriFor(targetTrack.id) ?: localMediaUri
+            if (offlineUri != null) {
+                if (!isActive || !playbackGeneration.isCurrent(generation)) return@launch
+                val offlineItem = buildOfflineMediaItem(targetTrack, offlineUri)
+                crossfadeStagedTargetKey = readyKey
+                PlaybackAudioBridge.stageCrossfadeNext(targetTrack.id, offlineItem, bypassed = false)
+                return@launch
+            }
+
+            if (targetTrack.id.startsWith("smb:")) {
+                val parsed = SmbClient.parseTrackId(targetTrack.id) ?: return@launch
+                _uiState.value.servers.firstOrNull { it.id == parsed.first }?.let { SmbProfileRegistry.put(it) }
+                val smbStream = AndroidResolvedStream(
+                    url = SmbClient.buildStreamUri(parsed.first, parsed.second),
+                    badge = SmbClient.initialBadgeForTrack(parsed.first, parsed.second),
+                    headers = emptyList(),
+                )
+                if (!isActive || !playbackGeneration.isCurrent(generation)) return@launch
+                val item = buildMediaItem(targetTrack, smbStream)
+                crossfadeStagedTargetKey = readyKey
+                PlaybackAudioBridge.stageCrossfadeNext(targetTrack.id, item, bypassed = false)
+                return@launch
+            }
+
+            val cached = getCachedStream(targetTrack.id)
+            if (cached != null) {
+                if (!isActive || !playbackGeneration.isCurrent(generation)) return@launch
+                val item = buildMediaItem(targetTrack, cached)
+                crossfadeStagedTargetKey = readyKey
+                PlaybackAudioBridge.stageCrossfadeNext(targetTrack.id, item, bypassed = false)
+                return@launch
+            }
+
+            val remainingEstimateMs = (playbackClock.durationMs - playbackClock.positionMs).coerceAtLeast(0L)
+            if (playbackClock.positionMs < 1_500L && (playbackClock.durationMs <= 0L || remainingEstimateMs > 20_000L)) {
+                delay(1_500L)
+            }
+            if (!isActive || !playbackGeneration.isCurrent(generation)) return@launch
+
+            val afterWaitCached = getCachedStream(targetTrack.id)
+            if (afterWaitCached != null) {
+                val item = buildMediaItem(targetTrack, afterWaitCached)
+                crossfadeStagedTargetKey = readyKey
+                PlaybackAudioBridge.stageCrossfadeNext(targetTrack.id, item, bypassed = false)
+                return@launch
+            }
+
+            if (!inFlightPrefetch.add(targetTrack.id)) {
+                return@launch
+            }
+            try {
+                val engine = requireEngine()
+                val resolved = if (targetTrack.id.startsWith("jiosaavn:")) {
+                    runSuspendCatching {
+                        val js = engine.resolveJiosaavnById(targetTrack.id) ?: error("JioSaavn stream unavailable")
+                        AndroidResolvedStream(url = js.url, badge = js.badge, headers = emptyList())
+                    }.getOrNull()
+                } else {
+                    runSuspendCatching { engine.resolveStream(targetTrack) }.getOrNull()
+                }
+                if (resolved != null) {
+                    putCachedStream(targetTrack.id, resolved)
+                    if (isActive && playbackGeneration.isCurrent(generation)) {
+                        val item = buildMediaItem(targetTrack, resolved)
+                        crossfadeStagedTargetKey = readyKey
+                        PlaybackAudioBridge.stageCrossfadeNext(targetTrack.id, item, bypassed = false)
+                    }
+                }
+            } finally {
+                inFlightPrefetch.remove(targetTrack.id)
+            }
+        }
+    }
+
+    internal fun handleCrossfadeCommitted(trackId: String) {
+        val cleanId = trackId.trim()
+        if (cleanId.isEmpty()) return
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            val personalOnly = preferences.state.value.personalOnlyMode
+            val state = _uiState.value
+            val activeQueue = if (personalOnly) {
+                state.queue.filter { isPersonalTrackId(it.id) }
+            } else {
+                state.queue
+            }
+            val currentIdx = if (personalOnly) {
+                activeQueue.indexOfFirst { it.id == state.activeTrack?.id }
+            } else {
+                state.queueIndex
+            }
+
+            val expectedNonShuffleIdx = if (!state.shuffleEnabled) {
+                PlaybackEligibility.resolveNextIndex(
+                    queueSize = activeQueue.size,
+                    queueIndex = currentIdx,
+                    repeatMode = state.repeatMode,
+                    shuffleEnabled = false,
+                )
+            } else {
+                null
+            }
+            var committedQueue = activeQueue
+            var committedIndex = when {
+                expectedNonShuffleIdx != null &&
+                    expectedNonShuffleIdx in activeQueue.indices &&
+                    activeQueue[expectedNonShuffleIdx].id == cleanId -> expectedNonShuffleIdx
+                else -> activeQueue.indexOfFirst { it.id == cleanId }
+            }
+            var committedTrack: AndroidTrack? = activeQueue.getOrNull(committedIndex)
+
+            if (committedTrack == null && !personalOnly && settings.value.autoplayEnabled) {
+                val autoplayIdx = prefetchedAutoplayTracks.indexOfFirst { it.id == cleanId }
+                if (autoplayIdx >= 0) {
+                    val extension = prefetchedAutoplayTracks
+                    val extended = activeQueue + extension
+                    committedQueue = extended
+                    committedIndex = activeQueue.size + autoplayIdx
+                    committedTrack = extended[committedIndex]
+                    activeQueuePlaylistId = null
+                    prefetchedAutoplaySeedKey = null
+                    prefetchedAutoplayTracks = emptyList()
+                }
+            }
+
+            if (committedTrack == null || committedIndex !in committedQueue.indices) {
+                Log.w("SonataStream", "Crossfade commit ignored for unknown track=$cleanId")
+                return@launch
+            }
+
+            playJob?.cancel()
+            upgradeJob?.cancel()
+            recoveryJob?.cancel()
+            autoplayJob?.cancel()
+            autoplayPrefetchJob?.cancel()
+            speculativePrefetchJob?.cancel()
+            lyricsJob?.cancel()
+            canvasJob?.cancel()
+            replayGainJob?.cancel()
+            musicVideoProbeJob?.cancel()
+            videoSwitchJob?.cancel()
+            crossfadeStageJob?.cancel()
+            crossfadeStageJob = null
+            crossfadeStagedTargetKey = null
+            pendingCrossfadeShuffledTrackId = null
+
+            val generation = playbackGeneration.next()
+            playedTrackIdsInCurrentQueue.add(committedTrack.id)
+            scrobbleAndStatsTracker.onTrackStarted(
+                generation = generation,
+                track = committedTrack,
+                sourceTag = ScrobbleAndStatsTracker.inferSourceTag(committedTrack.id),
+                startedAtUnixSecs = System.currentTimeMillis() / 1000L,
+            )
+
+            val localMediaUri = resolveLocalContentUri(committedTrack.id)
+            val cachedStream = getCachedStream(committedTrack.id)
+            val offlineRecord = if (localMediaUri == null) {
+                downloads.value.firstOrNull { it.videoId == committedTrack.id }
+            } else {
+                null
+            }
+            val initialRawBadge = when {
+                localMediaUri != null -> resolveLocalInitialBadge(committedTrack.id)
+                offlineRecord != null -> {
+                    val offlineLabel = uiStrings().offlineLabel
+                    offlineRecord.codec?.takeIf { it.isNotBlank() }?.let { "$offlineLabel · $it" } ?: offlineLabel
+                }
+                cachedStream != null -> stripServerLabelsFromBadge(cachedStream.badge)
+                committedTrack.id.startsWith("smb:") -> {
+                    val parsed = SmbClient.parseTrackId(committedTrack.id)
+                    if (parsed != null) SmbClient.initialBadgeForTrack(parsed.first, parsed.second) else ""
+                }
+                else -> ""
+            }
+            if (initialRawBadge.isNotBlank()) {
+                baseStreamBadges[committedTrack.id] = initialRawBadge
+            } else {
+                baseStreamBadges.remove(committedTrack.id)
+            }
+            val displayBadge = resolveDisplayBadgeForTrack(committedTrack.id, initialRawBadge)
+
+            playbackClock.resetForTrack((committedTrack.durationSecs?.toLong() ?: 0L) * 1000L)
+            controller?.let { ctrl ->
+                if (ctrl.currentMediaItem?.mediaId == committedTrack.id) {
+                    playbackClock.sync(
+                        positionMs = ctrl.currentPosition.coerceAtLeast(0L),
+                        durationMs = ctrl.duration.coerceAtLeast(0L),
+                    )
+                }
+            }
+
+            _uiState.update {
+                it.copy(
+                    queue = committedQueue,
+                    queueIndex = committedIndex,
+                    activeTrack = committedTrack,
+                    streamBadge = displayBadge,
+                    status = uiStrings().playingTrackStatus(committedTrack.title),
+                    isPlaying = true,
+                    isBuffering = false,
+                    isUpgradingQuality = false,
+                    lyrics = emptyList(),
+                    lyricsLoading = true,
+                    lyricsUnavailable = false,
+                    musicVideoCandidate = null,
+                    videoModeEnabled = false,
+                    videoFullscreen = false,
+                    videoLoading = false,
+                    availableVideoQualities = emptyList(),
+                    activeVideoQualityLabel = "",
+                    activeVideoQualityHeight = 0,
+                )
+            }
+
+            lyricsFetchedForTrackId = null
+            if ((committedTrack.durationSecs ?: 0uL) > 0uL ||
+                committedTrack.id.startsWith("smb:") ||
+                committedTrack.id.startsWith("local:")
+            ) {
+                fetchLyricsInBackground(committedTrack, generation)
+            }
+            if (!personalOnly) {
+                resolveCanvasForTrack(committedTrack, generation)
+                probeMusicVideoForTrack(committedTrack, generation)
+            }
+
+            val playbackPlaylistId = resolvePlaybackPlaylistId(committedTrack, null)
+            saveActiveTrackToPrefs(committedTrack, displayBadge)
+            viewModelScope.launch(Dispatchers.IO) {
+                recordLastPlayed(committedTrack)
+                if (!personalOnly) {
+                    maybePrefetchEndlessAutoplay(committedQueue, committedIndex, generation)
+                }
+                resolveReplayGainForTrack(committedTrack, generation)
+                reportTrackPlaybackToYtm(committedTrack, playbackPlaylistId)
+
+                val upcoming = PlaybackEligibility.selectUpcomingPrecacheCandidates(
+                    queue = committedQueue,
+                    currentIndex = committedIndex,
+                    lookaheadCount = 2,
+                )
+                if (upcoming.isNotEmpty()) {
+                    prefetchStreams(
+                        tracks = upcoming,
+                        delayMs = 1_500L,
+                        cancelPrevious = true,
+                        expectedGeneration = generation,
+                    )
+                }
+            }
+
+            stageCrossfadeNextIfEligible()
         }
     }
 
@@ -4025,12 +4510,15 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         runCatching { controller?.repeatMode = next }
         _uiState.update { it.copy(repeatMode = next) }
         preferences.update { it.copy(repeatMode = next) }
+        stageCrossfadeNextIfEligible()
     }
 
     fun toggleShuffle() {
         val next = !_uiState.value.shuffleEnabled
         _uiState.update { it.copy(shuffleEnabled = next) }
         preferences.update { it.copy(shuffleEnabled = next) }
+        pendingCrossfadeShuffledTrackId = null
+        stageCrossfadeNextIfEligible()
     }
 
     fun toggleAutoplay() {
@@ -4189,6 +4677,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     fun transferQueueToConnectDevice() = transferQueueToConnectDeviceImpl()
 
     override fun onCleared() {
+        crossfadeStageJob?.cancel()
+        crossfadeStageJob = null
+        crossfadeStagedTargetKey = null
+        pendingCrossfadeShuffledTrackId = null
+        PlaybackAudioBridge.cancelActiveCrossfade()
+        PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
         PlaybackQueueBridge.reset()
         PlaybackAudioBridge.clearEndedTransitionSuppression()
         CanvasResolver.detachGateway()

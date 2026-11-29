@@ -1597,6 +1597,7 @@ internal fun SonataViewModel.enqueueCollectionNextImpl(browseId: String) {
         _uiState.update {
             it.copy(queue = mutable, status = uiStrings().addedToPlayNextStatus(tracks.size))
         }
+        stageCrossfadeNextIfEligible()
         syncRemoteQueueIfConnectedImpl(
             updatedQueue = mutable,
             queueIndex = current.queueIndex,
@@ -1624,6 +1625,7 @@ internal fun SonataViewModel.enqueueCollectionLaterImpl(browseId: String) {
                 status = uiStrings().addedToQueueStatus(tracks.size),
             )
         }
+        stageCrossfadeNextIfEligible()
         syncRemoteQueueIfConnectedImpl(
             updatedQueue = updated,
             queueIndex = current.queueIndex,
@@ -1654,6 +1656,7 @@ internal fun SonataViewModel.playNextImpl(track: AndroidTrack) {
     val mutable = queue.toMutableList()
     mutable.add(insertIndex, track)
     _uiState.update { it.copy(queue = mutable, status = uiStrings().playingNextStatus(track.title)) }
+    stageCrossfadeNextIfEligible()
     syncRemoteQueueIfConnectedImpl(
         updatedQueue = mutable,
         queueIndex = current.queueIndex,
@@ -1672,6 +1675,7 @@ internal fun SonataViewModel.addToQueueImpl(track: AndroidTrack) {
     _uiState.update {
         it.copy(queue = updated, status = uiStrings().addedTrackToQueueStatus(track.title))
     }
+    stageCrossfadeNextIfEligible()
     syncRemoteQueueIfConnectedImpl(
         updatedQueue = updated,
         queueIndex = current.queueIndex,

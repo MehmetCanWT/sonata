@@ -88,6 +88,10 @@ internal fun SonataViewModel.onPersonalOnlyModeChangedImpl(enabled: Boolean) {
             playJob?.cancel()
             lyricsJob?.cancel()
             upgradeJob?.cancel()
+            crossfadeStageJob?.cancel()
+            crossfadeStageJob = null
+            PlaybackAudioBridge.cancelActiveCrossfade()
+            PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
             PlaybackAudioBridge.clearEndedTransitionSuppression()
             PlaybackAudioBridge.setVideoModePlayback(false)
             AudioPipelineBus.reset()
@@ -153,6 +157,7 @@ internal fun SonataViewModel.onPersonalOnlyModeChangedImpl(enabled: Boolean) {
             )
         }
         scanLocalMusic()
+        stageCrossfadeNextIfEligible()
     } else {
         lastHomeExploreFetchAtMs = 0L
         lastRadioFetchAtMs = 0L

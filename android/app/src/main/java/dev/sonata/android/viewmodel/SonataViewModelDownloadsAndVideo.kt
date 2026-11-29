@@ -668,15 +668,18 @@ internal fun SonataViewModel.setSleepTimerImpl(minutes: Int?) {
     if (minutes == null) {
         sleepAtEndOfTrack = false
         _sleepTimerRemainingMinutes.value = null
+        stageCrossfadeNextIfEligible()
         return
     }
     if (minutes <= 0) {
         sleepAtEndOfTrack = true
         _sleepTimerRemainingMinutes.value = 0
+        stageCrossfadeNextIfEligible()
         return
     }
     sleepAtEndOfTrack = false
     _sleepTimerRemainingMinutes.value = minutes
+    stageCrossfadeNextIfEligible()
     sleepTimerJob = viewModelScope.launch {
         try {
             var remaining = minutes
@@ -846,6 +849,10 @@ internal fun SonataViewModel.enableVideoModeImpl() {
     val generation = playbackGeneration.current
     videoSwitchJob?.cancel()
     upgradeJob?.cancel()
+    crossfadeStageJob?.cancel()
+    crossfadeStageJob = null
+    PlaybackAudioBridge.cancelActiveCrossfade()
+    PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
     PlaybackAudioBridge.applyCrossfade(false, settings.value.crossfadeSeconds)
     videoSwitchJob = viewModelScope.launch(Dispatchers.IO) {
         _uiState.update {
@@ -1167,6 +1174,7 @@ internal fun SonataViewModel.disableVideoModeImpl() {
                 }
             }
             resolveReplayGainForOfflineUri(track, offlineUri, generation)
+            stageCrossfadeNextIfEligible()
             val displayOfflineBadge = resolveDisplayBadgeForTrack(track.id, offlineBadge)
             _uiState.update {
                 if (isGenerationActive(generation, track.id)) {
@@ -1210,6 +1218,7 @@ internal fun SonataViewModel.disableVideoModeImpl() {
             }
         }
         val displayAudioBadge = resolveDisplayBadgeForTrack(track.id, stream.badge)
+        stageCrossfadeNextIfEligible()
         _uiState.update {
             if (isGenerationActive(generation, track.id)) {
                 it.copy(

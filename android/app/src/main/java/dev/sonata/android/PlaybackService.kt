@@ -66,6 +66,7 @@ import dev.sonata.android.data.parseHttpContentLength
 import dev.sonata.android.data.parseHttpContentRangeTotal
 import dev.sonata.android.data.pcmEncodingToBitDepth
 import dev.sonata.android.data.resolveMeasuredBitrateKbps
+import dev.sonata.android.playback.CrossfadePolicy
 import dev.sonata.android.playback.EndedStateTransitionGuard
 import dev.sonata.android.playback.SonataAutoBrowser
 import dev.sonata.android.playback.SonataDspAudioProcessor
@@ -116,6 +117,9 @@ internal object PlaybackQueueBridge {
     @Volatile
     var onPlayMediaId: (String) -> Unit = defaultStringUnit
 
+    @Volatile
+    var onCrossfadeCommitted: (String) -> Unit = defaultStringUnit
+
     fun reset() {
         canSkipNext = defaultFalse
         canSkipPrevious = defaultFalse
@@ -125,6 +129,7 @@ internal object PlaybackQueueBridge {
         onPlayFromEmpty = defaultUnit
         onTrackEnded = defaultUnit
         onPlayMediaId = defaultStringUnit
+        onCrossfadeCommitted = defaultStringUnit
     }
 
     fun hasActiveCallbacks(): Boolean {
@@ -135,9 +140,19 @@ internal object PlaybackQueueBridge {
             onSkipPrevious !== defaultUnit ||
             onPlayFromEmpty !== defaultUnit ||
             onTrackEnded !== defaultUnit ||
-            onPlayMediaId !== defaultStringUnit
+            onPlayMediaId !== defaultStringUnit ||
+            onCrossfadeCommitted !== defaultStringUnit
     }
 }
+
+/**
+ * Next track staged by [SonataViewModel] for dual-deck overlap crossfade in [PlaybackService].
+ */
+data class StagedCrossfadeNext(
+    val trackId: String,
+    val mediaItem: MediaItem,
+    val bypassed: Boolean,
+)
 
 enum class CrossfadePhase {
     FADE_OUT,
@@ -490,6 +505,9 @@ object PlaybackAudioBridge {
     private var sleepFadeMultiplier: Float = 1.0f
 
     @Volatile
+    private var stagedCrossfadeNext: StagedCrossfadeNext? = null
+
+    @Volatile
     var stopMusicOnClose: Boolean = false
 
     internal val autoBrowser = SonataAutoBrowser()
@@ -561,6 +579,16 @@ object PlaybackAudioBridge {
     }
 
     internal fun isSkipSilenceEnabled(): Boolean = skipSilenceEnabled
+
+    internal fun currentPlaybackSpeed(): Float = playbackSpeed
+
+    internal fun currentEqEnabled(): Boolean = eqEnabled
+
+    internal fun currentEqBandsDb(): List<Float> = eqBandsDb
+
+    internal fun currentNormalizationMode(): NormalizationMode = normalizationMode
+
+    internal fun currentSleepFadeMultiplier(): Float = sleepFadeMultiplier
 
     fun applyPlaybackSpeed(speed: Float) {
         val clamped = if (speed.isFinite()) speed.coerceIn(0.5f, 2.0f) else 1.0f
@@ -726,6 +754,38 @@ object PlaybackAudioBridge {
         activeService?.applySleepFadeMultiplierInternal(clamped)
     }
 
+    fun stageCrossfadeNext(
+        trackId: String?,
+        mediaItem: MediaItem?,
+        bypassed: Boolean,
+    ) {
+        val cleanId = trackId?.trim()?.takeIf { it.isNotEmpty() }
+        val next = if (cleanId != null && mediaItem != null) {
+            StagedCrossfadeNext(
+                trackId = cleanId,
+                mediaItem = mediaItem,
+                bypassed = bypassed,
+            )
+        } else {
+            null
+        }
+        stagedCrossfadeNext = next
+        activeService?.onStagedCrossfadeNextUpdated(next)
+    }
+
+    internal fun currentStagedCrossfadeNext(): StagedCrossfadeNext? = stagedCrossfadeNext
+
+    internal fun clearStagedCrossfadeIfMatches(trackId: String) {
+        val current = stagedCrossfadeNext ?: return
+        if (current.trackId == trackId) {
+            stagedCrossfadeNext = null
+        }
+    }
+
+    internal fun cancelActiveCrossfade() {
+        activeService?.cancelActiveCrossfadeInternal()
+    }
+
     internal fun clearEndedTransitionSuppression() {
         activeService?.clearEndedTransitionSuppressionInternal()
     }
@@ -806,13 +866,35 @@ object PlaybackAudioBridge {
 class PlaybackService : MediaLibraryService() {
     private var mediaSession: MediaLibrarySession? = null
     private var exoPlayerInstance: ExoPlayer? = null
+    private var outgoingPlayer: ExoPlayer? = null
+    private var standbyPlayer: ExoPlayer? = null
     @OptIn(UnstableApi::class)
     private var videoSourceFactory: ProgressiveMediaSource.Factory? = null
+    @OptIn(UnstableApi::class)
+    private var cachedSimpleCache: SimpleCache? = null
+    @OptIn(UnstableApi::class)
+    private var sharedLoadControl: DefaultLoadControl? = null
+    private var sharedMediaDataSourceFactory: DataSource.Factory? = null
     private var attachedTextureView: TextureView? = null
     private var playerHandler: Handler? = null
     private var dspProcessor: SonataDspAudioProcessor? = null
+    private var outgoingDspProcessor: SonataDspAudioProcessor? = null
+    private var standbyDspProcessor: SonataDspAudioProcessor? = null
+    private var standbyPreparedTrackId: String? = null
+    private var standbyPrepareStartedMs: Long = 0L
+    private var standbyFailedTrackId: String? = null
+    private var standbyReplayGainTags: ParsedReplayGainTags? = null
+    private var activeOverlapDurationMs: Long = 0L
+    private var activeOverlapElapsedMs: Long = 0L
+    private var activeOverlapLastTickMs: Long = 0L
+    private var activeOverlapOutgoingPaused: Boolean = false
     private var audioManager: AudioManager? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
+
+    private val musicAudioAttributes: AudioAttributes = AudioAttributes.Builder()
+        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+        .setUsage(C.USAGE_MEDIA)
+        .build()
 
     @Volatile
     private var gaplessEnabledFlag: Boolean = true
@@ -866,6 +948,7 @@ class PlaybackService : MediaLibraryService() {
         val upstreamFactory = DefaultDataSource.Factory(this, chunkedHttpFactory)
         videoSourceFactory = ProgressiveMediaSource.Factory(upstreamFactory)
         val simpleCache = getOrCreateCache(this)
+        cachedSimpleCache = simpleCache
         val cacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(simpleCache)
             .setUpstreamDataSourceFactory(upstreamFactory)
@@ -875,7 +958,7 @@ class PlaybackService : MediaLibraryService() {
             )
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
-        val loadControl = DefaultLoadControl.Builder()
+        sharedLoadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ 15_000,
                 /* maxBufferMs = */ 50_000,
@@ -885,8 +968,37 @@ class PlaybackService : MediaLibraryService() {
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-        val processor = SonataDspAudioProcessor()
+        sharedMediaDataSourceFactory = SmbAwareDataSourceFactory(
+            smbFactory = SmbDataSourceFactory(),
+            fallbackFactory = cacheDataSourceFactory,
+        )
+
+        val (exoPlayer, processor) = buildDeckPlayer(handleAudioFocus = true)
         dspProcessor = processor
+        exoPlayerInstance = exoPlayer
+        playerHandler = Handler(exoPlayer.applicationLooper)
+        registerOutputDeviceCallback(playerHandler)
+        PlaybackAudioBridge.activeService = this
+        PlaybackAudioBridge.syncAllTo(this)
+
+        val sessionPlayer = createSessionPlayer(exoPlayer)
+        mediaSession = MediaLibrarySession.Builder(this, sessionPlayer, createLibrarySessionCallback())
+            .build()
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun createSessionPlayer(delegate: ExoPlayer): QueueAwarePlayer =
+        QueueAwarePlayer(
+            delegate = delegate,
+            endedTransitionGuard = endedTransitionGuard,
+            onPauseOverride = ::handleOverlapPause,
+            onPlayOverride = ::handleOverlapPlay,
+            onCancelOverlapOverride = ::cancelActiveOverlap,
+        )
+
+    @OptIn(UnstableApi::class)
+    private fun buildDeckPlayer(handleAudioFocus: Boolean): Pair<ExoPlayer, SonataDspAudioProcessor> {
+        val processor = SonataDspAudioProcessor()
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -900,135 +1012,195 @@ class PlaybackService : MediaLibraryService() {
                     .build()
             }
         }
-
-        val mediaDataSourceFactory = SmbAwareDataSourceFactory(
-            smbFactory = SmbDataSourceFactory(),
-            fallbackFactory = cacheDataSourceFactory,
-        )
-
+        val simpleCache = cachedSimpleCache ?: getOrCreateCache(this).also { cachedSimpleCache = it }
+        val dataSourceFactory = requireNotNull(sharedMediaDataSourceFactory)
+        val loadControl = requireNotNull(sharedLoadControl)
         val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(mediaDataSourceFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setLoadControl(loadControl)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                    .setUsage(C.USAGE_MEDIA)
-                    .build(),
-                true
-            )
+            .setAudioAttributes(musicAudioAttributes, handleAudioFocus)
             .setHandleAudioBecomingNoisy(true)
             .build()
         exoPlayer.repeatMode = Player.REPEAT_MODE_OFF
+        exoPlayer.pauseAtEndOfMediaItems = !gaplessEnabledFlag
         exoPlayer.addAnalyticsListener(createPipelineAnalyticsListener(exoPlayer, simpleCache))
-        exoPlayer.addListener(object : Player.Listener {
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                crossfadeActiveItemToken += 1
-                crossfadeFadeOutTriggeredToken = -1
-                crossfadeAdvanceDispatchedToken = -1
-                crossfadeFadeOutStartRemainingMs = 0L
-                if (!pendingCrossfadeFadeIn || !crossfadeEnabledFlag || videoModePlaybackActive || mediaItem == null) {
-                    pendingCrossfadeFadeIn = false
-                    crossfadeFadeInDurationMs = 0L
-                    dspProcessor?.setCrossfadeMultiplier(1f)
-                }
-                resetPipelineForMediaItem(mediaItem)
-                PlaybackAudioBridge.onMediaItemTransition(mediaItem?.mediaId)
-                maybeScheduleCrossfadeMonitor()
-            }
+        exoPlayer.addListener(createDeckPlayerListener(exoPlayer, simpleCache))
+        return exoPlayer to processor
+    }
 
-            override fun onMetadata(metadata: Metadata) {
+    @OptIn(UnstableApi::class)
+    private fun createDeckPlayerListener(
+        exoPlayer: ExoPlayer,
+        simpleCache: SimpleCache,
+    ): Player.Listener = object : Player.Listener {
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (exoPlayer !== exoPlayerInstance) return
+            cancelActiveOverlap()
+            crossfadeActiveItemToken += 1
+            crossfadeFadeOutTriggeredToken = -1
+            crossfadeAdvanceDispatchedToken = -1
+            crossfadeFadeOutStartRemainingMs = 0L
+            if (!pendingCrossfadeFadeIn || !crossfadeEnabledFlag || videoModePlaybackActive || mediaItem == null) {
+                pendingCrossfadeFadeIn = false
+                crossfadeFadeInDurationMs = 0L
+                dspProcessor?.setCrossfadeMultiplier(1f)
+            }
+            resetPipelineForMediaItem(mediaItem)
+            PlaybackAudioBridge.onMediaItemTransition(mediaItem?.mediaId)
+            maybeScheduleCrossfadeMonitor()
+        }
+
+        override fun onMetadata(metadata: Metadata) {
+            if (exoPlayer === standbyPlayer) {
                 extractReplayGainFromMedia3Metadata(metadata)?.let { tags ->
-                    PlaybackAudioBridge.applyTrackReplayGain(
-                        trackGainDb = tags.trackGainDb,
-                        albumGainDb = tags.albumGainDb,
-                        trackPeak = tags.trackPeak,
-                        albumPeak = tags.albumPeak,
-                        mediaId = exoPlayer.currentMediaItem?.mediaId,
-                    )
+                    standbyReplayGainTags = tags
                 }
+                return
             }
+            if (exoPlayer !== exoPlayerInstance) return
+            extractReplayGainFromMedia3Metadata(metadata)?.let { tags ->
+                PlaybackAudioBridge.applyTrackReplayGain(
+                    trackGainDb = tags.trackGainDb,
+                    albumGainDb = tags.albumGainDb,
+                    trackPeak = tags.trackPeak,
+                    albumPeak = tags.albumPeak,
+                    mediaId = exoPlayer.currentMediaItem?.mediaId,
+                )
+            }
+        }
 
-            override fun onTracksChanged(tracks: Tracks) {
+        override fun onTracksChanged(tracks: Tracks) {
+            if (exoPlayer === standbyPlayer) {
                 val activeFormat = findSelectedAudioFormat(tracks)
                 extractReplayGainFromMedia3Metadata(activeFormat?.metadata)?.let { tags ->
-                    PlaybackAudioBridge.applyTrackReplayGain(
-                        trackGainDb = tags.trackGainDb,
-                        albumGainDb = tags.albumGainDb,
-                        trackPeak = tags.trackPeak,
-                        albumPeak = tags.albumPeak,
-                        mediaId = exoPlayer.currentMediaItem?.mediaId,
-                    )
+                    standbyReplayGainTags = tags
                 }
+                return
             }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                val pendingAutoAdvance = playbackState == Player.STATE_ENDED &&
-                    exoPlayer.repeatMode != Player.REPEAT_MODE_ONE &&
-                    PlaybackQueueBridge.shouldAutoAdvanceOnEnd()
-                val alreadyDispatchedByCrossfade =
-                    crossfadeAdvanceDispatchedToken == crossfadeActiveItemToken
-                val suppressed = endedTransitionGuard.onUnderlyingPlaybackStateChanged(
-                    rawState = playbackState,
-                    hasPendingNextTransition = pendingAutoAdvance,
+            if (exoPlayer !== exoPlayerInstance) return
+            val activeFormat = findSelectedAudioFormat(tracks)
+            extractReplayGainFromMedia3Metadata(activeFormat?.metadata)?.let { tags ->
+                PlaybackAudioBridge.applyTrackReplayGain(
+                    trackGainDb = tags.trackGainDb,
+                    albumGainDb = tags.albumGainDb,
+                    trackPeak = tags.trackPeak,
+                    albumPeak = tags.albumPeak,
+                    mediaId = exoPlayer.currentMediaItem?.mediaId,
                 )
-                if (suppressed && !alreadyDispatchedByCrossfade) {
-                    Log.i(TAG, "STATE_ENDED with pending next track; keeping foreground service alive during transition")
-                    PlaybackQueueBridge.onTrackEnded()
-                }
-                if (playbackState == Player.STATE_READY) {
-                    refreshFormatTelemetryIfPossible(exoPlayer, simpleCache)
-                }
+            }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (exoPlayer === standbyPlayer) {
                 if (playbackState == Player.STATE_READY && exoPlayer.isPlaying) {
-                    maybeStartCrossfadeFadeIn()
-                    maybeScheduleCrossfadeMonitor()
-                } else if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
-                    if (playbackState == Player.STATE_IDLE) {
-                        resetCrossfadeState()
-                    }
-                }
-            }
-
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) {
-                    maybeStartCrossfadeFadeIn()
-                    maybeScheduleCrossfadeMonitor()
-                } else if (crossfadeFadeOutTriggeredToken != crossfadeActiveItemToken) {
-                    dspProcessor?.setCrossfadeMultiplier(1f)
-                }
-            }
-
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                endedTransitionGuard.onPlayWhenReadyChanged(playWhenReady)
-                if (!playWhenReady) {
-                    cancelCrossfadeMonitor()
-                } else {
+                    stepCrossfadeMonitor()
                     maybeScheduleCrossfadeMonitor()
                 }
+                return
             }
-
-            override fun onPlayerError(error: PlaybackException) {
-                endedTransitionGuard.clear()
+            if (exoPlayer === outgoingPlayer) {
+                if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
+                    finishActiveOverlap()
+                }
+                return
+            }
+            if (exoPlayer !== exoPlayerInstance) return
+            val pendingAutoAdvance = playbackState == Player.STATE_ENDED &&
+                exoPlayer.repeatMode != Player.REPEAT_MODE_ONE &&
+                PlaybackQueueBridge.shouldAutoAdvanceOnEnd()
+            val alreadyDispatchedByCrossfade =
+                crossfadeAdvanceDispatchedToken == crossfadeActiveItemToken
+            val suppressed = endedTransitionGuard.onUnderlyingPlaybackStateChanged(
+                rawState = playbackState,
+                hasPendingNextTransition = pendingAutoAdvance,
+            )
+            if (suppressed && !alreadyDispatchedByCrossfade) {
+                Log.i(TAG, "STATE_ENDED with pending next track; keeping foreground service alive during transition")
+                PlaybackQueueBridge.onTrackEnded()
+            }
+            if (playbackState == Player.STATE_READY) {
+                refreshFormatTelemetryIfPossible(exoPlayer, simpleCache)
+            }
+            if (playbackState == Player.STATE_READY && exoPlayer.isPlaying) {
+                maybeStartCrossfadeFadeIn()
+                maybeScheduleCrossfadeMonitor()
+            } else if (playbackState == Player.STATE_IDLE) {
                 resetCrossfadeState()
             }
+        }
 
-            override fun onVideoSizeChanged(videoSize: VideoSize) {
-                if (videoSize.width > 0 && videoSize.height > 0) {
-                    val ratio = (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) /
-                        videoSize.height.toFloat()
-                    PlaybackAudioBridge.updateVideoAspectRatio(ratio)
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (exoPlayer === standbyPlayer) {
+                if (isPlaying && exoPlayer.playbackState == Player.STATE_READY) {
+                    stepCrossfadeMonitor()
+                    maybeScheduleCrossfadeMonitor()
+                }
+                return
+            }
+            if (exoPlayer !== exoPlayerInstance) return
+            if (isPlaying) {
+                maybeStartCrossfadeFadeIn()
+                maybeScheduleCrossfadeMonitor()
+            } else if (outgoingPlayer == null && crossfadeFadeOutTriggeredToken != crossfadeActiveItemToken) {
+                dspProcessor?.setCrossfadeMultiplier(1f)
+            }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (exoPlayer !== exoPlayerInstance) return
+            endedTransitionGuard.onPlayWhenReadyChanged(playWhenReady)
+            if (!playWhenReady) {
+                cancelCrossfadeMonitor()
+            } else {
+                maybeScheduleCrossfadeMonitor()
+            }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (exoPlayer !== exoPlayerInstance) return
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                if (outgoingPlayer != null || standbyPlayer != null) {
+                    cancelActiveOverlap()
                 }
             }
-        })
+        }
 
-        exoPlayerInstance = exoPlayer
-        playerHandler = Handler(exoPlayer.applicationLooper)
-        registerOutputDeviceCallback(playerHandler)
-        PlaybackAudioBridge.activeService = this
-        PlaybackAudioBridge.syncAllTo(this)
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            if (exoPlayer !== exoPlayerInstance) return
+            if (repeatMode == Player.REPEAT_MODE_ONE) {
+                resetCrossfadeState()
+            } else {
+                maybeScheduleCrossfadeMonitor()
+            }
+        }
 
-        val sessionPlayer = QueueAwarePlayer(exoPlayer, endedTransitionGuard)
-        mediaSession = MediaLibrarySession.Builder(this, sessionPlayer, createLibrarySessionCallback())
-            .build()
+        override fun onPlayerError(error: PlaybackException) {
+            if (exoPlayer === standbyPlayer) {
+                standbyFailedTrackId = standbyPreparedTrackId
+                releaseStandbyDeck()
+                return
+            }
+            if (exoPlayer === outgoingPlayer) {
+                finishActiveOverlap()
+                return
+            }
+            if (exoPlayer !== exoPlayerInstance) return
+            endedTransitionGuard.clear()
+            resetCrossfadeState()
+        }
+
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            if (exoPlayer !== exoPlayerInstance) return
+            if (videoSize.width > 0 && videoSize.height > 0) {
+                val ratio = (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) /
+                    videoSize.height.toFloat()
+                PlaybackAudioBridge.updateVideoAspectRatio(ratio)
+            }
+        }
     }
 
     @OptIn(UnstableApi::class)
@@ -1041,6 +1213,7 @@ class PlaybackService : MediaLibraryService() {
             format: Format,
             decoderReuseEvaluation: DecoderReuseEvaluation?,
         ) {
+            if (exoPlayer !== exoPlayerInstance) return
             val tracksFormat = findSelectedAudioFormat(exoPlayer.currentTracks)
             publishFormatTelemetry(
                 exoPlayer = exoPlayer,
@@ -1054,6 +1227,7 @@ class PlaybackService : MediaLibraryService() {
             eventTime: AnalyticsListener.EventTime,
             tracks: Tracks,
         ) {
+            if (exoPlayer !== exoPlayerInstance) return
             val activeFormat = findSelectedAudioFormat(tracks)
             val decoderFormat = exoPlayer.audioFormat
             if (activeFormat != null || decoderFormat != null) {
@@ -1073,6 +1247,7 @@ class PlaybackService : MediaLibraryService() {
             loadEventInfo: LoadEventInfo,
             mediaLoadData: MediaLoadData,
         ) {
+            if (exoPlayer !== exoPlayerInstance) return
             if (mediaLoadData.dataType != C.DATA_TYPE_MEDIA) return
             val uriString = exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString()
                 ?: loadEventInfo.uri.toString()
@@ -1107,6 +1282,7 @@ class PlaybackService : MediaLibraryService() {
             eventTime: AnalyticsListener.EventTime,
             isPlaying: Boolean,
         ) {
+            if (exoPlayer !== exoPlayerInstance) return
             publishSourceOnly(exoPlayer, simpleCache)
             if (isPlaying && AudioPipelineBus.info.value.bitrateKbps <= 0) {
                 refreshFormatTelemetryIfPossible(exoPlayer, simpleCache)
@@ -1123,6 +1299,7 @@ class PlaybackService : MediaLibraryService() {
             eventTime: AnalyticsListener.EventTime,
             audioSessionId: Int,
         ) {
+            if (exoPlayer !== exoPlayerInstance) return
             if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
                 PlaybackAudioBridge.syncAllTo(this@PlaybackService)
             }
@@ -1426,7 +1603,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun togglePlayPauseFromWidget(): Boolean {
-        val player = exoPlayerInstance ?: return false
+        val sessionPlayer = mediaSession?.player
+        val player = sessionPlayer ?: exoPlayerInstance ?: return false
         if (player.mediaItemCount <= 0) return false
         if (player.isPlaying) {
             player.pause()
@@ -1437,27 +1615,27 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun applyPlaybackSpeedInternal(speed: Float) {
-        val player = exoPlayerInstance ?: return
+        val clamped = speed.coerceIn(0.5f, 2.0f)
         postOnPlayer {
-            runCatching { player.setPlaybackSpeed(speed.coerceIn(0.5f, 2.0f)) }
+            runCatching { exoPlayerInstance?.setPlaybackSpeed(clamped) }
+            runCatching { standbyPlayer?.setPlaybackSpeed(clamped) }
         }
     }
 
     @OptIn(UnstableApi::class)
     internal fun applySkipSilenceInternal(enabled: Boolean) {
-        val player = exoPlayerInstance ?: return
         postOnPlayer {
-            runCatching {
-                player.skipSilenceEnabled = if (videoModePlaybackActive) false else enabled
-            }
+            val effective = if (videoModePlaybackActive) false else enabled
+            runCatching { exoPlayerInstance?.skipSilenceEnabled = effective }
+            runCatching { standbyPlayer?.skipSilenceEnabled = effective }
         }
     }
 
     @OptIn(UnstableApi::class)
     internal fun setVideoModePlaybackInternal(active: Boolean) {
         videoModePlaybackActive = active
-        val player = exoPlayerInstance ?: return
         postOnPlayer {
+            val player = exoPlayerInstance ?: return@postOnPlayer
             runCatching {
                 player.skipSilenceEnabled = if (active) false else PlaybackAudioBridge.isSkipSilenceEnabled()
                 if (active) {
@@ -1474,16 +1652,16 @@ class PlaybackService : MediaLibraryService() {
     @OptIn(UnstableApi::class)
     internal fun applyGaplessInternal(enabled: Boolean) {
         gaplessEnabledFlag = enabled
-        val player = exoPlayerInstance ?: return
         postOnPlayer {
-            runCatching {
-                player.pauseAtEndOfMediaItems = !enabled
-            }
+            runCatching { exoPlayerInstance?.pauseAtEndOfMediaItems = !enabled }
+            runCatching { standbyPlayer?.pauseAtEndOfMediaItems = !enabled }
         }
     }
 
     internal fun applyEqualizerInternal(enabled: Boolean, bandsDb: List<Float>) {
         dspProcessor?.updateEqualizer(enabled, bandsDb)
+        outgoingDspProcessor?.updateEqualizer(enabled, bandsDb)
+        standbyDspProcessor?.updateEqualizer(enabled, bandsDb)
     }
 
     private fun registerOutputDeviceCallback(handler: Handler?) {
@@ -1542,13 +1720,42 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun applySleepFadeMultiplierInternal(multiplier: Float) {
         dspProcessor?.setSleepFadeMultiplier(multiplier)
+        outgoingDspProcessor?.setSleepFadeMultiplier(multiplier)
+        standbyDspProcessor?.setSleepFadeMultiplier(multiplier)
+    }
+
+    internal fun onStagedCrossfadeNextUpdated(next: StagedCrossfadeNext?) {
+        postOnPlayer {
+            val sbTrackId = standbyPreparedTrackId
+            if (sbTrackId != null && (next == null || next.bypassed || next.trackId != sbTrackId)) {
+                releaseStandbyDeck()
+            }
+            if (next == null || next.bypassed) {
+                standbyFailedTrackId = null
+            } else if (standbyFailedTrackId != null && standbyFailedTrackId != next.trackId) {
+                standbyFailedTrackId = null
+            }
+            maybeScheduleCrossfadeMonitor()
+        }
+    }
+
+    internal fun cancelActiveCrossfadeInternal() {
+        postOnPlayer {
+            cancelActiveOverlap()
+            if (!pendingCrossfadeFadeIn && crossfadeFadeOutTriggeredToken == crossfadeActiveItemToken) {
+                crossfadeFadeOutTriggeredToken = -1
+                crossfadeAdvanceDispatchedToken = -1
+                crossfadeFadeOutStartRemainingMs = 0L
+                dspProcessor?.setCrossfadeMultiplier(1f)
+            }
+        }
     }
 
     private fun shouldRunCrossfadeMonitor(): Boolean {
         val player = exoPlayerInstance ?: return false
         return crossfadeEnabledFlag &&
             !videoModePlaybackActive &&
-            (player.isPlaying || pendingCrossfadeFadeIn) &&
+            (player.isPlaying || pendingCrossfadeFadeIn || standbyPlayer != null) &&
             player.playbackState == Player.STATE_READY
     }
 
@@ -1561,14 +1768,43 @@ class PlaybackService : MediaLibraryService() {
     private fun scheduleCrossfadeMonitor() {
         if (isServiceDestroyed || crossfadeMonitorScheduled) return
         val handler = playerHandler ?: return
+        val intervalMs = if (outgoingPlayer != null || standbyPlayer != null) {
+            CROSSFADE_OVERLAP_POLL_INTERVAL_MS
+        } else {
+            CROSSFADE_POLL_INTERVAL_MS
+        }
         crossfadeMonitorScheduled = true
-        handler.postDelayed(crossfadeMonitorRunnable, CROSSFADE_POLL_INTERVAL_MS)
+        handler.postDelayed(crossfadeMonitorRunnable, intervalMs)
     }
 
     private fun cancelCrossfadeMonitor() {
         if (crossfadeMonitorScheduled) {
             playerHandler?.removeCallbacks(crossfadeMonitorRunnable)
             crossfadeMonitorScheduled = false
+        }
+    }
+
+    private fun handleOverlapPause() {
+        postOnPlayer {
+            if (outgoingPlayer != null) {
+                runCatching { outgoingPlayer?.pause() }
+                activeOverlapOutgoingPaused = true
+                activeOverlapLastTickMs = 0L
+            }
+            if (standbyPlayer != null) {
+                releaseStandbyDeck()
+            }
+        }
+    }
+
+    private fun handleOverlapPlay() {
+        postOnPlayer {
+            if (outgoingPlayer != null && activeOverlapOutgoingPaused) {
+                runCatching { outgoingPlayer?.play() }
+                activeOverlapOutgoingPaused = false
+                activeOverlapLastTickMs = android.os.SystemClock.elapsedRealtime()
+            }
+            maybeScheduleCrossfadeMonitor()
         }
     }
 
@@ -1593,6 +1829,51 @@ class PlaybackService : MediaLibraryService() {
             return
         }
 
+        // 1. Active dual-deck equal-power overlap ramp.
+        val activeOutgoing = outgoingPlayer
+        if (activeOutgoing != null) {
+            if (activeOutgoing.playbackState == Player.STATE_ENDED ||
+                activeOutgoing.playbackState == Player.STATE_IDLE
+            ) {
+                finishActiveOverlap()
+                return
+            }
+            if (!player.isPlaying || player.playbackState != Player.STATE_READY) {
+                if (!activeOverlapOutgoingPaused) {
+                    runCatching { activeOutgoing.pause() }
+                    activeOverlapOutgoingPaused = true
+                    activeOverlapLastTickMs = 0L
+                }
+                return
+            }
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            if (activeOverlapOutgoingPaused) {
+                runCatching { activeOutgoing.play() }
+                activeOverlapOutgoingPaused = false
+                activeOverlapLastTickMs = nowMs
+            }
+            val deltaMs = if (activeOverlapLastTickMs > 0L) {
+                (nowMs - activeOverlapLastTickMs).coerceIn(0L, 250L)
+            } else {
+                0L
+            }
+            activeOverlapLastTickMs = nowMs
+            activeOverlapElapsedMs += deltaMs
+
+            val overlapDuration = activeOverlapDurationMs.coerceAtLeast(CrossfadePolicy.MIN_OVERLAP_DURATION_MS)
+            val (outGain, inGain) = CrossfadePolicy.computeEqualPowerPair(
+                elapsedMs = activeOverlapElapsedMs,
+                durationMs = overlapDuration,
+            )
+            outgoingDspProcessor?.setCrossfadeMultiplier(outGain)
+            dspProcessor?.setCrossfadeMultiplier(inGain)
+            if (activeOverlapElapsedMs >= overlapDuration) {
+                finishActiveOverlap()
+            }
+            return
+        }
+
+        // 2. Single-deck fade-in fallback (only when next track wasn't staged).
         if (pendingCrossfadeFadeIn && player.playbackState == Player.STATE_READY && player.isPlaying) {
             maybeStartCrossfadeFadeIn()
             val elapsed = (android.os.SystemClock.elapsedRealtime() - crossfadeFadeInStartMs).coerceAtLeast(0L)
@@ -1611,7 +1892,10 @@ class PlaybackService : MediaLibraryService() {
         }
 
         if (!player.isPlaying || player.playbackState != Player.STATE_READY) return
-        if (player.repeatMode == Player.REPEAT_MODE_ONE) return
+        if (player.repeatMode == Player.REPEAT_MODE_ONE) {
+            releaseStandbyDeck()
+            return
+        }
 
         val duration = player.duration
         val position = player.currentPosition
@@ -1619,21 +1903,196 @@ class PlaybackService : MediaLibraryService() {
 
         val remainingMs = (duration - position).coerceAtLeast(0L)
         val windowMs = crossfadeDurationMs
+            .coerceAtMost((duration * CrossfadePolicy.MAX_TRACK_OVERLAP_FRACTION).toLong())
+            .coerceAtLeast(CrossfadePolicy.MIN_OVERLAP_DURATION_MS)
 
-        // If user sought backward out of the crossfade window, restore full gain and reset trigger.
-        if (crossfadeFadeOutTriggeredToken == crossfadeActiveItemToken &&
-            crossfadeAdvanceDispatchedToken != crossfadeActiveItemToken &&
-            remainingMs > windowMs + 1_000L
-        ) {
-            crossfadeFadeOutTriggeredToken = -1
-            crossfadeFadeOutStartRemainingMs = 0L
-            dspProcessor?.setCrossfadeMultiplier(1f)
+        val staged = PlaybackAudioBridge.currentStagedCrossfadeNext()
+
+        // If staged track is explicitly bypassed (e.g. consecutive same album), let Media3 transition naturally.
+        if (staged?.bypassed == true) {
+            releaseStandbyDeck()
+            if (crossfadeFadeOutTriggeredToken == crossfadeActiveItemToken &&
+                crossfadeAdvanceDispatchedToken != crossfadeActiveItemToken
+            ) {
+                crossfadeFadeOutTriggeredToken = -1
+                crossfadeFadeOutStartRemainingMs = 0L
+                dspProcessor?.setCrossfadeMultiplier(1f)
+            }
+            return
+        }
+
+        // If user sought backward out of the crossfade window, restore full gain and release standby.
+        if (remainingMs > windowMs + 1_000L) {
+            if (standbyPlayer != null) {
+                releaseStandbyDeck()
+            }
+            if (crossfadeFadeOutTriggeredToken == crossfadeActiveItemToken &&
+                crossfadeAdvanceDispatchedToken != crossfadeActiveItemToken
+            ) {
+                crossfadeFadeOutTriggeredToken = -1
+                crossfadeFadeOutStartRemainingMs = 0L
+                dspProcessor?.setCrossfadeMultiplier(1f)
+            }
             return
         }
 
         if (remainingMs > windowMs) return
-        if (!PlaybackQueueBridge.shouldAutoAdvanceOnEnd()) return
+        if (!PlaybackQueueBridge.shouldAutoAdvanceOnEnd()) {
+            releaseStandbyDeck()
+            return
+        }
 
+        // 3. Dual-deck overlap path when next track is staged and not failed.
+        if (staged != null && standbyFailedTrackId != staged.trackId) {
+            val currentStandby = standbyPlayer
+            if (currentStandby == null || standbyPreparedTrackId != staged.trackId) {
+                prepareStandbyDeck(staged)
+                dspProcessor?.setCrossfadeMultiplier(1f)
+                return
+            }
+
+            if (currentStandby.playbackState == Player.STATE_READY && currentStandby.isPlaying) {
+                promoteStandbyDeck(
+                    oldPlayer = player,
+                    newPlayer = currentStandby,
+                    staged = staged,
+                    remainingMs = remainingMs,
+                    windowMs = windowMs,
+                )
+                return
+            }
+
+            val waitElapsedMs = (android.os.SystemClock.elapsedRealtime() - standbyPrepareStartedMs)
+                .coerceAtLeast(0L)
+            if (waitElapsedMs <= STANDBY_BUFFER_TIMEOUT_MS) {
+                // Keep outgoing track at full 1f gain while standby buffers so zero silence occurs.
+                dspProcessor?.setCrossfadeMultiplier(1f)
+                return
+            }
+
+            // Standby timed out after 1.5s: release it and fall back cleanly.
+            Log.w(TAG, "Standby crossfade buffer timeout for track=${staged.trackId}; falling back")
+            standbyFailedTrackId = staged.trackId
+            releaseStandbyDeck()
+        }
+
+        // 4. Single-deck equal-power fallback when staged == null (or standby failed).
+        stepSingleDeckCrossfadeFallback(remainingMs = remainingMs)
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun prepareStandbyDeck(staged: StagedCrossfadeNext) {
+        releaseStandbyDeck()
+        val (sbPlayer, sbProcessor) = buildDeckPlayer(handleAudioFocus = false)
+        standbyPlayer = sbPlayer
+        standbyDspProcessor = sbProcessor
+        standbyPreparedTrackId = staged.trackId
+        standbyPrepareStartedMs = android.os.SystemClock.elapsedRealtime()
+        standbyReplayGainTags = null
+
+        sbProcessor.updateEqualizer(
+            PlaybackAudioBridge.currentEqEnabled(),
+            PlaybackAudioBridge.currentEqBandsDb(),
+        )
+        sbProcessor.updateNormalization(
+            PlaybackAudioBridge.currentNormalizationMode(),
+            1.0f,
+        )
+        sbProcessor.setSleepFadeMultiplier(PlaybackAudioBridge.currentSleepFadeMultiplier())
+        sbProcessor.setCrossfadeMultiplier(0f)
+
+        val speed = PlaybackAudioBridge.currentPlaybackSpeed()
+        if (speed != 1.0f) {
+            runCatching { sbPlayer.setPlaybackSpeed(speed) }
+        }
+        sbPlayer.skipSilenceEnabled = if (videoModePlaybackActive) false else PlaybackAudioBridge.isSkipSilenceEnabled()
+        sbPlayer.repeatMode = exoPlayerInstance?.repeatMode ?: Player.REPEAT_MODE_OFF
+        sbPlayer.pauseAtEndOfMediaItems = !gaplessEnabledFlag
+
+        sbPlayer.setMediaItem(staged.mediaItem)
+        sbPlayer.prepare()
+        sbPlayer.play()
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun promoteStandbyDeck(
+        oldPlayer: ExoPlayer,
+        newPlayer: ExoPlayer,
+        staged: StagedCrossfadeNext,
+        remainingMs: Long,
+        windowMs: Long,
+    ) {
+        val oldDsp = dspProcessor
+        val newDsp = standbyDspProcessor ?: return
+        val cachedTags = standbyReplayGainTags
+
+        // Transfer audio focus cleanly from outgoing deck to incoming deck.
+        runCatching { oldPlayer.setAudioAttributes(musicAudioAttributes, false) }
+        runCatching { newPlayer.setAudioAttributes(musicAudioAttributes, true) }
+
+        newPlayer.repeatMode = oldPlayer.repeatMode
+        oldPlayer.repeatMode = Player.REPEAT_MODE_OFF
+        runCatching { oldPlayer.clearVideoSurface() }
+
+        standbyPlayer = null
+        standbyDspProcessor = null
+        standbyPreparedTrackId = null
+        standbyPrepareStartedMs = 0L
+        standbyFailedTrackId = null
+        standbyReplayGainTags = null
+
+        outgoingPlayer = oldPlayer
+        outgoingDspProcessor = oldDsp
+        exoPlayerInstance = newPlayer
+        dspProcessor = newDsp
+
+        crossfadeActiveItemToken += 1
+        crossfadeFadeOutTriggeredToken = -1
+        crossfadeAdvanceDispatchedToken = -1
+        crossfadeFadeOutStartRemainingMs = 0L
+        pendingCrossfadeFadeIn = false
+        crossfadeFadeInDurationMs = 0L
+        endedTransitionGuard.clear()
+
+        activeOverlapDurationMs = remainingMs
+            .coerceIn(CrossfadePolicy.MIN_OVERLAP_DURATION_MS, windowMs.coerceAtLeast(CrossfadePolicy.MIN_OVERLAP_DURATION_MS))
+        activeOverlapElapsedMs = 0L
+        activeOverlapLastTickMs = android.os.SystemClock.elapsedRealtime()
+        activeOverlapOutgoingPaused = false
+
+        oldDsp?.setCrossfadeMultiplier(1f)
+        newDsp.setCrossfadeMultiplier(0f)
+
+        PlaybackAudioBridge.clearStagedCrossfadeIfMatches(staged.trackId)
+
+        mediaSession?.setPlayer(createSessionPlayer(newPlayer))
+
+        val promotedItem = newPlayer.currentMediaItem ?: staged.mediaItem
+        resetPipelineForMediaItem(promotedItem)
+        PlaybackAudioBridge.onMediaItemTransition(promotedItem.mediaId)
+        PlaybackAudioBridge.syncAllTo(this)
+
+        cachedSimpleCache?.let { cache ->
+            refreshFormatTelemetryIfPossible(newPlayer, cache)
+        }
+        val activeFormatTags = extractReplayGainFromMedia3Metadata(
+            findSelectedAudioFormat(newPlayer.currentTracks)?.metadata,
+        )
+        val effectiveTags = cachedTags ?: activeFormatTags
+        if (effectiveTags != null) {
+            PlaybackAudioBridge.applyTrackReplayGain(
+                trackGainDb = effectiveTags.trackGainDb,
+                albumGainDb = effectiveTags.albumGainDb,
+                trackPeak = effectiveTags.trackPeak,
+                albumPeak = effectiveTags.albumPeak,
+                mediaId = promotedItem.mediaId,
+            )
+        }
+
+        PlaybackQueueBridge.onCrossfadeCommitted(staged.trackId)
+    }
+
+    private fun stepSingleDeckCrossfadeFallback(remainingMs: Long) {
         if (crossfadeFadeOutTriggeredToken != crossfadeActiveItemToken) {
             crossfadeFadeOutTriggeredToken = crossfadeActiveItemToken
             crossfadeFadeOutStartRemainingMs = remainingMs.coerceAtLeast(300L)
@@ -1663,8 +2122,55 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    private fun releaseStandbyDeck() {
+        standbyPlayer?.let { sb ->
+            runCatching {
+                sb.stop()
+                sb.release()
+            }
+        }
+        standbyPlayer = null
+        standbyDspProcessor = null
+        standbyPreparedTrackId = null
+        standbyPrepareStartedMs = 0L
+        standbyReplayGainTags = null
+    }
+
+    private fun releaseOutgoingDeck() {
+        outgoingPlayer?.let { out ->
+            runCatching {
+                out.stop()
+                out.release()
+            }
+        }
+        outgoingPlayer = null
+        outgoingDspProcessor = null
+        activeOverlapDurationMs = 0L
+        activeOverlapElapsedMs = 0L
+        activeOverlapLastTickMs = 0L
+        activeOverlapOutgoingPaused = false
+    }
+
+    private fun finishActiveOverlap() {
+        releaseOutgoingDeck()
+        dspProcessor?.setCrossfadeMultiplier(1f)
+    }
+
+    private fun cancelActiveOverlap() {
+        val hadOverlap = outgoingPlayer != null
+        releaseOutgoingDeck()
+        releaseStandbyDeck()
+        standbyFailedTrackId = null
+        if (hadOverlap) {
+            dspProcessor?.setCrossfadeMultiplier(1f)
+        }
+    }
+
     private fun resetCrossfadeState() {
         cancelCrossfadeMonitor()
+        releaseOutgoingDeck()
+        releaseStandbyDeck()
+        standbyFailedTrackId = null
         crossfadeFadeOutTriggeredToken = -1
         crossfadeAdvanceDispatchedToken = -1
         crossfadeFadeOutStartRemainingMs = 0L
@@ -1935,6 +2441,8 @@ class PlaybackService : MediaLibraryService() {
         isServiceDestroyed = true
         endedTransitionGuard.clear()
         cancelCrossfadeMonitor()
+        releaseOutgoingDeck()
+        releaseStandbyDeck()
         dspProcessor?.updateNormalization(NormalizationMode.OFF, 1.0f)
         dspProcessor?.setCrossfadeMultiplier(1f)
         dspProcessor?.setSleepFadeMultiplier(1f)
@@ -1946,12 +2454,16 @@ class PlaybackService : MediaLibraryService() {
         unregisterOutputDeviceCallback()
         playerHandler?.removeCallbacksAndMessages(null)
         playerHandler = null
+        val activePlayer = exoPlayerInstance
         exoPlayerInstance = null
         mediaSession?.run {
-            runCatching { player.release() }
             runCatching { release() }
         }
         mediaSession = null
+        runCatching {
+            activePlayer?.stop()
+            activePlayer?.release()
+        }
         super.onDestroy()
     }
 
@@ -1959,6 +2471,9 @@ class PlaybackService : MediaLibraryService() {
     private class QueueAwarePlayer(
         delegate: ExoPlayer,
         private val endedTransitionGuard: EndedStateTransitionGuard,
+        private val onPauseOverride: (() -> Unit)? = null,
+        private val onPlayOverride: (() -> Unit)? = null,
+        private val onCancelOverlapOverride: (() -> Unit)? = null,
     ) : ForwardingPlayer(delegate) {
         override fun getPlaybackState(): Int =
             endedTransitionGuard.effectivePlaybackState(super.getPlaybackState())
@@ -1966,11 +2481,62 @@ class PlaybackService : MediaLibraryService() {
         override fun pause() {
             endedTransitionGuard.clear()
             super.pause()
+            onPauseOverride?.invoke()
+        }
+
+        override fun setPlayWhenReady(playWhenReady: Boolean) {
+            super.setPlayWhenReady(playWhenReady)
+            if (playWhenReady) {
+                onPlayOverride?.invoke()
+            } else {
+                endedTransitionGuard.clear()
+                onPauseOverride?.invoke()
+            }
         }
 
         override fun stop() {
             endedTransitionGuard.clear()
+            onCancelOverlapOverride?.invoke()
             super.stop()
+        }
+
+        override fun setMediaItem(mediaItem: MediaItem) {
+            onCancelOverlapOverride?.invoke()
+            super.setMediaItem(mediaItem)
+        }
+
+        override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) {
+            onCancelOverlapOverride?.invoke()
+            super.setMediaItem(mediaItem, startPositionMs)
+        }
+
+        override fun setMediaItem(mediaItem: MediaItem, resetPosition: Boolean) {
+            onCancelOverlapOverride?.invoke()
+            super.setMediaItem(mediaItem, resetPosition)
+        }
+
+        override fun setMediaItems(mediaItems: MutableList<MediaItem>) {
+            onCancelOverlapOverride?.invoke()
+            super.setMediaItems(mediaItems)
+        }
+
+        override fun setMediaItems(mediaItems: MutableList<MediaItem>, resetPosition: Boolean) {
+            onCancelOverlapOverride?.invoke()
+            super.setMediaItems(mediaItems, resetPosition)
+        }
+
+        override fun setMediaItems(
+            mediaItems: MutableList<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long,
+        ) {
+            onCancelOverlapOverride?.invoke()
+            super.setMediaItems(mediaItems, startIndex, startPositionMs)
+        }
+
+        override fun clearMediaItems() {
+            onCancelOverlapOverride?.invoke()
+            super.clearMediaItems()
         }
 
         override fun getAvailableCommands(): Player.Commands {
@@ -2041,6 +2607,7 @@ class PlaybackService : MediaLibraryService() {
                 PlaybackQueueBridge.onPlayFromEmpty()
             } else {
                 super.play()
+                onPlayOverride?.invoke()
             }
         }
     }
@@ -2380,8 +2947,10 @@ class PlaybackService : MediaLibraryService() {
 
     companion object {
         private const val TAG = "SonataPlayback"
-        private const val MIN_CROSSFADE_TRACK_MS = 30_000L
+        private const val MIN_CROSSFADE_TRACK_MS = CrossfadePolicy.MIN_CROSSFADE_TRACK_MS
         private const val CROSSFADE_POLL_INTERVAL_MS = 100L
+        private const val CROSSFADE_OVERLAP_POLL_INTERVAL_MS = 40L
+        private const val STANDBY_BUFFER_TIMEOUT_MS = 1_500L
         private const val CROSSFADE_TAIL_MS = 350L
         private const val MAX_EMPTY_RANGES = 5
         private const val MAX_TRANSIENT_CHUNK_RETRIES = 2
