@@ -1153,6 +1153,15 @@ mod tests {
             vec!["dQw4w9WgXcQ", "local:%2Ftmp%2F01.flac", "smb:nas:02.flac"]
         );
 
+        assert!(store.reorder_track(&p1.id, 3, 0).is_err());
+        assert!(store.reorder_track(&p1.id, 0, 3).is_err());
+        assert!(store.reorder_track("missing-playlist", 0, 1).is_err());
+        let noop = store
+            .reorder_track(&p1.id, 1, 1)
+            .expect("same-index reorder");
+        assert_eq!(noop.tracks.len(), 3);
+        assert_eq!(noop.tracks[0].id, "dQw4w9WgXcQ");
+
         let after_remove = store
             .remove_track(&p1.id, "local:%2Ftmp%2F01.flac")
             .expect("remove track");

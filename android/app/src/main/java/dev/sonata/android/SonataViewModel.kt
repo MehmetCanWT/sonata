@@ -39,6 +39,7 @@ import dev.sonata.android.data.AudioPipelineInfo
 import dev.sonata.android.data.AudioQualityTier
 import dev.sonata.android.data.CanvasMedia
 import dev.sonata.android.data.CanvasResolver
+import dev.sonata.android.data.DownloadNotificationController
 import dev.sonata.android.data.DownloadQualityTier
 import dev.sonata.android.data.DownloadedTrackInput
 import dev.sonata.android.data.DownloadedTrackRecord
@@ -119,6 +120,7 @@ import dev.sonata.android.playback.CrossfadePolicy
 import dev.sonata.android.playback.LiveAutoDataProvider
 import dev.sonata.android.playback.PlaybackEligibility
 import dev.sonata.android.playback.PlaybackGenerationCounter
+import dev.sonata.android.playback.PlaybackQueueShuffler
 import dev.sonata.android.playback.RateLimitPolicy
 import dev.sonata.android.playback.RecoveryBudget
 import dev.sonata.android.playback.ScrobbleAndStatsTracker
@@ -451,6 +453,7 @@ data class SonataUiState(
     val artistPage: AndroidArtistPage? = null,
     val artistLoading: Boolean = false,
     val queue: List<AndroidTrack> = emptyList(),
+    val originalQueue: List<AndroidTrack> = emptyList(),
     val queueIndex: Int = -1,
     val activeTrack: AndroidTrack? = null,
     val isRemoteConnectActive: Boolean = false,
@@ -460,6 +463,7 @@ data class SonataUiState(
     val isUpgradingQuality: Boolean = false,
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
     val shuffleEnabled: Boolean = false,
+    val shuffledPlaylistIds: Set<String> = emptySet(),
     val lyrics: List<AndroidLyricLine> = emptyList(),
     val lyricsLoading: Boolean = false,
     val lyricsUnavailable: Boolean = false,
@@ -499,6 +503,9 @@ data class SonataUiState(
     val fpsLimit: Int = 60,
     val supports120Hz: Boolean = false,
     val likedTrackIds: Set<String> = emptySet(),
+    val dislikedTrackIds: Set<String> = emptySet(),
+    val dislikedTracks: List<AndroidTrack> = emptyList(),
+    val subscribedArtistIds: Set<String> = emptySet(),
     val addToPlaylistTargets: List<AndroidTrack> = emptyList(),
     val addToPlaylistStatus: String? = null,
     val recentSearches: List<String> = emptyList(),
@@ -516,7 +523,6 @@ data class SonataUiState(
         get() = isRemoteConnectActive || (
             queue.isNotEmpty() && (
                 repeatMode == Player.REPEAT_MODE_ALL ||
-                    (shuffleEnabled && queue.size > 1) ||
                     (queueIndex in 0 until queue.lastIndex)
                 )
             )
@@ -589,6 +595,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     val preferences = SonataPreferences(application)
     val downloadManager = SonataDownloadManager(application)
+    internal val downloadNotifications = DownloadNotificationController(application) { uiStrings() }
 
     val settings: StateFlow<SonataSettingsState> = preferences.state
     val downloads: StateFlow<List<DownloadedTrackRecord>> = downloadManager.downloads
@@ -708,7 +715,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     internal var artistJob: Job? = null
     internal var collectionJob: Job? = null
     private var lyricsFetchedForTrackId: String? = null
-    private var activeQueuePlaylistId: String? = null
+    @Volatile internal var activeQueuePlaylistId: String? = null
     private val playedTrackIdsInCurrentQueue = linkedSetOf<String>()
     @Volatile private var crossfadeStagedTargetKey: String? = null
     @Volatile private var pendingCrossfadeShuffledTrackId: String? = null
@@ -745,6 +752,8 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     internal val localPlaylistsLock = Any()
     internal val pinnedSavedLock = Any()
+    internal val dislikedTracksLock = Any()
+    internal val customPlaylistOrderLock = Any()
     internal var cachedPinnedCollections: List<PinnedCollectionEntry> = emptyList()
     internal var cachedSavedExternalPlaylists: List<SavedExternalPlaylist> = emptyList()
 
@@ -773,6 +782,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     ): List<AndroidPlaylist> = mergePlaylistsWithLocalImpl(remote, personalList)
 
     internal fun initPinnedAndSavedFromPrefs() = initPinnedAndSavedFromPrefsImpl()
+
+    internal fun initDislikedTracksFromPrefs() = initDislikedTracksFromPrefsImpl()
+
+    internal fun initSubscribedArtistsFromPrefs() = initSubscribedArtistsFromPrefsImpl()
 
     internal fun buildRecentArtistCards(
         historyTracks: List<AndroidTrack>,
@@ -981,6 +994,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             listTitle = uiStrings().quickPicks,
             repeatMode = initialSettings.repeatMode,
             shuffleEnabled = initialSettings.shuffleEnabled,
+            shuffledPlaylistIds = initialSettings.shuffledPlaylistIds,
             preferHighQuality = initialSettings.preferHighQuality,
             animatedArtwork = initialSettings.animatedArtwork,
             gaplessEnabled = initialSettings.gaplessEnabled,
@@ -1138,6 +1152,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                         ui.liquidGlassEnabled == prefsState.liquidGlassEnabled &&
                         ui.repeatMode == prefsState.repeatMode &&
                         ui.shuffleEnabled == prefsState.shuffleEnabled &&
+                        ui.shuffledPlaylistIds == prefsState.shuffledPlaylistIds &&
                         ui.fpsLimit == resolvedFps &&
                         ui.personalOnlyMode == prefsState.personalOnlyMode &&
                         ui.localMusicEnabled == prefsState.localMusicEnabled &&
@@ -1155,6 +1170,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                             liquidGlassEnabled = prefsState.liquidGlassEnabled,
                             repeatMode = prefsState.repeatMode,
                             shuffleEnabled = prefsState.shuffleEnabled,
+                            shuffledPlaylistIds = prefsState.shuffledPlaylistIds,
                             fpsLimit = resolvedFps,
                             personalOnlyMode = prefsState.personalOnlyMode,
                             localMusicEnabled = prefsState.localMusicEnabled,
@@ -1363,6 +1379,8 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             val signedIn = runCatching { engine.isSignedIn() }.getOrDefault(false)
             val cachedProfile = if (signedIn) runSuspendCatching { engine.getCachedAccountProfile() }.getOrNull() else null
             initPinnedAndSavedFromPrefs()
+            initDislikedTracksFromPrefs()
+            initSubscribedArtistsFromPrefs()
             val cachedPlaylists = if (signedIn && !preferences.state.value.personalOnlyMode) {
                 runSuspendCatching { engine.getCachedLibraryPlaylists() }.getOrDefault(emptyList())
             } else {
@@ -1587,13 +1605,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         PlaybackQueueBridge.canSkipPrevious = { _uiState.value.hasPrevious(playbackClock.positionMs) }
         PlaybackQueueBridge.shouldAutoAdvanceOnEnd = {
             val state = _uiState.value
-            val hasPlayableNext = if (state.shuffleEnabled && state.repeatMode == Player.REPEAT_MODE_OFF) {
-                state.queue.indices.any { idx ->
-                    idx != state.queueIndex && state.queue[idx].id !in playedTrackIdsInCurrentQueue
-                }
-            } else {
-                state.hasNext
-            }
+            val hasPlayableNext = PlaybackEligibility.resolveNextIndex(
+                queueSize = state.queue.size,
+                queueIndex = state.queueIndex,
+                repeatMode = state.repeatMode,
+                shuffleEnabled = state.shuffleEnabled,
+            ) != null
             PlaybackEligibility.shouldAutoAdvanceOnEnd(
                 hasNext = hasPlayableNext,
                 repeatMode = state.repeatMode,
@@ -1783,7 +1800,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
                 exploreResult
                     .onSuccess { explore ->
-                        val cleanedExplore = normalizeAndMergeHomeShelves(explore.shelves)
+                        val cleanedExplore = dev.sonata.android.viewmodel.filterDislikedFromShelves(
+                            normalizeAndMergeHomeShelves(explore.shelves),
+                            _uiState.value.dislikedTrackIds,
+                        )
                         _uiState.update { state ->
                             state.copy(
                                 exploreShelves = cleanedExplore,
@@ -1810,7 +1830,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 homeResult
                     .onSuccess { rawShelves ->
                         lastHomeExploreFetchAtMs = SystemClock.elapsedRealtime()
-                        val cleanedShelves = normalizeAndMergeHomeShelves(rawShelves)
+                        val cleanedShelves = dev.sonata.android.viewmodel.filterDislikedFromShelves(
+                            normalizeAndMergeHomeShelves(rawShelves),
+                            _uiState.value.dislikedTrackIds,
+                        )
                         fullHomeShelves = cleanedShelves
                         val existingShelves = _uiState.value.shelves
                         val shelves = if (cleanedShelves == existingShelves) existingShelves else cleanedShelves
@@ -2549,6 +2572,23 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleStarTrack(trackId: String) = toggleStarTrackImpl(trackId)
 
+    fun toggleDislikeTrack(track: AndroidTrack) = toggleDislikeTrackImpl(track)
+
+    fun openDislikedSongsPlaylist() = openDislikedSongsPlaylistImpl()
+
+    fun isPlaylistShuffleEnabled(browseId: String?): Boolean = isPlaylistShuffleEnabledImpl(browseId)
+
+    fun togglePlaylistShuffle(browseId: String?) = togglePlaylistShuffleImpl(browseId)
+
+    fun playCollectionAll(tracks: List<AndroidTrack>, browseId: String?) =
+        playCollectionAllImpl(tracks, browseId)
+
+    fun playCollectionTrack(track: AndroidTrack, tracks: List<AndroidTrack>, browseId: String?) =
+        playCollectionTrackImpl(track, tracks, browseId)
+
+    fun reorderCollectionTrack(browseId: String, fromIndex: Int, toIndex: Int) =
+        reorderCollectionTrackImpl(browseId, fromIndex, toIndex)
+
     fun openAddToPlaylist(tracks: List<AndroidTrack>) = openAddToPlaylistImpl(tracks)
 
     fun dismissAddToPlaylist() = dismissAddToPlaylistImpl()
@@ -3070,6 +3110,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     fun openArtist(browseId: String, name: String = "") = openArtistImpl(browseId, name)
 
+    fun toggleArtistSubscription(
+        artistId: String,
+        channelId: String? = null,
+        artistName: String = "",
+    ) = toggleArtistSubscriptionImpl(artistId, channelId, artistName)
+
     fun selectHomeMoodChip(params: String?) = selectHomeMoodChipImpl(params)
 
     fun openMoodCategory(title: String, browseId: String = "", params: String = "") =
@@ -3156,12 +3202,23 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     fun jumpToQueueIndex(index: Int) {
         val queue = _uiState.value.queue
         if (index in queue.indices) {
-            playTrack(queue[index], queue)
+            playTrack(
+                track = queue[index],
+                queueList = queue,
+                preserveOrder = true,
+                explicitQueueIndex = index,
+            )
         }
     }
 
     @OptIn(UnstableApi::class)
-    fun playTrack(track: AndroidTrack, queueList: List<AndroidTrack>? = null) {
+    fun playTrack(
+        track: AndroidTrack,
+        queueList: List<AndroidTrack>? = null,
+        preserveOrder: Boolean = false,
+        explicitQueueIndex: Int? = null,
+        originalQueueOverride: List<AndroidTrack>? = null,
+    ) {
         val personalOnly = preferences.state.value.personalOnlyMode
         if (personalOnly && !isPersonalTrackId(track.id)) {
             return
@@ -3223,26 +3280,48 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         }
-        val previousQueue = _uiState.value.queue.let { prev ->
+        val currentState = _uiState.value
+        val previousQueue = currentState.queue.let { prev ->
             if (personalOnly) prev.filter { isPersonalTrackId(it.id) } else prev
         }
-        val isNewExplicitQueue = !scopedQueueList.isNullOrEmpty() && !queuesSharePrefix(scopedQueueList, previousQueue)
+        val isNewExplicitQueue = !preserveOrder &&
+            !scopedQueueList.isNullOrEmpty() &&
+            !queuesSharePrefix(scopedQueueList, previousQueue)
         if (isNewExplicitQueue) {
             playedTrackIdsInCurrentQueue.clear()
             prefetchedAutoplaySeedKey = null
             prefetchedAutoplayTracks = emptyList()
         }
-        val updatedQueue = when {
+        val rawQueue = when {
             !scopedQueueList.isNullOrEmpty() -> {
                 if (scopedQueueList.any { it.id == track.id }) scopedQueueList else listOf(track) + scopedQueueList
             }
             previousQueue.any { it.id == track.id } -> previousQueue
             else -> listOf(track)
         }
+        val updatedQueue: List<AndroidTrack>
+        val updatedOriginalQueue: List<AndroidTrack>
+        val updatedIndex: Int
+        if (isNewExplicitQueue && currentState.shuffleEnabled && rawQueue.size > 1) {
+            val startIdx = rawQueue.indexOfFirst { it.id == track.id }.takeIf { it >= 0 }
+            val shuffled = PlaybackQueueShuffler.shuffleForPlay(rawQueue, startIndex = startIdx)
+            updatedQueue = shuffled.queue
+            updatedOriginalQueue = originalQueueOverride ?: shuffled.originalQueue
+            updatedIndex = shuffled.queueIndex
+        } else {
+            updatedQueue = rawQueue
+            updatedOriginalQueue = when {
+                originalQueueOverride != null -> originalQueueOverride
+                isNewExplicitQueue -> rawQueue
+                currentState.originalQueue.isNotEmpty() -> currentState.originalQueue
+                else -> rawQueue
+            }
+            updatedIndex = explicitQueueIndex?.takeIf { it in updatedQueue.indices && updatedQueue[it].id == track.id }
+                ?: updatedQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        }
         val updatedQueueIds = updatedQueue.mapTo(HashSet(updatedQueue.size)) { it.id }
         playedTrackIdsInCurrentQueue.retainAll(updatedQueueIds)
         playedTrackIdsInCurrentQueue.add(track.id)
-        val updatedIndex = updatedQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
 
         if (isRemoteConnectActive()) {
             pauseLocalPlaybackForConnect()
@@ -3253,6 +3332,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     queue = updatedQueue,
+                    originalQueue = updatedOriginalQueue,
                     queueIndex = updatedIndex,
                     activeTrack = track,
                     isRemoteConnectActive = true,
@@ -3284,6 +3364,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 queue = updatedQueue,
+                originalQueue = updatedOriginalQueue,
                 queueIndex = updatedIndex,
                 activeTrack = track,
                 isPlaying = false,
@@ -3871,9 +3952,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     internal fun buildPreferredArtists(): List<String> {
+        val state = _uiState.value
+        val dislikedIds = state.dislikedTrackIds
         val scores = LinkedHashMap<String, Int>()
         val displayNames = HashMap<String, String>()
         _lastPlayedTracks.value.take(30).forEachIndexed { idx, track ->
+            if (track.id in dislikedIds) return@forEachIndexed
             val name = track.artist.trim()
             if (name.isNotBlank()) {
                 val key = name.lowercase()
@@ -3881,9 +3965,8 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 scores[key] = (scores[key] ?: 0) + (30 - idx).coerceAtLeast(2)
             }
         }
-        val state = _uiState.value
         (state.shelves.flatMap { it.tracks } + state.collectionTracks)
-            .filter { it.id in state.likedTrackIds }
+            .filter { it.id in state.likedTrackIds && it.id !in dislikedIds }
             .forEach { track ->
                 val name = track.artist.trim()
                 if (name.isNotBlank()) {
@@ -3893,6 +3976,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         state.queue.forEach { track ->
+            if (track.id in dislikedIds) return@forEach
             val name = track.artist.trim()
             if (name.isNotBlank()) {
                 val key = name.lowercase()
@@ -3900,7 +3984,16 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 scores[key] = (scores[key] ?: 0) + 4
             }
         }
+        // Penalize artists of disliked tracks so recommendations deprioritize them.
+        state.dislikedTracks.forEach { track ->
+            val name = track.artist.trim()
+            if (name.isNotBlank()) {
+                val key = name.lowercase()
+                scores[key] = (scores[key] ?: 0) - 25
+            }
+        }
         return scores.entries
+            .filter { it.value > 0 }
             .sortedByDescending { it.value }
             .take(12)
             .mapNotNull { displayNames[it.key] }
@@ -3928,10 +4021,11 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun buildExcludeIds(queue: List<AndroidTrack>): List<String> {
         val excludes = LinkedHashSet<String>()
+        _uiState.value.dislikedTrackIds.forEach { if (it.isNotBlank()) excludes.add(it) }
         queue.forEach { if (it.id.isNotBlank()) excludes.add(it.id) }
         excludes.addAll(playedTrackIdsInCurrentQueue)
         _lastPlayedTracks.value.take(40).forEach { if (it.id.isNotBlank()) excludes.add(it.id) }
-        return excludes.take(120)
+        return excludes.take(160)
     }
 
     private suspend fun fetchEndlessContinuation(
@@ -3950,6 +4044,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         val engine = requireEngine()
         val excludes = buildExcludeIds(queue)
         val preferredArtists = buildPreferredArtists()
+        val dislikedIds = _uiState.value.dislikedTrackIds
         val fetched = runSuspendCatching {
             engine.fetchEndlessRadioQueue(
                 seedVideoIds = seeds,
@@ -3960,7 +4055,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         }.getOrDefault(emptyList()).ifEmpty {
             runSuspendCatching { engine.fetchRadioQueue(seeds.first()) }
                 .getOrDefault(emptyList())
-        }.filter { it.id !in existingIds }
+        }.filter { it.id !in existingIds && it.id !in dislikedIds }
         if (fetched.isNotEmpty()) {
             prefetchedAutoplaySeedKey = seedKey
             prefetchedAutoplayTracks = fetched
@@ -3975,11 +4070,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         if (preferences.state.value.personalOnlyMode || !settings.value.autoplayEnabled || _uiState.value.repeatMode != Player.REPEAT_MODE_OFF) return
         if (queue.isEmpty()) return
-        val remainingUnplayed = if (_uiState.value.shuffleEnabled) {
-            queue.count { it.id !in playedTrackIdsInCurrentQueue }
-        } else {
-            (queue.lastIndex - currentIndex).coerceAtLeast(0)
-        }
+        val remainingUnplayed = (queue.lastIndex - currentIndex).coerceAtLeast(0)
         if (remainingUnplayed > 2) return
         val seeds = buildEndlessSeeds(queue, currentIndex)
         if (seeds.isEmpty()) return
@@ -4035,21 +4126,19 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             state.queueIndex
         }
-        val nextIndex = if (state.shuffleEnabled && state.repeatMode == Player.REPEAT_MODE_OFF) {
-            val unplayed = activeQueue.indices.filter { idx ->
-                idx != activeIdx && activeQueue[idx].id !in playedTrackIdsInCurrentQueue
-            }
-            unplayed.takeIf { it.isNotEmpty() }?.let { pool -> pool[Random.nextInt(pool.size)] }
-        } else {
-            PlaybackEligibility.resolveNextIndex(
-                queueSize = activeQueue.size,
-                queueIndex = activeIdx,
-                repeatMode = state.repeatMode,
-                shuffleEnabled = state.shuffleEnabled,
-            )
-        }
+        val nextIndex = PlaybackEligibility.resolveNextIndex(
+            queueSize = activeQueue.size,
+            queueIndex = activeIdx,
+            repeatMode = state.repeatMode,
+            shuffleEnabled = state.shuffleEnabled,
+        )
         if (nextIndex != null && nextIndex in activeQueue.indices) {
-            playTrack(activeQueue[nextIndex], activeQueue)
+            playTrack(
+                track = activeQueue[nextIndex],
+                queueList = activeQueue,
+                preserveOrder = true,
+                explicitQueueIndex = nextIndex,
+            )
         } else if (!personalOnly && settings.value.autoplayEnabled && state.activeTrack != null) {
             triggerEndlessContinuation(state, playbackGeneration.current, stopWhenEmpty = false)
         }
@@ -4081,7 +4170,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             seekTo(0L)
             return
         }
-        playTrack(activeQueue[prevIndex], activeQueue)
+        playTrack(
+            track = activeQueue[prevIndex],
+            queueList = activeQueue,
+            preserveOrder = true,
+            explicitQueueIndex = prevIndex,
+        )
     }
 
     private fun onTrackEnded(endedGeneration: Long = playbackGeneration.current) {
@@ -4125,18 +4219,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             state.queueIndex
         }
-        val hasPlayableNext = if (state.shuffleEnabled && state.repeatMode == Player.REPEAT_MODE_OFF) {
-            activeQueue.indices.any { idx ->
-                idx != activeIdx && activeQueue[idx].id !in playedTrackIdsInCurrentQueue
-            }
-        } else {
-            PlaybackEligibility.resolveNextIndex(
-                queueSize = activeQueue.size,
-                queueIndex = activeIdx,
-                repeatMode = state.repeatMode,
-                shuffleEnabled = state.shuffleEnabled,
-            ) != null
-        }
+        val hasPlayableNext = PlaybackEligibility.resolveNextIndex(
+            queueSize = activeQueue.size,
+            queueIndex = activeIdx,
+            repeatMode = state.repeatMode,
+            shuffleEnabled = state.shuffleEnabled,
+        ) != null
         if (hasPlayableNext) {
             nextTrack()
         } else if (!personalOnly && settings.value.autoplayEnabled && state.activeTrack != null) {
@@ -4192,61 +4280,16 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         var nextIndex: Int? = null
         var nextTrack: AndroidTrack? = null
 
-        if (state.shuffleEnabled && activeQueue.size > 1) {
-            val existingShuffledId = if (pendingCrossfadeShuffledGeneration == generation) {
-                pendingCrossfadeShuffledTrackId
-            } else {
-                null
-            }
-            val existingShuffledIdx = existingShuffledId
-                ?.takeIf { it != activeTrack.id }
-                ?.let { targetId ->
-                    activeQueue.indexOfFirst {
-                        it.id == targetId &&
-                            (state.repeatMode != Player.REPEAT_MODE_OFF || it.id !in playedTrackIdsInCurrentQueue)
-                    }
-                }
-                ?.takeIf { it >= 0 }
-            if (existingShuffledIdx != null) {
-                nextIndex = existingShuffledIdx
-                nextTrack = activeQueue[existingShuffledIdx]
-            } else if (state.repeatMode == Player.REPEAT_MODE_OFF) {
-                val unplayed = activeQueue.indices.filter { idx ->
-                    idx != activeIdx && activeQueue[idx].id !in playedTrackIdsInCurrentQueue
-                }
-                if (unplayed.isNotEmpty()) {
-                    val chosen = unplayed[Random.nextInt(unplayed.size)]
-                    nextIndex = chosen
-                    nextTrack = activeQueue[chosen]
-                    pendingCrossfadeShuffledTrackId = nextTrack.id
-                    pendingCrossfadeShuffledGeneration = generation
-                }
-            } else {
-                val chosen = PlaybackEligibility.resolveNextIndex(
-                    queueSize = activeQueue.size,
-                    queueIndex = activeIdx,
-                    repeatMode = state.repeatMode,
-                    shuffleEnabled = true,
-                )
-                if (chosen != null && chosen in activeQueue.indices) {
-                    nextIndex = chosen
-                    nextTrack = activeQueue[chosen]
-                    pendingCrossfadeShuffledTrackId = nextTrack.id
-                    pendingCrossfadeShuffledGeneration = generation
-                }
-            }
-        } else {
-            pendingCrossfadeShuffledTrackId = null
-            val resolvedIdx = PlaybackEligibility.resolveNextIndex(
-                queueSize = activeQueue.size,
-                queueIndex = activeIdx,
-                repeatMode = state.repeatMode,
-                shuffleEnabled = false,
-            )
-            if (resolvedIdx != null && resolvedIdx in activeQueue.indices) {
-                nextIndex = resolvedIdx
-                nextTrack = activeQueue[resolvedIdx]
-            }
+        pendingCrossfadeShuffledTrackId = null
+        val resolvedIdx = PlaybackEligibility.resolveNextIndex(
+            queueSize = activeQueue.size,
+            queueIndex = activeIdx,
+            repeatMode = state.repeatMode,
+            shuffleEnabled = state.shuffleEnabled,
+        )
+        if (resolvedIdx != null && resolvedIdx in activeQueue.indices) {
+            nextIndex = resolvedIdx
+            nextTrack = activeQueue[resolvedIdx]
         }
 
         if (nextTrack == null &&
@@ -4563,21 +4606,17 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 state.queueIndex
             }
 
-            val expectedNonShuffleIdx = if (!state.shuffleEnabled) {
-                PlaybackEligibility.resolveNextIndex(
-                    queueSize = activeQueue.size,
-                    queueIndex = currentIdx,
-                    repeatMode = state.repeatMode,
-                    shuffleEnabled = false,
-                )
-            } else {
-                null
-            }
+            val expectedNextIdx = PlaybackEligibility.resolveNextIndex(
+                queueSize = activeQueue.size,
+                queueIndex = currentIdx,
+                repeatMode = state.repeatMode,
+                shuffleEnabled = state.shuffleEnabled,
+            )
             var committedQueue = activeQueue
             var committedIndex = when {
-                expectedNonShuffleIdx != null &&
-                    expectedNonShuffleIdx in activeQueue.indices &&
-                    activeQueue[expectedNonShuffleIdx].id == cleanId -> expectedNonShuffleIdx
+                expectedNextIdx != null &&
+                    expectedNextIdx in activeQueue.indices &&
+                    activeQueue[expectedNextIdx].id == cleanId -> expectedNextIdx
                 else -> activeQueue.indexOfFirst { it.id == cleanId }
             }
             var committedTrack: AndroidTrack? = activeQueue.getOrNull(committedIndex)
@@ -4740,11 +4779,39 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleShuffle() {
-        val next = !_uiState.value.shuffleEnabled
-        _uiState.update { it.copy(shuffleEnabled = next) }
+        val current = _uiState.value
+        val next = !current.shuffleEnabled
+        val mutated = if (next) {
+            PlaybackQueueShuffler.enableShuffle(
+                queue = current.queue,
+                originalQueue = current.originalQueue.ifEmpty { current.queue },
+                queueIndex = current.queueIndex,
+            )
+        } else {
+            PlaybackQueueShuffler.disableShuffle(
+                currentQueue = current.queue,
+                originalQueue = current.originalQueue.ifEmpty { current.queue },
+                queueIndex = current.queueIndex,
+            )
+        }
+        _uiState.update {
+            it.copy(
+                queue = mutated.queue,
+                originalQueue = mutated.originalQueue,
+                queueIndex = mutated.queueIndex,
+                shuffleEnabled = next,
+            )
+        }
         preferences.update { it.copy(shuffleEnabled = next) }
         pendingCrossfadeShuffledTrackId = null
         stageCrossfadeNextIfEligible()
+        if (mutated.queue.isNotEmpty() && mutated.queueIndex in mutated.queue.indices) {
+            syncRemoteQueueIfConnectedImpl(
+                updatedQueue = mutated.queue,
+                queueIndex = mutated.queueIndex,
+                playWhenReady = current.isPlaying,
+            )
+        }
     }
 
     fun toggleAutoplay() {
@@ -4975,6 +5042,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     companion object {
         const val DOWNLOADS_PLAYLIST_ID = "local:downloads"
+        const val DISLIKED_PLAYLIST_ID = "local:disliked"
+        internal const val DISLIKED_TRACKS_PREFS_KEY = "disliked_tracks_v1"
+        internal const val SUBSCRIBED_ARTISTS_PREFS_KEY = "subscribed_artists_v1"
+        internal const val CUSTOM_PLAYLIST_ORDERS_PREFS_KEY = "custom_playlist_orders_v1"
         private const val LOCAL_PLAYLISTS_PREFS_NAME = "sonata_local_playlists"
         internal const val LOCAL_PLAYLISTS_KEY = "playlists_json"
         internal const val LOCAL_PLAYLIST_PREFIX = "local:pl_"

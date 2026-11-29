@@ -949,6 +949,12 @@ internal open class UniffiVTableCallbackInterfaceAndroidJsCipherSolver(
 
 
 
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1094,6 +1100,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_remove_track_from_
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_rename_personal_playlist(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_reorder_personal_playlist_track(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_report_playback(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_album_browse_id(
@@ -1135,6 +1143,10 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_search_jiosaavn(
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_search_server(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_search_songs(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_set_artist_subscription(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_set_dislike_status(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_set_js_cipher_solver(
 ): Short
@@ -1354,6 +1366,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_remove_track_from_person
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_rename_personal_playlist(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,`newName`: RustBuffer.ByValue,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_reorder_personal_playlist_track(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,`fromIndex`: Int,`toIndex`: Int,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_report_playback(`ptr`: Pointer,`videoId`: RustBuffer.ByValue,`playlistId`: RustBuffer.ByValue,`durationSecs`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_resolve_album_browse_id(`ptr`: Pointer,`albumName`: RustBuffer.ByValue,`artistName`: RustBuffer.ByValue,
@@ -1395,6 +1409,10 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_search_jiosaavn(`ptr`: P
 fun uniffi_sonata_android_fn_method_sonataandroidengine_search_server(`ptr`: Pointer,`serverId`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`limit`: Int,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_search_songs(`ptr`: Pointer,`query`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_set_artist_subscription(`ptr`: Pointer,`channelId`: RustBuffer.ByValue,`subscribed`: Byte,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_set_dislike_status(`ptr`: Pointer,`videoId`: RustBuffer.ByValue,`disliked`: Byte,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_set_js_cipher_solver(`ptr`: Pointer,`solver`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
@@ -1745,6 +1763,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_rename_personal_playlist() != 56253.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_reorder_personal_playlist_track() != 31159.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_report_playback() != 22899.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1806,6 +1827,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_search_songs() != 58369.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_artist_subscription() != 23585.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_dislike_status() != 30119.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_js_cipher_solver() != 46801.toShort()) {
@@ -2736,6 +2763,11 @@ public interface SonataAndroidEngineInterface {
     suspend fun `renamePersonalPlaylist`(`playlistId`: kotlin.String, `newName`: kotlin.String): AndroidPersonalPlaylist
     
     /**
+     * Moves a track from `from_index` to `to_index` inside a locally persisted personal playlist.
+     */
+    suspend fun `reorderPersonalPlaylistTrack`(`playlistId`: kotlin.String, `fromIndex`: kotlin.UInt, `toIndex`: kotlin.UInt): AndroidPersonalPlaylist
+    
+    /**
      * Reports single-track playback and watchtime telemetry for `video_id`
      * so YouTube Music updates Listening History (`FEmusic_history`) without attaching playlist IDs.
      */
@@ -2840,6 +2872,17 @@ public interface SonataAndroidEngineInterface {
      * Searches YouTube Music songs for the given query.
      */
     suspend fun `searchSongs`(`query`: kotlin.String): List<AndroidTrack>
+    
+    /**
+     * Subscribes (`subscribed == true`) or unsubscribes (`subscribed == false`) to a YouTube Music artist channel.
+     */
+    suspend fun `setArtistSubscription`(`channelId`: kotlin.String, `subscribed`: kotlin.Boolean)
+    
+    /**
+     * Sets (`disliked == true`) or clears (`disliked == false`) the YouTube Music dislike /
+     * "Not interested" signal.
+     */
+    suspend fun `setDislikeStatus`(`videoId`: kotlin.String, `disliked`: kotlin.Boolean)
     
     /**
      * Registers an Android WebView JavaScript evaluator for deciphering `TVHTML5` `itag=774` / `141` streams.
@@ -4544,6 +4587,30 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Moves a track from `from_index` to `to_index` inside a locally persisted personal playlist.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `reorderPersonalPlaylistTrack`(`playlistId`: kotlin.String, `fromIndex`: kotlin.UInt, `toIndex`: kotlin.UInt) : AndroidPersonalPlaylist {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_reorder_personal_playlist_track(
+                thisPtr,
+                FfiConverterString.lower(`playlistId`),FfiConverterUInt.lower(`fromIndex`),FfiConverterUInt.lower(`toIndex`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidPersonalPlaylist.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * Reports single-track playback and watchtime telemetry for `video_id`
      * so YouTube Music updates Listening History (`FEmusic_history`) without attaching playlist IDs.
      */
@@ -5050,6 +5117,57 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Subscribes (`subscribed == true`) or unsubscribes (`subscribed == false`) to a YouTube Music artist channel.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `setArtistSubscription`(`channelId`: kotlin.String, `subscribed`: kotlin.Boolean) {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_set_artist_subscription(
+                thisPtr,
+                FfiConverterString.lower(`channelId`),FfiConverterBoolean.lower(`subscribed`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Sets (`disliked == true`) or clears (`disliked == false`) the YouTube Music dislike /
+     * "Not interested" signal.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `setDislikeStatus`(`videoId`: kotlin.String, `disliked`: kotlin.Boolean) {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_set_dislike_status(
+                thisPtr,
+                FfiConverterString.lower(`videoId`),FfiConverterBoolean.lower(`disliked`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * Registers an Android WebView JavaScript evaluator for deciphering `TVHTML5` `itag=774` / `141` streams.
      */override fun `setJsCipherSolver`(`solver`: AndroidJsCipherSolver)
         = 
@@ -5472,6 +5590,8 @@ public object FfiConverterTypeAndroidAlbumStat: FfiConverterRustBuffer<AndroidAl
 
 data class AndroidArtistPage (
     var `id`: kotlin.String, 
+    var `channelId`: kotlin.String? = null, 
+    var `isSubscribed`: kotlin.Boolean = false, 
     var `name`: kotlin.String, 
     var `subtitle`: kotlin.String, 
     var `description`: kotlin.String? = null, 
@@ -5496,6 +5616,8 @@ public object FfiConverterTypeAndroidArtistPage: FfiConverterRustBuffer<AndroidA
     override fun read(buf: ByteBuffer): AndroidArtistPage {
         return AndroidArtistPage(
             FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
@@ -5513,6 +5635,8 @@ public object FfiConverterTypeAndroidArtistPage: FfiConverterRustBuffer<AndroidA
 
     override fun allocationSize(value: AndroidArtistPage) = (
             FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterOptionalString.allocationSize(value.`channelId`) +
+            FfiConverterBoolean.allocationSize(value.`isSubscribed`) +
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterString.allocationSize(value.`subtitle`) +
             FfiConverterOptionalString.allocationSize(value.`description`) +
@@ -5529,6 +5653,8 @@ public object FfiConverterTypeAndroidArtistPage: FfiConverterRustBuffer<AndroidA
 
     override fun write(value: AndroidArtistPage, buf: ByteBuffer) {
             FfiConverterString.write(value.`id`, buf)
+            FfiConverterOptionalString.write(value.`channelId`, buf)
+            FfiConverterBoolean.write(value.`isSubscribed`, buf)
             FfiConverterString.write(value.`name`, buf)
             FfiConverterString.write(value.`subtitle`, buf)
             FfiConverterOptionalString.write(value.`description`, buf)

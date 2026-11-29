@@ -482,15 +482,12 @@ fun BasicDetailHeroHeader(
     artworkUrl: String?,
     topInset: Dp,
     onPlayAll: () -> Unit,
-    onShuffleAll: () -> Unit,
+    isShuffleEnabled: Boolean = false,
+    onToggleShuffle: () -> Unit,
     onDownloadAll: (() -> Unit)?,
     isDownloading: Boolean,
     allDownloaded: Boolean,
-    onEditPlaylist: (() -> Unit)? = null,
-    isPinned: Boolean = false,
-    onTogglePin: (() -> Unit)? = null,
-    isSavedToLibrary: Boolean = false,
-    onToggleSaveToLibrary: (() -> Unit)? = null,
+    onMoreOptions: (() -> Unit)? = null,
     onOpenArtist: (() -> Unit)?,
     fullScreenDetailCover: Boolean = false,
 ) {
@@ -658,45 +655,64 @@ fun BasicDetailHeroHeader(
 
             Spacer(Modifier.height(18.dp))
 
-            // Release Action Row: [Shuffle] [Play Pill weight(1f)] [Download] [Edit/+] [Pin]
-            val sideCount = 1 +
-                (if (onDownloadAll != null) 1 else 0) +
-                (if (onEditPlaylist != null || onToggleSaveToLibrary != null) 1 else 0) +
-                (if (onTogglePin != null) 1 else 0)
-            val buttonHeight = BasicReleaseSideButton
-            val sideButtonSize = if (sideCount >= 4) 44.dp else BasicReleaseSideButton
-            val rowGap = if (sideCount >= 4) 8.dp else BasicReleaseActionGap
+            // Balanced centered action row: [Shuffle Toggle] [Compact Play] [Download] [⋯ More]
+            val buttonHeight = 44.dp
+            val iconButtonSize = 44.dp
+            val shuffleInactiveTint = if (tokens.isDark) Color(0xFF8E8E93) else Color(0xFF767680)
+            val shuffleActiveBg = if (tokens.isDark) Color.White.copy(alpha = 0.22f) else Color.Black
+            val shuffleActiveBorder = if (tokens.isDark) Color.White.copy(alpha = 0.90f) else Color.Black
             Row(
                 modifier = Modifier
                     .widthIn(max = BasicReleaseActionsMaxWidth)
                     .fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(rowGap),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
                 Box(
                     modifier = Modifier
-                        .size(width = sideButtonSize, height = buttonHeight)
+                        .size(iconButtonSize)
+                        .then(
+                            if (isShuffleEnabled && tokens.isDark) {
+                                Modifier.shadow(
+                                    elevation = 10.dp,
+                                    shape = BasicActionPillShape,
+                                    clip = false,
+                                    ambientColor = Color.White.copy(alpha = 0.72f),
+                                    spotColor = Color.White.copy(alpha = 0.72f),
+                                )
+                            } else {
+                                Modifier
+                            },
+                        )
                         .clip(BasicActionPillShape)
-                        .background(secondaryFill)
-                        .clickable(onClick = onShuffleAll),
+                        .background(if (isShuffleEnabled) shuffleActiveBg else secondaryFill)
+                        .then(
+                            if (isShuffleEnabled) {
+                                Modifier.border(1.25.dp, shuffleActiveBorder, BasicActionPillShape)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .clickable(onClick = onToggleShuffle),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = SonataIcons.Shuffle,
                         contentDescription = strings.shuffle,
-                        tint = primaryText,
-                        modifier = Modifier.size(20.dp),
+                        tint = if (isShuffleEnabled) Color.White else shuffleInactiveTint,
+                        modifier = Modifier.size(19.dp),
                     )
                 }
 
                 Row(
                     modifier = Modifier
-                        .weight(1f)
                         .height(buttonHeight)
+                        .widthIn(min = 108.dp, max = 148.dp)
                         .clip(BasicActionPillShape)
                         .background(primaryFill)
-                        .clickable(onClick = onPlayAll),
+                        .clickable(onClick = onPlayAll)
+                        .padding(horizontal = 22.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -704,12 +720,15 @@ fun BasicDetailHeroHeader(
                         imageVector = SonataIcons.Play,
                         contentDescription = null,
                         tint = primaryContent,
-                        modifier = Modifier.size(19.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                     Spacer(Modifier.width(7.dp))
                     Text(
                         text = strings.play,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
                         color = primaryContent,
                         maxLines = 1,
                     )
@@ -718,7 +737,7 @@ fun BasicDetailHeroHeader(
                 if (onDownloadAll != null) {
                     Box(
                         modifier = Modifier
-                            .size(width = sideButtonSize, height = buttonHeight)
+                            .size(iconButtonSize)
                             .clip(BasicActionPillShape)
                             .background(secondaryFill)
                             .clickable(enabled = !isDownloading, onClick = onDownloadAll),
@@ -728,10 +747,10 @@ fun BasicDetailHeroHeader(
                             isDownloading -> CircularProgressIndicator(
                                 color = primaryText,
                                 strokeWidth = 2.dp,
-                                modifier = Modifier.size(19.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                             allDownloaded -> Icon(
-                                imageVector = SonataIcons.Check,
+                                imageVector = SonataIcons.DownloadDone,
                                 contentDescription = strings.downloaded,
                                 tint = Color(0xFF34C759),
                                 modifier = Modifier.size(20.dp),
@@ -740,60 +759,26 @@ fun BasicDetailHeroHeader(
                                 imageVector = SonataIcons.Download,
                                 contentDescription = strings.downloadAll,
                                 tint = primaryText,
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(19.dp),
                             )
                         }
                     }
                 }
 
-                if (onEditPlaylist != null) {
+                if (onMoreOptions != null) {
                     Box(
                         modifier = Modifier
-                            .size(width = sideButtonSize, height = buttonHeight)
+                            .size(iconButtonSize)
                             .clip(BasicActionPillShape)
                             .background(secondaryFill)
-                            .clickable(onClick = onEditPlaylist),
+                            .clickable(onClick = onMoreOptions),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = SonataIcons.Edit,
-                            contentDescription = strings.editPlaylist,
+                            imageVector = SonataIcons.MoreHoriz,
+                            contentDescription = strings.options,
                             tint = primaryText,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
-                } else if (onToggleSaveToLibrary != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = sideButtonSize, height = buttonHeight)
-                            .clip(BasicActionPillShape)
-                            .background(if (isSavedToLibrary) primaryFill else secondaryFill)
-                            .clickable(onClick = onToggleSaveToLibrary),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (isSavedToLibrary) SonataIcons.Check else SonataIcons.Add,
-                            contentDescription = if (isSavedToLibrary) strings.removeFromLibrary else strings.addToLibrary,
-                            tint = if (isSavedToLibrary) primaryContent else primaryText,
                             modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-
-                if (onTogglePin != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = sideButtonSize, height = buttonHeight)
-                            .clip(BasicActionPillShape)
-                            .background(if (isPinned) primaryFill else secondaryFill)
-                            .clickable(onClick = onTogglePin),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (isPinned) SonataIcons.PinFilled else SonataIcons.Pin,
-                            contentDescription = if (isPinned) strings.unpinFromLibrary else strings.pinToLibrary,
-                            tint = if (isPinned) primaryContent else primaryText,
-                            modifier = Modifier.size(19.dp),
                         )
                     }
                 }
@@ -950,18 +935,41 @@ fun BasicArtistHeroHeader(
                 )
             }
 
+            val followInactiveTint = if (tokens.isDark) Color(0xFF8E8E93) else Color(0xFF767680)
+            val followActiveBg = if (tokens.isDark) Color.White.copy(alpha = 0.24f) else Color.Black
+            val followActiveBorder = if (tokens.isDark) Color.White.copy(alpha = 0.95f) else Color.Black
             Box(
                 modifier = Modifier
                     .size(BasicArtistSideButton)
+                    .then(
+                        if (artist.isSubscribed && tokens.isDark) {
+                            Modifier.shadow(
+                                elevation = 12.dp,
+                                shape = CircleShape,
+                                clip = false,
+                                ambientColor = Color.White.copy(alpha = 0.78f),
+                                spotColor = Color.White.copy(alpha = 0.78f),
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
                     .clip(CircleShape)
-                    .background(if (artist.isSubscribed) BasicPalette.AccentRed else secondaryFill)
+                    .background(if (artist.isSubscribed) followActiveBg else secondaryFill)
+                    .then(
+                        if (artist.isSubscribed) {
+                            Modifier.border(1.4.dp, followActiveBorder, CircleShape)
+                        } else {
+                            Modifier
+                        },
+                    )
                     .clickable(onClick = onToggleSubscribe),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = if (artist.isSubscribed) SonataIcons.StarFilled else SonataIcons.Star,
                     contentDescription = if (artist.isSubscribed) artistStrings.following else artistStrings.follow,
-                    tint = if (artist.isSubscribed) Color.White else primaryText,
+                    tint = if (artist.isSubscribed) Color.White else followInactiveTint,
                     modifier = Modifier.size(22.dp),
                 )
             }

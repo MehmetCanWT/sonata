@@ -431,6 +431,7 @@ internal fun LibraryTabContent(
     connectDeviceLabel: String? = null,
     onOpenStats: () -> Unit = {},
     onOpenConnect: () -> Unit = {},
+    onOpenDislikedSongs: () -> Unit = {},
 ) {
     val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
     val tokens = LocalLunariaColors.current
@@ -739,11 +740,10 @@ internal fun LibraryTabContent(
                             value = strings.tracksCount(cardTracks.size),
                             detail = state.activeTrack?.title ?: strings.playSongsToBuildHistory,
                             artworkUrl = replayArt.artworkAt(CARD_ART_PX),
+                            backgroundDrawableRes = R.drawable.bg_experience_picks,
                             holder = holderName,
                             cardIndex = 0,
-                            onClick = {
-                                cardTracks.firstOrNull()?.let { onPlayTrack(it, cardTracks) }
-                            },
+                            onClick = null,
                             modifier = Modifier.width(300.dp),
                         )
                     }
@@ -755,9 +755,10 @@ internal fun LibraryTabContent(
                                 detail = if (downloadsCount > 0) strings.downloaded else strings.noDownloadsHint,
                                 artworkUrl = latestDownloadCoverUrl?.artworkAt(CARD_ART_PX)
                                     ?: replayArt.artworkAt(CARD_ART_PX),
+                                backgroundDrawableRes = R.drawable.bg_experience_offline,
                                 holder = holderName,
                                 cardIndex = 1,
-                                onClick = onOpenDownloads,
+                                onClick = null,
                                 modifier = Modifier.width(300.dp),
                             )
                         }
@@ -775,9 +776,10 @@ internal fun LibraryTabContent(
                                 ecoStrings.listeningStatsSubtitle
                             },
                             artworkUrl = replayArt.artworkAt(CARD_ART_PX),
+                            backgroundDrawableRes = R.drawable.bg_experience_stats,
                             holder = holderName,
                             cardIndex = 2,
-                            onClick = onOpenStats,
+                            onClick = null,
                             modifier = Modifier.width(300.dp),
                         )
                     }
@@ -785,11 +787,17 @@ internal fun LibraryTabContent(
                 Spacer(Modifier.height(10.dp))
             }
 
-            // Downloads & Self-Hosted Servers rows
+            // Downloads, Listening Stats card & Self-Hosted Servers rows
             if (selectedTab == LibrarySourceTab.ALL) {
                 item(key = "library_device_rows", contentType = "device_rows") {
                     val enabledServers = remember(state.servers) { state.servers.filter { it.enabled } }
                     Column(modifier = Modifier.padding(horizontal = PAGE_GUTTER)) {
+                        LibraryListeningStatsCard(
+                            statsSummary = statsSummary,
+                            ecoStrings = ecoStrings,
+                            onClick = onOpenStats,
+                        )
+                        Spacer(Modifier.height(10.dp))
                         if (!state.personalOnlyMode) {
                             LibraryNavRow(
                                 icon = SonataIcons.Download,
@@ -798,14 +806,6 @@ internal fun LibraryTabContent(
                                 onClick = onOpenDownloads,
                             )
                         }
-                        LibraryNavRow(
-                            icon = SonataIcons.Sparkles,
-                            label = ecoStrings.listeningStatsTitle,
-                            subtitle = statsSummary?.let {
-                                "${it.totalPlays} · ${it.totalMinutes}m · ${ecoStrings.statsStreakDays(it.streakDays.toInt())}"
-                            } ?: ecoStrings.listeningStatsSubtitle,
-                            onClick = onOpenStats,
-                        )
                         LibraryNavRow(
                             icon = SonataIcons.Wifi,
                             label = ecoStrings.connectTitle,
@@ -961,6 +961,22 @@ internal fun LibraryTabContent(
                         Spacer(Modifier.weight(1f))
                     }
                 }
+            }
+
+            // Disliked Songs playlist at the bottom of Library
+            item(key = "library_disliked_playlist", contentType = "disliked_playlist_row") {
+                Spacer(Modifier.height(14.dp))
+                LibraryDislikedSongsCard(
+                    count = state.dislikedTracks.size,
+                    title = strings.dislikedSongs,
+                    subtitle = if (state.dislikedTracks.isNotEmpty()) {
+                        "${strings.tracksCount(state.dislikedTracks.size)} · ${strings.dislikedSongsSubtitle}"
+                    } else {
+                        strings.dislikedSongsSubtitle
+                    },
+                    onClick = onOpenDislikedSongs,
+                    modifier = Modifier.padding(horizontal = PAGE_GUTTER),
+                )
             }
         } else if (selectedTab == LibrarySourceTab.LOCAL) {
             val localLib = state.localMusicLibrary
@@ -1387,6 +1403,258 @@ internal fun LibraryTabContent(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LibraryListeningStatsCard(
+    statsSummary: AndroidStatsSummary?,
+    ecoStrings: dev.sonata.android.ui.i18n.EcosystemStrings,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalLunariaColors.current
+    val accent = sonataThemeAccent()
+    val cardShape = RoundedCornerShape(18.dp)
+    val pillShape = RoundedCornerShape(12.dp)
+    val plays = statsSummary?.totalPlays ?: 0uL
+    val minutes = statsSummary?.totalMinutes ?: 0uL
+    val uniqueTracks = statsSummary?.uniqueTracks ?: 0uL
+    val streakDays = statsSummary?.streakDays?.toInt() ?: 0
+    val formattedTime = ecoStrings.statsDurationMinutes(minutes)
+    val cardBrush = if (tokens.isDark) {
+        Brush.linearGradient(
+            listOf(
+                tokens.eclipseCard,
+                tokens.eclipseSurface,
+            ),
+        )
+    } else {
+        Brush.linearGradient(
+            listOf(
+                tokens.eclipseCard,
+                tokens.eclipseBase,
+            ),
+        )
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(cardBrush)
+            .border(0.75.dp, tokens.cardStroke, cardShape)
+            .clickable(onClick = onClick)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(11.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = if (tokens.isDark) 0.16f else 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = SonataIcons.Sparkles,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = ecoStrings.listeningStatsTitle,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = tokens.onSurfacePrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (streakDays > 0) {
+                        ecoStrings.statsStreakDays(streakDays)
+                    } else {
+                        ecoStrings.listeningStatsSubtitle
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                    color = tokens.onSurfaceSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = SonataIcons.ChevronRight,
+                contentDescription = null,
+                tint = tokens.onSurfaceSecondary,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val innerBg = if (tokens.isDark) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.04f)
+            LibraryStatMiniPill(
+                value = plays.toString(),
+                label = ecoStrings.statsTotalPlays,
+                bg = innerBg,
+                primaryText = tokens.onSurfacePrimary,
+                secondaryText = tokens.onSurfaceSecondary,
+                shape = pillShape,
+                modifier = Modifier.weight(1f),
+            )
+            LibraryStatMiniPill(
+                value = formattedTime,
+                label = ecoStrings.statsTotalMinutes,
+                bg = innerBg,
+                primaryText = tokens.onSurfacePrimary,
+                secondaryText = tokens.onSurfaceSecondary,
+                shape = pillShape,
+                modifier = Modifier.weight(1f),
+            )
+            LibraryStatMiniPill(
+                value = uniqueTracks.toString(),
+                label = ecoStrings.statsUniqueTracks,
+                bg = innerBg,
+                primaryText = tokens.onSurfacePrimary,
+                secondaryText = tokens.onSurfaceSecondary,
+                shape = pillShape,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LibraryStatMiniPill(
+    value: String,
+    label: String,
+    bg: Color,
+    primaryText: Color,
+    secondaryText: Color,
+    shape: RoundedCornerShape,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(bg)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+            ),
+            color = primaryText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            color = secondaryText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun LibraryDislikedSongsCard(
+    count: Int,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalLunariaColors.current
+    val cardShape = RoundedCornerShape(16.dp)
+    val thumbShape = RoundedCornerShape(11.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(tokens.eclipseCard)
+            .border(0.75.dp, tokens.cardStroke, cardShape)
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(50.dp)
+                .clip(thumbShape)
+                .background(
+                    Brush.linearGradient(
+                        if (tokens.isDark) {
+                            listOf(Color(0xFF2B2B30), Color(0xFF141418))
+                        } else {
+                            listOf(Color(0xFFE5E5EA), Color(0xFFD1D1D6))
+                        },
+                    ),
+                )
+                .border(0.5.dp, tokens.cardStroke, thumbShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = SonataIcons.ThumbDown,
+                contentDescription = title,
+                tint = tokens.onSurfacePrimary.copy(alpha = 0.85f),
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = tokens.onSurfacePrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                color = tokens.onSurfaceSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (count > 0) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (tokens.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f))
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = count.toString(),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = tokens.onSurfacePrimary,
+                )
+            }
+        }
+        Icon(
+            imageVector = SonataIcons.ChevronRight,
+            contentDescription = null,
+            tint = tokens.onSurfaceSecondary,
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
 

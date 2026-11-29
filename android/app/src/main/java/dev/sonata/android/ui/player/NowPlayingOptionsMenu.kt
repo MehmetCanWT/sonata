@@ -108,6 +108,7 @@ fun NowPlayingOptionsMenu(
     onOpenAudioControls: () -> Unit,
     onOpenAudioPipeline: () -> Unit,
     onDownloadTrack: () -> Unit,
+    onRemoveDownload: () -> Unit = {},
     onOpenSleepTimer: () -> Unit,
     onStepLyricOffsetMs: (Long) -> Unit,
     onResetLyricOffset: () -> Unit = {},
@@ -268,22 +269,40 @@ fun NowPlayingOptionsMenu(
                     },
                 )
 
-                // Download Track
-                val downloadSubtitle = when {
-                    activeDownload != null -> "${(activeDownload.progress * 100f).roundToInt()}%"
-                    isDownloaded -> strings.downloaded
-                    else -> strings.download
+                // Download / Remove Download (mutually exclusive)
+                when {
+                    activeDownload != null -> {
+                        PopoverActionRow(
+                            icon = SonataIcons.Download,
+                            title = strings.download,
+                            subtitle = "${(activeDownload.progress * 100f).roundToInt()}%",
+                            tint = themeTokens.petalLavender,
+                            onClick = { onDismiss() },
+                        )
+                    }
+                    isDownloaded -> {
+                        PopoverActionRow(
+                            icon = dev.sonata.android.ui.components.TrackTrashIcon,
+                            title = strings.removeDownload,
+                            subtitle = strings.downloaded,
+                            onClick = {
+                                onRemoveDownload()
+                                onDismiss()
+                            },
+                        )
+                    }
+                    else -> {
+                        PopoverActionRow(
+                            icon = SonataIcons.Download,
+                            title = strings.download,
+                            subtitle = strings.download,
+                            onClick = {
+                                onDownloadTrack()
+                                onDismiss()
+                            },
+                        )
+                    }
                 }
-                PopoverActionRow(
-                    icon = if (isDownloaded) SonataIcons.Check else SonataIcons.Download,
-                    title = if (isDownloaded) strings.downloaded else strings.download,
-                    subtitle = downloadSubtitle,
-                    tint = if (isDownloaded) themeTokens.petalLavender else themeTokens.onSurfacePrimary,
-                    onClick = {
-                        onDownloadTrack()
-                        onDismiss()
-                    },
-                )
 
                 // Sleep Timer
                 PopoverActionRow(

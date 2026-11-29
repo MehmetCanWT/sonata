@@ -245,7 +245,7 @@ fun TrackOptionsMenu(
                         )
                         TrackQuickTile(
                             icon = TrackDislikeIcon,
-                            label = strings.dislike,
+                            label = if (isDisliked) strings.undislike else strings.dislike,
                             tint = if (isDisliked) themeTokens.petalLavender else themeTokens.onSurfacePrimary,
                             onClick = {
                                 onToggleDislike(currentTrack)
@@ -312,28 +312,38 @@ fun TrackOptionsMenu(
                         },
                     )
 
-                    val downloadTitle = when {
-                        activeDownload != null -> "${(activeDownload.progress * 100f).roundToInt()}%"
-                        isDownloaded -> strings.downloaded
-                        else -> strings.download
+                    when {
+                        activeDownload != null -> {
+                            TrackMenuRow(
+                                icon = SonataIcons.Download,
+                                title = "${(activeDownload.progress * 100f).roundToInt()}%",
+                                tint = themeTokens.petalLavender,
+                                onClick = {
+                                    onDismiss()
+                                },
+                            )
+                        }
+                        isDownloaded -> {
+                            TrackMenuRow(
+                                icon = TrackTrashIcon,
+                                title = strings.removeDownload,
+                                onClick = {
+                                    onRemoveFromCache(currentTrack)
+                                    onDismiss()
+                                },
+                            )
+                        }
+                        else -> {
+                            TrackMenuRow(
+                                icon = SonataIcons.Download,
+                                title = strings.download,
+                                onClick = {
+                                    onDownloadTrack(currentTrack)
+                                    onDismiss()
+                                },
+                            )
+                        }
                     }
-                    TrackMenuRow(
-                        icon = if (isDownloaded) SonataIcons.Check else SonataIcons.Download,
-                        title = downloadTitle,
-                        tint = if (isDownloaded) themeTokens.petalLavender else themeTokens.onSurfacePrimary,
-                        onClick = {
-                            onDownloadTrack(currentTrack)
-                            onDismiss()
-                        },
-                    )
-                    TrackMenuRow(
-                        icon = TrackTrashIcon,
-                        title = strings.removeFromCache,
-                        onClick = {
-                            onRemoveFromCache(currentTrack)
-                            onDismiss()
-                        },
-                    )
 
                     HorizontalDivider(
                         color = TrackMenuDivider,

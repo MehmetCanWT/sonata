@@ -147,6 +147,11 @@ fun HeldContextMenu(
     canSaveCollectionToLibrary: Boolean = false,
     onTogglePinCollection: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
     onToggleSaveCollectionToLibrary: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
+    onEditCollection: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
+    onReorderCollectionTracks: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
+    onExportCollectionM3u8: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
+    onExportCollectionJson: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
+    onDeduplicateCollection: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (target != null) {
@@ -264,6 +269,11 @@ fun HeldContextMenu(
                         canSaveCollectionToLibrary = canSaveCollectionToLibrary,
                         onTogglePinCollection = onTogglePinCollection,
                         onToggleSaveCollectionToLibrary = onToggleSaveCollectionToLibrary,
+                        onEditCollection = onEditCollection,
+                        onReorderCollectionTracks = onReorderCollectionTracks,
+                        onExportCollectionM3u8 = onExportCollectionM3u8,
+                        onExportCollectionJson = onExportCollectionJson,
+                        onDeduplicateCollection = onDeduplicateCollection,
                     )
                     HeldLiftedPreviewCard(target = activeTarget)
                 } else {
@@ -301,6 +311,11 @@ fun HeldContextMenu(
                         canSaveCollectionToLibrary = canSaveCollectionToLibrary,
                         onTogglePinCollection = onTogglePinCollection,
                         onToggleSaveCollectionToLibrary = onToggleSaveCollectionToLibrary,
+                        onEditCollection = onEditCollection,
+                        onReorderCollectionTracks = onReorderCollectionTracks,
+                        onExportCollectionM3u8 = onExportCollectionM3u8,
+                        onExportCollectionJson = onExportCollectionJson,
+                        onDeduplicateCollection = onDeduplicateCollection,
                     )
                 }
             }
@@ -603,6 +618,11 @@ private fun HeldActionMenuCard(
     canSaveCollectionToLibrary: Boolean = false,
     onTogglePinCollection: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
     onToggleSaveCollectionToLibrary: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
+    onEditCollection: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
+    onReorderCollectionTracks: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
+    onExportCollectionM3u8: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
+    onExportCollectionJson: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
+    onDeduplicateCollection: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
 ) {
     val themeTokens = LocalLunariaColors.current
     val glassOn = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
@@ -661,7 +681,7 @@ private fun HeldActionMenuCard(
                     )
                     TrackQuickTile(
                         icon = TrackDislikeIcon,
-                        label = strings.dislike,
+                        label = if (isDisliked) strings.undislike else strings.dislike,
                         tint = if (isDisliked) themeTokens.petalLavender else themeTokens.onSurfacePrimary,
                         onClick = {
                             onToggleDislike(track)
@@ -727,28 +747,38 @@ private fun HeldActionMenuCard(
                         onAddTrackToQueue(track)
                     },
                 )
-                val downloadTitle = when {
-                    activeDownload != null -> "${(activeDownload.progress * 100f).roundToInt()}%"
-                    isDownloaded -> strings.downloaded
-                    else -> strings.download
+                when {
+                    activeDownload != null -> {
+                        TrackMenuRow(
+                            icon = SonataIcons.Download,
+                            title = "${(activeDownload.progress * 100f).roundToInt()}%",
+                            tint = themeTokens.petalLavender,
+                            onClick = {
+                                onDismiss()
+                            },
+                        )
+                    }
+                    isDownloaded -> {
+                        TrackMenuRow(
+                            icon = TrackTrashIcon,
+                            title = strings.removeDownload,
+                            onClick = {
+                                onRemoveFromCache(track)
+                                onDismiss()
+                            },
+                        )
+                    }
+                    else -> {
+                        TrackMenuRow(
+                            icon = SonataIcons.Download,
+                            title = strings.download,
+                            onClick = {
+                                onDownloadTrack(track)
+                                onDismiss()
+                            },
+                        )
+                    }
                 }
-                TrackMenuRow(
-                    icon = if (isDownloaded) SonataIcons.Check else SonataIcons.Download,
-                    title = downloadTitle,
-                    tint = if (isDownloaded) themeTokens.petalLavender else themeTokens.onSurfacePrimary,
-                    onClick = {
-                        onDownloadTrack(track)
-                        onDismiss()
-                    },
-                )
-                TrackMenuRow(
-                    icon = TrackTrashIcon,
-                    title = strings.removeFromCache,
-                    onClick = {
-                        onRemoveFromCache(track)
-                        onDismiss()
-                    },
-                )
 
                 HorizontalDivider(
                     color = TrackMenuDivider,
@@ -871,6 +901,26 @@ private fun HeldActionMenuCard(
                         },
                     )
                 }
+                if (onEditCollection != null) {
+                    TrackMenuRow(
+                        icon = SonataIcons.Edit,
+                        title = strings.editPlaylist,
+                        onClick = {
+                            onDismiss()
+                            onEditCollection(target)
+                        },
+                    )
+                }
+                if (onReorderCollectionTracks != null) {
+                    TrackMenuRow(
+                        icon = SonataIcons.DragHandle,
+                        title = strings.reorderSongs,
+                        onClick = {
+                            onDismiss()
+                            onReorderCollectionTracks(target)
+                        },
+                    )
+                }
                 if (canSaveCollectionToLibrary && onToggleSaveCollectionToLibrary != null) {
                     TrackMenuRow(
                         icon = if (isCollectionSavedToLibrary) SonataIcons.Check else SonataIcons.Add,
@@ -879,6 +929,36 @@ private fun HeldActionMenuCard(
                         onClick = {
                             onDismiss()
                             onToggleSaveCollectionToLibrary(target)
+                        },
+                    )
+                }
+                if (onDeduplicateCollection != null) {
+                    TrackMenuRow(
+                        icon = SonataIcons.Check,
+                        title = strings.removeDuplicates,
+                        onClick = {
+                            onDismiss()
+                            onDeduplicateCollection(target)
+                        },
+                    )
+                }
+                if (onExportCollectionM3u8 != null) {
+                    TrackMenuRow(
+                        icon = SonataIcons.Download,
+                        title = strings.exportM3u8,
+                        onClick = {
+                            onDismiss()
+                            onExportCollectionM3u8(target)
+                        },
+                    )
+                }
+                if (onExportCollectionJson != null) {
+                    TrackMenuRow(
+                        icon = SonataIcons.Download,
+                        title = strings.exportJson,
+                        onClick = {
+                            onDismiss()
+                            onExportCollectionJson(target)
                         },
                     )
                 }

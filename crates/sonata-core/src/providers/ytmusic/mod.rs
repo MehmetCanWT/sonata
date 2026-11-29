@@ -32,11 +32,13 @@ pub use browse::{
     parse_mood_tiles_json, MoodCategoryTile, MoodChip, ParsedCollection,
 };
 use parsers::{
-    apply_collection_backfill, collect_history_feedback_tokens, collect_playlists, collect_tracks,
-    extract_search_album_browse_id, extract_search_artist_browse_id, find_artist_songs_endpoint,
-    find_automix_endpoint, find_collection_header, find_description_text, find_home_continuation,
-    find_mplyt_browse_id, find_radio_continuation, find_shelf_continuation,
-    is_excluded_shelf_title, merge_home_shelves, CollectionHeader,
+    apply_collection_backfill, collect_history_feedback_tokens,
+    collect_not_interested_feedback_tokens, collect_playlists, collect_tracks,
+    extract_search_album_browse_id, extract_search_artist_browse_id, extract_undo_feedback_token,
+    find_artist_songs_endpoint, find_automix_endpoint, find_collection_header,
+    find_description_text, find_home_continuation, find_mplyt_browse_id, find_radio_continuation,
+    find_shelf_continuation, is_excluded_shelf_title, merge_home_shelves, CollectionHeader,
+    NotInterestedFeedbackToken,
 };
 pub use parsers::{
     build_sync_segments_from_offtopic, parse_account_profile_json, parse_artist_page_json,
@@ -87,6 +89,8 @@ pub struct HomeShelf {
 #[derive(Debug, Clone, Default)]
 pub struct ArtistPage {
     pub id: String,
+    pub channel_id: Option<String>,
+    pub is_subscribed: bool,
     pub name: String,
     pub subtitle: String,
     pub description: Option<String>,
@@ -208,6 +212,8 @@ pub struct YtMusicClient {
     explicit_cache: ExplicitCache,
     radio_continuations: RadioContinuationCache,
     history_feedback_tokens: Arc<RwLock<HashMap<String, Vec<String>>>>,
+    not_interested_feedback_tokens: Arc<RwLock<HashMap<String, NotInterestedFeedbackToken>>>,
+    not_interested_undo_tokens: Arc<RwLock<HashMap<String, String>>>,
     visitor_data: Arc<RwLock<Option<String>>>,
     channel_scope: Arc<RwLock<Option<ChannelScope>>>,
     scope_lock: Arc<Mutex<()>>,
@@ -225,6 +231,8 @@ impl YtMusicClient {
             explicit_cache: Arc::new(Mutex::new(HashMap::new())),
             radio_continuations: Arc::new(Mutex::new(HashMap::new())),
             history_feedback_tokens: Arc::new(RwLock::new(HashMap::new())),
+            not_interested_feedback_tokens: Arc::new(RwLock::new(HashMap::new())),
+            not_interested_undo_tokens: Arc::new(RwLock::new(HashMap::new())),
             visitor_data: Arc::new(RwLock::new(None)),
             channel_scope: Arc::new(RwLock::new(None)),
             scope_lock: Arc::new(Mutex::new(())),
@@ -278,6 +286,8 @@ impl YtMusicClient {
             self.artist_cache.lock().await.clear();
             self.radio_continuations.lock().await.clear();
             self.history_feedback_tokens.write().await.clear();
+            self.not_interested_feedback_tokens.write().await.clear();
+            self.not_interested_undo_tokens.write().await.clear();
         }
     }
 
@@ -292,7 +302,26 @@ impl YtMusicClient {
                 self.artist_cache.lock().await.clear();
                 self.radio_continuations.lock().await.clear();
                 self.history_feedback_tokens.write().await.clear();
+                self.not_interested_feedback_tokens.write().await.clear();
+                self.not_interested_undo_tokens.write().await.clear();
             }
+        }
+    }
+
+    async fn harvest_not_interested_tokens(&self, data: &Value) {
+        let mut discovered = HashMap::new();
+        collect_not_interested_feedback_tokens(data, &mut discovered);
+        if discovered.is_empty() {
+            return;
+        }
+        let mut guard = self.not_interested_feedback_tokens.write().await;
+        for (video_id, tok) in discovered {
+            if guard.len() >= 512 && !guard.contains_key(&video_id) {
+                if let Some(evict_key) = guard.keys().next().cloned() {
+                    guard.remove(&evict_key);
+                }
+            }
+            guard.insert(video_id, tok);
         }
     }
 
@@ -622,6 +651,7 @@ impl YtMusicClient {
         home_body["browseId"] = json!("FEmusic_home");
 
         let home_data = self.post("browse", home_body).await?;
+        self.harvest_not_interested_tokens(&home_data).await;
         let mut shelves = Vec::new();
         merge_home_shelves(&mut shelves, parse_home_shelves_json(&home_data));
         let mut cont = find_home_continuation(&home_data);
@@ -643,6 +673,7 @@ impl YtMusicClient {
             let Some(page) = page_res else {
                 break;
             };
+            self.harvest_not_interested_tokens(&page).await;
             merge_home_shelves(&mut shelves, parse_home_shelves_json(&page));
             let next_cont = find_home_continuation(&page);
             if next_cont.as_deref() == Some(token.as_str()) {
@@ -1907,6 +1938,7 @@ impl YtMusicClient {
         let mut seen_ids = std::collections::HashSet::new();
 
         if let Ok(Ok(mixed_data)) = mixed_res {
+            self.harvest_not_interested_tokens(&mixed_data).await;
             for shelf in parse_home_shelves_json(&mixed_data) {
                 for card in shelf.cards {
                     if !is_manual_user_playlist_id(&card.id) && seen_ids.insert(card.id.clone()) {
@@ -2038,6 +2070,7 @@ impl YtMusicClient {
             body["params"] = json!(p);
         }
         let data = self.post("browse", body).await?;
+        self.harvest_not_interested_tokens(&data).await;
         let chips = parse_mood_chips_json(&data);
         if chips.dropped_rows > 0 {
             tracing::debug!(
@@ -2059,6 +2092,7 @@ impl YtMusicClient {
             else {
                 break;
             };
+            self.harvest_not_interested_tokens(&page).await;
             merge_home_shelves(&mut shelves, parse_home_shelves_json(&page));
             let next_cont = find_home_continuation(&page);
             if next_cont.as_deref() == Some(token.as_str()) {
@@ -2091,6 +2125,7 @@ impl YtMusicClient {
         let mut shelves = Vec::new();
         let mut cont = None;
         if let Ok(ref exp_data) = exp_res {
+            self.harvest_not_interested_tokens(exp_data).await;
             merge_home_shelves(&mut shelves, parse_home_shelves_json(exp_data));
             cont = find_home_continuation(exp_data);
         }
@@ -2103,6 +2138,7 @@ impl YtMusicClient {
             else {
                 break;
             };
+            self.harvest_not_interested_tokens(&page).await;
             merge_home_shelves(&mut shelves, parse_home_shelves_json(&page));
             let next_cont = find_home_continuation(&page);
             if next_cont.as_deref() == Some(token.as_str()) {
@@ -2220,9 +2256,128 @@ impl YtMusicClient {
 
     /// Marks a YouTube Music video as disliked.
     pub async fn set_dislike_status(&self, video_id: &str) -> Result<()> {
+        self.set_dislike_flag(video_id, true).await
+    }
+
+    /// Sets (`disliked == true` → `like/dislike` + optional `feedback` "Not interested" dismiss)
+    /// or clears (`disliked == false` → `like/removelike` + optional `feedback` undo) the
+    /// dislike / recommendation-dismissal signal for a YouTube Music track.
+    pub async fn set_dislike_flag(&self, video_id: &str, disliked: bool) -> Result<()> {
+        if !self.is_authenticated() {
+            return Err(anyhow!("Sign in to YouTube Music in your browser first"));
+        }
+        let video_id = video_id.trim();
+        if video_id.is_empty() {
+            return Err(anyhow!("Missing target video ID"));
+        }
         let mut body = self.base_context().await;
         body["target"] = json!({ "videoId": video_id });
-        let _ = self.post("like/dislike", body).await?;
+        let _ = self.post(dislike_endpoint(disliked), body).await?;
+
+        if disliked {
+            let mut token_entry = self
+                .not_interested_feedback_tokens
+                .read()
+                .await
+                .get(video_id)
+                .cloned();
+            if token_entry.is_none() {
+                let mut next_body = self.base_context().await;
+                next_body["videoId"] = json!(video_id);
+                next_body["isAudioOnly"] = json!(true);
+                if let Ok(Ok(next_data)) =
+                    tokio::time::timeout(Duration::from_secs(3), self.post("next", next_body)).await
+                {
+                    self.harvest_not_interested_tokens(&next_data).await;
+                    token_entry = self
+                        .not_interested_feedback_tokens
+                        .read()
+                        .await
+                        .get(video_id)
+                        .cloned();
+                }
+            }
+            if let Some(entry) = token_entry {
+                let mut fb_body = self.base_context().await;
+                fb_body["feedbackTokens"] = json!([entry.dismiss_token]);
+                fb_body["isFeedbackTokenUnencrypted"] = json!(false);
+                fb_body["shouldMerge"] = json!(false);
+                match tokio::time::timeout(Duration::from_secs(4), self.post("feedback", fb_body))
+                    .await
+                {
+                    Ok(Ok(resp)) => {
+                        if let Some(undo) = extract_undo_feedback_token(&resp).or(entry.undo_token)
+                        {
+                            let mut guard = self.not_interested_undo_tokens.write().await;
+                            if guard.len() >= 256 && !guard.contains_key(video_id) {
+                                if let Some(evict_key) = guard.keys().next().cloned() {
+                                    guard.remove(&evict_key);
+                                }
+                            }
+                            guard.insert(video_id.to_string(), undo);
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        tracing::debug!(
+                            provider = "ytmusic",
+                            video_id = %video_id,
+                            error = %err,
+                            "not-interested feedback call failed after dislike"
+                        );
+                    }
+                    Err(_) => {
+                        tracing::debug!(
+                            provider = "ytmusic",
+                            video_id = %video_id,
+                            "not-interested feedback call timed out after dislike"
+                        );
+                    }
+                }
+            }
+        } else if let Some(undo_token) = self
+            .not_interested_undo_tokens
+            .write()
+            .await
+            .remove(video_id)
+        {
+            let mut fb_body = self.base_context().await;
+            fb_body["feedbackTokens"] = json!([undo_token]);
+            fb_body["isFeedbackTokenUnencrypted"] = json!(false);
+            fb_body["shouldMerge"] = json!(false);
+            if let Ok(Err(err)) =
+                tokio::time::timeout(Duration::from_secs(4), self.post("feedback", fb_body)).await
+            {
+                tracing::debug!(
+                    provider = "ytmusic",
+                    video_id = %video_id,
+                    error = %err,
+                    "undo not-interested feedback call failed after removelike"
+                );
+            }
+        }
+
+        self.invalidate_cache(Some("VLLM")).await;
+        Ok(())
+    }
+
+    /// Subscribes (`subscribed == true` → `subscription/subscribe`) or unsubscribes
+    /// (`subscribed == false` → `subscription/unsubscribe`) to a YouTube Music artist channel.
+    pub async fn set_artist_subscription(&self, channel_id: &str, subscribed: bool) -> Result<()> {
+        if !self.is_authenticated() {
+            return Err(anyhow!("Sign in to YouTube Music in your browser first"));
+        }
+        let raw = channel_id.trim();
+        let canonical = Self::canonical_artist_channel_id(raw);
+        if canonical.is_empty() {
+            return Err(anyhow!("Missing target artist channel ID"));
+        }
+        let mut body = self.base_context().await;
+        body["channelIds"] = json!([canonical]);
+        let _ = self.post(subscribe_endpoint(subscribed), body).await?;
+        let mut cache = self.artist_cache.lock().await;
+        cache.remove(raw);
+        cache.remove(canonical);
+        cache.remove(&format!("MPLA{canonical}"));
         Ok(())
     }
 
@@ -3101,17 +3256,47 @@ pub(crate) fn rank_and_diversify_recommendations(
     result
 }
 
+/// Maps the dislike flag to the InnerTube rating endpoint.
+fn dislike_endpoint(disliked: bool) -> &'static str {
+    if disliked {
+        "like/dislike"
+    } else {
+        "like/removelike"
+    }
+}
+
+/// Maps the artist subscription flag to the InnerTube subscription endpoint.
+fn subscribe_endpoint(subscribed: bool) -> &'static str {
+    if subscribed {
+        "subscription/subscribe"
+    } else {
+        "subscription/unsubscribe"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        accept_language_header, build_videostats_url, generate_cpn, insert_bounded_playlist_cache,
-        is_manual_user_playlist_id, is_mix_playlist_id, is_valid_ytm_video_id,
-        normalize_endless_playlist_id, normalize_playback_playlist_id, prefer_explicit_order,
-        primary_artist_query, rank_and_diversify_recommendations,
-        select_best_ytm_attribution_match, ArtistPage, Client, ExtractedCookies, HashMap, Instant,
-        YtMusicClient, MAX_PLAYLIST_CACHE_ENTRIES,
+        accept_language_header, build_videostats_url, dislike_endpoint, generate_cpn,
+        insert_bounded_playlist_cache, is_manual_user_playlist_id, is_mix_playlist_id,
+        is_valid_ytm_video_id, normalize_endless_playlist_id, normalize_playback_playlist_id,
+        prefer_explicit_order, primary_artist_query, rank_and_diversify_recommendations,
+        select_best_ytm_attribution_match, subscribe_endpoint, ArtistPage, Client,
+        ExtractedCookies, HashMap, Instant, YtMusicClient, MAX_PLAYLIST_CACHE_ENTRIES,
     };
     use crate::providers::{ProviderSource, Track};
+
+    #[test]
+    fn dislike_endpoint_maps_flag() {
+        assert_eq!(dislike_endpoint(true), "like/dislike");
+        assert_eq!(dislike_endpoint(false), "like/removelike");
+    }
+
+    #[test]
+    fn subscribe_endpoint_maps_flag() {
+        assert_eq!(subscribe_endpoint(true), "subscription/subscribe");
+        assert_eq!(subscribe_endpoint(false), "subscription/unsubscribe");
+    }
 
     fn dummy(id: &str, title: &str, artist: &str, is_explicit: bool) -> Track {
         Track {

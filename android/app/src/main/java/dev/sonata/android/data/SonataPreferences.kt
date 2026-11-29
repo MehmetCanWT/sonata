@@ -249,6 +249,7 @@ data class SonataSettingsState(
     val deviceEqProfiles: Map<String, String> = emptyMap(),
     val autoplayEnabled: Boolean = true,
     val shuffleEnabled: Boolean = false,
+    val shuffledPlaylistIds: Set<String> = emptySet(),
     val repeatMode: Int = 0,
 
     // Lyrics
@@ -696,6 +697,7 @@ class SonataPreferences(
                 deviceEqProfiles = parsedDeviceProfiles,
                 autoplayEnabled = prefs.getBoolean(KEY_AUTOPLAY_ENABLED, defaults.autoplayEnabled),
                 shuffleEnabled = prefs.getBoolean(KEY_SHUFFLE_ENABLED, defaults.shuffleEnabled),
+                shuffledPlaylistIds = parseStringSet(prefs.getString(KEY_SHUFFLED_PLAYLIST_IDS, null)),
                 repeatMode = prefs.getInt(KEY_REPEAT_MODE, defaults.repeatMode),
 
                 lyricsBlurEnabled = prefs.getBoolean(KEY_LYRICS_BLUR_ENABLED, defaults.lyricsBlurEnabled),
@@ -852,6 +854,7 @@ class SonataPreferences(
             .putString(KEY_DEVICE_EQ_PROFILES, encodeDeviceEqProfiles(state.deviceEqProfiles))
             .putBoolean(KEY_AUTOPLAY_ENABLED, state.autoplayEnabled)
             .putBoolean(KEY_SHUFFLE_ENABLED, state.shuffleEnabled)
+            .putString(KEY_SHUFFLED_PLAYLIST_IDS, encodeStringSet(state.shuffledPlaylistIds))
             .putInt(KEY_REPEAT_MODE, state.repeatMode)
             .putBoolean(KEY_LYRICS_BLUR_ENABLED, state.lyricsBlurEnabled)
             .putBoolean(KEY_LYRICS_TRANSLATION_ENABLED, state.lyricsTranslationEnabled)
@@ -1052,6 +1055,7 @@ class SonataPreferences(
                         deviceEqProfiles = parsedDeviceProfiles,
                         autoplayEnabled = settingsObj.optBoolean(KEY_AUTOPLAY_ENABLED, defaults.autoplayEnabled),
                         shuffleEnabled = settingsObj.optBoolean(KEY_SHUFFLE_ENABLED, defaults.shuffleEnabled),
+                        shuffledPlaylistIds = parseStringSet(settingsObj.optJSONArray(KEY_SHUFFLED_PLAYLIST_IDS)),
                         repeatMode = settingsObj.optInt(KEY_REPEAT_MODE, defaults.repeatMode),
 
                         lyricsBlurEnabled = settingsObj.optBoolean(
@@ -1647,6 +1651,7 @@ class SonataPreferences(
         private const val KEY_DEVICE_EQ_PROFILES = "device_eq_profiles"
         private const val KEY_AUTOPLAY_ENABLED = "autoplay_enabled"
         private const val KEY_SHUFFLE_ENABLED = "shuffle_enabled"
+        private const val KEY_SHUFFLED_PLAYLIST_IDS = "shuffled_playlist_ids"
         private const val KEY_REPEAT_MODE = "repeat_mode"
 
         private const val KEY_LYRICS_BLUR_ENABLED = "lyrics_blur_enabled"
@@ -1746,6 +1751,7 @@ class SonataPreferences(
                 put(KEY_DEVICE_EQ_PROFILES, encodeDeviceEqProfilesJsonObject(current.deviceEqProfiles))
                 put(KEY_AUTOPLAY_ENABLED, current.autoplayEnabled)
                 put(KEY_SHUFFLE_ENABLED, current.shuffleEnabled)
+                put(KEY_SHUFFLED_PLAYLIST_IDS, JSONArray().apply { current.shuffledPlaylistIds.forEach { put(it) } })
                 put(KEY_REPEAT_MODE, current.repeatMode)
 
                 put(KEY_LYRICS_BLUR_ENABLED, current.lyricsBlurEnabled)

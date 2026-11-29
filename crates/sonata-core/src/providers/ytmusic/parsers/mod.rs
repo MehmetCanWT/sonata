@@ -1074,6 +1074,171 @@ pub(crate) fn collect_history_feedback_tokens(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NotInterestedFeedbackToken {
+    pub dismiss_token: String,
+    pub undo_token: Option<String>,
+}
+
+fn is_not_interested_feedback_menu(icon_type: &str, label_lower: &str) -> bool {
+    let excluded_label = label_lower.contains("history")
+        || label_lower.contains("geçmiş")
+        || label_lower.contains("gecmis")
+        || label_lower.contains("истори")
+        || label_lower.contains("playlist")
+        || label_lower.contains("çalma liste")
+        || label_lower.contains("listeden")
+        || label_lower.contains("queue")
+        || label_lower.contains("sıra");
+    if excluded_label {
+        return false;
+    }
+    let matches_icon = matches!(
+        icon_type,
+        "NOT_INTERESTED"
+            | "BLOCK"
+            | "DONT_RECOMMEND_CHANNEL"
+            | "DISMISS"
+            | "HIDE_VIDEO"
+            | "THUMB_DOWN"
+    );
+    let matches_label = label_lower.contains("not interested")
+        || label_lower.contains("don't recommend")
+        || label_lower.contains("dont recommend")
+        || label_lower.contains("ilgilenmiyorum")
+        || label_lower.contains("önerme")
+        || label_lower.contains("onerme")
+        || label_lower.contains("не интересует")
+        || label_lower.contains("не рекомендовать")
+        || label_lower.contains("dismiss");
+    matches_icon || matches_label
+}
+
+pub(crate) fn collect_not_interested_feedback_tokens(
+    val: &Value,
+    out: &mut std::collections::HashMap<String, NotInterestedFeedbackToken>,
+) {
+    match val {
+        Value::Object(map) => {
+            for key in [
+                "musicResponsiveListItemRenderer",
+                "musicTwoRowItemRenderer",
+                "playlistPanelVideoRenderer",
+            ] {
+                let Some(renderer) = map.get(key) else {
+                    continue;
+                };
+                let video_id = renderer
+                    .pointer("/playlistItemData/videoId")
+                    .or_else(|| renderer.get("videoId"))
+                    .or_else(|| renderer.pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/videoId"))
+                    .or_else(|| renderer.pointer("/navigationEndpoint/watchEndpoint/videoId"))
+                    .or_else(|| renderer.pointer("/flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text/runs/0/navigationEndpoint/watchEndpoint/videoId"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let Some(video_id) = video_id else {
+                    continue;
+                };
+                let Some(items) = renderer
+                    .pointer("/menu/menuRenderer/items")
+                    .and_then(|v| v.as_array())
+                else {
+                    continue;
+                };
+                for item in items {
+                    let (entry, token_ptr, undo_ptr, icon_ptr, text_ptr) =
+                        if let Some(s) = item.get("menuServiceItemRenderer") {
+                            (
+                                s,
+                                "/serviceEndpoint/feedbackEndpoint/feedbackToken",
+                                None,
+                                "/icon/iconType",
+                                "/text",
+                            )
+                        } else if let Some(t) = item.get("toggleMenuServiceItemRenderer") {
+                            (
+                                t,
+                                "/defaultServiceEndpoint/feedbackEndpoint/feedbackToken",
+                                Some("/toggledServiceEndpoint/feedbackEndpoint/feedbackToken"),
+                                "/defaultIcon/iconType",
+                                "/defaultText",
+                            )
+                        } else {
+                            continue;
+                        };
+                    let Some(token) = entry
+                        .pointer(token_ptr)
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    let icon_type = entry
+                        .pointer(icon_ptr)
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let label = entry
+                        .pointer(text_ptr)
+                        .and_then(extract_runs_text)
+                        .unwrap_or_default()
+                        .to_lowercase();
+                    if is_not_interested_feedback_menu(icon_type, &label) {
+                        let undo_token = undo_ptr
+                            .and_then(|ptr| entry.pointer(ptr))
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        let candidate = NotInterestedFeedbackToken {
+                            dismiss_token: token.to_string(),
+                            undo_token,
+                        };
+                        match out.get(video_id) {
+                            Some(existing)
+                                if existing.undo_token.is_some()
+                                    && candidate.undo_token.is_none() => {}
+                            _ => {
+                                out.insert(video_id.to_string(), candidate);
+                            }
+                        }
+                    }
+                }
+            }
+            for v in map.values() {
+                collect_not_interested_feedback_tokens(v, out);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_not_interested_feedback_tokens(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Extracts an undo `feedbackToken` from a YouTube Music `feedback` API response
+/// (typically inside `actions[*]/addToToastAction/.../buttonRenderer/serviceEndpoint/feedbackEndpoint`).
+pub(crate) fn extract_undo_feedback_token(val: &Value) -> Option<String> {
+    match val {
+        Value::Object(map) => {
+            if let Some(token) = val
+                .pointer("/feedbackEndpoint/feedbackToken")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(token.to_string());
+            }
+            map.values().find_map(extract_undo_feedback_token)
+        }
+        Value::Array(arr) => arr.iter().find_map(extract_undo_feedback_token),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1448,6 +1613,106 @@ mod tests {
         assert_eq!(
             tokens.get("hist_vid_1").map(Vec::as_slice),
             Some(["tok_remove_1".to_string(), "tok_remove_2".to_string()].as_slice())
+        );
+    }
+
+    #[test]
+    fn collects_not_interested_feedback_and_undo_tokens() {
+        let sample = json!({
+            "contents": [
+                {
+                    "musicResponsiveListItemRenderer": {
+                        "playlistItemData": { "videoId": "test_vid_1" },
+                        "menu": {
+                            "menuRenderer": {
+                                "items": [
+                                    {
+                                        "toggleMenuServiceItemRenderer": {
+                                            "defaultText": { "runs": [{ "text": "İlgilenmiyorum" }] },
+                                            "defaultIcon": { "iconType": "NOT_INTERESTED" },
+                                            "defaultServiceEndpoint": {
+                                                "feedbackEndpoint": { "feedbackToken": "dismiss_tok_1" }
+                                            },
+                                            "toggledServiceEndpoint": {
+                                                "feedbackEndpoint": { "feedbackToken": "undo_tok_1" }
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "menuServiceItemRenderer": {
+                                            "text": { "runs": [{ "text": "Remove from history" }] },
+                                            "icon": { "iconType": "DELETE" },
+                                            "serviceEndpoint": {
+                                                "feedbackEndpoint": { "feedbackToken": "hist_tok_ignored" }
+                                            }
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                },
+                {
+                    "playlistPanelVideoRenderer": {
+                        "videoId": "test_vid_2",
+                        "menu": {
+                            "menuRenderer": {
+                                "items": [
+                                    {
+                                        "menuServiceItemRenderer": {
+                                            "text": { "runs": [{ "text": "Not interested" }] },
+                                            "icon": { "iconType": "BLOCK" },
+                                            "serviceEndpoint": {
+                                                "feedbackEndpoint": { "feedbackToken": "dismiss_tok_2" }
+                                            }
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }
+            ]
+        });
+
+        let mut tokens = std::collections::HashMap::new();
+        collect_not_interested_feedback_tokens(&sample, &mut tokens);
+        assert_eq!(
+            tokens.get("test_vid_1"),
+            Some(&NotInterestedFeedbackToken {
+                dismiss_token: "dismiss_tok_1".to_string(),
+                undo_token: Some("undo_tok_1".to_string()),
+            })
+        );
+        assert_eq!(
+            tokens.get("test_vid_2"),
+            Some(&NotInterestedFeedbackToken {
+                dismiss_token: "dismiss_tok_2".to_string(),
+                undo_token: None,
+            })
+        );
+
+        let feedback_resp = json!({
+            "actions": [{
+                "addToToastAction": {
+                    "item": {
+                        "notificationActionRenderer": {
+                            "actionButton": {
+                                "buttonRenderer": {
+                                    "text": { "runs": [{ "text": "Undo" }] },
+                                    "serviceEndpoint": {
+                                        "feedbackEndpoint": { "feedbackToken": "resp_undo_tok" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }]
+        });
+        assert_eq!(
+            extract_undo_feedback_token(&feedback_resp).as_deref(),
+            Some("resp_undo_tok")
         );
     }
 }

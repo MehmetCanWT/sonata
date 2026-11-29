@@ -502,6 +502,7 @@ private fun SonataAppContent(
     var showSleepTimer by remember { mutableStateOf(false) }
     var showAudioControls by remember { mutableStateOf(false) }
     var showEditPlaylistDialog by remember { mutableStateOf(false) }
+    var isReorderingCollection by remember(state.collectionBrowseId) { mutableStateOf(false) }
     var trackOptionsTarget by remember { mutableStateOf<TrackMenuRequest?>(null) }
     var heldContextTarget by remember { mutableStateOf<HeldContextTarget?>(null) }
     var shareTarget by remember { mutableStateOf<SonataShareTarget?>(null) }
@@ -995,63 +996,26 @@ private fun SonataAppContent(
                         modifier = Modifier.nestedScroll(navBarScroll),
                         isDownloading = detailIsDownloading,
                         allDownloaded = detailAllDownloaded,
+                        isPlaylistShuffleEnabled = vm.isPlaylistShuffleEnabled(state.collectionBrowseId),
+                        isReordering = isReorderingCollection,
                         fullScreenDetailCover = settings.fullScreenDetailCover,
                         artworkTintedPages = settings.artworkTintedPages,
-                        onPlayTrack = { track -> vm.playTrack(track, state.collectionTracks) },
+                        onPlayTrack = { track ->
+                            vm.playCollectionTrack(track, state.collectionTracks, state.collectionBrowseId)
+                        },
                         onTrackOptions = { track, bounds -> trackOptionsTarget = TrackMenuRequest(track, bounds) },
                         onTrackLongClick = { track, trackNum, bounds -> openTrackHeldMenu(track, trackNum, bounds) },
                         onPlayAll = {
-                            state.collectionTracks.firstOrNull()?.let { first ->
-                                vm.playTrack(first, state.collectionTracks)
-                            }
+                            vm.playCollectionAll(state.collectionTracks, state.collectionBrowseId)
                         },
-                        onShuffleAll = { vm.toggleShuffleAndPlay(state.collectionTracks) },
+                        onTogglePlaylistShuffle = {
+                            vm.togglePlaylistShuffle(state.collectionBrowseId)
+                        },
                         onDownloadAll = {
                             vm.downloadCollection(
                                 tracks = state.collectionTracks,
                                 collectionId = state.collectionBrowseId ?: state.collectionTitle ?: "collection",
                             )
-                        },
-                        onEditPlaylist = if (vm.isOwnedEditablePlaylist(state.collectionBrowseId)) {
-                            { showEditPlaylistDialog = true }
-                        } else {
-                            null
-                        },
-                        isPinned = vm.isCollectionPinned(state.collectionBrowseId),
-                        onTogglePin = state.collectionBrowseId?.takeIf { it.isNotBlank() }?.let { bid ->
-                            {
-                                vm.togglePinCollection(
-                                    id = bid,
-                                    title = state.collectionTitle.orEmpty(),
-                                    subtitle = state.collectionSubtitle.orEmpty(),
-                                    coverUrl = state.collectionCoverUrl
-                                        ?: state.collectionTracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
-                                    kindLabel = state.collectionKindLabel.orEmpty(),
-                                    isAlbum = state.collectionKindLabel.equals("Album", ignoreCase = true) ||
-                                        state.collectionKindLabel.equals("Single", ignoreCase = true) ||
-                                        state.collectionKindLabel.equals(strings.albumLabel, ignoreCase = true) ||
-                                        state.collectionKindLabel.equals(strings.singleLabel, ignoreCase = true) ||
-                                        bid.startsWith("MPRE"),
-                                )
-                            }
-                        },
-                        isSavedToLibrary = vm.isPlaylistSavedToLibrary(state.collectionBrowseId),
-                        onToggleSaveToLibrary = state.collectionBrowseId?.takeIf { bid ->
-                            dev.sonata.android.ui.components.isSaveableExternalCollection(
-                                browseId = bid,
-                                isOwned = vm.isOwnedEditablePlaylist(bid),
-                            )
-                        }?.let { bid ->
-                            {
-                                vm.toggleSaveExternalPlaylist(
-                                    id = bid,
-                                    title = state.collectionTitle.orEmpty(),
-                                    subtitle = state.collectionSubtitle.orEmpty(),
-                                    coverUrl = state.collectionCoverUrl
-                                        ?: state.collectionTracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
-                                    kindLabel = state.collectionKindLabel.orEmpty(),
-                                )
-                            }
                         },
                         onMoreOptions = {
                             heldContextTarget = HeldContextTarget.AlbumOrPlaylistCard(
@@ -1067,31 +1031,12 @@ private fun SonataAppContent(
                         onOpenArtist = { artistName ->
                             vm.openArtist("", artistName)
                         },
-                        onExportM3u8 = state.collectionBrowseId?.takeIf { bid ->
-                            bid.isNotBlank() && !isCollectionAlbumDetail(state.collectionKindLabel, bid, strings)
-                        }?.let {
-                            {
-                                val plName = state.collectionTitle.orEmpty().ifBlank { strings.playlistLabel }
-                                pendingPlaylistExport = Triple(plName, state.collectionTracks, "m3u8")
-                                val stem = dev.sonata.android.data.sanitizePlaylistFilename(plName)
-                                exportPlaylistM3u8Launcher.launch("$stem.m3u8")
+                        onMoveTrack = state.collectionBrowseId?.takeIf { it.isNotBlank() }?.let { bid ->
+                            { fromIndex, toIndex ->
+                                vm.reorderCollectionTrack(bid, fromIndex, toIndex)
                             }
                         },
-                        onExportJson = state.collectionBrowseId?.takeIf { bid ->
-                            bid.isNotBlank() && !isCollectionAlbumDetail(state.collectionKindLabel, bid, strings)
-                        }?.let {
-                            {
-                                val plName = state.collectionTitle.orEmpty().ifBlank { strings.playlistLabel }
-                                pendingPlaylistExport = Triple(plName, state.collectionTracks, "json")
-                                val stem = dev.sonata.android.data.sanitizePlaylistFilename(plName)
-                                exportPlaylistJsonLauncher.launch("$stem.json")
-                            }
-                        },
-                        onDeduplicatePersonalPlaylist = state.collectionBrowseId?.takeIf { bid ->
-                            bid.startsWith(dev.sonata.android.ui.components.PERSONAL_PLAYLIST_ID_PREFIX)
-                        }?.let { bid ->
-                            { vm.deduplicatePersonalPlaylist(bid) }
-                        },
+                        onExitReordering = { isReorderingCollection = false },
                     )
                 }
 
@@ -1313,6 +1258,7 @@ private fun SonataAppContent(
                                     connectDeviceLabel = connectState.activePeer?.deviceName,
                                     onOpenStats = vm::openStatsScreen,
                                     onOpenConnect = vm::openConnectSheet,
+                                    onOpenDislikedSongs = vm::openDislikedSongsPlaylist,
                                 )
                             }
 
@@ -1349,8 +1295,8 @@ private fun SonataAppContent(
         if (state.artistPage != null || state.artistLoading) {
             val downloads by vm.downloads.collectAsStateWithLifecycle()
             val downloadedIds = remember(downloads) { downloads.map { it.videoId }.toSet() }
-            val artistData = remember(state.artistPage, downloadedIds, strings) {
-                state.artistPage?.toArtistScreenData(downloadedIds, strings)
+            val artistData = remember(state.artistPage, state.subscribedArtistIds, downloadedIds, strings) {
+                state.artistPage?.toArtistScreenData(downloadedIds, strings, state.subscribedArtistIds)
             }
             BackHandler(
                 enabled = !showNowPlaying &&
@@ -1396,6 +1342,11 @@ private fun SonataAppContent(
                     if (tracks.isNotEmpty()) vm.toggleShuffleAndPlay(tracks)
                 },
                 onToggleSubscribe = { data ->
+                    vm.toggleArtistSubscription(
+                        artistId = data.id,
+                        channelId = state.artistPage?.channelId,
+                        artistName = data.name,
+                    )
                     android.widget.Toast.makeText(
                         context,
                         if (data.isSubscribed) strings.removedArtistToast(data.name) else strings.addedArtistToast(data.name),
@@ -1599,13 +1550,14 @@ private fun SonataAppContent(
             TrackOptionsMenu(
                 track = activeTarget?.track,
                 isLiked = activeTarget?.track?.id?.let { it in state.likedTrackIds } == true,
+                isDisliked = activeTarget?.track?.id?.let { it in state.dislikedTrackIds } == true,
                 isDownloaded = activeTarget?.track?.id?.let { id -> menuDownloads.any { it.videoId == id } } == true,
                 activeDownload = activeTarget?.track?.id?.let { menuActiveDownloads[it] },
                 backdrop = activeOverlayBackdrop,
                 anchorBounds = activeTarget?.anchorBounds,
                 onDismiss = { trackOptionsTarget = null },
                 onToggleLike = { t -> vm.toggleStarTrack(t.id) },
-                onToggleDislike = { t -> vm.toggleStarTrack(t.id) },
+                onToggleDislike = { t -> vm.toggleDislikeTrack(t) },
                 onShareInApp = { t -> shareTarget = SonataShareTarget.Track(t) },
                 onAddToPlaylist = { t -> vm.openAddToPlaylist(listOf(t)) },
                 onStartRadio = { t -> vm.startQuickRadio(t) },
@@ -1644,10 +1596,17 @@ private fun SonataAppContent(
                     isOwned = vm.isOwnedEditablePlaylist(targetColId),
                 )
             val targetIsSaved = targetColId?.let { vm.isPlaylistSavedToLibrary(it) } == true
+            val targetIsActiveCollection = targetColId != null && targetColId == state.collectionBrowseId
+            val targetCanEdit = targetIsActiveCollection && vm.isOwnedEditablePlaylist(targetColId)
+            val targetCanReorder = targetIsActiveCollection && state.collectionTracks.size > 1
+            val targetCanExport = targetIsActiveCollection &&
+                !targetColId.isNullOrBlank() &&
+                !isCollectionAlbumDetail(state.collectionKindLabel, targetColId, strings)
+            val targetCanDeduplicate = targetColId?.startsWith(dev.sonata.android.ui.components.PERSONAL_PLAYLIST_ID_PREFIX) == true
             HeldContextMenu(
                 target = heldContextTarget,
                 isLiked = targetTrack?.id?.let { it in state.likedTrackIds } == true,
-                isDisliked = false,
+                isDisliked = targetTrack?.id?.let { it in state.dislikedTrackIds } == true,
                 isDownloaded = targetTrack?.id?.let { id -> heldDownloads.any { it.videoId == id } } == true,
                 activeDownload = targetTrack?.id?.let { heldActiveDownloads[it] },
                 isCollectionPinned = targetIsPinned,
@@ -1672,10 +1631,43 @@ private fun SonataAppContent(
                         kindLabel = col.eyebrow.orEmpty(),
                     )
                 },
+                onEditCollection = if (targetCanEdit) {
+                    { showEditPlaylistDialog = true }
+                } else {
+                    null
+                },
+                onReorderCollectionTracks = if (targetCanReorder) {
+                    { isReorderingCollection = !isReorderingCollection }
+                } else {
+                    null
+                },
+                onExportCollectionM3u8 = if (targetCanExport) {
+                    {
+                        val plName = state.collectionTitle.orEmpty().ifBlank { strings.playlistLabel }
+                        pendingPlaylistExport = Triple(plName, state.collectionTracks, "m3u8")
+                        val stem = dev.sonata.android.data.sanitizePlaylistFilename(plName)
+                        exportPlaylistM3u8Launcher.launch("$stem.m3u8")
+                    }
+                } else {
+                    null
+                },
+                onExportCollectionJson = if (targetCanExport) {
+                    {
+                        val plName = state.collectionTitle.orEmpty().ifBlank { strings.playlistLabel }
+                        pendingPlaylistExport = Triple(plName, state.collectionTracks, "json")
+                        val stem = dev.sonata.android.data.sanitizePlaylistFilename(plName)
+                        exportPlaylistJsonLauncher.launch("$stem.json")
+                    }
+                } else {
+                    null
+                },
+                onDeduplicateCollection = targetColId?.takeIf { targetCanDeduplicate }?.let { bid ->
+                    { vm.deduplicatePersonalPlaylist(bid) }
+                },
                 backdrop = activeOverlayBackdrop,
                 onDismiss = { heldContextTarget = null },
                 onToggleLike = { t -> vm.toggleStarTrack(t.id) },
-                onToggleDislike = { t -> vm.toggleStarTrack(t.id) },
+                onToggleDislike = { t -> vm.toggleDislikeTrack(t) },
                 onShareTrack = { t -> shareTarget = SonataShareTarget.Track(t) },
                 onAddTrackToPlaylist = { t -> vm.openAddToPlaylist(listOf(t)) },
                 onStartRadio = { t -> vm.startQuickRadio(t) },
@@ -1696,7 +1688,7 @@ private fun SonataAppContent(
                 onRemoveFromLastPlayed = vm::removeFromLastPlayed,
                 onPlayCollection = { col ->
                     if (col.browseId == state.collectionBrowseId && state.collectionTracks.isNotEmpty()) {
-                        state.collectionTracks.firstOrNull()?.let { vm.playTrack(it, state.collectionTracks) }
+                        vm.playCollectionAll(state.collectionTracks, col.browseId)
                     } else if (col.browseId == SonataViewModel.DOWNLOADS_PLAYLIST_ID) {
                         vm.openDownloadsPlaylist()
                     } else {
@@ -2075,6 +2067,7 @@ private fun SonataAppContent(
                     onSeekFraction = vm::seekToFraction,
                     onJumpToQueueIndex = vm::jumpToQueueIndex,
                     onDownloadTrack = { vm.downloadTrack(track) },
+                    onRemoveDownload = { vm.removeTrackFromCache(track.id) },
                     onOpenAudioControls = { showAudioControls = true },
                     onOpenSleepTimer = { showSleepTimer = true },
                     onOpenAudioPipeline = { showAudioPipeline = true },
@@ -2206,6 +2199,7 @@ private fun SonataAppContent(
 private fun AndroidArtistPage.toArtistScreenData(
     downloadedIds: Set<String>,
     strings: SonataStrings,
+    subscribedArtistIds: Set<String> = emptySet(),
 ): ArtistScreenData {
     val latest = latestRelease?.let { card ->
         ArtistReleaseItem(
@@ -2261,6 +2255,8 @@ private fun AndroidArtistPage.toArtistScreenData(
             thumbnailUrl = card.thumbnailUrl,
         )
     }
+    val subscriptionKey = dev.sonata.android.viewmodel.canonicalArtistSubscriptionKey(id, channelId)
+    val subscribed = isSubscribed || subscriptionKey in subscribedArtistIds
     return ArtistScreenData(
         id = id,
         name = name,
@@ -2268,6 +2264,7 @@ private fun AndroidArtistPage.toArtistScreenData(
         monthlyListeners = monthlyListeners?.takeIf { it.isNotBlank() },
         aboutBio = description?.takeIf { it.isNotBlank() },
         avatarUrl = thumbnailUrl,
+        isSubscribed = subscribed,
         latestRelease = latest,
         topSongs = songs,
         albums = albumItems,

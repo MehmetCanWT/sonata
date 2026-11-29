@@ -203,7 +203,25 @@ class FakeSonataEngineGateway : SonataEngineGateway {
         preferredArtists: List<String>,
     ): List<AndroidTrack> = endlessRadioHandler(seedVideoIds, playlistId, excludeVideoIds, preferredArtists)
 
-    override suspend fun setLikeStatus(videoId: String, liked: Boolean) = Unit
+    val likedStatusLog = mutableListOf<Pair<String, Boolean>>()
+    val dislikedStatusLog = mutableListOf<Pair<String, Boolean>>()
+    var setDislikeStatusHandler: (suspend (String, Boolean) -> Unit)? = null
+    val artistSubscriptionLog = mutableListOf<Pair<String, Boolean>>()
+    var setArtistSubscriptionHandler: (suspend (String, Boolean) -> Unit)? = null
+
+    override suspend fun setLikeStatus(videoId: String, liked: Boolean) {
+        likedStatusLog.add(videoId to liked)
+    }
+
+    override suspend fun setDislikeStatus(videoId: String, disliked: Boolean) {
+        dislikedStatusLog.add(videoId to disliked)
+        setDislikeStatusHandler?.invoke(videoId, disliked)
+    }
+
+    override suspend fun setArtistSubscription(channelId: String, subscribed: Boolean) {
+        artistSubscriptionLog.add(channelId to subscribed)
+        setArtistSubscriptionHandler?.invoke(channelId, subscribed)
+    }
 
     override suspend fun reportPlayback(
         videoId: String,
@@ -593,6 +611,32 @@ class FakeSonataEngineGateway : SonataEngineGateway {
         val current = fakePersonalPlaylists[idx]
         val updated = current.copy(
             tracks = current.tracks.filterNot { it.id == trackId },
+            updatedAtEpochSecs = (System.currentTimeMillis() / 1000L).toULong(),
+        )
+        fakePersonalPlaylists[idx] = updated
+        return updated
+    }
+
+    override suspend fun reorderPersonalPlaylistTrack(
+        playlistId: String,
+        fromIndex: Int,
+        toIndex: Int,
+    ): AndroidPersonalPlaylist {
+        val idx = fakePersonalPlaylists.indexOfFirst { it.id == playlistId }
+        require(idx >= 0) { "Personal playlist $playlistId not found" }
+        val current = fakePersonalPlaylists[idx]
+        require(fromIndex in current.tracks.indices) {
+            "fromIndex $fromIndex out of bounds for playlist $playlistId (${current.tracks.size} tracks)"
+        }
+        require(toIndex in current.tracks.indices) {
+            "toIndex $toIndex out of bounds for playlist $playlistId (${current.tracks.size} tracks)"
+        }
+        if (fromIndex == toIndex) return current
+        val reordered = current.tracks.toMutableList()
+        val moved = reordered.removeAt(fromIndex)
+        reordered.add(toIndex, moved)
+        val updated = current.copy(
+            tracks = reordered,
             updatedAtEpochSecs = (System.currentTimeMillis() / 1000L).toULong(),
         )
         fakePersonalPlaylists[idx] = updated

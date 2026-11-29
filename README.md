@@ -106,14 +106,14 @@
 
 #### Android (Mobile &amp; Tablet, `arm64-v8a`)
 - **Obtainium (Auto-Updates):** Add `https://github.com/MehmetCanWT/sonata` with APK filter `Sonata-.*-arm64\.apk$`.
-- **Direct APK:** Grab the latest signed **`Sonata-v1.0.10-arm64.apk`** from [GitHub Releases](https://github.com/MehmetCanWT/sonata/releases/latest).
+- **Direct APK:** Grab the latest signed **`Sonata-v1.0.11-arm64.apk`** from [GitHub Releases](https://github.com/MehmetCanWT/sonata/releases/latest).
 
     </td>
     <td width="50%" valign="top">
 
 #### Desktop (Linux, macOS, Windows) &amp; Terminal
-- **Linux Packages &amp; AppImage:** Download **`.deb`**, **`.rpm`**, **`.tar.gz`**, or **`Sonata-v1.0.10-x86_64.AppImage`** from [GitHub Releases](https://github.com/MehmetCanWT/sonata/releases/latest) (`--tui` launches the terminal client).
-- **macOS (`arm64`) &amp; Windows (`x64`):** Download Desktop (**`Sonata-v1.0.10-macos-arm64.dmg`** / **`.app.tar.gz`** or **`Sonata-v1.0.10-windows-x64-setup.exe`** / **`.msi`** / portable **`.exe`**) or the macOS Terminal TUI (**`sonata-v1.0.10-macos-arm64.tar.gz`**; install runtime dependencies via `brew install mpv yt-dlp ffmpeg`, with Kitty/Ghostty/WezTerm/iTerm2 artwork support) from [GitHub Releases](https://github.com/MehmetCanWT/sonata/releases/latest).
+- **Linux Packages &amp; AppImage:** Download **`.deb`**, **`.rpm`**, **`.tar.gz`**, or **`Sonata-v1.0.11-x86_64.AppImage`** from [GitHub Releases](https://github.com/MehmetCanWT/sonata/releases/latest) (`--tui` launches the terminal client).
+- **macOS (`arm64`) &amp; Windows (`x64`):** Download Desktop (**`Sonata-v1.0.11-macos-arm64.dmg`** / **`.app.tar.gz`** or **`Sonata-v1.0.11-windows-x64-setup.exe`** / **`.msi`** / portable **`.exe`**) or the macOS Terminal TUI (**`sonata-v1.0.11-macos-arm64.tar.gz`**; install runtime dependencies via `brew install mpv yt-dlp ffmpeg`, with Kitty/Ghostty/WezTerm/iTerm2 artwork support) from [GitHub Releases](https://github.com/MehmetCanWT/sonata/releases/latest).
 - **One-Line Installer:**
   ```sh
   # Terminal client (sonata)

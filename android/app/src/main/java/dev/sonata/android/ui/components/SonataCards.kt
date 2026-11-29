@@ -489,15 +489,11 @@ fun SonataSplitHeroHeader(
     contentColor: Color = Color.White,
     topInset: Dp = 64.dp,
     onPlayAll: () -> Unit,
-    onShuffleAll: () -> Unit,
+    isShuffleEnabled: Boolean = false,
+    onToggleShuffle: () -> Unit,
     onDownloadAll: (() -> Unit)? = null,
     isDownloading: Boolean = false,
     allDownloaded: Boolean = false,
-    onEditPlaylist: (() -> Unit)? = null,
-    isPinned: Boolean = false,
-    onTogglePin: (() -> Unit)? = null,
-    isSavedToLibrary: Boolean = false,
-    onToggleSaveToLibrary: (() -> Unit)? = null,
     onMoreOptions: (() -> Unit)? = null,
     onOpenArtist: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -690,43 +686,77 @@ fun SonataSplitHeroHeader(
 
             Spacer(Modifier.height(10.dp))
 
-            // Centered Liquid Glass action row: [Shuffle] [▶ Play] [Download] [Edit/+] [Pin] [⋯]
+            // Centered Liquid Glass action row: [Shuffle Toggle] [Compact Play] [Download] [⋯]
             CompositionLocalProvider(LocalAppBackdrop provides heroBackdrop) {
+                val shuffleInactiveTint = if (themeTokens.isDark) Color(0xFF8E8E93) else Color(0xFF767680)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(46.dp)
+                            .size(44.dp)
+                            .then(
+                                if (isShuffleEnabled && themeTokens.isDark) {
+                                    Modifier.shadow(
+                                        elevation = 10.dp,
+                                        shape = CircleShape,
+                                        clip = false,
+                                        ambientColor = Color.White.copy(alpha = 0.72f),
+                                        spotColor = Color.White.copy(alpha = 0.72f),
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .sonataThemeGlassButton(
                                 shape = CircleShape,
-                                fallbackColor = themeTokens.eclipseSurface,
+                                surfaceTint = if (isShuffleEnabled) {
+                                    if (themeTokens.isDark) Color.White.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.88f)
+                                } else {
+                                    themeTokens.glassTint
+                                },
+                                fallbackColor = if (isShuffleEnabled) {
+                                    if (themeTokens.isDark) Color.White.copy(alpha = 0.22f) else Color.Black
+                                } else {
+                                    themeTokens.eclipseSurface
+                                },
                             )
-                            .clickable(onClick = onShuffleAll),
+                            .then(
+                                if (isShuffleEnabled) {
+                                    Modifier.border(
+                                        1.25.dp,
+                                        if (themeTokens.isDark) Color.White.copy(alpha = 0.90f) else Color.Black,
+                                        CircleShape,
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .clickable(onClick = onToggleShuffle),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = SonataIcons.Shuffle,
                             contentDescription = strings.shuffle,
-                            tint = buttonContentTint,
-                            modifier = Modifier.size(19.dp),
+                            tint = if (isShuffleEnabled) Color.White else shuffleInactiveTint,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
 
                     Row(
                         modifier = Modifier
-                            .height(46.dp)
-                            .widthIn(min = 110.dp)
+                            .height(44.dp)
+                            .widthIn(min = 104.dp, max = 140.dp)
                             .sonataThemeGlassButton(
                                 shape = pillShape,
                                 surfaceTint = playPillTint,
                                 fallbackColor = playFallbackBg,
-                                shadowElevation = 12.dp,
+                                shadowElevation = 10.dp,
                             )
                             .clickable(onClick = onPlayAll)
-                            .padding(horizontal = 18.dp),
+                            .padding(horizontal = 20.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -734,13 +764,13 @@ fun SonataSplitHeroHeader(
                             imageVector = SonataIcons.Play,
                             contentDescription = null,
                             tint = buttonContentTint,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(17.dp),
                         )
                         Spacer(Modifier.width(7.dp))
                         Text(
                             text = strings.play,
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 15.sp,
+                                fontSize = 14.5.sp,
                                 fontWeight = FontWeight.Bold,
                             ),
                             color = buttonContentTint,
@@ -751,7 +781,7 @@ fun SonataSplitHeroHeader(
                     if (onDownloadAll != null) {
                         Box(
                             modifier = Modifier
-                                .size(46.dp)
+                                .size(44.dp)
                                 .sonataThemeGlassButton(
                                     shape = CircleShape,
                                     fallbackColor = themeTokens.eclipseSurface,
@@ -766,10 +796,10 @@ fun SonataSplitHeroHeader(
                                     color = buttonContentTint,
                                 )
                                 allDownloaded -> Icon(
-                                    imageVector = SonataIcons.Check,
+                                    imageVector = SonataIcons.DownloadDone,
                                     contentDescription = strings.downloaded,
-                                    tint = accentColor,
-                                    modifier = Modifier.size(19.dp),
+                                    tint = Color(0xFF34C759),
+                                    modifier = Modifier.size(20.dp),
                                 )
                                 else -> Icon(
                                     imageVector = SonataIcons.Download,
@@ -781,68 +811,10 @@ fun SonataSplitHeroHeader(
                         }
                     }
 
-                    if (onEditPlaylist != null) {
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .sonataThemeGlassButton(
-                                    shape = CircleShape,
-                                    fallbackColor = themeTokens.eclipseSurface,
-                                )
-                                .clickable(onClick = onEditPlaylist),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = SonataIcons.Edit,
-                                contentDescription = strings.editPlaylist,
-                                tint = buttonContentTint,
-                                modifier = Modifier.size(19.dp),
-                            )
-                        }
-                    } else if (onToggleSaveToLibrary != null) {
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .sonataThemeGlassButton(
-                                    shape = CircleShape,
-                                    fallbackColor = themeTokens.eclipseSurface,
-                                )
-                                .clickable(onClick = onToggleSaveToLibrary),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (isSavedToLibrary) SonataIcons.Check else SonataIcons.Add,
-                                contentDescription = if (isSavedToLibrary) strings.removeFromLibrary else strings.addToLibrary,
-                                tint = if (isSavedToLibrary) accentColor else buttonContentTint,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-
-                    if (onTogglePin != null) {
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .sonataThemeGlassButton(
-                                    shape = CircleShape,
-                                    fallbackColor = themeTokens.eclipseSurface,
-                                )
-                                .clickable(onClick = onTogglePin),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (isPinned) SonataIcons.PinFilled else SonataIcons.Pin,
-                                contentDescription = if (isPinned) strings.unpinFromLibrary else strings.pinToLibrary,
-                                tint = if (isPinned) accentColor else buttonContentTint,
-                                modifier = Modifier.size(19.dp),
-                            )
-                        }
-                    }
-
                     if (onMoreOptions != null) {
                         Box(
                             modifier = Modifier
-                                .size(46.dp)
+                                .size(44.dp)
                                 .sonataThemeGlassButton(
                                     shape = CircleShape,
                                     fallbackColor = themeTokens.eclipseSurface,

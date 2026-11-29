@@ -116,6 +116,8 @@ interface SonataEngineGateway {
     ): List<AndroidTrack>
 
     suspend fun setLikeStatus(videoId: String, liked: Boolean)
+    suspend fun setDislikeStatus(videoId: String, disliked: Boolean)
+    suspend fun setArtistSubscription(channelId: String, subscribed: Boolean)
     suspend fun reportPlayback(videoId: String, playlistId: String?, durationSecs: ULong?)
     suspend fun addTracksToPlaylist(playlistId: String, videoIds: List<String>)
     suspend fun createPlaylist(title: String, description: String, videoIds: List<String>): String
@@ -194,6 +196,11 @@ interface SonataEngineGateway {
     suspend fun deletePersonalPlaylist(playlistId: String): Boolean
     suspend fun addTrackToPersonalPlaylist(playlistId: String, track: AndroidTrack): AndroidPersonalPlaylist
     suspend fun removeTrackFromPersonalPlaylist(playlistId: String, trackId: String): AndroidPersonalPlaylist
+    suspend fun reorderPersonalPlaylistTrack(
+        playlistId: String,
+        fromIndex: Int,
+        toIndex: Int,
+    ): AndroidPersonalPlaylist
     suspend fun exportPlaylistM3u8(name: String, tracks: List<AndroidTrack>): String
     suspend fun exportPlaylistJson(name: String, tracks: List<AndroidTrack>): String
     suspend fun importPersonalPlaylist(content: String, fallbackName: String): AndroidPersonalPlaylist
@@ -362,6 +369,12 @@ class NativeSonataEngineGateway(
 
     override suspend fun setLikeStatus(videoId: String, liked: Boolean) =
         engine.setLikeStatus(videoId, liked)
+
+    override suspend fun setDislikeStatus(videoId: String, disliked: Boolean) =
+        engine.setDislikeStatus(videoId, disliked)
+
+    override suspend fun setArtistSubscription(channelId: String, subscribed: Boolean) =
+        engine.setArtistSubscription(channelId, subscribed)
 
     override suspend fun reportPlayback(
         videoId: String,
@@ -551,6 +564,19 @@ class NativeSonataEngineGateway(
         playlistId: String,
         trackId: String,
     ): AndroidPersonalPlaylist = engine.removeTrackFromPersonalPlaylist(playlistId, trackId)
+
+    override suspend fun reorderPersonalPlaylistTrack(
+        playlistId: String,
+        fromIndex: Int,
+        toIndex: Int,
+    ): AndroidPersonalPlaylist {
+        require(fromIndex >= 0 && toIndex >= 0) { "Track reorder index cannot be negative" }
+        return engine.reorderPersonalPlaylistTrack(
+            playlistId = playlistId,
+            fromIndex = fromIndex.toUInt(),
+            toIndex = toIndex.toUInt(),
+        )
+    }
 
     override suspend fun exportPlaylistM3u8(
         name: String,

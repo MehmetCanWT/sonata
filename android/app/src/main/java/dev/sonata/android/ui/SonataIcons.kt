@@ -1228,5 +1228,111 @@ object SonataIcons {
             }
         }.build()
     }
+
+    val DownloadDone: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "sonata_download_done",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                // Circle border
+                moveTo(21f, 12f)
+                arcToRelative(9f, 9f, 0f, true, true, -18f, 0f)
+                arcToRelative(9f, 9f, 0f, true, true, 18f, 0f)
+                close()
+                // Inner checkmark
+                moveTo(8.5f, 12.2f)
+                lineTo(10.9f, 14.6f)
+                lineTo(15.8f, 9.6f)
+            }
+        }.build()
+    }
+
+    val DragHandle: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "sonata_drag_handle",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+            ) {
+                moveTo(5f, 8.5f); lineTo(19f, 8.5f)
+                moveTo(5f, 12f); lineTo(19f, 12f)
+                moveTo(5f, 15.5f); lineTo(19f, 15.5f)
+            }
+        }.build()
+    }
+
+    val ArrowUp: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "sonata_arrow_up",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 2.1f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(6.5f, 14.5f)
+                lineTo(12f, 9f)
+                lineTo(17.5f, 14.5f)
+            }
+        }.build()
+    }
+
+    val ArrowDown: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "sonata_arrow_down",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 2.1f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(6.5f, 9.5f)
+                lineTo(12f, 15f)
+                lineTo(17.5f, 9.5f)
+            }
+        }.build()
+    }
+
+    val ThumbDown: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "sonata_thumb_down",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).addPath(
+            pathData = addPathNodes(
+                "M22 4h-2c-.55 0-1 .45-1 1v9c0 .55.45 1 1 1h2V4zM2.17 11.12c-.11.25-.17.52-.17.8V13c0 1.1.9 2 2 2h5.5" +
+                    "l-.92 4.65c-.05.22-.02.46.08.66.23.45.52.86.88 1.22L10 22l6.41-6.41c.38-.38.59-.89.59-1.42" +
+                    "V6.34C17 5.05 15.95 4 14.66 4H6.55c-.7 0-1.36.37-1.72.97l-2.66 6.15z"
+            ),
+            fill = stroke,
+        ).build()
+    }
 }
 

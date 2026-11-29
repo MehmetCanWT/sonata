@@ -73,6 +73,22 @@
   </screenshots>
 
   <releases>
+    <release version="1.0.11" date="2026-11-30">
+      <description>
+        <p>
+          Added beat-aligned and vocal-aware ONNX Automix with Signalsmith tempo-ramping and
+          instrumental LoopMix transitions, overlapping dual-deck crossfade, 5-band Equalizer
+          with custom and per-device Auto-EQ profiles, 4-mode loudness normalization with
+          ReplayGain tag parsing, audio output device selection and Exclusive Mode, 4-stage
+          Audio Pipeline inspector, persistent per-track lyrics sync offsets, Desktop Command
+          Palette and Mini-Player, M3U8/JSON playlist import/export and deduplication, Sonata
+          Connect remote audio controls, macOS terminal client support, and Android Smart
+          Offline Sync, Artist Follow/Subscribe sync, reversible Dislike/Not-Interested YTM
+          feedback, playlist reordering, deterministic single-shuffle, and redesigned Listening
+          Stats.
+        </p>
+      </description>
+    </release>
     <release version="1.0.10" date="2026-11-27">
       <description>
         <p>

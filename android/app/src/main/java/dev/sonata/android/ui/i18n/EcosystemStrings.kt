@@ -91,6 +91,10 @@ data class EcosystemStrings(
     val statsTopAlbums: String,
     val statsSourceBreakdown: String,
     val statsPrivacyNote: String,
+    val statsEmptyTitle: String,
+    val statsEmptyBody: String,
+    val statsPlaysShort: String,
+    val statsDurationMinutes: (ULong) -> String,
 
     // Android Auto Browse Tree
     val autoRootTitle: String,
@@ -182,6 +186,18 @@ val EnglishEcosystemStrings = EcosystemStrings(
     statsTopAlbums = "Top Albums",
     statsSourceBreakdown = "Sources",
     statsPrivacyNote = "Stored locally in an offline database — zero analytics or external tracking",
+    statsEmptyTitle = "No listening activity yet",
+    statsEmptyBody = "Play songs to build your private on-device listening insights",
+    statsPlaysShort = "plays",
+    statsDurationMinutes = { totalMinutes ->
+        if (totalMinutes >= 60uL) {
+            val h = totalMinutes / 60uL
+            val m = totalMinutes % 60uL
+            if (m > 0uL) "${h}h ${m}m" else "${h}h"
+        } else {
+            "${totalMinutes}m"
+        }
+    },
 
     autoRootTitle = "Sonata",
     autoLikedMusic = "Liked Music",
@@ -272,6 +288,18 @@ val TurkishEcosystemStrings = EcosystemStrings(
     statsTopAlbums = "En Çok Dinlenen Albümler",
     statsSourceBreakdown = "Kaynak Dağılımı",
     statsPrivacyNote = "Tamamen çevrimdışı yerel veritabanında tutulur — dış izleyici yoktur",
+    statsEmptyTitle = "Henüz dinleme verisi yok",
+    statsEmptyBody = "Dinleme istatistiklerini oluşturmak için şarkı çalmaya başla",
+    statsPlaysShort = "çalma",
+    statsDurationMinutes = { totalMinutes ->
+        if (totalMinutes >= 60uL) {
+            val h = totalMinutes / 60uL
+            val m = totalMinutes % 60uL
+            if (m > 0uL) "$h sa $m dk" else "$h sa"
+        } else {
+            "$totalMinutes dk"
+        }
+    },
 
     autoRootTitle = "Sonata",
     autoLikedMusic = "Beğenilen Müzikler",
@@ -362,6 +390,18 @@ val RussianEcosystemStrings = EcosystemStrings(
     statsTopAlbums = "Топ альбомов",
     statsSourceBreakdown = "Источники",
     statsPrivacyNote = "Хранится только в локальной базе данных — без внешней телеметрии",
+    statsEmptyTitle = "Пока нет истории прослушиваний",
+    statsEmptyBody = "Включите треки, чтобы увидеть локальную статистику",
+    statsPlaysShort = "прослуш.",
+    statsDurationMinutes = { totalMinutes ->
+        if (totalMinutes >= 60uL) {
+            val h = totalMinutes / 60uL
+            val m = totalMinutes % 60uL
+            if (m > 0uL) "$h ч $m мин" else "$h ч"
+        } else {
+            "$totalMinutes мин"
+        }
+    },
 
     autoRootTitle = "Sonata",
     autoLikedMusic = "Понравившиеся",

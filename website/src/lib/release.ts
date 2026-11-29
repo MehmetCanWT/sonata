@@ -20,7 +20,7 @@ export interface ReleaseInfo {
   };
 }
 
-const DEFAULT_VERSION = "1.0.10";
+const DEFAULT_VERSION = "1.0.11";
 const REPO_BASE = "https://github.com/MehmetCanWT/sonata";
 
 export function buildReleaseInfo(rawVersion: string): ReleaseInfo {

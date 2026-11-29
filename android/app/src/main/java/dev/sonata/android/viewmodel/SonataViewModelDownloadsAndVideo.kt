@@ -164,87 +164,98 @@ internal fun SonataViewModel.downloadTrackImpl(track: AndroidTrack, collectionId
                 addToPlaylistStatus = downloadingMsg,
             )
         }
-        val engine = requireEngine()
-        val stream = resolveBestDownloadStreamImpl(engine, track) ?: run {
-            _uiState.update {
-                it.copy(
-                    status = s.downloadFailedStreamUnavailable,
-                    addToPlaylistStatus = s.downloadFailedShort,
-                )
-            }
-            return@launch
-        }
-        val cleanUrl = SonataViewModel.stripRangeQueryParam(stream.url)
-        val exportExternal = settings.value.usesExternalDownloadStorage()
-        val input = DownloadedTrackInput(
-            videoId = track.id,
-            title = track.title,
-            artist = track.artist,
-            album = track.album.ifBlank { null },
-            durationSecs = track.durationSecs?.toLong() ?: 0L,
-            coverUrl = resolvedDownloadCoverUrl(track),
-            codec = stream.badge.ifBlank { null },
-        )
-        var result = downloadManager.downloadTrack(
-            track = input,
-            streamUrl = cleanUrl,
-            exportToMusic = exportExternal,
-            collectionId = collectionId,
-            wifiOnly = wifiOnly,
-            headers = stream.headers.associate { it.name to it.value },
-        )
-        if (result.isFailure &&
-            result.exceptionOrNull() !is SonataDownloadManager.WifiOnlyNetworkException &&
-            !track.id.startsWith("jiosaavn:") &&
-            !isSelfHostedId(track.id)
-        ) {
-            val recovered = runSuspendCatching { engine.resolveRecovery(track) }.getOrNull()
-            if (recovered != null) {
-                putCachedStream(track.id, recovered)
-                result = downloadManager.downloadTrack(
-                    track = input.copy(codec = recovered.badge.ifBlank { input.codec }),
-                    streamUrl = SonataViewModel.stripRangeQueryParam(recovered.url),
-                    exportToMusic = exportExternal,
-                    collectionId = collectionId,
-                    wifiOnly = wifiOnly,
-                    headers = recovered.headers.associate { it.name to it.value },
-                )
-            }
-        }
-        result.onSuccess {
-            if (settings.value.downloadVideosIfAvailable && !track.id.startsWith("local:") && !isSelfHostedId(track.id)) {
+        downloadNotifications.onBatchEnqueued(1)
+        var trackSucceeded = false
+        try {
+            val engine = requireEngine()
+            val stream = resolveBestDownloadStreamImpl(engine, track) ?: run {
                 _uiState.update {
                     it.copy(
-                        status = s.downloadingVideoStatus,
-                        addToPlaylistStatus = s.downloadingVideoStatus,
+                        status = s.downloadFailedStreamUnavailable,
+                        addToPlaylistStatus = s.downloadFailedShort,
                     )
                 }
-                downloadCompanionMusicVideoIfEnabledImpl(engine, track, wifiOnly)
+                return@launch
             }
-            val doneMsg = s.downloadedNamed(track.title)
-            _uiState.update {
-                it.copy(
-                    status = doneMsg,
-                    addToPlaylistStatus = doneMsg,
-                )
+            val cleanUrl = SonataViewModel.stripRangeQueryParam(stream.url)
+            val exportExternal = settings.value.usesExternalDownloadStorage()
+            val input = DownloadedTrackInput(
+                videoId = track.id,
+                title = track.title,
+                artist = track.artist,
+                album = track.album.ifBlank { null },
+                durationSecs = track.durationSecs?.toLong() ?: 0L,
+                coverUrl = resolvedDownloadCoverUrl(track),
+                codec = stream.badge.ifBlank { null },
+            )
+            var result = downloadManager.downloadTrack(
+                track = input,
+                streamUrl = cleanUrl,
+                exportToMusic = exportExternal,
+                collectionId = collectionId,
+                wifiOnly = wifiOnly,
+                headers = stream.headers.associate { it.name to it.value },
+            )
+            if (result.isFailure &&
+                result.exceptionOrNull() !is SonataDownloadManager.WifiOnlyNetworkException &&
+                !track.id.startsWith("jiosaavn:") &&
+                !isSelfHostedId(track.id)
+            ) {
+                val recovered = runSuspendCatching { engine.resolveRecovery(track) }.getOrNull()
+                if (recovered != null) {
+                    putCachedStream(track.id, recovered)
+                    result = downloadManager.downloadTrack(
+                        track = input.copy(codec = recovered.badge.ifBlank { input.codec }),
+                        streamUrl = SonataViewModel.stripRangeQueryParam(recovered.url),
+                        exportToMusic = exportExternal,
+                        collectionId = collectionId,
+                        wifiOnly = wifiOnly,
+                        headers = recovered.headers.associate { it.name to it.value },
+                    )
+                }
             }
-        }.onFailure { err ->
-            Log.w("SonataDownload", "downloadTrack failed id=${track.id}: ${err.message}")
-            val failStatus = if (err is SonataDownloadManager.WifiOnlyNetworkException) {
-                s.wifiOnlyDownloadBlocked
+            result.onSuccess {
+                trackSucceeded = true
+                if (settings.value.downloadVideosIfAvailable && !track.id.startsWith("local:") && !isSelfHostedId(track.id)) {
+                    _uiState.update {
+                        it.copy(
+                            status = s.downloadingVideoStatus,
+                            addToPlaylistStatus = s.downloadingVideoStatus,
+                        )
+                    }
+                    downloadCompanionMusicVideoIfEnabledImpl(engine, track, wifiOnly)
+                }
+                val doneMsg = s.downloadedNamed(track.title)
+                _uiState.update {
+                    it.copy(
+                        status = doneMsg,
+                        addToPlaylistStatus = doneMsg,
+                    )
+                }
+            }.onFailure { err ->
+                Log.w("SonataDownload", "downloadTrack failed id=${track.id}: ${err.message}")
+                val failStatus = if (err is SonataDownloadManager.WifiOnlyNetworkException) {
+                    s.wifiOnlyDownloadBlocked
+                } else {
+                    s.downloadFailedNamed(err.message.orEmpty())
+                }
+                val failShort = if (err is SonataDownloadManager.WifiOnlyNetworkException) {
+                    s.wifiOnlyDownloadBlocked
+                } else {
+                    s.downloadFailedShort
+                }
+                _uiState.update {
+                    it.copy(
+                        status = failStatus,
+                        addToPlaylistStatus = failShort,
+                    )
+                }
+            }
+        } finally {
+            if (trackSucceeded) {
+                downloadNotifications.onTrackCompleted()
             } else {
-                s.downloadFailedNamed(err.message.orEmpty())
-            }
-            val failShort = if (err is SonataDownloadManager.WifiOnlyNetworkException) {
-                s.wifiOnlyDownloadBlocked
-            } else {
-                s.downloadFailedShort
-            }
-            _uiState.update {
-                it.copy(
-                    status = failStatus,
-                    addToPlaylistStatus = failShort,
-                )
+                downloadNotifications.onTrackFailed()
             }
         }
     }
@@ -287,69 +298,92 @@ internal fun SonataViewModel.downloadCollectionImpl(tracks: List<AndroidTrack>, 
                 addToPlaylistStatus = batchMsg,
             )
         }
+        downloadNotifications.onBatchEnqueued(pending.size)
         val engine = requireEngine()
         val exportExternal = settings.value.usesExternalDownloadStorage()
         var savedCount = 0
+        var handledCount = 0
         var blockedByWifi = false
-        for (track in pending) {
-            if (!isActive) break
-            val alreadyHasAudio = downloadManager.isDownloaded(track.id)
-            var audioReady = alreadyHasAudio
-            if (!alreadyHasAudio) {
-                val stream = resolveBestDownloadStreamImpl(engine, track) ?: continue
-                val input = DownloadedTrackInput(
-                    videoId = track.id,
-                    title = track.title,
-                    artist = track.artist,
-                    album = track.album.ifBlank { null },
-                    durationSecs = track.durationSecs?.toLong() ?: 0L,
-                    coverUrl = resolvedDownloadCoverUrl(track),
-                    codec = stream.badge.ifBlank { null },
-                )
-                var res = downloadManager.downloadTrack(
-                    track = input,
-                    streamUrl = SonataViewModel.stripRangeQueryParam(stream.url),
-                    exportToMusic = exportExternal,
-                    collectionId = collectionId,
-                    wifiOnly = wifiOnly,
-                    headers = stream.headers.associate { it.name to it.value },
-                )
-                if (res.exceptionOrNull() is SonataDownloadManager.WifiOnlyNetworkException) {
-                    blockedByWifi = true
-                    break
-                }
-                if (res.isFailure && !track.id.startsWith("jiosaavn:") && !isSelfHostedId(track.id)) {
-                    val recovered = runSuspendCatching { engine.resolveRecovery(track) }.getOrNull()
-                    if (recovered != null) {
-                        putCachedStream(track.id, recovered)
-                        res = downloadManager.downloadTrack(
-                            track = input.copy(codec = recovered.badge.ifBlank { input.codec }),
-                            streamUrl = SonataViewModel.stripRangeQueryParam(recovered.url),
-                            exportToMusic = exportExternal,
-                            collectionId = collectionId,
-                            wifiOnly = wifiOnly,
-                            headers = recovered.headers.associate { it.name to it.value },
-                        )
+        try {
+            for (track in pending) {
+                if (!isActive) break
+                val alreadyHasAudio = downloadManager.isDownloaded(track.id)
+                var audioReady = alreadyHasAudio
+                var trackCompleted = false
+                if (!alreadyHasAudio) {
+                    val stream = resolveBestDownloadStreamImpl(engine, track)
+                    if (stream == null) {
+                        handledCount++
+                        downloadNotifications.onTrackFailed()
+                        continue
+                    }
+                    val input = DownloadedTrackInput(
+                        videoId = track.id,
+                        title = track.title,
+                        artist = track.artist,
+                        album = track.album.ifBlank { null },
+                        durationSecs = track.durationSecs?.toLong() ?: 0L,
+                        coverUrl = resolvedDownloadCoverUrl(track),
+                        codec = stream.badge.ifBlank { null },
+                    )
+                    var res = downloadManager.downloadTrack(
+                        track = input,
+                        streamUrl = SonataViewModel.stripRangeQueryParam(stream.url),
+                        exportToMusic = exportExternal,
+                        collectionId = collectionId,
+                        wifiOnly = wifiOnly,
+                        headers = stream.headers.associate { it.name to it.value },
+                    )
+                    if (res.exceptionOrNull() is SonataDownloadManager.WifiOnlyNetworkException) {
+                        blockedByWifi = true
+                        break
+                    }
+                    if (res.isFailure && !track.id.startsWith("jiosaavn:") && !isSelfHostedId(track.id)) {
+                        val recovered = runSuspendCatching { engine.resolveRecovery(track) }.getOrNull()
+                        if (recovered != null) {
+                            putCachedStream(track.id, recovered)
+                            res = downloadManager.downloadTrack(
+                                track = input.copy(codec = recovered.badge.ifBlank { input.codec }),
+                                streamUrl = SonataViewModel.stripRangeQueryParam(recovered.url),
+                                exportToMusic = exportExternal,
+                                collectionId = collectionId,
+                                wifiOnly = wifiOnly,
+                                headers = recovered.headers.associate { it.name to it.value },
+                            )
+                        }
+                    }
+                    if (res.exceptionOrNull() is SonataDownloadManager.WifiOnlyNetworkException) {
+                        blockedByWifi = true
+                        break
+                    }
+                    if (res.isSuccess) {
+                        audioReady = true
+                        trackCompleted = true
+                        savedCount++
+                    } else {
+                        Log.w("SonataDownload", "downloadCollection track failed id=${track.id}: ${res.exceptionOrNull()?.message}")
                     }
                 }
-                if (res.exceptionOrNull() is SonataDownloadManager.WifiOnlyNetworkException) {
-                    blockedByWifi = true
-                    break
+                if (audioReady && wantsVideos && !track.id.startsWith("local:") && !isSelfHostedId(track.id) &&
+                    downloadManager.localVideoFor(track.id) == null
+                ) {
+                    val videoOk = downloadCompanionMusicVideoIfEnabledImpl(engine, track, wifiOnly)
+                    if (alreadyHasAudio && videoOk) {
+                        trackCompleted = true
+                        savedCount++
+                    }
                 }
-                if (res.isSuccess) {
-                    audioReady = true
-                    savedCount++
+                handledCount++
+                if (trackCompleted) {
+                    downloadNotifications.onTrackCompleted()
                 } else {
-                    Log.w("SonataDownload", "downloadCollection track failed id=${track.id}: ${res.exceptionOrNull()?.message}")
+                    downloadNotifications.onTrackFailed()
                 }
             }
-            if (audioReady && wantsVideos && !track.id.startsWith("local:") && !isSelfHostedId(track.id) &&
-                downloadManager.localVideoFor(track.id) == null
-            ) {
-                val videoOk = downloadCompanionMusicVideoIfEnabledImpl(engine, track, wifiOnly)
-                if (alreadyHasAudio && videoOk) {
-                    savedCount++
-                }
+        } finally {
+            val remainingUnhandled = (pending.size - handledCount).coerceAtLeast(0)
+            if (remainingUnhandled > 0) {
+                downloadNotifications.onRemainingCancelled(remainingUnhandled)
             }
         }
         val msg = when {
@@ -429,6 +463,7 @@ internal fun SonataViewModel.removeDownloadImpl(videoId: String) {
 
 internal fun SonataViewModel.clearAllDownloadsImpl() {
     viewModelScope.launch(Dispatchers.IO) {
+        downloadNotifications.onAllCancelled()
         downloadManager.clearAllDownloads()
         _uiState.update { it.copy(status = uiStrings().downloadsClearedStatus) }
     }
@@ -452,6 +487,7 @@ internal fun SonataViewModel.downloadedRecordToAndroidTrack(record: DownloadedTr
 
 internal fun SonataViewModel.collectPersonalRadioPoolImpl(): List<AndroidTrack> {
     val state = _uiState.value
+    val dislikedIds = state.dislikedTrackIds
     val local = if (preferences.state.value.localMusicEnabled) {
         state.localMusicLibrary.tracks.map { it.toAndroidTrack() }
     } else {
@@ -459,13 +495,16 @@ internal fun SonataViewModel.collectPersonalRadioPoolImpl(): List<AndroidTrack> 
     }
     val personalPlTracks = state.personalPlaylists.flatMap { it.tracks }
     val serverTracks = state.serverSourceSnapshots.values.flatMap { it.tracks }
-    return (local + personalPlTracks + serverTracks).distinctBy { it.id }
+    return (local + personalPlTracks + serverTracks)
+        .filterNot { it.id in dislikedIds }
+        .distinctBy { it.id }
 }
 
 internal fun SonataViewModel.startQuickRadioImpl(seedTrack: AndroidTrack?) {
     viewModelScope.launch(Dispatchers.IO) {
         val engine = requireEngine()
         val s = uiStrings()
+        val dislikedIds = _uiState.value.dislikedTrackIds
         _uiState.update { it.copy(status = s.startingRadio) }
         if (preferences.state.value.personalOnlyMode) {
             val pool = collectPersonalRadioPoolImpl().shuffled()
@@ -484,17 +523,18 @@ internal fun SonataViewModel.startQuickRadioImpl(seedTrack: AndroidTrack?) {
         val preferredArtists = buildPreferredArtists()
 
         if (seedTrack != null && !isPersonalTrackId(seedTrack.id)) {
+            val radioExcludes = (listOf(seedTrack.id) + dislikedIds).distinct().take(160)
             val radioTracks = runSuspendCatching {
                 engine.fetchEndlessRadioQueue(
                     seedVideoIds = listOf(seedTrack.id),
                     playlistId = null,
-                    excludeVideoIds = listOf(seedTrack.id),
+                    excludeVideoIds = radioExcludes,
                     preferredArtists = preferredArtists,
                 )
             }.getOrDefault(emptyList()).ifEmpty {
                 runSuspendCatching { engine.fetchRadioQueue(seedTrack.id) }
                     .getOrDefault(emptyList())
-            }
+            }.filterNot { it.id in dislikedIds && it.id != seedTrack.id }
             val radioQueue = (listOf(seedTrack) + radioTracks).distinctBy { it.id }
             if (radioQueue.size > 1) {
                 playTrack(radioQueue.first(), radioQueue)
@@ -503,7 +543,9 @@ internal fun SonataViewModel.startQuickRadioImpl(seedTrack: AndroidTrack?) {
             val query = listOf(seedTrack.artist, seedTrack.title, "mix")
                 .filter { it.isNotBlank() }
                 .joinToString(" ")
-            val results = runSuspendCatching { engine.searchSongs(query) }.getOrDefault(emptyList())
+            val results = runSuspendCatching { engine.searchSongs(query) }
+                .getOrDefault(emptyList())
+                .filterNot { it.id in dislikedIds && it.id != seedTrack.id }
             val fallbackQueue = (listOf(seedTrack) + results).distinctBy { it.id }
             if (fallbackQueue.isNotEmpty()) {
                 playTrack(fallbackQueue.first(), fallbackQueue)
@@ -522,6 +564,7 @@ internal fun SonataViewModel.startQuickRadioImpl(seedTrack: AndroidTrack?) {
         if (mixCard != null) {
             val mixTracks = runSuspendCatching { engine.fetchCollectionTracks(mixCard.id) }
                 .getOrDefault(emptyList())
+                .filterNot { it.id in dislikedIds }
             if (mixTracks.isNotEmpty()) {
                 playTrack(mixTracks.first(), mixTracks)
                 return@launch
@@ -531,6 +574,7 @@ internal fun SonataViewModel.startQuickRadioImpl(seedTrack: AndroidTrack?) {
         val fallbackTracks = _uiState.value.shelves
             .flatMap { it.tracks }
             .ifEmpty { runSuspendCatching { engine.searchSongs("top hits radio mix") }.getOrDefault(emptyList()) }
+            .filterNot { it.id in dislikedIds }
             .distinctBy { it.id }
 
         if (fallbackTracks.isNotEmpty()) {
@@ -564,9 +608,11 @@ internal fun SonataViewModel.startPersonalStationImpl() {
                 card.id.contains("RDTMAK") && ("supermix" in t || "süper" in t || "супер" in t)
             }
             ?: state.radioMixShelves.flatMap { it.cards }.firstOrNull { it.id.contains("RDTMAK") }
+        val dislikedIds = state.dislikedTrackIds
         if (supermixCard != null) {
             val mixTracks = runSuspendCatching { engine.fetchCollectionTracks(supermixCard.id) }
                 .getOrDefault(emptyList())
+                .filterNot { it.id in dislikedIds }
             if (mixTracks.isNotEmpty()) {
                 playTrack(mixTracks.first(), mixTracks)
                 return@launch
@@ -575,22 +621,22 @@ internal fun SonataViewModel.startPersonalStationImpl() {
         val preferredArtists = buildPreferredArtists()
         val seedCandidates = (_lastPlayedTracks.value +
             state.shelves.flatMap { it.tracks }.filter { it.id in state.likedTrackIds })
-            .filterNot { isPersonalTrackId(it.id) }
+            .filterNot { isPersonalTrackId(it.id) || it.id in dislikedIds }
             .distinctBy { it.id }
         val seeds = selectDistinctArtistIds(seedCandidates, maxCount = 3)
-            .ifEmpty { listOfNotNull(state.activeTrack?.id?.takeUnless { isPersonalTrackId(it) }) }
+            .ifEmpty { listOfNotNull(state.activeTrack?.id?.takeUnless { isPersonalTrackId(it) || it in dislikedIds }) }
         if (seeds.isNotEmpty()) {
             val stationTracks = runSuspendCatching {
                 engine.fetchEndlessRadioQueue(
                     seedVideoIds = seeds,
                     playlistId = null,
-                    excludeVideoIds = emptyList(),
+                    excludeVideoIds = dislikedIds.take(120),
                     preferredArtists = preferredArtists,
                 )
             }.getOrDefault(emptyList()).ifEmpty {
                 runSuspendCatching { engine.fetchRadioQueue(seeds.first()) }
                     .getOrDefault(emptyList())
-            }
+            }.filterNot { it.id in dislikedIds }
             if (stationTracks.isNotEmpty()) {
                 playTrack(stationTracks.first(), stationTracks)
                 return@launch
@@ -624,9 +670,11 @@ internal fun SonataViewModel.startDiscoveryStationImpl() {
                 val t = card.title.lowercase()
                 "discover" in t || "keşif" in t || "открыт" in t
             }
+        val dislikedIds = state.dislikedTrackIds
         if (discoverCard != null) {
             val mixTracks = runSuspendCatching { engine.fetchCollectionTracks(discoverCard.id) }
                 .getOrDefault(emptyList())
+                .filterNot { it.id in dislikedIds }
             if (mixTracks.isNotEmpty()) {
                 playTrack(mixTracks.first(), mixTracks)
                 return@launch
@@ -634,12 +682,23 @@ internal fun SonataViewModel.startDiscoveryStationImpl() {
         }
         val historyIds = _lastPlayedTracks.value.map { it.id }.toSet()
         val freshCandidates = (state.shelves + state.exploreShelves).flatMap { it.tracks }
-            .filter { it.id.isNotBlank() && !isPersonalTrackId(it.id) && it.id !in historyIds && it.id !in state.likedTrackIds }
+            .filter {
+                it.id.isNotBlank() &&
+                    !isPersonalTrackId(it.id) &&
+                    it.id !in historyIds &&
+                    it.id !in state.likedTrackIds &&
+                    it.id !in dislikedIds
+            }
             .distinctBy { it.id }
         val seeds = selectDistinctArtistIds(freshCandidates, maxCount = 3)
-            .ifEmpty { selectDistinctArtistIds(_lastPlayedTracks.value.filterNot { isPersonalTrackId(it.id) }, maxCount = 2) }
-            .ifEmpty { listOfNotNull(state.activeTrack?.id?.takeUnless { isPersonalTrackId(it) }) }
-        val excludeIds = (historyIds + state.likedTrackIds).take(120)
+            .ifEmpty {
+                selectDistinctArtistIds(
+                    _lastPlayedTracks.value.filterNot { isPersonalTrackId(it.id) || it.id in dislikedIds },
+                    maxCount = 2,
+                )
+            }
+            .ifEmpty { listOfNotNull(state.activeTrack?.id?.takeUnless { isPersonalTrackId(it) || it in dislikedIds }) }
+        val excludeIds = (dislikedIds + historyIds + state.likedTrackIds).take(160)
         if (seeds.isNotEmpty()) {
             val discoveryTracks = runSuspendCatching {
                 engine.fetchEndlessRadioQueue(
@@ -651,7 +710,7 @@ internal fun SonataViewModel.startDiscoveryStationImpl() {
             }.getOrDefault(emptyList()).ifEmpty {
                 runSuspendCatching { engine.fetchRadioQueue(seeds.first()) }
                     .getOrDefault(emptyList())
-            }
+            }.filterNot { it.id in dislikedIds }
             if (discoveryTracks.isNotEmpty()) {
                 playTrack(discoveryTracks.first(), discoveryTracks)
                 return@launch

@@ -22,6 +22,7 @@ import dev.sonata.android.data.isPersonalTrackId
 import dev.sonata.android.data.resolveYtmFallbackCoverUrl
 import dev.sonata.android.data.runSuspendCatching
 import dev.sonata.android.isSelfHostedId
+import dev.sonata.android.playback.PlaybackQueueShuffler
 import dev.sonata.android.ui.components.PERSONAL_PLAYLIST_ID_PREFIX
 import dev.sonata.android.ui.components.isEditableUserPlaylist
 import dev.sonata.android.ui.components.normalizeCollectionId
@@ -833,13 +834,37 @@ internal fun shouldCreatePersonalPlaylist(
 
 internal fun SonataViewModel.toggleStarTrackImpl(trackId: String) {
     val nowLiked = trackId !in _uiState.value.likedTrackIds
+    var removedFromDisliked = false
     _uiState.update { state ->
         val updated = if (nowLiked) {
             state.likedTrackIds + trackId
         } else {
             state.likedTrackIds - trackId
         }
-        state.copy(likedTrackIds = updated)
+        if (nowLiked && trackId in state.dislikedTrackIds) {
+            removedFromDisliked = true
+            val nextDisliked = state.dislikedTracks.filterNot { it.id == trackId }
+            state.copy(
+                likedTrackIds = updated,
+                dislikedTrackIds = state.dislikedTrackIds - trackId,
+                dislikedTracks = nextDisliked,
+                collectionTracks = if (state.collectionBrowseId == SonataViewModel.DISLIKED_PLAYLIST_ID) {
+                    nextDisliked
+                } else {
+                    state.collectionTracks
+                },
+            )
+        } else {
+            state.copy(likedTrackIds = updated)
+        }
+    }
+    if (removedFromDisliked) {
+        val updatedDisliked = _uiState.value.dislikedTracks
+        viewModelScope.launch(Dispatchers.IO) {
+            synchronized(dislikedTracksLock) {
+                saveDislikedTracksLockedImpl(updatedDisliked)
+            }
+        }
     }
     val snapshotTrack = _uiState.value.let { state ->
         listOfNotNull(state.activeTrack).firstOrNull { it.id == trackId }
@@ -902,6 +927,494 @@ internal fun SonataViewModel.toggleStarTrackImpl(trackId: String) {
                     }
             }
         }
+    }
+}
+
+internal fun SonataViewModel.loadDislikedTracksLockedImpl(): List<AndroidTrack> {
+    val raw = prefs.getString(SonataViewModel.DISLIKED_TRACKS_PREFS_KEY, null) ?: return emptyList()
+    return runCatching {
+        val arr = JSONArray(raw)
+        buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                jsonToTrack(obj)?.let(::add)
+            }
+        }
+    }.getOrDefault(emptyList())
+}
+
+internal fun SonataViewModel.saveDislikedTracksLockedImpl(tracks: List<AndroidTrack>) {
+    val arr = JSONArray()
+    tracks.forEach { arr.put(trackToJson(it)) }
+    prefs.edit().putString(SonataViewModel.DISLIKED_TRACKS_PREFS_KEY, arr.toString()).apply()
+}
+
+internal fun SonataViewModel.initDislikedTracksFromPrefsImpl() {
+    val loaded = synchronized(dislikedTracksLock) {
+        loadDislikedTracksLockedImpl()
+    }
+    val ids = loaded.mapTo(HashSet(loaded.size)) { it.id }
+    _uiState.update { state ->
+        state.copy(
+            dislikedTracks = loaded,
+            dislikedTrackIds = ids,
+        )
+    }
+}
+
+internal fun canonicalArtistSubscriptionKey(
+    artistId: String,
+    channelId: String? = null,
+): String {
+    val preferred = channelId?.trim().orEmpty().ifBlank { artistId.trim() }
+    return if (preferred.startsWith("MPLAUC")) {
+        preferred.removePrefix("MPLA")
+    } else {
+        preferred
+    }
+}
+
+internal fun filterDislikedFromShelves(
+    shelves: List<AndroidHomeShelf>,
+    dislikedIds: Set<String>,
+): List<AndroidHomeShelf> {
+    if (dislikedIds.isEmpty() || shelves.isEmpty()) return shelves
+    return shelves.map { shelf ->
+        shelf.copy(
+            tracks = shelf.tracks.filterNot { it.id in dislikedIds },
+            cards = shelf.cards.filterNot { card -> card.track?.id in dislikedIds },
+        )
+    }
+}
+
+internal fun SonataViewModel.initSubscribedArtistsFromPrefsImpl() {
+    val loaded = prefs
+        .getStringSet(SonataViewModel.SUBSCRIBED_ARTISTS_PREFS_KEY, emptySet())
+        .orEmpty()
+        .map { canonicalArtistSubscriptionKey(it) }
+        .filter { it.isNotBlank() }
+        .toSet()
+    _uiState.update { state ->
+        state.copy(subscribedArtistIds = loaded)
+    }
+}
+
+internal fun SonataViewModel.persistSubscribedArtistsImpl(ids: Set<String>) {
+    prefs.edit()
+        .putStringSet(SonataViewModel.SUBSCRIBED_ARTISTS_PREFS_KEY, HashSet(ids))
+        .apply()
+}
+
+internal fun SonataViewModel.updateCachedArtistSubscriptionImpl(
+    canonicalKey: String,
+    artistName: String,
+    isSubscribed: Boolean,
+) {
+    val keysToCheck = buildSet {
+        if (canonicalKey.isNotBlank()) add(canonicalKey.lowercase())
+        if (artistName.isNotBlank()) add("name:${artistName.trim().lowercase()}")
+    }
+    artistPageCache.entries.forEach { (k, entry) ->
+        val entryKey = canonicalArtistSubscriptionKey(entry.page.id, entry.page.channelId)
+        if (k in keysToCheck || entryKey.equals(canonicalKey, ignoreCase = true)) {
+            artistPageCache[k] = entry.copy(page = entry.page.copy(isSubscribed = isSubscribed))
+        }
+    }
+}
+
+internal fun SonataViewModel.toggleArtistSubscriptionImpl(
+    artistId: String,
+    channelId: String? = null,
+    artistName: String = "",
+) {
+    val key = canonicalArtistSubscriptionKey(artistId, channelId)
+    if (key.isBlank()) return
+    val s = uiStrings()
+    val currentState = _uiState.value
+    val activePage = currentState.artistPage
+    val activeMatches = activePage != null &&
+        canonicalArtistSubscriptionKey(activePage.id, activePage.channelId)
+            .equals(key, ignoreCase = true)
+    val currentlySubscribed = (activeMatches && activePage?.isSubscribed == true) ||
+        key in currentState.subscribedArtistIds
+    val nowSubscribed = !currentlySubscribed
+    val displayName = artistName.trim().ifBlank { activePage?.name.orEmpty().ifBlank { s.artistDefault } }
+    val nextSet = if (nowSubscribed) {
+        currentState.subscribedArtistIds + key
+    } else {
+        currentState.subscribedArtistIds - key
+    }
+
+    _uiState.update { state ->
+        val updatedPage = state.artistPage?.let { page ->
+            val pageKey = canonicalArtistSubscriptionKey(page.id, page.channelId)
+            if (pageKey.equals(key, ignoreCase = true)) {
+                page.copy(
+                    channelId = page.channelId ?: key.takeIf { it.startsWith("UC") },
+                    isSubscribed = nowSubscribed,
+                )
+            } else {
+                page
+            }
+        }
+        state.copy(
+            subscribedArtistIds = nextSet,
+            artistPage = updatedPage,
+            status = if (nowSubscribed) s.addedArtistToast(displayName) else s.removedArtistToast(displayName),
+        )
+    }
+    updateCachedArtistSubscriptionImpl(key, displayName, nowSubscribed)
+    persistSubscribedArtistsImpl(nextSet)
+
+    viewModelScope.launch(Dispatchers.IO) {
+        if (preferences.state.value.personalOnlyMode) return@launch
+        val engine = requireEngine()
+        if (!runCatching { engine.isSignedIn() }.getOrDefault(false)) return@launch
+        val resolvedChannelId = when {
+            key.startsWith("UC") -> key
+            displayName.isNotBlank() -> runSuspendCatching { engine.resolveArtistBrowseId(displayName) }
+                .getOrNull()
+                ?.let { canonicalArtistSubscriptionKey(it) }
+                ?.takeIf { it.startsWith("UC") }
+            else -> null
+        } ?: return@launch
+
+        runSuspendCatching { engine.setArtistSubscription(resolvedChannelId, nowSubscribed) }
+            .onSuccess {
+                Log.i(
+                    "SonataLibrary",
+                    "Artist subscription synced to YTM: channelId='$resolvedChannelId' subscribed=$nowSubscribed",
+                )
+                if (resolvedChannelId != key) {
+                    val syncedSet = if (nowSubscribed) {
+                        _uiState.value.subscribedArtistIds + resolvedChannelId
+                    } else {
+                        _uiState.value.subscribedArtistIds - resolvedChannelId
+                    }
+                    _uiState.update { it.copy(subscribedArtistIds = syncedSet) }
+                    persistSubscribedArtistsImpl(syncedSet)
+                }
+            }
+            .onFailure { err ->
+                Log.w(
+                    "SonataLibrary",
+                    "Artist subscription sync failed for '$resolvedChannelId' (subscribed=$nowSubscribed): ${err.message}",
+                )
+            }
+    }
+}
+
+internal fun SonataViewModel.toggleDislikeTrackImpl(track: AndroidTrack) {
+    if (track.id.isBlank()) return
+    val s = uiStrings()
+    val nowDisliked = track.id !in _uiState.value.dislikedTrackIds
+    val updatedDislikedList = if (nowDisliked) {
+        listOf(track) + _uiState.value.dislikedTracks.filterNot { it.id == track.id }
+    } else {
+        _uiState.value.dislikedTracks.filterNot { it.id == track.id }
+    }
+    val updatedDislikedIds = updatedDislikedList.mapTo(HashSet(updatedDislikedList.size)) { it.id }
+    _uiState.update { state ->
+        val nextLiked = if (nowDisliked) state.likedTrackIds - track.id else state.likedTrackIds
+        val nextCollectionTracks = if (state.collectionBrowseId == SonataViewModel.DISLIKED_PLAYLIST_ID) {
+            updatedDislikedList
+        } else {
+            state.collectionTracks
+        }
+        state.copy(
+            likedTrackIds = nextLiked,
+            dislikedTrackIds = updatedDislikedIds,
+            dislikedTracks = updatedDislikedList,
+            shelves = if (nowDisliked) filterDislikedFromShelves(state.shelves, updatedDislikedIds) else state.shelves,
+            exploreShelves = if (nowDisliked) filterDislikedFromShelves(state.exploreShelves, updatedDislikedIds) else state.exploreShelves,
+            collectionTracks = nextCollectionTracks,
+            collectionSubtitle = if (state.collectionBrowseId == SonataViewModel.DISLIKED_PLAYLIST_ID) {
+                s.tracksCount(updatedDislikedList.size)
+            } else {
+                state.collectionSubtitle
+            },
+            status = if (nowDisliked) {
+                s.dislikedTrackStatus(track.title)
+            } else {
+                s.removedDislikeTrackStatus(track.title)
+            },
+        )
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+        synchronized(dislikedTracksLock) {
+            saveDislikedTracksLockedImpl(updatedDislikedList)
+        }
+        val canSyncYtm = shouldSyncLikeToYtm(track.id, preferences.state.value.personalOnlyMode)
+        if (!canSyncYtm) return@launch
+        val engine = requireEngine()
+        if (!runCatching { engine.isSignedIn() }.getOrDefault(false)) return@launch
+        val ytmId = resolveYtmVideoIdForTrack(engine, track) ?: return@launch
+        runSuspendCatching { engine.setDislikeStatus(ytmId, nowDisliked) }
+            .onSuccess {
+                Log.i(
+                    "SonataLibrary",
+                    "Not-interested/dislike synced to YTM: videoId='$ytmId' disliked=$nowDisliked",
+                )
+            }
+            .onFailure { err ->
+                Log.w("SonataLibrary", "Dislike status sync failed for '$ytmId': ${err.message}")
+            }
+    }
+}
+
+internal fun SonataViewModel.openDislikedSongsPlaylistImpl() {
+    val s = uiStrings()
+    val tracks = _uiState.value.dislikedTracks
+    val cover = tracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
+    openCollectionByIdImpl(
+        id = SonataViewModel.DISLIKED_PLAYLIST_ID,
+        title = s.dislikedSongs,
+        coverUrl = cover,
+        subtitle = s.tracksCount(tracks.size),
+        kindLabel = s.playlistLabel,
+    )
+}
+
+internal fun applyCustomTrackOrder(
+    tracks: List<AndroidTrack>,
+    orderedIds: List<String>,
+): List<AndroidTrack> {
+    if (tracks.size <= 1 || orderedIds.isEmpty()) return tracks
+    val remaining = ArrayList(tracks)
+    val ordered = ArrayList<AndroidTrack>(tracks.size)
+    for (id in orderedIds) {
+        val idx = remaining.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            ordered.add(remaining.removeAt(idx))
+        }
+    }
+    ordered.addAll(remaining)
+    return ordered
+}
+
+internal fun moveTrackInList(
+    tracks: List<AndroidTrack>,
+    fromIndex: Int,
+    toIndex: Int,
+): List<AndroidTrack> {
+    if (fromIndex == toIndex || fromIndex !in tracks.indices || toIndex !in tracks.indices) {
+        return tracks
+    }
+    val mutable = tracks.toMutableList()
+    val moved = mutable.removeAt(fromIndex)
+    mutable.add(toIndex, moved)
+    return mutable
+}
+
+internal fun SonataViewModel.loadCustomPlaylistOrderImpl(browseId: String): List<String> {
+    val norm = normalizeCollectionId(browseId)
+    if (norm.isBlank()) return emptyList()
+    return synchronized(customPlaylistOrderLock) {
+        val raw = prefs.getString(SonataViewModel.CUSTOM_PLAYLIST_ORDERS_PREFS_KEY, null) ?: return@synchronized emptyList()
+        runCatching {
+            val root = JSONObject(raw)
+            val arr = root.optJSONArray(norm) ?: return@runCatching emptyList()
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val id = arr.optString(i).trim()
+                    if (id.isNotBlank()) add(id)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+}
+
+internal fun SonataViewModel.saveCustomPlaylistOrderImpl(browseId: String, trackIds: List<String>) {
+    val norm = normalizeCollectionId(browseId)
+    if (norm.isBlank()) return
+    synchronized(customPlaylistOrderLock) {
+        val raw = prefs.getString(SonataViewModel.CUSTOM_PLAYLIST_ORDERS_PREFS_KEY, null)
+        val root = runCatching { if (raw != null) JSONObject(raw) else JSONObject() }.getOrDefault(JSONObject())
+        val arr = JSONArray()
+        trackIds.forEach { if (it.isNotBlank()) arr.put(it) }
+        root.put(norm, arr)
+        prefs.edit().putString(SonataViewModel.CUSTOM_PLAYLIST_ORDERS_PREFS_KEY, root.toString()).apply()
+    }
+}
+
+internal fun SonataViewModel.reorderCollectionTrackImpl(
+    browseId: String,
+    fromIndex: Int,
+    toIndex: Int,
+) {
+    val currentTracks = _uiState.value.collectionTracks
+    if (fromIndex == toIndex || fromIndex !in currentTracks.indices || toIndex !in currentTracks.indices) return
+    val reordered = moveTrackInList(currentTracks, fromIndex, toIndex)
+    _uiState.update { state ->
+        if (state.collectionBrowseId == browseId) {
+            state.copy(collectionTracks = reordered)
+        } else {
+            state
+        }
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+        when {
+            browseId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) -> {
+                val engine = requireEngine()
+                runSuspendCatching {
+                    engine.reorderPersonalPlaylistTrack(browseId, fromIndex, toIndex)
+                }.onSuccess { updated ->
+                    val updatedList = personalPlaylistsCache.map { if (it.id == updated.id) updated else it }
+                    personalPlaylistsCache = updatedList
+                    _uiState.update { state ->
+                        val baseRemote = state.playlists.filterNot {
+                            it.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) || it.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)
+                        }
+                        state.copy(
+                            personalPlaylists = updatedList,
+                            playlists = mergePlaylistsWithLocalImpl(baseRemote, updatedList),
+                            collectionTracks = if (state.collectionBrowseId == browseId) updated.tracks else state.collectionTracks,
+                        )
+                    }
+                }.onFailure { err ->
+                    Log.w("SonataLibrary", "Personal playlist reorder failed id=$browseId: ${err.message}")
+                }
+            }
+            browseId.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) -> {
+                synchronized(localPlaylistsLock) {
+                    val entries = loadLocalPlaylistsLockedImpl().toMutableList()
+                    val idx = entries.indexOfFirst { it.id == browseId }
+                    if (idx >= 0) {
+                        val existing = entries[idx]
+                        entries[idx] = existing.copy(tracks = moveTrackInList(existing.tracks, fromIndex, toIndex))
+                        saveLocalPlaylistsLockedImpl(entries)
+                    }
+                }
+            }
+            browseId == SonataViewModel.DISLIKED_PLAYLIST_ID -> {
+                synchronized(dislikedTracksLock) {
+                    saveDislikedTracksLockedImpl(reordered)
+                }
+                _uiState.update { it.copy(dislikedTracks = reordered) }
+            }
+            else -> {
+                saveCustomPlaylistOrderImpl(browseId, reordered.map { it.id })
+                autoPlaylistTracksCache[browseId] = reordered
+            }
+        }
+    }
+}
+
+internal fun SonataViewModel.isPlaylistShuffleEnabledImpl(browseId: String?): Boolean {
+    val norm = normalizeCollectionId(browseId)
+    if (norm.isBlank()) return false
+    return norm in _uiState.value.shuffledPlaylistIds
+}
+
+internal fun SonataViewModel.togglePlaylistShuffleImpl(browseId: String?) {
+    val norm = normalizeCollectionId(browseId)
+    if (norm.isBlank()) {
+        toggleShuffle()
+        return
+    }
+    val currentSet = preferences.state.value.shuffledPlaylistIds
+    val nowEnabled = norm !in currentSet
+    val nextSet = if (nowEnabled) currentSet + norm else currentSet - norm
+    preferences.update { it.copy(shuffledPlaylistIds = nextSet) }
+    _uiState.update { it.copy(shuffledPlaylistIds = nextSet) }
+
+    // If this playlist is currently playing, immediately apply the shuffle mode to the live queue.
+    val state = _uiState.value
+    val activePlaylistMatches = normalizeCollectionId(activeQueuePlaylistId) == norm ||
+        (state.collectionBrowseId != null &&
+            normalizeCollectionId(state.collectionBrowseId) == norm &&
+            state.queue.isNotEmpty() &&
+            state.activeTrack != null &&
+            state.collectionTracks.any { it.id == state.activeTrack.id })
+    if (activePlaylistMatches && state.shuffleEnabled != nowEnabled) {
+        toggleShuffle()
+    }
+}
+
+internal fun SonataViewModel.playCollectionAllImpl(
+    tracks: List<AndroidTrack>,
+    browseId: String?,
+) {
+    if (tracks.isEmpty()) return
+    val wantsShuffle = isPlaylistShuffleEnabledImpl(browseId)
+    if (wantsShuffle) {
+        val shuffled = PlaybackQueueShuffler.shuffleForPlay(tracks, startIndex = null)
+        preferences.update { it.copy(shuffleEnabled = true) }
+        _uiState.update {
+            it.copy(
+                shuffleEnabled = true,
+                originalQueue = shuffled.originalQueue,
+            )
+        }
+        val first = shuffled.queue.firstOrNull() ?: return
+        playTrack(
+            track = first,
+            queueList = shuffled.queue,
+            preserveOrder = true,
+            explicitQueueIndex = 0,
+            originalQueueOverride = shuffled.originalQueue,
+        )
+    } else {
+        preferences.update { it.copy(shuffleEnabled = false) }
+        _uiState.update {
+            it.copy(
+                shuffleEnabled = false,
+                originalQueue = tracks,
+            )
+        }
+        playTrack(
+            track = tracks.first(),
+            queueList = tracks,
+            preserveOrder = true,
+            explicitQueueIndex = 0,
+            originalQueueOverride = tracks,
+        )
+    }
+}
+
+internal fun SonataViewModel.playCollectionTrackImpl(
+    track: AndroidTrack,
+    tracks: List<AndroidTrack>,
+    browseId: String?,
+) {
+    if (tracks.isEmpty()) {
+        playTrack(track)
+        return
+    }
+    val wantsShuffle = isPlaylistShuffleEnabledImpl(browseId)
+    if (wantsShuffle && tracks.size > 1) {
+        val startIdx = tracks.indexOfFirst { it.id == track.id }.takeIf { it >= 0 }
+        val shuffled = PlaybackQueueShuffler.shuffleForPlay(tracks, startIndex = startIdx)
+        preferences.update { it.copy(shuffleEnabled = true) }
+        _uiState.update {
+            it.copy(
+                shuffleEnabled = true,
+                originalQueue = shuffled.originalQueue,
+            )
+        }
+        playTrack(
+            track = shuffled.queue.firstOrNull() ?: track,
+            queueList = shuffled.queue,
+            preserveOrder = true,
+            explicitQueueIndex = 0,
+            originalQueueOverride = shuffled.originalQueue,
+        )
+    } else {
+        preferences.update { it.copy(shuffleEnabled = false) }
+        _uiState.update {
+            it.copy(
+                shuffleEnabled = false,
+                originalQueue = tracks,
+            )
+        }
+        val idx = tracks.indexOfFirst { it.id == track.id }.takeIf { it >= 0 }
+        playTrack(
+            track = track,
+            queueList = tracks,
+            preserveOrder = true,
+            explicitQueueIndex = idx,
+            originalQueueOverride = tracks,
+        )
     }
 }
 
@@ -1520,7 +2033,11 @@ internal suspend fun SonataViewModel.fetchTracksForCollectionActionImpl(
     browseId: String,
 ): List<AndroidTrack> {
     return when {
-        browseId == SonataViewModel.DOWNLOADS_PLAYLIST_ID -> downloads.value.map { downloadedRecordToAndroidTrack(it) }
+        browseId == SonataViewModel.DOWNLOADS_PLAYLIST_ID -> {
+            val base = downloads.value.map { downloadedRecordToAndroidTrack(it) }
+            applyCustomTrackOrder(base, loadCustomPlaylistOrderImpl(browseId))
+        }
+        browseId == SonataViewModel.DISLIKED_PLAYLIST_ID -> _uiState.value.dislikedTracks
         browseId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) -> {
             _uiState.value.personalPlaylists.firstOrNull { it.id == browseId }?.tracks
                 ?: personalPlaylistsCache.firstOrNull { it.id == browseId }?.tracks
@@ -1594,8 +2111,17 @@ internal fun SonataViewModel.enqueueCollectionNextImpl(browseId: String) {
         val insertIndex = (current.queueIndex + 1).coerceIn(0, existingQueue.size)
         val mutable = existingQueue.toMutableList()
         mutable.addAll(insertIndex, tracks)
+        val updatedOriginal = current.originalQueue.ifEmpty { existingQueue }.toMutableList().apply {
+            val anchor = current.activeTrack?.id?.let { aid -> indexOfFirst { it.id == aid } } ?: -1
+            val origInsert = if (anchor >= 0) (anchor + 1).coerceIn(0, size) else size
+            addAll(origInsert, tracks)
+        }
         _uiState.update {
-            it.copy(queue = mutable, status = uiStrings().addedToPlayNextStatus(tracks.size))
+            it.copy(
+                queue = mutable,
+                originalQueue = updatedOriginal,
+                status = uiStrings().addedToPlayNextStatus(tracks.size),
+            )
         }
         stageCrossfadeNextIfEligible()
         syncRemoteQueueIfConnectedImpl(
@@ -1618,16 +2144,24 @@ internal fun SonataViewModel.enqueueCollectionLaterImpl(browseId: String) {
             playTrack(tracks.first(), tracks)
             return@launch
         }
-        val updated = existingQueue + tracks
+        val insertIndex = (current.queueIndex + 1).coerceIn(0, existingQueue.size)
+        val mutable = existingQueue.toMutableList()
+        mutable.addAll(insertIndex, tracks)
+        val updatedOriginal = current.originalQueue.ifEmpty { existingQueue }.toMutableList().apply {
+            val anchor = current.activeTrack?.id?.let { aid -> indexOfFirst { it.id == aid } } ?: -1
+            val origInsert = if (anchor >= 0) (anchor + 1).coerceIn(0, size) else size
+            addAll(origInsert, tracks)
+        }
         _uiState.update {
             it.copy(
-                queue = updated,
+                queue = mutable,
+                originalQueue = updatedOriginal,
                 status = uiStrings().addedToQueueStatus(tracks.size),
             )
         }
         stageCrossfadeNextIfEligible()
         syncRemoteQueueIfConnectedImpl(
-            updatedQueue = updated,
+            updatedQueue = mutable,
             queueIndex = current.queueIndex,
             playWhenReady = current.isPlaying,
         )
@@ -1652,14 +2186,25 @@ internal fun SonataViewModel.playNextImpl(track: AndroidTrack) {
         playTrack(track, listOf(track))
         return
     }
-    val insertIndex = (current.queueIndex + 1).coerceIn(0, queue.size)
-    val mutable = queue.toMutableList()
-    mutable.add(insertIndex, track)
-    _uiState.update { it.copy(queue = mutable, status = uiStrings().playingNextStatus(track.title)) }
+    val mutated = PlaybackQueueShuffler.insertPlayNext(
+        queue = queue,
+        originalQueue = current.originalQueue.ifEmpty { queue },
+        queueIndex = current.queueIndex,
+        track = track,
+        shuffleEnabled = current.shuffleEnabled,
+    )
+    _uiState.update {
+        it.copy(
+            queue = mutated.queue,
+            originalQueue = mutated.originalQueue,
+            queueIndex = mutated.queueIndex,
+            status = uiStrings().playingNextStatus(track.title),
+        )
+    }
     stageCrossfadeNextIfEligible()
     syncRemoteQueueIfConnectedImpl(
-        updatedQueue = mutable,
-        queueIndex = current.queueIndex,
+        updatedQueue = mutated.queue,
+        queueIndex = mutated.queueIndex,
         playWhenReady = current.isPlaying,
     )
 }
@@ -1671,24 +2216,47 @@ internal fun SonataViewModel.addToQueueImpl(track: AndroidTrack) {
         playTrack(track, listOf(track))
         return
     }
-    val updated = queue + track
+    val mutated = PlaybackQueueShuffler.insertPlayNext(
+        queue = queue,
+        originalQueue = current.originalQueue.ifEmpty { queue },
+        queueIndex = current.queueIndex,
+        track = track,
+        shuffleEnabled = current.shuffleEnabled,
+    )
     _uiState.update {
-        it.copy(queue = updated, status = uiStrings().addedTrackToQueueStatus(track.title))
+        it.copy(
+            queue = mutated.queue,
+            originalQueue = mutated.originalQueue,
+            queueIndex = mutated.queueIndex,
+            status = uiStrings().addedTrackToQueueStatus(track.title),
+        )
     }
     stageCrossfadeNextIfEligible()
     syncRemoteQueueIfConnectedImpl(
-        updatedQueue = updated,
-        queueIndex = current.queueIndex,
+        updatedQueue = mutated.queue,
+        queueIndex = mutated.queueIndex,
         playWhenReady = current.isPlaying,
     )
 }
 
 internal fun SonataViewModel.toggleShuffleAndPlayImpl(tracks: List<AndroidTrack>) {
     if (tracks.isEmpty()) return
+    val shuffled = PlaybackQueueShuffler.shuffleForPlay(tracks, startIndex = null)
     preferences.update { it.copy(shuffleEnabled = true) }
-    _uiState.update { it.copy(shuffleEnabled = true) }
-    val start = tracks[Random.nextInt(tracks.size)]
-    playTrack(start, tracks)
+    _uiState.update {
+        it.copy(
+            shuffleEnabled = true,
+            originalQueue = shuffled.originalQueue,
+        )
+    }
+    val start = shuffled.queue.firstOrNull() ?: return
+    playTrack(
+        track = start,
+        queueList = shuffled.queue,
+        preserveOrder = true,
+        explicitQueueIndex = 0,
+        originalQueueOverride = shuffled.originalQueue,
+    )
 }
 
 internal fun SonataViewModel.isCollectionPinnedImpl(browseId: String?): Boolean {
@@ -2027,13 +2595,18 @@ internal fun SonataViewModel.openArtistImpl(browseId: String, name: String = "")
     val preferPersonalFirst = isPersonalArtistRequest ||
         (cleanBrowseId.isBlank() && _uiState.value.activeTrack?.id?.let { isPersonalTrackId(it) } == true)
 
+    val canonicalBrowseId = canonicalArtistSubscriptionKey(cleanBrowseId)
     val cached = if (!isPersonalArtistRequest) {
-        (if (cleanBrowseId.startsWith("UC")) getCachedArtistPageImpl(cleanBrowseId) else null)
+        (if (canonicalBrowseId.startsWith("UC")) getCachedArtistPageImpl(canonicalBrowseId) else null)
+            ?: (if (cleanBrowseId.startsWith("UC")) getCachedArtistPageImpl(cleanBrowseId) else null)
             ?: rawName.takeIf { it.isNotBlank() }?.let { getCachedArtistPageImpl("name:$it") }
     } else {
         null
     }
     if (cached != null) {
+        val cacheKey = canonicalArtistSubscriptionKey(cached.id, cached.channelId)
+        val mergedSubscribed = cached.isSubscribed || cacheKey in _uiState.value.subscribedArtistIds
+        val resolvedCached = cached.copy(isSubscribed = mergedSubscribed)
         _uiState.update {
             it.copy(
                 collectionBrowseId = null,
@@ -2043,15 +2616,18 @@ internal fun SonataViewModel.openArtistImpl(browseId: String, name: String = "")
                 moodCategoryShelves = emptyList(),
                 moodCategoryLoading = false,
                 artistLoading = false,
-                artistPage = cached,
-                status = cached.name,
+                artistPage = resolvedCached,
+                status = resolvedCached.name,
             )
         }
-        prefetchStreams(cached.popularTracks.take(2), delayMs = 1_000L)
+        prefetchStreams(resolvedCached.popularTracks.take(2), delayMs = 1_000L)
         return
     }
 
     val s = uiStrings()
+    val placeholderKey = canonicalArtistSubscriptionKey(cleanBrowseId)
+    val placeholderSubscribed = placeholderKey.isNotBlank() &&
+        placeholderKey in _uiState.value.subscribedArtistIds
     artistJob?.cancel()
     artistJob = viewModelScope.launch(Dispatchers.IO) {
         _uiState.update {
@@ -2065,6 +2641,8 @@ internal fun SonataViewModel.openArtistImpl(browseId: String, name: String = "")
                 artistLoading = true,
                 artistPage = AndroidArtistPage(
                     id = cleanBrowseId,
+                    channelId = canonicalBrowseId.takeIf { it.startsWith("UC") },
+                    isSubscribed = placeholderSubscribed,
                     name = rawName.ifBlank { s.artistDefault },
                     subtitle = "",
                     description = null,
@@ -2108,24 +2686,48 @@ internal fun SonataViewModel.openArtistImpl(browseId: String, name: String = "")
         }
 
         val engine = requireEngine()
+        val signedIn = runCatching { engine.isSignedIn() }.getOrDefault(false)
         val result = runSuspendCatching {
-            if (cleanBrowseId.startsWith("UC")) {
-                engine.fetchArtistPage(cleanBrowseId)
+            if (canonicalBrowseId.startsWith("UC")) {
+                engine.fetchArtistPage(canonicalBrowseId)
             } else {
                 engine.fetchArtistByName(rawName)
             }
         }
         result
             .onSuccess { page ->
-                putCachedArtistPageImpl(page, rawName)
+                val key = canonicalArtistSubscriptionKey(page.id, page.channelId)
+                val resolvedSubscribed = if (signedIn && key.startsWith("UC")) {
+                    page.isSubscribed
+                } else {
+                    page.isSubscribed || key in _uiState.value.subscribedArtistIds
+                }
+                val resolvedPage = page.copy(
+                    channelId = page.channelId ?: key.takeIf { it.startsWith("UC") },
+                    isSubscribed = resolvedSubscribed,
+                )
+                val nextSubscribedIds = if (signedIn && key.startsWith("UC")) {
+                    if (resolvedSubscribed) {
+                        _uiState.value.subscribedArtistIds + key
+                    } else {
+                        _uiState.value.subscribedArtistIds - key
+                    }
+                } else {
+                    _uiState.value.subscribedArtistIds
+                }
+                if (nextSubscribedIds != _uiState.value.subscribedArtistIds) {
+                    persistSubscribedArtistsImpl(nextSubscribedIds)
+                }
+                putCachedArtistPageImpl(resolvedPage, rawName)
                 _uiState.update {
                     it.copy(
                         artistLoading = false,
-                        artistPage = page,
-                        status = page.name,
+                        artistPage = resolvedPage,
+                        subscribedArtistIds = nextSubscribedIds,
+                        status = resolvedPage.name,
                     )
                 }
-                prefetchStreams(page.popularTracks.take(2), delayMs = 1_200L)
+                prefetchStreams(resolvedPage.popularTracks.take(2), delayMs = 1_200L)
             }
             .onFailure { err ->
                 val personalFallback = runSuspendCatching {
@@ -2299,8 +2901,12 @@ internal suspend fun SonataViewModel.buildPersonalArtistPageImpl(
         ?: distinctAlbums.firstNotNullOfOrNull { it.thumbnailUrl }
         ?: distinctTracks.firstNotNullOfOrNull { it.thumbnailUrl }
 
+    val personalId = cleanBrowseId.ifBlank { "personal:artist:$displayName" }
+    val personalKey = canonicalArtistSubscriptionKey(personalId)
     return AndroidArtistPage(
-        id = cleanBrowseId.ifBlank { "personal:artist:$displayName" },
+        id = personalId,
+        channelId = null,
+        isSubscribed = personalKey in _uiState.value.subscribedArtistIds,
         name = displayName,
         subtitle = metaSubtitle?.takeIf { it.isNotBlank() } ?: fallbackSubtitle,
         description = metaBio,
@@ -2547,9 +3153,35 @@ internal fun SonataViewModel.openCollectionByIdImpl(
 ) {
     val s = uiStrings()
     speculativePrefetchJob?.cancel()
+    if (id == SonataViewModel.DISLIKED_PLAYLIST_ID) {
+        val disliked = _uiState.value.dislikedTracks
+        val resolvedCover = coverUrl ?: disliked.firstOrNull { t -> !t.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
+        _uiState.update {
+            it.copy(
+                artistPage = null,
+                artistLoading = false,
+                moodCategoryTitle = null,
+                moodCategoryShelves = emptyList(),
+                moodCategoryLoading = false,
+                collectionBrowseId = id,
+                collectionTitle = s.dislikedSongs,
+                collectionCoverUrl = resolvedCover,
+                collectionSubtitle = s.tracksCount(disliked.size),
+                collectionKindLabel = s.playlistLabel,
+                collectionYear = null,
+                collectionTracks = disliked,
+                loading = false,
+                status = s.tracksInCollectionStatus(disliked.size, s.dislikedSongs),
+            )
+        }
+        return
+    }
     if (id == SonataViewModel.DOWNLOADS_PLAYLIST_ID) {
         val latestDownloadCover = downloads.value.maxByOrNull { it.downloadedAtMs }?.coverUrl?.takeIf { it.isNotBlank() }
-        val offlineTracks = downloads.value.map { downloadedRecordToAndroidTrack(it) }
+        val offlineTracks = applyCustomTrackOrder(
+            downloads.value.map { downloadedRecordToAndroidTrack(it) },
+            loadCustomPlaylistOrderImpl(id),
+        )
         val resolvedCover = coverUrl ?: latestDownloadCover ?: offlineTracks.firstOrNull { t -> !t.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
         syncCollectionMetadataToSavedAndPinnedImpl(
             id = id,
@@ -2693,13 +3325,14 @@ internal fun SonataViewModel.openCollectionByIdImpl(
                 } else {
                     coverUrl ?: firstLiveTrackCover
                 }
-                val tracks = SonataViewModel.backfillCollectionTracks(
+                val rawBackfilled = SonataViewModel.backfillCollectionTracks(
                     rawTracks = rawTracks,
                     id = id,
                     title = title,
                     subtitle = subtitle,
                     coverUrl = fallbackCover,
                 )
+                val tracks = applyCustomTrackOrder(rawBackfilled, loadCustomPlaylistOrderImpl(id))
                 if (isLikedMusicPlaylistIdImpl(id)) {
                     likedTracksCache = tracks
                     val likedIds = tracks.mapNotNull { t -> t.id.takeIf { it.isNotBlank() } }

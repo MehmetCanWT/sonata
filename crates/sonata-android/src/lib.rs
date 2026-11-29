@@ -582,6 +582,12 @@ impl From<ResolvedMusicVideo> for AndroidResolvedMusicVideo {
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct AndroidArtistPage {
     pub id: String,
+    #[serde(default)]
+    #[uniffi(default = None)]
+    pub channel_id: Option<String>,
+    #[serde(default)]
+    #[uniffi(default = false)]
+    pub is_subscribed: bool,
     pub name: String,
     pub subtitle: String,
     #[serde(default)]
@@ -604,6 +610,8 @@ impl From<&ArtistPage> for AndroidArtistPage {
     fn from(a: &ArtistPage) -> Self {
         Self {
             id: a.id.clone(),
+            channel_id: a.channel_id.clone(),
+            is_subscribed: a.is_subscribed,
             name: a.name.clone(),
             subtitle: a.subtitle.clone(),
             description: a.description.clone(),
@@ -628,6 +636,8 @@ impl From<ArtistPage> for AndroidArtistPage {
     fn from(a: ArtistPage) -> Self {
         Self {
             id: a.id,
+            channel_id: a.channel_id,
+            is_subscribed: a.is_subscribed,
             name: a.name,
             subtitle: a.subtitle,
             description: a.description,
@@ -2202,6 +2212,8 @@ impl SonataAndroidEngine {
                     });
                     return Ok(AndroidArtistPage {
                         id: browse_id,
+                        channel_id: None,
+                        is_subscribed: false,
                         name: art.name,
                         subtitle,
                         description: art.bio,
@@ -2345,6 +2357,29 @@ impl SonataAndroidEngine {
     ) -> Result<(), SonataAndroidError> {
         let ytm = self.current_ytm();
         ytm.set_like_status(&video_id, liked).await?;
+        Ok(())
+    }
+
+    /// Sets (`disliked == true`) or clears (`disliked == false`) the YouTube Music dislike /
+    /// "Not interested" signal.
+    pub async fn set_dislike_status(
+        &self,
+        video_id: String,
+        disliked: bool,
+    ) -> Result<(), SonataAndroidError> {
+        let ytm = self.current_ytm();
+        ytm.set_dislike_flag(&video_id, disliked).await?;
+        Ok(())
+    }
+
+    /// Subscribes (`subscribed == true`) or unsubscribes (`subscribed == false`) to a YouTube Music artist channel.
+    pub async fn set_artist_subscription(
+        &self,
+        channel_id: String,
+        subscribed: bool,
+    ) -> Result<(), SonataAndroidError> {
+        let ytm = self.current_ytm();
+        ytm.set_artist_subscription(&channel_id, subscribed).await?;
         Ok(())
     }
 
@@ -3126,6 +3161,25 @@ impl SonataAndroidEngine {
                 .await
                 .map_err(|err| SonataAndroidError::Internal {
                     reason: format!("Personal playlists remove-track task failed: {err}"),
+                })??;
+        Ok(AndroidPersonalPlaylist::from(updated))
+    }
+
+    /// Moves a track from `from_index` to `to_index` inside a locally persisted personal playlist.
+    pub async fn reorder_personal_playlist_track(
+        &self,
+        playlist_id: String,
+        from_index: u32,
+        to_index: u32,
+    ) -> Result<AndroidPersonalPlaylist, SonataAndroidError> {
+        let store = self.personal_playlists.clone();
+        let from = usize::try_from(from_index).unwrap_or(usize::MAX);
+        let to = usize::try_from(to_index).unwrap_or(usize::MAX);
+        let updated =
+            tokio::task::spawn_blocking(move || store.reorder_track(&playlist_id, from, to))
+                .await
+                .map_err(|err| SonataAndroidError::Internal {
+                    reason: format!("Personal playlists reorder task failed: {err}"),
                 })??;
         Ok(AndroidPersonalPlaylist::from(updated))
     }
@@ -3966,6 +4020,8 @@ mod tests {
     fn artist_page_stream_and_update_info_conversions() {
         let artist_page = ArtistPage {
             id: "UC12345".to_string(),
+            channel_id: Some("UC12345".to_string()),
+            is_subscribed: true,
             name: "The Weeknd".to_string(),
             subtitle: "Artist".to_string(),
             description: Some("Bio".to_string()),
@@ -4867,6 +4923,111 @@ mod tests {
         assert_eq!(deduped.playlist.tracks.len(), 2);
         assert_eq!(deduped.playlist.tracks[0].id, "test-track-1");
         assert_eq!(deduped.playlist.tracks[1].id, "local:%2Fmusic%2Fsong.flac");
+
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn reorder_personal_playlist_track_moves_persists_and_rejects_out_of_bounds() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let base_dir = std::env::temp_dir().join(format!(
+            "sonata_android_reorder_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let cfg_dir = base_dir.join("cfg");
+        let cache_dir = base_dir.join("cache");
+        let engine = SonataAndroidEngine::new(
+            cfg_dir.to_string_lossy().into_owned(),
+            cache_dir.to_string_lossy().into_owned(),
+        )
+        .expect("engine init");
+
+        let playlist = engine
+            .create_personal_playlist("Reorder Test".to_string())
+            .await
+            .expect("create playlist");
+        for n in 1..=3 {
+            engine
+                .add_track_to_personal_playlist(
+                    playlist.id.clone(),
+                    AndroidTrack {
+                        id: format!("test-track-{n}"),
+                        title: format!("Test Title {n}"),
+                        artist: "Test Artist".to_string(),
+                        album: "Test Album".to_string(),
+                        duration_secs: Some(180),
+                        thumbnail_url: None,
+                        liked: false,
+                        album_id: None,
+                        is_explicit: false,
+                    },
+                )
+                .await
+                .expect("add track");
+        }
+
+        let moved = engine
+            .reorder_personal_playlist_track(playlist.id.clone(), 2, 0)
+            .await
+            .expect("reorder");
+        let ids: Vec<&str> = moved.tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["test-track-3", "test-track-1", "test-track-2"]);
+
+        let listed = engine.list_personal_playlists().await.expect("list");
+        let persisted = listed
+            .iter()
+            .find(|p| p.id == playlist.id)
+            .expect("persisted playlist");
+        let persisted_ids: Vec<&str> = persisted.tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(persisted_ids, ids);
+
+        assert!(engine
+            .reorder_personal_playlist_track(playlist.id.clone(), 3, 0)
+            .await
+            .is_err());
+        assert!(engine
+            .reorder_personal_playlist_track(playlist.id.clone(), 0, u32::MAX)
+            .await
+            .is_err());
+        assert!(engine
+            .reorder_personal_playlist_track("missing-playlist".to_string(), 0, 1)
+            .await
+            .is_err());
+
+        let unchanged = engine
+            .list_personal_playlists()
+            .await
+            .expect("list after errors");
+        let unchanged_ids: Vec<&str> = unchanged
+            .iter()
+            .find(|p| p.id == playlist.id)
+            .expect("playlist")
+            .tracks
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect();
+        assert_eq!(unchanged_ids, ids);
+
+        // Unauthenticated dislike & artist subscription calls fail locally without network calls.
+        assert!(engine
+            .set_dislike_status("test-track-1".to_string(), true)
+            .await
+            .is_err());
+        assert!(engine
+            .set_dislike_status("test-track-1".to_string(), false)
+            .await
+            .is_err());
+        assert!(engine
+            .set_artist_subscription("UCtestchannel1".to_string(), true)
+            .await
+            .is_err());
+        assert!(engine
+            .set_artist_subscription("UCtestchannel1".to_string(), false)
+            .await
+            .is_err());
 
         let _ = fs::remove_dir_all(&base_dir);
     }

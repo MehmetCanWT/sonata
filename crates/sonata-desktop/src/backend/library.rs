@@ -634,6 +634,8 @@ impl BackendEngine {
                             });
                             let page = ArtistPage {
                                 id: browse_id,
+                                channel_id: None,
+                                is_subscribed: false,
                                 name,
                                 subtitle: profile.kind.display_name().to_string(),
                                 description: None,

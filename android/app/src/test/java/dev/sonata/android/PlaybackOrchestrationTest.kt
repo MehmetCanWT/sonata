@@ -497,15 +497,15 @@ class PlaybackOrchestrationTest {
         val player = FakeSwapPlayer()
         val queue = listOf(track("Q0"), track("Q1"), track("Q2"), track("Q3"))
 
-        // Deterministic RNG: always proposes index 2 first, then index 2 again (which must wrap to 3 when already at 2).
-        val randomSeq = ArrayDeque(listOf(2, 2))
+        // Deterministic RNG: enabling shuffle shuffles ONCE with current track pinned at index 0;
+        // subsequent next/prev transitions step strictly linearly (+1 / -1) so prev returns to exact prior track.
         val orchestrator = PlaybackOrchestrationController(
             scope = this,
             gateway = gateway,
             player = player,
             ioDispatcher = dispatcher,
             mainDispatcher = dispatcher,
-            randomInt = { bound -> randomSeq.removeFirstOrNull()?.rem(bound) ?: 0 },
+            random = kotlin.random.Random(42),
         )
 
         orchestrator.playTrack(queue[0], queue, attemptHifiUpgrade = false)
@@ -518,7 +518,7 @@ class PlaybackOrchestrationTest {
         assertEquals(1, orchestrator.state.value.queueIndex)
         assertEquals("Q1", orchestrator.state.value.activeTrack?.id)
 
-        // Previous at position 0 ms: 1 -> 0.
+        // Previous at position 500 ms: 1 -> 0.
         player.currentPositionMs = 500L
         assertTrue(orchestrator.prevTrack())
         advanceUntilIdle()
@@ -529,16 +529,27 @@ class PlaybackOrchestrationTest {
         assertFalse(orchestrator.prevTrack())
         assertEquals(0, orchestrator.state.value.queueIndex)
 
-        // Shuffle enabled: 0 -> 2, then 2 -> wraps to 3 (never repeats current index when queue.size > 1).
+        // Shuffle enabled: shuffles once keeping Q0 at index 0; next steps linearly (0 -> 1 -> 2) and prev returns 2 -> 1.
         orchestrator.setQueueOptions(shuffleEnabled = true)
-        assertTrue(orchestrator.nextTrack())
-        advanceUntilIdle()
-        assertEquals(2, orchestrator.state.value.queueIndex)
+        val shuffledOrder = orchestrator.state.value.queue.map { it.id }
+        assertEquals("Q0", shuffledOrder[0])
+        assertEquals(0, orchestrator.state.value.queueIndex)
 
         assertTrue(orchestrator.nextTrack())
         advanceUntilIdle()
-        assertEquals(3, orchestrator.state.value.queueIndex)
-        assertEquals("Q3", orchestrator.state.value.activeTrack?.id)
+        assertEquals(1, orchestrator.state.value.queueIndex)
+        assertEquals(shuffledOrder[1], orchestrator.state.value.activeTrack?.id)
+
+        assertTrue(orchestrator.nextTrack())
+        advanceUntilIdle()
+        assertEquals(2, orchestrator.state.value.queueIndex)
+        assertEquals(shuffledOrder[2], orchestrator.state.value.activeTrack?.id)
+
+        player.currentPositionMs = 500L
+        assertTrue(orchestrator.prevTrack())
+        advanceUntilIdle()
+        assertEquals(1, orchestrator.state.value.queueIndex)
+        assertEquals(shuffledOrder[1], orchestrator.state.value.activeTrack?.id)
     }
 
     @Test

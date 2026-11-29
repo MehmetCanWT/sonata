@@ -9,7 +9,7 @@ use super::{
     collect_tracks, extract_runs_text, find_description_subheader, find_description_text,
     find_header_thumbnail, parse_home_two_row,
 };
-use crate::providers::ytmusic::{ArtistPage, HomeCard, HomeCardKind};
+use crate::providers::ytmusic::{ArtistPage, HomeCard, HomeCardKind, YtMusicClient};
 use serde_json::Value;
 
 pub(in crate::providers::ytmusic) fn extract_search_artist_browse_id(
@@ -356,13 +356,37 @@ pub fn parse_artist_page_json(browse_id: &str, val: &Value) -> Option<ArtistPage
         .unwrap_or_default();
     let description = find_description_text(val)
         .or_else(|| (!subtitle.trim().is_empty()).then(|| subtitle.clone()));
-    let subscribers = immersive_hdr
+    let subscribe_btn = immersive_hdr
         .or(visual_hdr)
-        .and_then(|h| {
-            h.pointer("/subscriptionButton/subscribeButtonRenderer/subscriberCountText")
+        .and_then(|h| h.pointer("/subscriptionButton/subscribeButtonRenderer"));
+    let channel_id = subscribe_btn
+        .and_then(|b| {
+            b.get("channelId")
+                .and_then(|v| v.as_str())
                 .or_else(|| {
-                    h.pointer("/subscriptionButton/subscribeButtonRenderer/longSubscriberCountText")
+                    b.pointer("/onSubscribeEndpoints/0/subscribeEndpoint/channelIds/0")
+                        .and_then(|v| v.as_str())
                 })
+                .or_else(|| {
+                    b.pointer("/onUnsubscribeEndpoints/0/unsubscribeEndpoint/channelIds/0")
+                        .and_then(|v| v.as_str())
+                })
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let canonical = YtMusicClient::canonical_artist_channel_id(browse_id);
+            canonical.starts_with("UC").then(|| canonical.to_string())
+        });
+    let is_subscribed = subscribe_btn
+        .and_then(|b| b.get("subscribed"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let subscribers = subscribe_btn
+        .and_then(|b| {
+            b.get("subscriberCountText")
+                .or_else(|| b.get("longSubscriberCountText"))
         })
         .and_then(extract_runs_text)
         .filter(|s| !s.trim().is_empty());
@@ -405,6 +429,8 @@ pub fn parse_artist_page_json(browse_id: &str, val: &Value) -> Option<ArtistPage
     let latest_release = releases.first().cloned();
     Some(ArtistPage {
         id: browse_id.to_string(),
+        channel_id,
+        is_subscribed,
         name,
         subtitle,
         description,
@@ -681,5 +707,48 @@ mod tests {
             extract_search_album_browse_id(&album_search, "Starboy").as_deref(),
             Some("MPREb_starboy123")
         );
+    }
+
+    #[test]
+    fn parses_artist_subscribe_state_and_channel_id() {
+        let subscribed_json = json!({
+            "header": {
+                "musicImmersiveHeaderRenderer": {
+                    "title": { "runs": [{ "text": "Test Artist" }] },
+                    "subscriptionButton": {
+                        "subscribeButtonRenderer": {
+                            "channelId": "UCtestchannel99",
+                            "subscribed": true,
+                            "subscriberCountText": { "runs": [{ "text": "1.2M" }] }
+                        }
+                    }
+                }
+            }
+        });
+        let page = parse_artist_page_json("MPLAUCtestchannel99", &subscribed_json)
+            .expect("artist page with subscribeButtonRenderer");
+        assert_eq!(page.channel_id.as_deref(), Some("UCtestchannel99"));
+        assert!(page.is_subscribed);
+        assert_eq!(page.subscribers.as_deref(), Some("1.2M"));
+
+        let unsubscribed_json = json!({
+            "header": {
+                "musicVisualHeaderRenderer": {
+                    "title": { "runs": [{ "text": "Test Artist Two" }] },
+                    "subscriptionButton": {
+                        "subscribeButtonRenderer": {
+                            "subscribed": false,
+                            "onSubscribeEndpoints": [{
+                                "subscribeEndpoint": { "channelIds": ["UCtestchannel88"] }
+                            }]
+                        }
+                    }
+                }
+            }
+        });
+        let page2 = parse_artist_page_json("UCtestchannel88", &unsubscribed_json)
+            .expect("visual artist page");
+        assert_eq!(page2.channel_id.as_deref(), Some("UCtestchannel88"));
+        assert!(!page2.is_subscribed);
     }
 }

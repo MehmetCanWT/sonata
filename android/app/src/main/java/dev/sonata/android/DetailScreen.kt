@@ -165,6 +165,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -611,24 +612,20 @@ internal fun DetailScreen(
     modifier: Modifier = Modifier,
     isDownloading: Boolean = false,
     allDownloaded: Boolean = false,
+    isPlaylistShuffleEnabled: Boolean = false,
+    isReordering: Boolean = false,
     fullScreenDetailCover: Boolean = false,
     artworkTintedPages: Boolean = true,
     onPlayTrack: (AndroidTrack) -> Unit,
     onTrackOptions: (AndroidTrack, Rect?) -> Unit = { _, _ -> },
     onTrackLongClick: (AndroidTrack, Int, Rect?) -> Unit = { _, _, _ -> },
     onPlayAll: () -> Unit,
-    onShuffleAll: () -> Unit,
+    onTogglePlaylistShuffle: () -> Unit,
     onDownloadAll: (() -> Unit)? = null,
-    onEditPlaylist: (() -> Unit)? = null,
-    isPinned: Boolean = false,
-    onTogglePin: (() -> Unit)? = null,
-    isSavedToLibrary: Boolean = false,
-    onToggleSaveToLibrary: (() -> Unit)? = null,
     onMoreOptions: (() -> Unit)? = null,
     onOpenArtist: ((String) -> Unit)? = null,
-    onExportM3u8: (() -> Unit)? = null,
-    onExportJson: (() -> Unit)? = null,
-    onDeduplicatePersonalPlaylist: (() -> Unit)? = null,
+    onMoveTrack: ((fromIndex: Int, toIndex: Int) -> Unit)? = null,
+    onExitReordering: () -> Unit = {},
 ) {
     val themeTokens = LocalLunariaColors.current
     val useArtworkTint = artworkTintedPages && !themeTokens.isBasic
@@ -739,15 +736,12 @@ internal fun DetailScreen(
                             artworkUrl = state.collectionCoverUrl,
                             topInset = detailTopInset,
                             onPlayAll = onPlayAll,
-                            onShuffleAll = onShuffleAll,
+                            isShuffleEnabled = isPlaylistShuffleEnabled,
+                            onToggleShuffle = onTogglePlaylistShuffle,
                             onDownloadAll = onDownloadAll?.takeIf { state.collectionTracks.isNotEmpty() },
                             isDownloading = isDownloading,
                             allDownloaded = allDownloaded,
-                            onEditPlaylist = onEditPlaylist,
-                            isPinned = isPinned,
-                            onTogglePin = onTogglePin,
-                            isSavedToLibrary = isSavedToLibrary,
-                            onToggleSaveToLibrary = onToggleSaveToLibrary,
+                            onMoreOptions = onMoreOptions,
                             onOpenArtist = subtitleArtist?.let { artist -> { onOpenArtist?.invoke(artist) } },
                             fullScreenDetailCover = fullScreenDetailCover,
                         )
@@ -764,59 +758,135 @@ internal fun DetailScreen(
                             washColor = palette.wash,
                             topInset = detailTopInset,
                             onPlayAll = onPlayAll,
-                            onShuffleAll = onShuffleAll,
+                            isShuffleEnabled = isPlaylistShuffleEnabled,
+                            onToggleShuffle = onTogglePlaylistShuffle,
                             onDownloadAll = onDownloadAll?.takeIf { state.collectionTracks.isNotEmpty() },
                             isDownloading = isDownloading,
                             allDownloaded = allDownloaded,
-                            onEditPlaylist = onEditPlaylist,
-                            isPinned = isPinned,
-                            onTogglePin = onTogglePin,
-                            isSavedToLibrary = isSavedToLibrary,
-                            onToggleSaveToLibrary = onToggleSaveToLibrary,
                             onMoreOptions = onMoreOptions,
                             onOpenArtist = subtitleArtist?.let { artist -> { onOpenArtist?.invoke(artist) } },
                         )
                     }
                 }
 
-                if (onExportM3u8 != null || onExportJson != null || onDeduplicatePersonalPlaylist != null) {
-                    item(key = "detail_playlist_io_actions", contentType = "playlist_io_actions") {
-                        DetailPlaylistIoActionRow(
-                            onExportM3u8 = onExportM3u8,
-                            onExportJson = onExportJson,
-                            onDeduplicatePersonalPlaylist = onDeduplicatePersonalPlaylist,
-                        )
+                if (isReordering && onMoveTrack != null && state.collectionTracks.size > 1) {
+                    item(key = "detail_reorder_banner", contentType = "reorder_banner") {
+                        val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = PAGE_GUTTER, vertical = 6.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(themeTokens.eclipseCard)
+                                .border(0.75.dp, themeTokens.cardStroke, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = SonataIcons.DragHandle,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = strings.reorderHint,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = palette.onBackgroundVariant,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(CapsulePillShape)
+                                    .background(if (themeTokens.isDark) Color.White else Color.Black)
+                                    .clickable(onClick = onExitReordering)
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = strings.doneReordering,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (themeTokens.isDark) Color.Black else Color.White,
+                                )
+                            }
+                        }
                     }
                 }
 
                 if (state.loading && state.collectionTracks.isEmpty()) {
                     detailSkeleton(trackRows = 8)
+                } else if (state.collectionTracks.isEmpty() && state.collectionBrowseId == SonataViewModel.DISLIKED_PLAYLIST_ID) {
+                    item(key = "detail_disliked_empty", contentType = "empty_message") {
+                        val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = PAGE_GUTTER, vertical = 40.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = SonataIcons.ThumbDown,
+                                contentDescription = null,
+                                tint = palette.onBackgroundVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.size(34.dp),
+                            )
+                            Text(
+                                text = strings.dislikedSongsEmpty,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.onBackground,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text = strings.dislikedSongsSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.onBackgroundVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
                 } else {
                     itemsIndexed(
                         items = state.collectionTracks,
                         key = { idx, track -> "${track.id}_$idx" },
-                        contentType = { _, _ -> "detail_track" },
+                        contentType = { _, _ -> if (isReordering) "detail_track_reorder" else "detail_track" },
                     ) { idx, track ->
                         val activeId = state.activeTrack?.id
                         val current = activeId != null && track.id == activeId
-                        Column(modifier = Modifier.padding(horizontal = PAGE_GUTTER)) {
-                            CompactTrackRow(
+                        if (isReordering && onMoveTrack != null) {
+                            ReorderableDetailTrackRow(
                                 track = track,
+                                index = idx,
+                                totalCount = state.collectionTracks.size,
                                 isCurrent = current,
-                                isPlaying = current && state.isPlaying,
-                                leadingIndex = idx + 1,
-                                onArtworkWash = themeTokens.isDark,
                                 accentColor = palette.accent,
-                                onClick = { onPlayTrack(track) },
-                                onOptionsClick = { bounds -> onTrackOptions(track, bounds) },
-                                onLongClick = { bounds -> onTrackLongClick(track, idx + 1, bounds) },
+                                primaryInk = if (themeTokens.isDark) Color.White else MaterialTheme.colorScheme.onBackground,
+                                secondaryInk = if (themeTokens.isDark) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                dividerColor = palette.divider,
+                                showDivider = themeTokens.isMoonflower || themeTokens.isBasic,
+                                onMove = onMoveTrack,
                             )
-                            if (themeTokens.isMoonflower || themeTokens.isBasic) {
-                                HorizontalDivider(
-                                    color = palette.divider,
-                                    thickness = 0.5.dp,
-                                    modifier = Modifier.padding(start = 84.dp),
+                        } else {
+                            Column(modifier = Modifier.padding(horizontal = PAGE_GUTTER)) {
+                                CompactTrackRow(
+                                    track = track,
+                                    isCurrent = current,
+                                    isPlaying = current && state.isPlaying,
+                                    leadingIndex = idx + 1,
+                                    onArtworkWash = themeTokens.isDark,
+                                    accentColor = palette.accent,
+                                    onClick = { onPlayTrack(track) },
+                                    onOptionsClick = { bounds -> onTrackOptions(track, bounds) },
+                                    onLongClick = { bounds -> onTrackLongClick(track, idx + 1, bounds) },
                                 )
+                                if (themeTokens.isMoonflower || themeTokens.isBasic) {
+                                    HorizontalDivider(
+                                        color = palette.divider,
+                                        thickness = 0.5.dp,
+                                        modifier = Modifier.padding(start = 84.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -858,40 +928,193 @@ internal fun DetailScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun DetailPlaylistIoActionRow(
-    onExportM3u8: (() -> Unit)?,
-    onExportJson: (() -> Unit)?,
-    onDeduplicatePersonalPlaylist: (() -> Unit)?,
+private fun ReorderableDetailTrackRow(
+    track: AndroidTrack,
+    index: Int,
+    totalCount: Int,
+    isCurrent: Boolean,
+    accentColor: Color,
+    primaryInk: Color,
+    secondaryInk: Color,
+    dividerColor: Color,
+    showDivider: Boolean,
+    onMove: (fromIndex: Int, toIndex: Int) -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
+    val tokens = LocalLunariaColors.current
     val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-    FlowRow(
+    val density = LocalDensity.current
+    val rowHeightPx = with(density) { 64.dp.toPx() }
+    var dragOffsetY by remember(track.id, index) { mutableFloatStateOf(0f) }
+    var isDragging by remember(track.id, index) { mutableStateOf(false) }
+    var currentIndex by remember(index) { mutableIntStateOf(index) }
+    val thumbBorder = if (tokens.isDark) Color.White.copy(alpha = 0.16f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+
+    Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = PAGE_GUTTER)
+            .zIndex(if (isDragging) 4f else 0f)
+            .graphicsLayer {
+                translationY = dragOffsetY
+                val scale = if (isDragging) 1.02f else 1f
+                scaleX = scale
+                scaleY = scale
+            },
     ) {
-        if (onExportM3u8 != null) {
-            MonochromePlaylistActionPill(
-                icon = SonataIcons.Download,
-                label = strings.exportM3u8,
-                onClick = onExportM3u8,
-            )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(Shape10)
+                .background(if (isDragging) tokens.eclipseCard else Color.Transparent)
+                .padding(vertical = 6.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Drag handle supporting smooth vertical drag-to-reorder
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .pointerInput(track.id, totalCount) {
+                        detectVerticalDragGestures(
+                            onDragStart = {
+                                isDragging = true
+                                dragOffsetY = 0f
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            },
+                            onDragEnd = {
+                                isDragging = false
+                                dragOffsetY = 0f
+                            },
+                            onDragCancel = {
+                                isDragging = false
+                                dragOffsetY = 0f
+                            },
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                dragOffsetY += dragAmount
+                                val stepThreshold = rowHeightPx * 0.72f
+                                if (dragOffsetY > stepThreshold && currentIndex < totalCount - 1) {
+                                    val from = currentIndex
+                                    val to = currentIndex + 1
+                                    currentIndex = to
+                                    dragOffsetY -= rowHeightPx
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onMove(from, to)
+                                } else if (dragOffsetY < -stepThreshold && currentIndex > 0) {
+                                    val from = currentIndex
+                                    val to = currentIndex - 1
+                                    currentIndex = to
+                                    dragOffsetY += rowHeightPx
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onMove(from, to)
+                                }
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = SonataIcons.DragHandle,
+                    contentDescription = strings.reorderSongs,
+                    tint = if (isDragging) accentColor else secondaryInk,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(Shape10)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .border(0.5.dp, thumbBorder, Shape10),
+                contentAlignment = Alignment.Center,
+            ) {
+                val thumb = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(ROW_ART_PX) }
+                val thumbRequest = rememberArtworkRequest(thumb, ROW_ART_PX, ROW_ART_PX)
+                if (thumbRequest != null) {
+                    AsyncImage(
+                        model = thumbRequest,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = SonataIcons.MusicNote,
+                        contentDescription = null,
+                        tint = secondaryInk,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 15.sp,
+                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = if (isCurrent) accentColor else primaryInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = track.artist,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp),
+                    color = secondaryInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val canMoveUp = index > 0
+                val canMoveDown = index < totalCount - 1
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = canMoveUp) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onMove(index, index - 1)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = SonataIcons.ArrowUp,
+                        contentDescription = strings.moveUp,
+                        tint = if (canMoveUp) primaryInk else secondaryInk.copy(alpha = 0.30f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = canMoveDown) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onMove(index, index + 1)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = SonataIcons.ArrowDown,
+                        contentDescription = strings.moveDown,
+                        tint = if (canMoveDown) primaryInk else secondaryInk.copy(alpha = 0.30f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
         }
-        if (onExportJson != null) {
-            MonochromePlaylistActionPill(
-                icon = SonataIcons.Download,
-                label = strings.exportJson,
-                onClick = onExportJson,
-            )
-        }
-        if (onDeduplicatePersonalPlaylist != null) {
-            MonochromePlaylistActionPill(
-                icon = SonataIcons.Check,
-                label = strings.removeDuplicates,
-                onClick = onDeduplicatePersonalPlaylist,
+        if (showDivider && !isDragging) {
+            HorizontalDivider(
+                color = dividerColor,
+                thickness = 0.5.dp,
+                modifier = Modifier.padding(start = 84.dp),
             )
         }
     }

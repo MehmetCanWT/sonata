@@ -191,6 +191,14 @@ data class FeedStrings(
     val downloads: String,
     val playlists: String,
     val likedSongs: String,
+    val dislikedSongs: String,
+    val dislikedSongsSubtitle: String,
+    val dislikedSongsEmpty: String,
+    val reorderSongs: String,
+    val doneReordering: String,
+    val reorderHint: String,
+    val moveUp: String,
+    val moveDown: String,
     val albums: String,
     val artists: String,
     val songs: String,
@@ -346,6 +354,14 @@ data class PlayerStrings(
     val like: String,
     val unlike: String,
     val dislike: String,
+    val undislike: String,
+    val dislikedTrackStatus: (String) -> String,
+    val removedDislikeTrackStatus: (String) -> String,
+    val downloadNotifChannelName: String,
+    val downloadNotifTitle: (Int) -> String,
+    val downloadNotifProgress: (Int, Int, Int) -> String,
+    val downloadNotifCompleteTitle: String,
+    val downloadNotifCompleteBody: (Int) -> String,
     val removeFromCache: String,
     val playCollection: String,
     val shufflePlay: String,
@@ -989,6 +1005,14 @@ data class SonataStrings(
     val downloads: String get() = feed.downloads
     val playlists: String get() = feed.playlists
     val likedSongs: String get() = feed.likedSongs
+    val dislikedSongs: String get() = feed.dislikedSongs
+    val dislikedSongsSubtitle: String get() = feed.dislikedSongsSubtitle
+    val dislikedSongsEmpty: String get() = feed.dislikedSongsEmpty
+    val reorderSongs: String get() = feed.reorderSongs
+    val doneReordering: String get() = feed.doneReordering
+    val reorderHint: String get() = feed.reorderHint
+    val moveUp: String get() = feed.moveUp
+    val moveDown: String get() = feed.moveDown
     val albums: String get() = feed.albums
     val artists: String get() = feed.artists
     val songs: String get() = feed.songs
@@ -1142,6 +1166,20 @@ data class SonataStrings(
     val like: String get() = player.like
     val unlike: String get() = player.unlike
     val dislike: String get() = player.dislike
+    val undislike: String get() = player.undislike
+    val removeDislike: String get() = player.undislike
+    val dislikedTrackStatus: (String) -> String get() = player.dislikedTrackStatus
+    val removedDislikeTrackStatus: (String) -> String get() = player.removedDislikeTrackStatus
+    val downloadNotifChannelName: String get() = player.downloadNotifChannelName
+    val downloadNotificationChannelName: String get() = player.downloadNotifChannelName
+    val downloadNotifTitle: (Int) -> String get() = player.downloadNotifTitle
+    val downloadNotificationTitle: (Int) -> String get() = player.downloadNotifTitle
+    val downloadNotifProgress: (Int, Int, Int) -> String get() = player.downloadNotifProgress
+    val downloadNotificationProgress: (Int, Int, Int) -> String get() = player.downloadNotifProgress
+    val downloadNotifCompleteTitle: String get() = player.downloadNotifCompleteTitle
+    val downloadNotificationCompleteTitle: String get() = player.downloadNotifCompleteTitle
+    val downloadNotifCompleteBody: (Int) -> String get() = player.downloadNotifCompleteBody
+    val downloadNotificationCompleteText: (Int) -> String get() = player.downloadNotifCompleteBody
     val removeFromCache: String get() = player.removeFromCache
     val playCollection: String get() = player.playCollection
     val shufflePlay: String get() = player.shufflePlay
@@ -1784,6 +1822,14 @@ val EnglishSonataStrings = SonataStrings(
         downloads = "Downloads",
         playlists = "Playlists",
         likedSongs = "Liked Songs",
+        dislikedSongs = "Disliked Songs",
+        dislikedSongsSubtitle = "Hidden from recommendations",
+        dislikedSongsEmpty = "No disliked songs yet",
+        reorderSongs = "Reorder Songs",
+        doneReordering = "Done",
+        reorderHint = "Drag handle or use arrows to reorder",
+        moveUp = "Move up",
+        moveDown = "Move down",
         albums = "Albums",
         artists = "Artists",
         songs = "Songs",
@@ -1938,6 +1984,20 @@ val EnglishSonataStrings = SonataStrings(
         like = "Like",
         unlike = "Unlike",
         dislike = "Dislike",
+        undislike = "Remove Dislike",
+        dislikedTrackStatus = { title -> "Disliked $title" },
+        removedDislikeTrackStatus = { title -> "Removed dislike for $title" },
+        downloadNotifChannelName = "Offline Downloads",
+        downloadNotifTitle = { total ->
+            if (total == 1) "Downloading 1 song" else "Downloading $total songs"
+        },
+        downloadNotifProgress = { completed, total, remaining ->
+            "$completed / $total completed · $remaining remaining"
+        },
+        downloadNotifCompleteTitle = "Downloads complete",
+        downloadNotifCompleteBody = { total ->
+            if (total == 1) "1 / 1 song downloaded" else "$total / $total songs downloaded"
+        },
         removeFromCache = "Remove Download",
         playCollection = "Play",
         shufflePlay = "Shuffle",
@@ -2584,6 +2644,14 @@ val TurkishSonataStrings = SonataStrings(
         downloads = "İndirilenler",
         playlists = "Çalma Listeleri",
         likedSongs = "Beğenilen Şarkılar",
+        dislikedSongs = "Beğenilmeyen Şarkılar",
+        dislikedSongsSubtitle = "Önerilerden gizlenen şarkılar",
+        dislikedSongsEmpty = "Henüz beğenilmeyen şarkı yok",
+        reorderSongs = "Şarkıları Sırala",
+        doneReordering = "Bitti",
+        reorderHint = "Sıralamak için sürükle veya okları kullan",
+        moveUp = "Yukarı taşı",
+        moveDown = "Aşağı taşı",
         albums = "Albümler",
         artists = "Sanatçılar",
         songs = "Şarkılar",
@@ -2738,6 +2806,16 @@ val TurkishSonataStrings = SonataStrings(
         like = "Beğen",
         unlike = "Beğeniyi Kaldır",
         dislike = "Beğenme",
+        undislike = "Beğenmemeyi Kaldır",
+        dislikedTrackStatus = { title -> "Beğenilmedi: $title" },
+        removedDislikeTrackStatus = { title -> "Beğenmeme kaldırıldı: $title" },
+        downloadNotifChannelName = "Çevrimdışı İndirmeler",
+        downloadNotifTitle = { total -> "$total şarkı indiriliyor" },
+        downloadNotifProgress = { completed, total, remaining ->
+            "$completed / $total tamamlandı · $remaining kaldı"
+        },
+        downloadNotifCompleteTitle = "İndirmeler tamamlandı",
+        downloadNotifCompleteBody = { total -> "$total / $total şarkı indirildi" },
         removeFromCache = "İndirmeyi Kaldır",
         playCollection = "Oynat",
         shufflePlay = "Karıştır",
@@ -3422,6 +3500,14 @@ val RussianSonataStrings = SonataStrings(
         downloads = "Загрузки",
         playlists = "Плейлисты",
         likedSongs = "Понравившиеся",
+        dislikedSongs = "Непонравившиеся",
+        dislikedSongsSubtitle = "Скрыты из рекомендаций",
+        dislikedSongsEmpty = "Пока нет непонравившихся треков",
+        reorderSongs = "Изменить порядок",
+        doneReordering = "Готово",
+        reorderHint = "Перетаскивайте или используйте стрелки",
+        moveUp = "Переместить вверх",
+        moveDown = "Переместить вниз",
         albums = "Альбомы",
         artists = "Исполнители",
         songs = "Песни",
@@ -3576,6 +3662,25 @@ val RussianSonataStrings = SonataStrings(
         like = "Нравится",
         unlike = "Убрать лайк",
         dislike = "Не нравится",
+        undislike = "Убрать дизлайк",
+        dislikedTrackStatus = { title -> "Не нравится: $title" },
+        removedDislikeTrackStatus = { title -> "Дизлайк убран: $title" },
+        downloadNotifChannelName = "Офлайн-загрузки",
+        downloadNotifTitle = { total ->
+            val mod100 = total % 100
+            val mod10 = total % 10
+            val word = when {
+                mod100 in 11..14 -> "треков"
+                mod10 == 1 -> "трека"
+                else -> "треков"
+            }
+            "Загрузка $total $word"
+        },
+        downloadNotifProgress = { completed, total, remaining ->
+            "$completed / $total завершено · осталось $remaining"
+        },
+        downloadNotifCompleteTitle = "Загрузки завершены",
+        downloadNotifCompleteBody = { total -> "Скачано: $total / $total" },
         removeFromCache = "Удалить из загрузок",
         playCollection = "Слушать",
         shufflePlay = "Перемешать",

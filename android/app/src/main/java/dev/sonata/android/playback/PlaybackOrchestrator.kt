@@ -113,12 +113,11 @@ object PlaybackEligibility {
         queueSize: Int,
         queueIndex: Int,
         repeatMode: Int,
-        shuffleEnabled: Boolean,
+        @Suppress("UNUSED_PARAMETER") shuffleEnabled: Boolean = false,
     ): Boolean {
         if (queueSize <= 0) return false
         return when {
-            shuffleEnabled && queueSize > 1 -> true
-            queueIndex + 1 < queueSize -> true
+            queueIndex + 1 in 0 until queueSize -> true
             repeatMode == Player.REPEAT_MODE_ALL -> true
             else -> false
         }
@@ -128,23 +127,12 @@ object PlaybackEligibility {
         queueSize: Int,
         queueIndex: Int,
         repeatMode: Int,
-        shuffleEnabled: Boolean,
-        randomInt: (Int) -> Int = { bound -> Random.nextInt(bound) },
-    ): Int? {
-        if (queueSize <= 0) return null
-        return when {
-            shuffleEnabled && queueSize > 1 -> {
-                var candidate = randomInt(queueSize).coerceIn(0, queueSize - 1)
-                if (candidate == queueIndex) {
-                    candidate = (candidate + 1) % queueSize
-                }
-                candidate
-            }
-            queueIndex + 1 < queueSize -> queueIndex + 1
-            repeatMode == Player.REPEAT_MODE_ALL -> 0
-            else -> null
-        }
-    }
+        @Suppress("UNUSED_PARAMETER") shuffleEnabled: Boolean = false,
+    ): Int? = PlaybackQueueShuffler.nextIndex(
+        queueSize = queueSize,
+        queueIndex = queueIndex,
+        repeatMode = repeatMode,
+    )
 
     fun resolvePreviousIndex(
         queueSize: Int,
@@ -154,12 +142,11 @@ object PlaybackEligibility {
         restartThresholdMs: Long = 3_000L,
     ): Int? {
         if (currentPositionMs > restartThresholdMs) return null
-        if (queueSize <= 0) return null
-        return when {
-            queueIndex - 1 >= 0 -> queueIndex - 1
-            repeatMode == Player.REPEAT_MODE_ALL -> queueSize - 1
-            else -> null
-        }
+        return PlaybackQueueShuffler.prevIndex(
+            queueSize = queueSize,
+            queueIndex = queueIndex,
+            repeatMode = repeatMode,
+        )
     }
 
     fun shouldAutoAdvanceOnEnd(
@@ -313,6 +300,7 @@ internal inline fun performAtomicStreamSwap(
 data class OrchestratedPlaybackState(
     val generation: Long = 0L,
     val queue: List<AndroidTrack> = emptyList(),
+    val originalQueue: List<AndroidTrack> = emptyList(),
     val queueIndex: Int = -1,
     val activeTrack: AndroidTrack? = null,
     val activeStream: AndroidResolvedStream? = null,
@@ -343,7 +331,7 @@ class PlaybackOrchestrationController(
     private val endedGuard: EndedStateTransitionGuard = EndedStateTransitionGuard(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Default,
-    private val randomInt: (Int) -> Int = { bound -> Random.nextInt(bound) },
+    private val random: Random = Random.Default,
     private val stringsProvider: () -> dev.sonata.android.ui.i18n.SonataStrings = { dev.sonata.android.ui.i18n.EnglishSonataStrings },
 ) {
     val generationCounter = PlaybackGenerationCounter()
@@ -364,8 +352,27 @@ class PlaybackOrchestrationController(
         shuffleEnabled: Boolean = _state.value.shuffleEnabled,
         autoplayEnabled: Boolean = _state.value.autoplayEnabled,
     ) {
-        _state.update {
-            it.copy(
+        _state.update { current ->
+            val shuffledState = when {
+                shuffleEnabled && !current.shuffleEnabled ->
+                    PlaybackQueueShuffler.enableShuffle(
+                        queue = current.queue,
+                        originalQueue = current.originalQueue.ifEmpty { current.queue },
+                        queueIndex = current.queueIndex,
+                        random = random,
+                    )
+                !shuffleEnabled && current.shuffleEnabled ->
+                    PlaybackQueueShuffler.disableShuffle(
+                        currentQueue = current.queue,
+                        originalQueue = current.originalQueue.ifEmpty { current.queue },
+                        queueIndex = current.queueIndex,
+                    )
+                else -> null
+            }
+            current.copy(
+                queue = shuffledState?.queue ?: current.queue,
+                originalQueue = shuffledState?.originalQueue ?: current.originalQueue,
+                queueIndex = shuffledState?.queueIndex ?: current.queueIndex,
                 repeatMode = repeatMode,
                 shuffleEnabled = shuffleEnabled,
                 autoplayEnabled = autoplayEnabled,
@@ -395,9 +402,15 @@ class PlaybackOrchestrationController(
 
         val s = stringsProvider()
         _state.update {
+            val nextOriginal = when {
+                !queueList.isNullOrEmpty() && !it.shuffleEnabled -> updatedQueue
+                it.originalQueue.isEmpty() -> updatedQueue
+                else -> it.originalQueue
+            }
             it.copy(
                 generation = generation,
                 queue = updatedQueue,
+                originalQueue = nextOriginal,
                 queueIndex = updatedIndex,
                 activeTrack = track,
                 streamBadge = s.resolving,
@@ -683,12 +696,10 @@ class PlaybackOrchestrationController(
 
     fun nextTrack(): Boolean {
         val snapshot = _state.value
-        val nextIdx = PlaybackEligibility.resolveNextIndex(
+        val nextIdx = PlaybackQueueShuffler.nextIndex(
             queueSize = snapshot.queue.size,
             queueIndex = snapshot.queueIndex,
             repeatMode = snapshot.repeatMode,
-            shuffleEnabled = snapshot.shuffleEnabled,
-            randomInt = randomInt,
         ) ?: return false
         playTrack(snapshot.queue[nextIdx], snapshot.queue)
         return true

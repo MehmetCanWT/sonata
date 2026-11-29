@@ -824,20 +824,40 @@ private fun ArtistHeroHeader(
 
                     // Circular Liquid Glass Subscribe / Favorite button
                     val subTint = if (artist.isSubscribed) {
-                        themeTokens.petalLavender.copy(alpha = 0.28f)
+                        Color.White.copy(alpha = 0.24f)
                     } else {
                         null
                     }
                     Box(
                         modifier = Modifier
                             .size(52.dp)
+                            .then(
+                                if (artist.isSubscribed) {
+                                    Modifier.shadow(
+                                        elevation = 12.dp,
+                                        shape = CircleShape,
+                                        clip = false,
+                                        ambientColor = Color.White.copy(alpha = 0.78f),
+                                        spotColor = Color.White.copy(alpha = 0.78f),
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .sonataThemeGlassButton(
                                 shape = CircleShape,
                                 surfaceTint = subTint,
                                 fallbackColor = if (artist.isSubscribed) {
-                                    themeTokens.petalLavender.copy(alpha = 0.22f)
+                                    Color.White.copy(alpha = 0.24f)
                                 } else {
                                     themeTokens.eclipseSurface
+                                },
+                            )
+                            .then(
+                                if (artist.isSubscribed) {
+                                    Modifier.border(1.4.dp, Color.White.copy(alpha = 0.95f), CircleShape)
+                                } else {
+                                    Modifier
                                 },
                             )
                             .clickable(onClick = onToggleSubscribe),
@@ -846,7 +866,7 @@ private fun ArtistHeroHeader(
                         Icon(
                             imageVector = if (artist.isSubscribed) SonataIcons.StarFilled else SonataIcons.Star,
                             contentDescription = if (artist.isSubscribed) strings.subscribed else strings.subscribe,
-                            tint = if (artist.isSubscribed) themeTokens.petalLavender else buttonTint,
+                            tint = if (artist.isSubscribed) Color.White else buttonTint.copy(alpha = 0.65f),
                             modifier = Modifier.size(22.dp),
                         )
                     }

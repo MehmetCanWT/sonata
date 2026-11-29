@@ -1006,10 +1006,11 @@ fun ReplayCreditCard(
     value: String,
     detail: String? = null,
     artworkUrl: String? = null,
+    @androidx.annotation.DrawableRes backgroundDrawableRes: Int? = null,
     holder: String = dev.sonata.android.ui.i18n.LocalSonataStrings.current.sonataListenerPlaceholder,
     memberSince: String? = "09/26",
     cardIndex: Int = 0,
-    onClick: () -> Unit = {},
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalLunariaColors.current
@@ -1017,42 +1018,62 @@ fun ReplayCreditCard(
     val cardCorner = 16.dp
     val cardShape = remember(cardCorner) { RoundedCornerShape(cardCorner) }
     val scrimTint = Color(0xFF000000)
-    val borderColor = Color.White.copy(alpha = if (tokens.isDark) 0.16f else 0.24f)
+    val borderColor = Color.White.copy(alpha = if (tokens.isDark) 0.18f else 0.26f)
     Box(
         modifier = modifier
             .aspectRatio(1.586f)
             .shadow(16.dp, cardShape, clip = false)
             .clip(cardShape)
             .border(1.dp, borderColor, cardShape)
-            .clickable(onClick = onClick),
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
     ) {
-        val basicGradient = if (cardIndex % 2 == 0) {
-            Brush.linearGradient(listOf(Color(0xFF242428), Color(0xFF0D0D0F)))
+        if (backgroundDrawableRes != null) {
+            Image(
+                painter = painterResource(backgroundDrawableRes),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to scrimTint.copy(alpha = 0.28f),
+                            0.48f to scrimTint.copy(alpha = 0.40f),
+                            1.0f to scrimTint.copy(alpha = 0.72f),
+                        ),
+                    ),
+            )
         } else {
-            Brush.linearGradient(listOf(Color(0xFF1C1C20), Color(0xFF08080A)))
+            val basicGradient = if (cardIndex % 2 == 0) {
+                Brush.linearGradient(listOf(Color(0xFF242428), Color(0xFF0D0D0F)))
+            } else {
+                Brush.linearGradient(listOf(Color(0xFF1C1C20), Color(0xFF08080A)))
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(basicGradient),
+            )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0f)),
+                            radius = 650f,
+                        ),
+                    )
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to scrimTint.copy(alpha = 0.12f),
+                            0.55f to scrimTint.copy(alpha = 0.22f),
+                            1.0f to scrimTint.copy(alpha = 0.48f),
+                        ),
+                    ),
+            )
         }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(basicGradient),
-        )
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0f)),
-                        radius = 650f,
-                    ),
-                )
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to scrimTint.copy(alpha = 0.12f),
-                        0.55f to scrimTint.copy(alpha = 0.22f),
-                        1.0f to scrimTint.copy(alpha = 0.48f),
-                    ),
-                ),
-        )
         Column(
             Modifier
                 .fillMaxSize()
