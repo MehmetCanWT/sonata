@@ -920,6 +920,12 @@ pub struct AndroidPersonalPlaylist {
     pub updated_at_epoch_secs: u64,
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AndroidDeduplicateResult {
+    pub playlist: AndroidPersonalPlaylist,
+    pub removed_count: u32,
+}
+
 impl From<PersonalPlaylist> for AndroidPersonalPlaylist {
     fn from(playlist: PersonalPlaylist) -> Self {
         Self {
@@ -2946,6 +2952,57 @@ impl SonataAndroidEngine {
         Ok(AndroidPersonalPlaylist::from(updated))
     }
 
+    /// Formats a playlist and its tracks as an extended M3U8 document.
+    pub async fn export_playlist_m3u8(&self, name: String, tracks: Vec<AndroidTrack>) -> String {
+        let core_tracks: Vec<Track> = tracks.into_iter().map(Track::from).collect();
+        sonata_core::playlists::export_playlist_m3u8(&name, &core_tracks)
+    }
+
+    /// Formats a playlist and its tracks as a versioned JSON export envelope.
+    pub async fn export_playlist_json(
+        &self,
+        name: String,
+        tracks: Vec<AndroidTrack>,
+    ) -> Result<String, SonataAndroidError> {
+        let core_tracks: Vec<Track> = tracks.into_iter().map(Track::from).collect();
+        let json = sonata_core::playlists::export_playlist_json(&name, &core_tracks)?;
+        Ok(json)
+    }
+
+    /// Parses M3U8 or JSON playlist content and persists it as a new personal playlist.
+    pub async fn import_personal_playlist(
+        &self,
+        content: String,
+        fallback_name: String,
+    ) -> Result<AndroidPersonalPlaylist, SonataAndroidError> {
+        let store = self.personal_playlists.clone();
+        let created =
+            tokio::task::spawn_blocking(move || store.import_content(&content, &fallback_name))
+                .await
+                .map_err(|err| SonataAndroidError::Internal {
+                    reason: format!("Personal playlists import task failed: {err}"),
+                })??;
+        Ok(AndroidPersonalPlaylist::from(created))
+    }
+
+    /// Removes duplicate tracks from a personal playlist while preserving first-seen order.
+    pub async fn deduplicate_personal_playlist(
+        &self,
+        playlist_id: String,
+    ) -> Result<AndroidDeduplicateResult, SonataAndroidError> {
+        let store = self.personal_playlists.clone();
+        let (playlist, removed) =
+            tokio::task::spawn_blocking(move || store.deduplicate(&playlist_id))
+                .await
+                .map_err(|err| SonataAndroidError::Internal {
+                    reason: format!("Personal playlists deduplicate task failed: {err}"),
+                })??;
+        Ok(AndroidDeduplicateResult {
+            playlist: AndroidPersonalPlaylist::from(playlist),
+            removed_count: u32::try_from(removed).unwrap_or(u32::MAX),
+        })
+    }
+
     /// Attributes a local or self-hosted track play to YouTube Music listening history when signed in.
     pub async fn attribute_personal_track_to_ytm(
         &self,
@@ -4121,6 +4178,99 @@ mod tests {
             .read_replaygain_tags(base_dir.join("missing.flac").to_string_lossy().into_owned())
             .await
             .is_none());
+
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn playlist_export_import_and_deduplicate_round_trip() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let base_dir = std::env::temp_dir().join(format!(
+            "sonata_android_playlist_io_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let engine = SonataAndroidEngine::new(
+            base_dir.join("cfg").to_string_lossy().into_owned(),
+            base_dir.join("cache").to_string_lossy().into_owned(),
+        )
+        .expect("engine should initialize");
+
+        let tracks = vec![
+            AndroidTrack {
+                id: "test-track-1".to_string(),
+                title: "Signal Path (Official Audio)".to_string(),
+                artist: "Test Artist".to_string(),
+                album: "Test Album".to_string(),
+                duration_secs: Some(200),
+                thumbnail_url: None,
+                liked: false,
+                album_id: None,
+                is_explicit: false,
+            },
+            AndroidTrack {
+                id: "test-track-2".to_string(),
+                title: "Signal Path".to_string(),
+                artist: "test artist".to_string(),
+                album: "Test Album".to_string(),
+                duration_secs: Some(200),
+                thumbnail_url: None,
+                liked: false,
+                album_id: None,
+                is_explicit: false,
+            },
+            AndroidTrack {
+                id: "local:%2Fmusic%2Fsong.flac".to_string(),
+                title: "Local Gem".to_string(),
+                artist: "Studio".to_string(),
+                album: "Sessions".to_string(),
+                duration_secs: Some(180),
+                thumbnail_url: None,
+                liked: false,
+                album_id: None,
+                is_explicit: false,
+            },
+        ];
+
+        let m3u8 = engine
+            .export_playlist_m3u8("Exported Mix".to_string(), tracks.clone())
+            .await;
+        assert!(m3u8.contains("#EXTM3U"));
+        assert!(m3u8.contains("#PLAYLIST:Exported Mix"));
+        assert!(m3u8.contains("https://music.youtube.com/watch?v=test-track-1"));
+        assert!(m3u8.contains("/music/song.flac"));
+
+        let json = engine
+            .export_playlist_json("Exported Mix".to_string(), tracks)
+            .await
+            .expect("export json");
+        assert!(json.contains("\"version\": 1"));
+        assert!(json.contains("Exported Mix"));
+
+        let imported_m3u8 = engine
+            .import_personal_playlist(m3u8, "Fallback".to_string())
+            .await
+            .expect("import m3u8");
+        assert_eq!(imported_m3u8.name, "Exported Mix");
+        assert_eq!(imported_m3u8.tracks.len(), 3);
+
+        let imported_json = engine
+            .import_personal_playlist(json, "Fallback".to_string())
+            .await
+            .expect("import json");
+        assert_eq!(imported_json.name, "Exported Mix");
+        assert_eq!(imported_json.tracks.len(), 3);
+
+        let deduped = engine
+            .deduplicate_personal_playlist(imported_json.id.clone())
+            .await
+            .expect("deduplicate personal playlist");
+        assert_eq!(deduped.removed_count, 1);
+        assert_eq!(deduped.playlist.tracks.len(), 2);
+        assert_eq!(deduped.playlist.tracks[0].id, "test-track-1");
+        assert_eq!(deduped.playlist.tracks[1].id, "local:%2Fmusic%2Fsong.flac");
 
         let _ = fs::remove_dir_all(&base_dir);
     }

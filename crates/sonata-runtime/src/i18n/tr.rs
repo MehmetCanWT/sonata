@@ -711,4 +711,16 @@ Net HD albüm kapakları için Ghostty, Kitty, WezTerm veya Foot kullanın.",
     queue_saved_as_playlist: "Sıra çalma listesi olarak kaydedildi",
     queue_save_empty_err: "Oynatma sırası boş",
     queue_save_name_empty_err: "Çalma listesi adı boş olamaz",
+
+    playlist_exported: "Çalma listesi dışa aktarıldı",
+    playlist_imported: "Çalma listesi içe aktarıldı",
+    tui_import_playlist_prompt: "M3U8, M3U veya JSON çalma listesi dosya yolunu girin:",
+    tui_import_playlist_hint: "Enter: İçe Aktar  Esc: İptal",
+    playlist_import_failed: "Çalma listesi içe aktarılamadı",
+    playlist_dedup_removed: "Yinelenen parçalar kaldırıldı",
+    playlist_dedup_none: "Yinelenen parça bulunamadı",
+    playlist_dedup_personal_only:
+        "Yinelenenleri kaldırma yalnızca Kişisel Listeler için kullanılabilir",
+    tui_help_playlist_io:
+        "Liste G/Ç:   u             M3U8/JSON İçe Aktar | M/J Dışa Aktar | U Tekil",
 };

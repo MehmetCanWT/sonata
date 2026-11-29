@@ -710,4 +710,15 @@ pub const RU: UiStrings = UiStrings {
     queue_saved_as_playlist: "Очередь сохранена как плейлист",
     queue_save_empty_err: "Очередь воспроизведения пуста",
     queue_save_name_empty_err: "Название плейлиста не может быть пустым",
+
+    playlist_exported: "Плейлист экспортирован",
+    playlist_imported: "Плейлист импортирован",
+    tui_import_playlist_prompt: "Введите путь к файлу плейлиста M3U8, M3U или JSON:",
+    tui_import_playlist_hint: "Enter: Импорт  Esc: Отмена",
+    playlist_import_failed: "Не удалось импортировать плейлист",
+    playlist_dedup_removed: "Дубликаты треков удалены",
+    playlist_dedup_none: "Дубликаты треков не найдены",
+    playlist_dedup_personal_only: "Удаление дубликатов доступно только для личных плейлистов",
+    tui_help_playlist_io:
+        "Плейлисты:   u             Импорт M3U8/JSON | M/J Экспорт | U Дубликаты",
 };

@@ -746,6 +746,17 @@ pub struct UiStrings {
     pub queue_saved_as_playlist: &'static str,
     pub queue_save_empty_err: &'static str,
     pub queue_save_name_empty_err: &'static str,
+
+    // Playlist Import, Export & Deduplication
+    pub playlist_exported: &'static str,
+    pub playlist_imported: &'static str,
+    pub tui_import_playlist_prompt: &'static str,
+    pub tui_import_playlist_hint: &'static str,
+    pub playlist_import_failed: &'static str,
+    pub playlist_dedup_removed: &'static str,
+    pub playlist_dedup_none: &'static str,
+    pub playlist_dedup_personal_only: &'static str,
+    pub tui_help_playlist_io: &'static str,
 }
 
 /// Translates common YouTube Music mood and genre chip/tile titles into `Tr` / `Ru`.
@@ -1834,6 +1845,15 @@ mod tests {
             assert!(!s.queue_saved_as_playlist.is_empty());
             assert!(!s.queue_save_empty_err.is_empty());
             assert!(!s.queue_save_name_empty_err.is_empty());
+            assert!(!s.playlist_exported.is_empty());
+            assert!(!s.playlist_imported.is_empty());
+            assert!(!s.tui_import_playlist_prompt.is_empty());
+            assert!(!s.tui_import_playlist_hint.is_empty());
+            assert!(!s.playlist_import_failed.is_empty());
+            assert!(!s.playlist_dedup_removed.is_empty());
+            assert!(!s.playlist_dedup_none.is_empty());
+            assert!(!s.playlist_dedup_personal_only.is_empty());
+            assert!(!s.tui_help_playlist_io.is_empty());
         }
     }
 }

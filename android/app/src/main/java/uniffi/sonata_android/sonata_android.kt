@@ -913,6 +913,14 @@ internal open class UniffiVTableCallbackInterfaceAndroidJsCipherSolver(
 
 
 
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -948,11 +956,17 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_create_personal_pl
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_create_playlist(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_deduplicate_personal_playlist(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_delete_personal_playlist(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_delete_server(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_edit_playlist_metadata(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_export_playlist_json(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_export_playlist_m3u8(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_artist_by_name(
 ): Short
@@ -999,6 +1013,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_scrobble_confi
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_server_album(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_server_playlist_tracks(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_import_personal_playlist(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_is_signed_in(
 ): Short
@@ -1172,11 +1188,17 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_create_personal_playlist
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_create_playlist(`ptr`: Pointer,`title`: RustBuffer.ByValue,`description`: RustBuffer.ByValue,`videoIds`: RustBuffer.ByValue,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_deduplicate_personal_playlist(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_delete_personal_playlist(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_delete_server(`ptr`: Pointer,`serverId`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_edit_playlist_metadata(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,`description`: RustBuffer.ByValue,`privacy`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_export_playlist_json(`ptr`: Pointer,`name`: RustBuffer.ByValue,`tracks`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_export_playlist_m3u8(`ptr`: Pointer,`name`: RustBuffer.ByValue,`tracks`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_fetch_artist_by_name(`ptr`: Pointer,`name`: RustBuffer.ByValue,
 ): Long
@@ -1223,6 +1245,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_get_scrobble_config(`ptr
 fun uniffi_sonata_android_fn_method_sonataandroidengine_get_server_album(`ptr`: Pointer,`albumId`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_get_server_playlist_tracks(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_import_personal_playlist(`ptr`: Pointer,`content`: RustBuffer.ByValue,`fallbackName`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_is_signed_in(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
@@ -1472,6 +1496,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_create_playlist() != 31585.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_deduplicate_personal_playlist() != 7520.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_delete_personal_playlist() != 63445.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1479,6 +1506,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_edit_playlist_metadata() != 5729.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_export_playlist_json() != 11509.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_export_playlist_m3u8() != 48954.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_artist_by_name() != 49479.toShort()) {
@@ -1548,6 +1581,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_server_playlist_tracks() != 40527.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_import_personal_playlist() != 17943.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_is_signed_in() != 32775.toShort()) {
@@ -2251,6 +2287,11 @@ public interface SonataAndroidEngineInterface {
     suspend fun `createPlaylist`(`title`: kotlin.String, `description`: kotlin.String, `videoIds`: List<kotlin.String>): kotlin.String
     
     /**
+     * Removes duplicate tracks from a personal playlist while preserving first-seen order.
+     */
+    suspend fun `deduplicatePersonalPlaylist`(`playlistId`: kotlin.String): AndroidDeduplicateResult
+    
+    /**
      * Deletes a locally persisted personal playlist by ID.
      */
     suspend fun `deletePersonalPlaylist`(`playlistId`: kotlin.String): kotlin.Boolean
@@ -2264,6 +2305,16 @@ public interface SonataAndroidEngineInterface {
      * Updates a user-owned YouTube Music playlist's title, description, and/or privacy status.
      */
     suspend fun `editPlaylistMetadata`(`playlistId`: kotlin.String, `title`: kotlin.String?, `description`: kotlin.String?, `privacy`: kotlin.String?)
+    
+    /**
+     * Formats a playlist and its tracks as a versioned JSON export envelope.
+     */
+    suspend fun `exportPlaylistJson`(`name`: kotlin.String, `tracks`: List<AndroidTrack>): kotlin.String
+    
+    /**
+     * Formats a playlist and its tracks as an extended M3U8 document.
+     */
+    suspend fun `exportPlaylistM3u8`(`name`: kotlin.String, `tracks`: List<AndroidTrack>): kotlin.String
     
     /**
      * Resolves an artist name to its `UC...` browse ID and fetches its full `AndroidArtistPage`.
@@ -2381,6 +2432,11 @@ public interface SonataAndroidEngineInterface {
      * Fetches tracks for a prefixed self-hosted `playlist_id` (or WebDAV folder item ID).
      */
     suspend fun `getServerPlaylistTracks`(`playlistId`: kotlin.String): List<AndroidTrack>
+    
+    /**
+     * Parses M3U8 or JSON playlist content and persists it as a new personal playlist.
+     */
+    suspend fun `importPersonalPlaylist`(`content`: kotlin.String, `fallbackName`: kotlin.String): AndroidPersonalPlaylist
     
     /**
      * Returns whether valid YouTube Music session cookies are loaded.
@@ -2947,6 +3003,30 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Removes duplicate tracks from a personal playlist while preserving first-seen order.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `deduplicatePersonalPlaylist`(`playlistId`: kotlin.String) : AndroidDeduplicateResult {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_deduplicate_personal_playlist(
+                thisPtr,
+                FfiConverterString.lower(`playlistId`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidDeduplicateResult.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * Deletes a locally persisted personal playlist by ID.
      */
     @Throws(SonataAndroidException::class)
@@ -3015,6 +3095,53 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Formats a playlist and its tracks as a versioned JSON export envelope.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `exportPlaylistJson`(`name`: kotlin.String, `tracks`: List<AndroidTrack>) : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_export_playlist_json(
+                thisPtr,
+                FfiConverterString.lower(`name`),FfiConverterSequenceTypeAndroidTrack.lower(`tracks`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Formats a playlist and its tracks as an extended M3U8 document.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `exportPlaylistM3u8`(`name`: kotlin.String, `tracks`: List<AndroidTrack>) : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_export_playlist_m3u8(
+                thisPtr,
+                FfiConverterString.lower(`name`),FfiConverterSequenceTypeAndroidTrack.lower(`tracks`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
     )
     }
 
@@ -3562,6 +3689,30 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterSequenceTypeAndroidTrack.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Parses M3U8 or JSON playlist content and persists it as a new personal playlist.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `importPersonalPlaylist`(`content`: kotlin.String, `fallbackName`: kotlin.String) : AndroidPersonalPlaylist {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_import_personal_playlist(
+                thisPtr,
+                FfiConverterString.lower(`content`),FfiConverterString.lower(`fallbackName`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidPersonalPlaylist.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -4857,6 +5008,38 @@ public object FfiConverterTypeAndroidArtistStat: FfiConverterRustBuffer<AndroidA
             FfiConverterString.write(value.`artist`, buf)
             FfiConverterULong.write(value.`plays`, buf)
             FfiConverterULong.write(value.`minutes`, buf)
+    }
+}
+
+
+
+data class AndroidDeduplicateResult (
+    var `playlist`: AndroidPersonalPlaylist, 
+    var `removedCount`: kotlin.UInt
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidDeduplicateResult: FfiConverterRustBuffer<AndroidDeduplicateResult> {
+    override fun read(buf: ByteBuffer): AndroidDeduplicateResult {
+        return AndroidDeduplicateResult(
+            FfiConverterTypeAndroidPersonalPlaylist.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidDeduplicateResult) = (
+            FfiConverterTypeAndroidPersonalPlaylist.allocationSize(value.`playlist`) +
+            FfiConverterUInt.allocationSize(value.`removedCount`)
+    )
+
+    override fun write(value: AndroidDeduplicateResult, buf: ByteBuffer) {
+            FfiConverterTypeAndroidPersonalPlaylist.write(value.`playlist`, buf)
+            FfiConverterUInt.write(value.`removedCount`, buf)
     }
 }
 

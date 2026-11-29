@@ -708,4 +708,15 @@ For crisp HD album artwork, use Ghostty, Kitty, WezTerm, or Foot.",
     queue_saved_as_playlist: "Saved queue as playlist",
     queue_save_empty_err: "Queue is empty",
     queue_save_name_empty_err: "Playlist name cannot be empty",
+
+    playlist_exported: "Playlist exported",
+    playlist_imported: "Playlist imported",
+    tui_import_playlist_prompt: "Enter path to an M3U8, M3U, or JSON playlist file:",
+    tui_import_playlist_hint: "Enter: Import  Esc: Cancel",
+    playlist_import_failed: "Failed to import playlist",
+    playlist_dedup_removed: "Removed duplicate tracks",
+    playlist_dedup_none: "No duplicate tracks found",
+    playlist_dedup_personal_only: "Duplicate removal is only available for Personal Playlists",
+    tui_help_playlist_io:
+        "Playlist IO: u             Import M3U8/JSON |  M / J  Export  |  U  Dedup",
 };
