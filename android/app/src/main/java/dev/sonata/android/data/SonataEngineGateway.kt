@@ -255,6 +255,21 @@ interface SonataEngineGateway {
         outgoingAnalysis: AndroidTrackAnalysis?,
         incomingAnalysis: AndroidTrackAnalysis?,
     ): AndroidTransitionPlan
+    suspend fun signalsmithTempoRampPcm(
+        interleavedPcm: List<Float>,
+        channels: UInt,
+        sampleRate: UInt,
+        startRatio: Double,
+        endRatio: Double,
+    ): List<Float>
+    suspend fun synthesizeLoopmixTailPcm(
+        interleavedPcm: List<Float>,
+        channels: UInt,
+        sampleRate: UInt,
+        loopStartFrame: ULong,
+        loopEndFrame: ULong,
+        repeatCount: UByte,
+    ): List<Float>
 }
 
 /** Production [SonataEngineGateway] backed directly by UniFFI async [SonataAndroidEngine]. */
@@ -668,5 +683,35 @@ class NativeSonataEngineGateway(
         incomingDurationSecs = incomingDurationSecs,
         outgoingAnalysis = outgoingAnalysis,
         incomingAnalysis = incomingAnalysis,
+    )
+
+    override suspend fun signalsmithTempoRampPcm(
+        interleavedPcm: List<Float>,
+        channels: UInt,
+        sampleRate: UInt,
+        startRatio: Double,
+        endRatio: Double,
+    ): List<Float> = engine.signalsmithTempoRampPcm(
+        interleavedPcm = interleavedPcm,
+        channels = channels,
+        sampleRate = sampleRate,
+        startRatio = startRatio,
+        endRatio = endRatio,
+    )
+
+    override suspend fun synthesizeLoopmixTailPcm(
+        interleavedPcm: List<Float>,
+        channels: UInt,
+        sampleRate: UInt,
+        loopStartFrame: ULong,
+        loopEndFrame: ULong,
+        repeatCount: UByte,
+    ): List<Float> = engine.synthesizeLoopmixTailPcm(
+        interleavedPcm = interleavedPcm,
+        channels = channels,
+        sampleRate = sampleRate,
+        loopStartFrame = loopStartFrame,
+        loopEndFrame = loopEndFrame,
+        repeatCount = repeatCount,
     )
 }

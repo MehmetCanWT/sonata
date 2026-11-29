@@ -349,6 +349,7 @@ internal fun NowPlayingScreen(
     activeLyricsSource: String,
     trackLyricOffsetMs: Long,
     clock: PlaybackClockState,
+    mixingState: MixingVisualState = MixingVisualState(),
     connectDeviceName: String? = null,
     connectRemoteVolume: Float? = null,
     onOpenConnectDevices: () -> Unit = {},
@@ -759,6 +760,17 @@ internal fun NowPlayingScreen(
                 },
             )
 
+            AnimatedVisibility(
+                visible = mixingState.active,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(180)),
+            ) {
+                MixingStatusPill(
+                    mixingState = mixingState,
+                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                )
+            }
+
             if (isLandscapePlayer) {
                 NowPlayingLandscapeLayout(
                     track = track,
@@ -907,6 +919,87 @@ internal fun NowPlayingScreen(
             onSelectVideoQuality = onSelectVideoQuality,
         )
     }
+    }
+}
+
+@Composable
+internal fun MixingStatusPill(
+    mixingState: MixingVisualState,
+    modifier: Modifier = Modifier,
+) {
+    val strings = LocalSonataStrings.current
+    val progress = mixingState.progress.coerceIn(0f, 1f)
+    val bpmText = if (mixingState.outBpm != null && mixingState.inBpm != null) {
+        strings.mixingBpmGlide(mixingState.outBpm.roundToInt(), mixingState.inBpm.roundToInt())
+    } else if (mixingState.kind == dev.sonata.android.playback.AndroidAutomixEngine.KIND_BEAT_ALIGNED_CROSSFADE) {
+        strings.mixingBeatSync
+    } else {
+        null
+    }
+    val loopText = mixingState.loopBars?.let { bars -> strings.mixingLoopBars(bars) }
+
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.14f))
+            .border(0.75.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(Color.White),
+        )
+        Text(
+            text = strings.mixingLabel,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (!bpmText.isNullOrBlank()) {
+            Text(
+                text = bpmText,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White.copy(alpha = 0.78f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (!loopText.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.16f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = loopText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .width(42.dp)
+                .height(3.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.24f)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(progress.coerceAtLeast(0.06f))
+                    .clip(CircleShape)
+                    .background(Color.White),
+            )
+        }
     }
 }
 

@@ -450,6 +450,10 @@ data class PlayerStrings(
     val connectRemoteChannelsMono: String,
     val connectRemoteChannelsStereo: String,
     val connectRemoteChannelsMulti: (Int) -> String,
+    val mixingLabel: String,
+    val mixingLoopBars: (Int) -> String,
+    val mixingBpmGlide: (Int, Int) -> String,
+    val mixingBeatSync: String,
 )
 
 data class SettingsStrings(
@@ -1242,6 +1246,10 @@ data class SonataStrings(
     val connectRemoteChannelsMono: String get() = player.connectRemoteChannelsMono
     val connectRemoteChannelsStereo: String get() = player.connectRemoteChannelsStereo
     val connectRemoteChannelsMulti: (Int) -> String get() = player.connectRemoteChannelsMulti
+    val mixingLabel: String get() = player.mixingLabel
+    val mixingLoopBars: (Int) -> String get() = player.mixingLoopBars
+    val mixingBpmGlide: (Int, Int) -> String get() = player.mixingBpmGlide
+    val mixingBeatSync: String get() = player.mixingBeatSync
 
     val settingsTitle: String get() = settings.settingsTitle
     val settingsSubtitle: String get() = settings.settingsSubtitle
@@ -2034,6 +2042,10 @@ val EnglishSonataStrings = SonataStrings(
         connectRemoteChannelsMono = "Mono",
         connectRemoteChannelsStereo = "Stereo",
         connectRemoteChannelsMulti = { ch -> "${ch}ch" },
+        mixingLabel = "Mixing",
+        mixingLoopBars = { bars -> "${bars}-bar loop" },
+        mixingBpmGlide = { outBpm, inBpm -> "$outBpm → $inBpm BPM" },
+        mixingBeatSync = "Beat Sync",
     ),
     settings = SettingsStrings(
         settingsTitle = "Settings",
@@ -2830,6 +2842,10 @@ val TurkishSonataStrings = SonataStrings(
         connectRemoteChannelsMono = "Mono",
         connectRemoteChannelsStereo = "Stereo",
         connectRemoteChannelsMulti = { ch -> "$ch kanal" },
+        mixingLabel = "Karıştırılıyor",
+        mixingLoopBars = { bars -> "$bars ölçü döngü" },
+        mixingBpmGlide = { outBpm, inBpm -> "$outBpm → $inBpm BPM" },
+        mixingBeatSync = "Ritim Eşitleme",
     ),
     settings = SettingsStrings(
         settingsTitle = "Ayarlar",
@@ -3664,6 +3680,10 @@ val RussianSonataStrings = SonataStrings(
         connectRemoteChannelsMono = "Моно",
         connectRemoteChannelsStereo = "Стерео",
         connectRemoteChannelsMulti = { ch -> "$ch кан." },
+        mixingLabel = "Сведение",
+        mixingLoopBars = { bars -> "Петля $bars такт." },
+        mixingBpmGlide = { outBpm, inBpm -> "$outBpm → $inBpm BPM" },
+        mixingBeatSync = "Синхронизация битов",
     ),
     settings = SettingsStrings(
         settingsTitle = "Настройки",

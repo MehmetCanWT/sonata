@@ -945,6 +945,10 @@ internal open class UniffiVTableCallbackInterfaceAndroidJsCipherSolver(
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1145,6 +1149,10 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_set_server_enabled
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_set_ytm_cookie_header(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_sign_out(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_signalsmith_tempo_ramp_pcm(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_synthesize_loopmix_tail_pcm(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_test_server_connection(
 ): Short
@@ -1401,6 +1409,10 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_set_server_enabled(`ptr`
 fun uniffi_sonata_android_fn_method_sonataandroidengine_set_ytm_cookie_header(`ptr`: Pointer,`cookieHeader`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_sign_out(`ptr`: Pointer,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_signalsmith_tempo_ramp_pcm(`ptr`: Pointer,`interleavedPcm`: RustBuffer.ByValue,`channels`: Int,`sampleRate`: Int,`startRatio`: Double,`endRatio`: Double,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_synthesize_loopmix_tail_pcm(`ptr`: Pointer,`interleavedPcm`: RustBuffer.ByValue,`channels`: Int,`sampleRate`: Int,`loopStartFrame`: Long,`loopEndFrame`: Long,`repeatCount`: Byte,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_test_server_connection(`ptr`: Pointer,`profile`: RustBuffer.ByValue,
 ): Long
@@ -1815,6 +1827,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_sign_out() != 13398.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_signalsmith_tempo_ramp_pcm() != 19530.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_synthesize_loopmix_tail_pcm() != 11434.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_test_server_connection() != 9030.toShort()) {
@@ -2858,6 +2876,16 @@ public interface SonataAndroidEngineInterface {
      * Clears saved YouTube Music session cookies and resets to anonymous discovery.
      */
     suspend fun `signOut`()
+    
+    /**
+     * Time-stretches an interleaved `f32` PCM buffer with a raised-cosine tempo ramp while preserving pitch.
+     */
+    suspend fun `signalsmithTempoRampPcm`(`interleavedPcm`: List<kotlin.Float>, `channels`: kotlin.UInt, `sampleRate`: kotlin.UInt, `startRatio`: kotlin.Double, `endRatio`: kotlin.Double): List<kotlin.Float>
+    
+    /**
+     * Synthesizes a click-free repeated instrumental LoopMix tail with equal-power seam crossfades.
+     */
+    suspend fun `synthesizeLoopmixTailPcm`(`interleavedPcm`: List<kotlin.Float>, `channels`: kotlin.UInt, `sampleRate`: kotlin.UInt, `loopStartFrame`: kotlin.ULong, `loopEndFrame`: kotlin.ULong, `repeatCount`: kotlin.UByte): List<kotlin.Float>
     
     /**
      * Tests connectivity and credentials against a server profile without persisting it.
@@ -5183,6 +5211,53 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Time-stretches an interleaved `f32` PCM buffer with a raised-cosine tempo ramp while preserving pitch.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `signalsmithTempoRampPcm`(`interleavedPcm`: List<kotlin.Float>, `channels`: kotlin.UInt, `sampleRate`: kotlin.UInt, `startRatio`: kotlin.Double, `endRatio`: kotlin.Double) : List<kotlin.Float> {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_signalsmith_tempo_ramp_pcm(
+                thisPtr,
+                FfiConverterSequenceFloat.lower(`interleavedPcm`),FfiConverterUInt.lower(`channels`),FfiConverterUInt.lower(`sampleRate`),FfiConverterDouble.lower(`startRatio`),FfiConverterDouble.lower(`endRatio`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceFloat.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Synthesizes a click-free repeated instrumental LoopMix tail with equal-power seam crossfades.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `synthesizeLoopmixTailPcm`(`interleavedPcm`: List<kotlin.Float>, `channels`: kotlin.UInt, `sampleRate`: kotlin.UInt, `loopStartFrame`: kotlin.ULong, `loopEndFrame`: kotlin.ULong, `repeatCount`: kotlin.UByte) : List<kotlin.Float> {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_synthesize_loopmix_tail_pcm(
+                thisPtr,
+                FfiConverterSequenceFloat.lower(`interleavedPcm`),FfiConverterUInt.lower(`channels`),FfiConverterUInt.lower(`sampleRate`),FfiConverterULong.lower(`loopStartFrame`),FfiConverterULong.lower(`loopEndFrame`),FfiConverterUByte.lower(`repeatCount`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceFloat.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
      * Tests connectivity and credentials against a server profile without persisting it.
      */
     @Throws(SonataAndroidException::class)
@@ -7221,9 +7296,13 @@ data class AndroidTransitionPlan (
     var `inCueSecs`: kotlin.Double, 
     var `overlapSecs`: kotlin.Double, 
     var `tempoRatio`: kotlin.Double, 
+    var `tempoRampStartRatio`: kotlin.Double, 
     var `vocalClashAvoided`: kotlin.Boolean, 
     var `outBpm`: kotlin.Double?, 
     var `inBpm`: kotlin.Double?, 
+    var `loopMixBars`: kotlin.UByte?, 
+    var `loopStartSecs`: kotlin.Double?, 
+    var `loopEndSecs`: kotlin.Double?, 
     var `reason`: kotlin.String
 ) {
     
@@ -7241,7 +7320,11 @@ public object FfiConverterTypeAndroidTransitionPlan: FfiConverterRustBuffer<Andr
             FfiConverterDouble.read(buf),
             FfiConverterDouble.read(buf),
             FfiConverterDouble.read(buf),
+            FfiConverterDouble.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterOptionalUByte.read(buf),
             FfiConverterOptionalDouble.read(buf),
             FfiConverterOptionalDouble.read(buf),
             FfiConverterString.read(buf),
@@ -7254,9 +7337,13 @@ public object FfiConverterTypeAndroidTransitionPlan: FfiConverterRustBuffer<Andr
             FfiConverterDouble.allocationSize(value.`inCueSecs`) +
             FfiConverterDouble.allocationSize(value.`overlapSecs`) +
             FfiConverterDouble.allocationSize(value.`tempoRatio`) +
+            FfiConverterDouble.allocationSize(value.`tempoRampStartRatio`) +
             FfiConverterBoolean.allocationSize(value.`vocalClashAvoided`) +
             FfiConverterOptionalDouble.allocationSize(value.`outBpm`) +
             FfiConverterOptionalDouble.allocationSize(value.`inBpm`) +
+            FfiConverterOptionalUByte.allocationSize(value.`loopMixBars`) +
+            FfiConverterOptionalDouble.allocationSize(value.`loopStartSecs`) +
+            FfiConverterOptionalDouble.allocationSize(value.`loopEndSecs`) +
             FfiConverterString.allocationSize(value.`reason`)
     )
 
@@ -7266,9 +7353,13 @@ public object FfiConverterTypeAndroidTransitionPlan: FfiConverterRustBuffer<Andr
             FfiConverterDouble.write(value.`inCueSecs`, buf)
             FfiConverterDouble.write(value.`overlapSecs`, buf)
             FfiConverterDouble.write(value.`tempoRatio`, buf)
+            FfiConverterDouble.write(value.`tempoRampStartRatio`, buf)
             FfiConverterBoolean.write(value.`vocalClashAvoided`, buf)
             FfiConverterOptionalDouble.write(value.`outBpm`, buf)
             FfiConverterOptionalDouble.write(value.`inBpm`, buf)
+            FfiConverterOptionalUByte.write(value.`loopMixBars`, buf)
+            FfiConverterOptionalDouble.write(value.`loopStartSecs`, buf)
+            FfiConverterOptionalDouble.write(value.`loopEndSecs`, buf)
             FfiConverterString.write(value.`reason`, buf)
     }
 }
@@ -7892,6 +7983,38 @@ internal object uniffiCallbackInterfaceAndroidJsCipherSolver {
  * @suppress
  */
 public object FfiConverterTypeAndroidJsCipherSolver: FfiConverterCallbackInterface<AndroidJsCipherSolver>()
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalUByte: FfiConverterRustBuffer<kotlin.UByte?> {
+    override fun read(buf: ByteBuffer): kotlin.UByte? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterUByte.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.UByte?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterUByte.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.UByte?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterUByte.write(value, buf)
+        }
+    }
+}
 
 
 

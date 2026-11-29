@@ -12,6 +12,7 @@ import android.provider.OpenableColumns
 import android.util.Log
 import android.view.TextureView
 import androidx.annotation.OptIn
+import androidx.compose.runtime.Immutable
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -19,6 +20,7 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Metadata
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
@@ -146,6 +148,38 @@ internal object PlaybackQueueBridge {
 }
 
 /**
+ * Live dual-deck Automix / crossfade mixing telemetry published to UI consumers.
+ */
+@Immutable
+data class MixingVisualState(
+    val active: Boolean = false,
+    val kind: String = "",
+    val outgoingTitle: String = "",
+    val incomingTitle: String = "",
+    val progress: Float = 0f,
+    val outBpm: Float? = null,
+    val inBpm: Float? = null,
+    val tempoRatio: Float = 1f,
+    val loopBars: Int? = null,
+)
+
+/**
+ * Computes a raised-cosine S-curve tempo ratio at normalized [progress] (`0f..1f`),
+ * clamped to `[0.92f, 1.08f]`.
+ */
+fun computeRaisedCosineTempoRatio(
+    startRatio: Float,
+    endRatio: Float,
+    progress: Float,
+): Float {
+    val start = if (startRatio.isFinite()) startRatio.coerceIn(0.92f, 1.08f) else 1.0f
+    val end = if (endRatio.isFinite()) endRatio.coerceIn(0.92f, 1.08f) else 1.0f
+    val p = if (progress.isNaN()) 0f else progress.coerceIn(0f, 1f)
+    val sCurve = (0.5 - 0.5 * cos(Math.PI * p.toDouble())).toFloat()
+    return (start + (end - start) * sCurve).coerceIn(0.92f, 1.08f)
+}
+
+/**
  * Next track staged by [SonataViewModel] for dual-deck overlap crossfade in [PlaybackService].
  */
 data class StagedCrossfadeNext(
@@ -157,6 +191,15 @@ data class StagedCrossfadeNext(
     val overlapMs: Long? = null,
     val tempoRatio: Float = 1.0f,
     val beatAligned: Boolean = false,
+    val kind: String = "",
+    val outgoingTitle: String = "",
+    val incomingTitle: String = "",
+    val outBpm: Float? = null,
+    val inBpm: Float? = null,
+    val tempoRampStartRatio: Float = 1.0f,
+    val loopBars: Int? = null,
+    val loopStartMs: Long? = null,
+    val loopEndMs: Long? = null,
 )
 
 enum class CrossfadePhase {
@@ -528,6 +571,22 @@ object PlaybackAudioBridge {
     private val _videoAspectRatio = MutableStateFlow(16f / 9f)
     val videoAspectRatio: StateFlow<Float> = _videoAspectRatio.asStateFlow()
 
+    private val _mixingState = MutableStateFlow(MixingVisualState())
+    val mixingState: StateFlow<MixingVisualState> = _mixingState.asStateFlow()
+
+    internal fun updateMixingState(state: MixingVisualState) {
+        if (_mixingState.value != state) {
+            _mixingState.value = state
+        }
+    }
+
+    internal fun clearMixingState() {
+        val current = _mixingState.value
+        if (current.active || current != MixingVisualState()) {
+            _mixingState.value = MixingVisualState()
+        }
+    }
+
     private val _activeOutputDevice = MutableStateFlow(
         AudioOutputDeviceInfo(
             id = "speaker",
@@ -768,8 +827,25 @@ object PlaybackAudioBridge {
         overlapMs: Long? = null,
         tempoRatio: Float = 1.0f,
         beatAligned: Boolean = false,
+        kind: String = "",
+        outgoingTitle: String = "",
+        incomingTitle: String = "",
+        outBpm: Float? = null,
+        inBpm: Float? = null,
+        tempoRampStartRatio: Float = 1.0f,
+        loopBars: Int? = null,
+        loopStartMs: Long? = null,
+        loopEndMs: Long? = null,
     ) {
         val cleanId = trackId?.trim()?.takeIf { it.isNotEmpty() }
+        val safeTempoRatio = if (tempoRatio.isFinite()) tempoRatio.coerceIn(0.92f, 1.08f) else 1.0f
+        val safeRampStart = if (tempoRampStartRatio.isFinite()) {
+            tempoRampStartRatio.coerceIn(0.92f, 1.08f)
+        } else {
+            safeTempoRatio
+        }
+        val safeLoopStart = loopStartMs?.takeIf { it >= 0L }
+        val safeLoopEnd = loopEndMs?.takeIf { safeLoopStart != null && it > safeLoopStart }
         val next = if (cleanId != null && mediaItem != null) {
             StagedCrossfadeNext(
                 trackId = cleanId,
@@ -778,8 +854,17 @@ object PlaybackAudioBridge {
                 outCueMs = outCueMs,
                 inCueMs = inCueMs.coerceAtLeast(0L),
                 overlapMs = overlapMs,
-                tempoRatio = if (tempoRatio.isFinite()) tempoRatio.coerceIn(0.92f, 1.08f) else 1.0f,
+                tempoRatio = safeTempoRatio,
                 beatAligned = beatAligned,
+                kind = kind.trim(),
+                outgoingTitle = outgoingTitle.trim(),
+                incomingTitle = incomingTitle.trim(),
+                outBpm = outBpm?.takeIf { it.isFinite() && it > 0f },
+                inBpm = inBpm?.takeIf { it.isFinite() && it > 0f },
+                tempoRampStartRatio = safeRampStart,
+                loopBars = loopBars?.takeIf { it > 0 },
+                loopStartMs = if (safeLoopEnd != null) safeLoopStart else null,
+                loopEndMs = safeLoopEnd,
             )
         } else {
             null
@@ -929,6 +1014,15 @@ class PlaybackService : MediaLibraryService() {
     private var crossfadeFadeInDurationMs: Long = 0L
     private var crossfadeMonitorScheduled: Boolean = false
     private var activeOverlapTempoRatio: Float = 1.0f
+    private var activeOverlapKind: String = ""
+    private var activeOverlapOutgoingTitle: String = ""
+    private var activeOverlapIncomingTitle: String = ""
+    private var activeOverlapOutBpm: Float? = null
+    private var activeOverlapInBpm: Float? = null
+    private var activeOverlapLoopBars: Int? = null
+    private var activeOverlapLoopStartMs: Long? = null
+    private var activeOverlapLoopEndMs: Long? = null
+    private var activeOverlapLastLoopSeekAtMs: Long = 0L
 
     private val crossfadeMonitorRunnable = object : Runnable {
         override fun run() {
@@ -1876,6 +1970,16 @@ class PlaybackService : MediaLibraryService() {
             activeOverlapLastTickMs = nowMs
             activeOverlapElapsedMs += deltaMs
 
+            val loopStartMs = activeOverlapLoopStartMs
+            val loopEndMs = activeOverlapLoopEndMs
+            if (loopStartMs != null && loopEndMs != null && loopEndMs > loopStartMs) {
+                val outPosMs = activeOutgoing.currentPosition
+                if (outPosMs >= loopEndMs - 25L && (nowMs - activeOverlapLastLoopSeekAtMs) >= 120L) {
+                    runCatching { activeOutgoing.seekTo(loopStartMs) }
+                    activeOverlapLastLoopSeekAtMs = nowMs
+                }
+            }
+
             val overlapDuration = activeOverlapDurationMs.coerceAtLeast(CrossfadePolicy.MIN_OVERLAP_DURATION_MS)
             val (outGain, inGain) = CrossfadePolicy.computeEqualPowerPair(
                 elapsedMs = activeOverlapElapsedMs,
@@ -1883,12 +1987,29 @@ class PlaybackService : MediaLibraryService() {
             )
             outgoingDspProcessor?.setCrossfadeMultiplier(outGain)
             dspProcessor?.setCrossfadeMultiplier(inGain)
-            if (activeOverlapTempoRatio != 1.0f) {
-                val progress = (activeOverlapElapsedMs.toFloat() / overlapDuration.toFloat()).coerceIn(0f, 1f)
-                val easedRatio = activeOverlapTempoRatio + (1.0f - activeOverlapTempoRatio) * progress
-                val targetSpeed = (PlaybackAudioBridge.currentPlaybackSpeed() * easedRatio).coerceIn(0.85f, 1.15f)
-                runCatching { player.setPlaybackSpeed(targetSpeed) }
+            val progress = (activeOverlapElapsedMs.toFloat() / overlapDuration.toFloat()).coerceIn(0f, 1f)
+            val rampedRatio = if (activeOverlapTempoRatio != 1.0f) {
+                computeRaisedCosineTempoRatio(activeOverlapTempoRatio, 1.0f, progress)
+            } else {
+                1.0f
             }
+            if (activeOverlapTempoRatio != 1.0f) {
+                val targetSpeed = (PlaybackAudioBridge.currentPlaybackSpeed() * rampedRatio).coerceIn(0.5f, 2.0f)
+                runCatching { player.playbackParameters = PlaybackParameters(targetSpeed, 1.0f) }
+            }
+            PlaybackAudioBridge.updateMixingState(
+                MixingVisualState(
+                    active = true,
+                    kind = activeOverlapKind,
+                    outgoingTitle = activeOverlapOutgoingTitle,
+                    incomingTitle = activeOverlapIncomingTitle,
+                    progress = progress,
+                    outBpm = activeOverlapOutBpm,
+                    inBpm = activeOverlapInBpm,
+                    tempoRatio = rampedRatio,
+                    loopBars = activeOverlapLoopBars,
+                ),
+            )
             if (activeOverlapElapsedMs >= overlapDuration) {
                 finishActiveOverlap()
             }
@@ -2047,13 +2168,19 @@ class PlaybackService : MediaLibraryService() {
         sbProcessor.setCrossfadeMultiplier(0f)
 
         val baseSpeed = PlaybackAudioBridge.currentPlaybackSpeed()
-        val effectiveSpeed = if (staged.beatAligned && staged.tempoRatio != 1.0f) {
-            (baseSpeed * staged.tempoRatio).coerceIn(0.85f, 1.15f)
+        val startRatio = if (staged.beatAligned) {
+            (if (staged.tempoRampStartRatio != 1.0f) staged.tempoRampStartRatio else staged.tempoRatio)
+                .coerceIn(0.92f, 1.08f)
+        } else {
+            1.0f
+        }
+        val effectiveSpeed = if (startRatio != 1.0f) {
+            (baseSpeed * startRatio).coerceIn(0.5f, 2.0f)
         } else {
             baseSpeed
         }
-        if (effectiveSpeed != 1.0f) {
-            runCatching { sbPlayer.setPlaybackSpeed(effectiveSpeed) }
+        if (effectiveSpeed != 1.0f || startRatio != 1.0f) {
+            runCatching { sbPlayer.playbackParameters = PlaybackParameters(effectiveSpeed, 1.0f) }
         }
         sbPlayer.skipSilenceEnabled = if (videoModePlaybackActive) false else PlaybackAudioBridge.isSkipSilenceEnabled()
         sbPlayer.repeatMode = exoPlayerInstance?.repeatMode ?: Player.REPEAT_MODE_OFF
@@ -2114,10 +2241,36 @@ class PlaybackService : MediaLibraryService() {
         activeOverlapLastTickMs = android.os.SystemClock.elapsedRealtime()
         activeOverlapOutgoingPaused = false
         activeOverlapTempoRatio = if (staged.beatAligned) {
-            staged.tempoRatio.coerceIn(0.92f, 1.08f)
+            (if (staged.tempoRampStartRatio != 1.0f) staged.tempoRampStartRatio else staged.tempoRatio)
+                .coerceIn(0.92f, 1.08f)
         } else {
             1.0f
         }
+        activeOverlapKind = staged.kind.ifBlank {
+            if (staged.beatAligned) "beat_aligned_crossfade" else "crossfade"
+        }
+        activeOverlapOutgoingTitle = staged.outgoingTitle
+        activeOverlapIncomingTitle = staged.incomingTitle
+        activeOverlapOutBpm = staged.outBpm
+        activeOverlapInBpm = staged.inBpm
+        activeOverlapLoopBars = staged.loopBars
+        activeOverlapLoopStartMs = staged.loopStartMs
+        activeOverlapLoopEndMs = staged.loopEndMs
+        activeOverlapLastLoopSeekAtMs = 0L
+
+        PlaybackAudioBridge.updateMixingState(
+            MixingVisualState(
+                active = true,
+                kind = activeOverlapKind,
+                outgoingTitle = activeOverlapOutgoingTitle,
+                incomingTitle = activeOverlapIncomingTitle,
+                progress = 0f,
+                outBpm = activeOverlapOutBpm,
+                inBpm = activeOverlapInBpm,
+                tempoRatio = activeOverlapTempoRatio,
+                loopBars = activeOverlapLoopBars,
+            ),
+        )
 
         oldDsp?.setCrossfadeMultiplier(1f)
         newDsp.setCrossfadeMultiplier(0f)
@@ -2208,12 +2361,25 @@ class PlaybackService : MediaLibraryService() {
         activeOverlapElapsedMs = 0L
         activeOverlapLastTickMs = 0L
         activeOverlapOutgoingPaused = false
+        activeOverlapKind = ""
+        activeOverlapOutgoingTitle = ""
+        activeOverlapIncomingTitle = ""
+        activeOverlapOutBpm = null
+        activeOverlapInBpm = null
+        activeOverlapLoopBars = null
+        activeOverlapLoopStartMs = null
+        activeOverlapLoopEndMs = null
+        activeOverlapLastLoopSeekAtMs = 0L
         if (activeOverlapTempoRatio != 1.0f) {
             activeOverlapTempoRatio = 1.0f
             runCatching {
-                exoPlayerInstance?.setPlaybackSpeed(PlaybackAudioBridge.currentPlaybackSpeed())
+                exoPlayerInstance?.playbackParameters = PlaybackParameters(
+                    PlaybackAudioBridge.currentPlaybackSpeed().coerceIn(0.5f, 2.0f),
+                    1.0f,
+                )
             }
         }
+        PlaybackAudioBridge.clearMixingState()
     }
 
     private fun finishActiveOverlap() {

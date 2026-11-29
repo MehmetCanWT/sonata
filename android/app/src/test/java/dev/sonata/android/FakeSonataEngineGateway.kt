@@ -1067,9 +1067,13 @@ class FakeSonataEngineGateway : SonataEngineGateway {
                     inCueSecs = 0.0,
                     overlapSecs = 0.0,
                     tempoRatio = 1.0,
+                    tempoRampStartRatio = 1.0,
                     vocalClashAvoided = false,
                     outBpm = outAna?.bpm,
                     inBpm = inAna?.bpm,
+                    loopMixBars = null,
+                    loopStartSecs = null,
+                    loopEndSecs = null,
                     reason = "bypass_policy",
                 )
             !automixEnabled || outAna == null || inAna == null || outAna.bpm == null || inAna.bpm == null ->
@@ -1079,9 +1083,13 @@ class FakeSonataEngineGateway : SonataEngineGateway {
                     inCueSecs = 0.0,
                     overlapSecs = overlap,
                     tempoRatio = 1.0,
+                    tempoRampStartRatio = 1.0,
                     vocalClashAvoided = false,
                     outBpm = outAna?.bpm,
                     inBpm = inAna?.bpm,
+                    loopMixBars = null,
+                    loopStartSecs = null,
+                    loopEndSecs = null,
                     reason = if (!automixEnabled) "automix_disabled" else "missing_track_analysis",
                 )
             else ->
@@ -1091,13 +1099,34 @@ class FakeSonataEngineGateway : SonataEngineGateway {
                     inCueSecs = 0.0,
                     overlapSecs = 8.0,
                     tempoRatio = 1.0,
+                    tempoRampStartRatio = 1.0,
                     vocalClashAvoided = true,
                     outBpm = outAna.bpm,
                     inBpm = inAna.bpm,
+                    loopMixBars = null,
+                    loopStartSecs = null,
+                    loopEndSecs = null,
                     reason = "beat_aligned_vocal_clear",
                 )
         }
     }
+
+    var signalsmithTempoRampPcmHandler: suspend (
+        interleavedPcm: List<Float>,
+        channels: UInt,
+        sampleRate: UInt,
+        startRatio: Double,
+        endRatio: Double,
+    ) -> List<Float> = { interleavedPcm, _, _, _, _ -> interleavedPcm }
+
+    var synthesizeLoopmixTailPcmHandler: suspend (
+        interleavedPcm: List<Float>,
+        channels: UInt,
+        sampleRate: UInt,
+        loopStartFrame: ULong,
+        loopEndFrame: ULong,
+        repeatCount: UByte,
+    ) -> List<Float> = { interleavedPcm, _, _, _, _, _ -> interleavedPcm }
 
     override suspend fun automixModelSpecs(): List<AndroidAutomixModelSpec> = fakeAutomixSpecs
 
@@ -1180,5 +1209,35 @@ class FakeSonataEngineGateway : SonataEngineGateway {
         incomingDurationSecs,
         outgoingAnalysis,
         incomingAnalysis,
+    )
+
+    override suspend fun signalsmithTempoRampPcm(
+        interleavedPcm: List<Float>,
+        channels: UInt,
+        sampleRate: UInt,
+        startRatio: Double,
+        endRatio: Double,
+    ): List<Float> = signalsmithTempoRampPcmHandler(
+        interleavedPcm,
+        channels,
+        sampleRate,
+        startRatio,
+        endRatio,
+    )
+
+    override suspend fun synthesizeLoopmixTailPcm(
+        interleavedPcm: List<Float>,
+        channels: UInt,
+        sampleRate: UInt,
+        loopStartFrame: ULong,
+        loopEndFrame: ULong,
+        repeatCount: UByte,
+    ): List<Float> = synthesizeLoopmixTailPcmHandler(
+        interleavedPcm,
+        channels,
+        sampleRate,
+        loopStartFrame,
+        loopEndFrame,
+        repeatCount,
     )
 }

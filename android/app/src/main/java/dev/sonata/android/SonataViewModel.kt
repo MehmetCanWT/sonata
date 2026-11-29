@@ -600,6 +600,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     val currentCanvas: StateFlow<CanvasMedia?> = _currentCanvas.asStateFlow()
 
     val audioPipelineInfo: StateFlow<AudioPipelineInfo> = AudioPipelineBus.info
+    val mixingState: StateFlow<MixingVisualState> = PlaybackAudioBridge.mixingState
 
     internal val _sleepTimerRemainingMinutes = MutableStateFlow<Int?>(null)
     val sleepTimerRemainingMinutes: StateFlow<Int?> = _sleepTimerRemainingMinutes.asStateFlow()
@@ -4460,7 +4461,14 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         if (!playbackGeneration.isCurrent(generation)) return
         if (!settingsSnapshot.automixEnabled) {
             crossfadeStagedTargetKey = readyKey
-            PlaybackAudioBridge.stageCrossfadeNext(incomingTrack.id, incomingItem, bypassed = false)
+            PlaybackAudioBridge.stageCrossfadeNext(
+                trackId = incomingTrack.id,
+                mediaItem = incomingItem,
+                bypassed = false,
+                kind = "crossfade",
+                outgoingTitle = outgoingTrack.title,
+                incomingTitle = incomingTrack.title,
+            )
             return
         }
 
@@ -4497,7 +4505,9 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
         crossfadeStagedTargetKey = readyKey
         when (plan.kind) {
-            AndroidAutomixEngine.KIND_BEAT_ALIGNED_CROSSFADE -> {
+            AndroidAutomixEngine.KIND_BEAT_ALIGNED_CROSSFADE,
+            AndroidAutomixEngine.KIND_LOOP_MIX,
+            -> {
                 PlaybackAudioBridge.stageCrossfadeNext(
                     trackId = incomingTrack.id,
                     mediaItem = incomingItem,
@@ -4507,13 +4517,31 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     overlapMs = (plan.overlapSecs * 1_000.0).toLong(),
                     tempoRatio = plan.tempoRatio.toFloat(),
                     beatAligned = true,
+                    kind = plan.kind,
+                    outgoingTitle = outgoingTrack.title,
+                    incomingTitle = incomingTrack.title,
+                    outBpm = plan.outBpm?.toFloat(),
+                    inBpm = plan.inBpm?.toFloat(),
+                    tempoRampStartRatio = plan.tempoRampStartRatio.toFloat(),
+                    loopBars = plan.loopMixBars?.toInt(),
+                    loopStartMs = plan.loopStartSecs?.let { (it * 1_000.0).toLong().coerceAtLeast(0L) },
+                    loopEndMs = plan.loopEndSecs?.let { (it * 1_000.0).toLong().coerceAtLeast(0L) },
                 )
             }
             AndroidAutomixEngine.KIND_BYPASS -> {
                 PlaybackAudioBridge.stageCrossfadeNext(incomingTrack.id, incomingItem, bypassed = true)
             }
             else -> {
-                PlaybackAudioBridge.stageCrossfadeNext(incomingTrack.id, incomingItem, bypassed = false)
+                PlaybackAudioBridge.stageCrossfadeNext(
+                    trackId = incomingTrack.id,
+                    mediaItem = incomingItem,
+                    bypassed = false,
+                    kind = plan.kind,
+                    outgoingTitle = outgoingTrack.title,
+                    incomingTitle = incomingTrack.title,
+                    outBpm = plan.outBpm?.toFloat(),
+                    inBpm = plan.inBpm?.toFloat(),
+                )
             }
         }
     }

@@ -632,9 +632,13 @@ class AndroidAutomixEngine(
                 inCueSecs = 0.0,
                 overlapSecs = overlap,
                 tempoRatio = 1.0,
+                tempoRampStartRatio = 1.0,
                 vocalClashAvoided = false,
                 outBpm = null,
                 inBpm = null,
+                loopMixBars = null,
+                loopStartSecs = null,
+                loopEndSecs = null,
                 reason = "gateway_unavailable_fallback",
             )
         }
@@ -643,6 +647,7 @@ class AndroidAutomixEngine(
     companion object {
         private const val TAG = "AndroidAutomixEngine"
         const val KIND_BEAT_ALIGNED_CROSSFADE = "beat_aligned_crossfade"
+        const val KIND_LOOP_MIX = "loop_mix"
         const val KIND_PLAIN_CROSSFADE_FALLBACK = "plain_crossfade_fallback"
         const val KIND_BYPASS = "bypass"
 

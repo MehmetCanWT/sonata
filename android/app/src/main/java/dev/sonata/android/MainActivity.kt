@@ -2036,6 +2036,7 @@ private fun SonataAppContent(
                 val activeDownloads by vm.activeDownloads.collectAsStateWithLifecycle()
                 val currentCanvas by vm.currentCanvas.collectAsStateWithLifecycle()
                 val audioPipelineInfo by vm.audioPipelineInfo.collectAsStateWithLifecycle()
+                val mixingState by vm.mixingState.collectAsStateWithLifecycle()
                 val sleepTimerRemaining by vm.sleepTimerRemainingMinutes.collectAsStateWithLifecycle()
                 val activeLyricsSource by vm.activeLyricsSource.collectAsStateWithLifecycle()
                 val isTrackDownloaded = remember(downloads, track.id) {
@@ -2058,6 +2059,7 @@ private fun SonataAppContent(
                     activeLyricsSource = activeLyricsSource,
                     trackLyricOffsetMs = trackLyricOffsetMs,
                     clock = vm.playbackClock,
+                    mixingState = mixingState,
                     connectDeviceName = activeConnectPeer?.deviceName,
                     connectRemoteVolume = connectState.remoteState?.volume,
                     onOpenConnectDevices = vm::openConnectSheet,

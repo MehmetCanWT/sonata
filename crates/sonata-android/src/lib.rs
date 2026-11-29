@@ -16,9 +16,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sonata_core::auth::ExtractedCookies;
 use sonata_core::automix::{
-    self, dsp as automix_dsp, AutomixModelKind, AutomixModelsManifest, AutomixModelsStatus,
-    TrackAnalysis, TransitionKind, TransitionPlan, TransitionPlanner, TransitionPlannerInput,
-    AUTOMIX_MODELS_MANIFEST_FILENAME, AUTOMIX_MODELS_RELEASE_TAG, AUTOMIX_MODEL_SPECS,
+    self, dsp as automix_dsp, synthesize_loopmix_tail, AutomixModelKind, AutomixModelsManifest,
+    AutomixModelsStatus, SignalsmithTempoStretcher, TrackAnalysis, TransitionKind, TransitionPlan,
+    TransitionPlanner, TransitionPlannerInput, AUTOMIX_MODELS_MANIFEST_FILENAME,
+    AUTOMIX_MODELS_RELEASE_TAG, AUTOMIX_MODEL_SPECS,
 };
 use sonata_core::cache::{CacheDb, DEFAULT_CACHE_LIMIT_BYTES};
 use sonata_core::error::CoreError;
@@ -1437,9 +1438,13 @@ pub struct AndroidTransitionPlan {
     pub in_cue_secs: f64,
     pub overlap_secs: f64,
     pub tempo_ratio: f64,
+    pub tempo_ramp_start_ratio: f64,
     pub vocal_clash_avoided: bool,
     pub out_bpm: Option<f64>,
     pub in_bpm: Option<f64>,
+    pub loop_mix_bars: Option<u8>,
+    pub loop_start_secs: Option<f64>,
+    pub loop_end_secs: Option<f64>,
     pub reason: String,
 }
 
@@ -1447,8 +1452,17 @@ impl From<TransitionPlan> for AndroidTransitionPlan {
     fn from(plan: TransitionPlan) -> Self {
         let kind = match plan.kind {
             TransitionKind::BeatAlignedCrossfade => "beat_aligned_crossfade".to_string(),
+            TransitionKind::LoopMix => "loop_mix".to_string(),
             TransitionKind::PlainCrossfadeFallback => "plain_crossfade_fallback".to_string(),
             TransitionKind::Bypass(_) => "bypass".to_string(),
+        };
+        let (loop_mix_bars, loop_start_secs, loop_end_secs) = match plan.loop_mix {
+            Some(lm) => (
+                Some(lm.bar_count),
+                Some(lm.loop_start_secs),
+                Some(lm.loop_end_secs),
+            ),
+            None => (None, None, None),
         };
         Self {
             kind,
@@ -1456,9 +1470,13 @@ impl From<TransitionPlan> for AndroidTransitionPlan {
             in_cue_secs: plan.in_cue_secs,
             overlap_secs: plan.overlap_secs,
             tempo_ratio: plan.tempo_ratio,
+            tempo_ramp_start_ratio: plan.tempo_ramp_start_ratio,
             vocal_clash_avoided: plan.vocal_clash_avoided,
             out_bpm: plan.out_bpm,
             in_bpm: plan.in_bpm,
+            loop_mix_bars,
+            loop_start_secs,
+            loop_end_secs,
             reason: plan.reason,
         }
     }
@@ -3667,11 +3685,66 @@ impl SonataAndroidEngine {
             in_cue_secs: 0.0,
             overlap_secs: f64::from(configured_crossfade_secs),
             tempo_ratio: 1.0,
+            tempo_ramp_start_ratio: 1.0,
             vocal_clash_avoided: false,
             out_bpm: None,
             in_bpm: None,
+            loop_mix_bars: None,
+            loop_start_secs: None,
+            loop_end_secs: None,
             reason: "planner_task_failed".to_string(),
         })
+    }
+
+    /// Time-stretches an interleaved `f32` PCM buffer with a raised-cosine tempo ramp while preserving pitch.
+    pub async fn signalsmith_tempo_ramp_pcm(
+        &self,
+        interleaved_pcm: Vec<f32>,
+        channels: u32,
+        sample_rate: u32,
+        start_ratio: f64,
+        end_ratio: f64,
+    ) -> Result<Vec<f32>, SonataAndroidError> {
+        if channels == 0 || sample_rate == 0 {
+            return Err(SonataAndroidError::Engine {
+                reason: "channels and sample_rate must be non-zero".to_string(),
+            });
+        }
+        tokio::task::spawn_blocking(move || {
+            let mut stretcher = SignalsmithTempoStretcher::new(channels, sample_rate);
+            stretcher.render_tempo_ramped_pcm(&interleaved_pcm, start_ratio, end_ratio)
+        })
+        .await
+        .map_err(|err| SonataAndroidError::Internal {
+            reason: format!("signalsmith tempo ramp task failed: {err}"),
+        })
+    }
+
+    /// Synthesizes a click-free repeated instrumental LoopMix tail with equal-power seam crossfades.
+    pub async fn synthesize_loopmix_tail_pcm(
+        &self,
+        interleaved_pcm: Vec<f32>,
+        channels: u32,
+        sample_rate: u32,
+        loop_start_frame: u64,
+        loop_end_frame: u64,
+        repeat_count: u8,
+    ) -> Vec<f32> {
+        tokio::task::spawn_blocking(move || {
+            let start = usize::try_from(loop_start_frame).unwrap_or(usize::MAX);
+            let end = usize::try_from(loop_end_frame).unwrap_or(usize::MAX);
+            synthesize_loopmix_tail(
+                &interleaved_pcm,
+                channels as usize,
+                sample_rate,
+                start,
+                end,
+                repeat_count,
+                15.0,
+            )
+        })
+        .await
+        .unwrap_or_default()
     }
 }
 
@@ -4956,6 +5029,51 @@ mod tests {
             .await;
         assert_eq!(beat_plan.kind, "beat_aligned_crossfade");
         assert!(beat_plan.overlap_secs >= 2.0 && beat_plan.overlap_secs <= 12.0);
+        assert!((beat_plan.tempo_ramp_start_ratio - beat_plan.tempo_ratio).abs() < 1e-6);
+
+        let loop_plan = AndroidTransitionPlan::from(TransitionPlan {
+            kind: TransitionKind::LoopMix,
+            out_cue_secs: 164.0,
+            in_cue_secs: 4.0,
+            overlap_secs: 8.0,
+            tempo_ratio: 1.02,
+            tempo_ramp_start_ratio: 1.02,
+            vocal_clash_avoided: true,
+            out_bpm: Some(120.0),
+            in_bpm: Some(122.4),
+            loop_mix: Some(sonata_core::automix::LoopMixPlan {
+                bar_count: 2,
+                loop_start_secs: 164.0,
+                loop_end_secs: 168.0,
+                repeat_count: 2,
+                target_duration_secs: 8.0,
+                vocal_activity_avg: 0.08,
+            }),
+            reason: "loopmix_instrumental_outro".to_string(),
+        });
+        assert_eq!(loop_plan.kind, "loop_mix");
+        assert_eq!(loop_plan.loop_mix_bars, Some(2));
+        assert_eq!(loop_plan.loop_start_secs, Some(164.0));
+        assert_eq!(loop_plan.loop_end_secs, Some(168.0));
+        assert!((loop_plan.tempo_ramp_start_ratio - 1.02).abs() < 1e-6);
+
+        let ramp_err = engine
+            .signalsmith_tempo_ramp_pcm(vec![0.1f32; 256], 0, 44_100, 0.96, 1.0)
+            .await;
+        assert!(ramp_err.is_err());
+
+        let ramp_pcm = engine
+            .signalsmith_tempo_ramp_pcm(vec![0.1f32; 4_410 * 2], 2, 44_100, 0.96, 1.0)
+            .await
+            .expect("tempo ramp pcm");
+        assert!(!ramp_pcm.is_empty());
+        assert!(ramp_pcm.iter().all(|s| s.is_finite()));
+
+        let loop_tail = engine
+            .synthesize_loopmix_tail_pcm(vec![0.2f32; 2_205 * 2], 2, 44_100, 0, 2_205, 2)
+            .await;
+        assert!(!loop_tail.is_empty());
+        assert!(loop_tail.iter().all(|s| s.is_finite()));
 
         let deleted = engine
             .delete_automix_models()
