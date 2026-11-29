@@ -5,6 +5,7 @@ import uniffi.sonata_android.AndroidAccountProfile
 import uniffi.sonata_android.AndroidAlbumStat
 import uniffi.sonata_android.AndroidArtistPage
 import uniffi.sonata_android.AndroidArtistStat
+import uniffi.sonata_android.AndroidDeduplicateResult
 import uniffi.sonata_android.AndroidExploreFeed
 import uniffi.sonata_android.AndroidHomeShelf
 import uniffi.sonata_android.AndroidJellyfinAuth
@@ -185,6 +186,10 @@ interface SonataEngineGateway {
     suspend fun deletePersonalPlaylist(playlistId: String): Boolean
     suspend fun addTrackToPersonalPlaylist(playlistId: String, track: AndroidTrack): AndroidPersonalPlaylist
     suspend fun removeTrackFromPersonalPlaylist(playlistId: String, trackId: String): AndroidPersonalPlaylist
+    suspend fun exportPlaylistM3u8(name: String, tracks: List<AndroidTrack>): String
+    suspend fun exportPlaylistJson(name: String, tracks: List<AndroidTrack>): String
+    suspend fun importPersonalPlaylist(content: String, fallbackName: String): AndroidPersonalPlaylist
+    suspend fun deduplicatePersonalPlaylist(playlistId: String): AndroidDeduplicateResult
 
     suspend fun attributePersonalTrackToYtm(track: AndroidTrack): String?
 
@@ -481,6 +486,27 @@ class NativeSonataEngineGateway(
         playlistId: String,
         trackId: String,
     ): AndroidPersonalPlaylist = engine.removeTrackFromPersonalPlaylist(playlistId, trackId)
+
+    override suspend fun exportPlaylistM3u8(
+        name: String,
+        tracks: List<AndroidTrack>,
+    ): String = runSuspendCatching { engine.exportPlaylistM3u8(name, tracks) }.getOrThrow()
+
+    override suspend fun exportPlaylistJson(
+        name: String,
+        tracks: List<AndroidTrack>,
+    ): String = runSuspendCatching { engine.exportPlaylistJson(name, tracks) }.getOrThrow()
+
+    override suspend fun importPersonalPlaylist(
+        content: String,
+        fallbackName: String,
+    ): AndroidPersonalPlaylist =
+        runSuspendCatching { engine.importPersonalPlaylist(content, fallbackName) }.getOrThrow()
+
+    override suspend fun deduplicatePersonalPlaylist(
+        playlistId: String,
+    ): AndroidDeduplicateResult =
+        runSuspendCatching { engine.deduplicatePersonalPlaylist(playlistId) }.getOrThrow()
 
     override suspend fun attributePersonalTrackToYtm(track: AndroidTrack): String? =
         engine.attributePersonalTrackToYtm(track)

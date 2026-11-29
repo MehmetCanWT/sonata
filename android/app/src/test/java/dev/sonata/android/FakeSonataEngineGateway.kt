@@ -1,12 +1,17 @@
 package dev.sonata.android
 
+import dev.sonata.android.data.MAX_PLAYLIST_IMPORT_BYTES
+import dev.sonata.android.data.PlaylistImportTooLargeException
 import dev.sonata.android.data.ReplayGainMetadata
 import dev.sonata.android.data.SonataEngineGateway
 import kotlinx.coroutines.CancellationException
+import org.json.JSONArray
+import org.json.JSONObject
 import uniffi.sonata_android.AndroidAccountProfile
 import uniffi.sonata_android.AndroidAlbumStat
 import uniffi.sonata_android.AndroidArtistPage
 import uniffi.sonata_android.AndroidArtistStat
+import uniffi.sonata_android.AndroidDeduplicateResult
 import uniffi.sonata_android.AndroidExploreFeed
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeShelf
@@ -57,6 +62,7 @@ class FakeSonataEngineGateway : SonataEngineGateway {
     val cancelledUpgradeCount = AtomicInteger(0)
     val cancelledJioSaavnCount = AtomicInteger(0)
     val cancelledMotionCount = AtomicInteger(0)
+    val cancelledPlaylistIoCount = AtomicInteger(0)
 
     var searchHandler: suspend (String) -> List<AndroidTrack> = { emptyList() }
     var jioSaavnSearchHandler: suspend (String, UInt) -> List<AndroidTrack> = { _, _ -> emptyList() }
@@ -583,6 +589,219 @@ class FakeSonataEngineGateway : SonataEngineGateway {
         )
         fakePersonalPlaylists[idx] = updated
         return updated
+    }
+
+    var exportPlaylistM3u8Handler: (suspend (String, List<AndroidTrack>) -> String)? = null
+    var exportPlaylistJsonHandler: (suspend (String, List<AndroidTrack>) -> String)? = null
+    var importPersonalPlaylistHandler: (suspend (String, String) -> AndroidPersonalPlaylist)? = null
+    var deduplicatePersonalPlaylistHandler: (suspend (String) -> AndroidDeduplicateResult)? = null
+
+    override suspend fun exportPlaylistM3u8(
+        name: String,
+        tracks: List<AndroidTrack>,
+    ): String = try {
+        exportPlaylistM3u8Handler?.invoke(name, tracks) ?: buildString {
+            val safeName = name.replace("\r", " ").replace("\n", " ").trim().ifEmpty { "Playlist" }
+            appendLine("#EXTM3U")
+            appendLine("#PLAYLIST:$safeName")
+            tracks.forEach { t ->
+                val dur = t.durationSecs?.toLong() ?: -1L
+                val artist = t.artist.replace("\r", " ").replace("\n", " ").trim()
+                val title = t.title.replace("\r", " ").replace("\n", " ").trim()
+                appendLine("#EXTINF:$dur,$artist - $title")
+                appendLine("#EXT-SONATA-ID:${t.id}")
+                if (t.album.isNotBlank()) {
+                    appendLine("#EXT-SONATA-ALBUM:${t.album.replace("\r", " ").replace("\n", " ").trim()}")
+                }
+                val uri = if (t.id.startsWith("local:") || t.id.startsWith("jellyfin:") ||
+                    t.id.startsWith("subsonic:") || t.id.startsWith("smb:") ||
+                    t.id.startsWith("webdav:") || t.id.startsWith("spotify:")
+                ) {
+                    t.id
+                } else {
+                    "https://music.youtube.com/watch?v=${t.id}"
+                }
+                appendLine(uri)
+            }
+        }
+    } catch (ce: CancellationException) {
+        cancelledPlaylistIoCount.incrementAndGet()
+        throw ce
+    }
+
+    override suspend fun exportPlaylistJson(
+        name: String,
+        tracks: List<AndroidTrack>,
+    ): String = try {
+        exportPlaylistJsonHandler?.invoke(name, tracks) ?: JSONObject().apply {
+            put("version", 1)
+            put("name", name.trim().ifEmpty { "Playlist" })
+            put("exported_at_epoch_secs", System.currentTimeMillis() / 1000L)
+            put(
+                "tracks",
+                JSONArray().apply {
+                    tracks.forEach { t ->
+                        put(
+                            JSONObject().apply {
+                                put("id", t.id)
+                                put("title", t.title)
+                                put("artist", t.artist)
+                                put("album", t.album)
+                                t.durationSecs?.let { dur -> put("duration_secs", dur.toLong()) }
+                            },
+                        )
+                    }
+                },
+            )
+        }.toString(2)
+    } catch (ce: CancellationException) {
+        cancelledPlaylistIoCount.incrementAndGet()
+        throw ce
+    }
+
+    override suspend fun importPersonalPlaylist(
+        content: String,
+        fallbackName: String,
+    ): AndroidPersonalPlaylist = try {
+        importPersonalPlaylistHandler?.invoke(content, fallbackName) ?: run {
+            if (content.toByteArray(Charsets.UTF_8).size > MAX_PLAYLIST_IMPORT_BYTES) {
+                throw PlaylistImportTooLargeException()
+            }
+            val trimmed = content.trim()
+            require(trimmed.isNotEmpty()) { "Playlist content is empty" }
+            var resolvedName = fallbackName.trim().ifEmpty { "Imported Playlist" }
+            val parsedTracks = mutableListOf<AndroidTrack>()
+            if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+                val arr = if (trimmed.startsWith("{")) {
+                    val obj = JSONObject(trimmed)
+                    obj.optString("name").trim().takeIf { it.isNotEmpty() }?.let { resolvedName = it }
+                    obj.getJSONArray("tracks")
+                } else {
+                    JSONArray(trimmed)
+                }
+                for (i in 0 until arr.length()) {
+                    val item = arr.getJSONObject(i)
+                    parsedTracks.add(
+                        AndroidTrack(
+                            id = item.getString("id"),
+                            title = item.optString("title", "Unknown"),
+                            artist = item.optString("artist", ""),
+                            album = item.optString("album", ""),
+                            durationSecs = if (item.has("duration_secs")) item.optLong("duration_secs").toULong() else null,
+                            thumbnailUrl = null,
+                            liked = false,
+                        ),
+                    )
+                }
+            } else {
+                var pendingTitle = ""
+                var pendingArtist = ""
+                var pendingAlbum = ""
+                var pendingId = ""
+                var pendingDur: ULong? = null
+                trimmed.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.forEach { line ->
+                    when {
+                        line.startsWith("#PLAYLIST:") -> {
+                            line.removePrefix("#PLAYLIST:").trim().takeIf { it.isNotEmpty() }?.let { resolvedName = it }
+                        }
+                        line.startsWith("#EXTINF:") -> {
+                            val meta = line.removePrefix("#EXTINF:")
+                            val dur = meta.substringBefore(',').trim().toLongOrNull()
+                            pendingDur = if (dur != null && dur > 0L) dur.toULong() else null
+                            val display = meta.substringAfter(',', "").trim()
+                            if (" - " in display) {
+                                pendingArtist = display.substringBefore(" - ").trim()
+                                pendingTitle = display.substringAfter(" - ").trim()
+                            } else {
+                                pendingTitle = display
+                            }
+                        }
+                        line.startsWith("#EXT-SONATA-ID:") -> {
+                            pendingId = line.removePrefix("#EXT-SONATA-ID:").trim()
+                        }
+                        line.startsWith("#EXT-SONATA-ALBUM:") -> {
+                            pendingAlbum = line.removePrefix("#EXT-SONATA-ALBUM:").trim()
+                        }
+                        !line.startsWith("#") -> {
+                            val trackId = pendingId.ifBlank {
+                                if ("watch?v=" in line) line.substringAfter("watch?v=").substringBefore('&') else line
+                            }
+                            parsedTracks.add(
+                                AndroidTrack(
+                                    id = trackId,
+                                    title = pendingTitle.ifBlank { trackId },
+                                    artist = pendingArtist,
+                                    album = pendingAlbum,
+                                    durationSecs = pendingDur,
+                                    thumbnailUrl = null,
+                                    liked = false,
+                                ),
+                            )
+                            pendingTitle = ""
+                            pendingArtist = ""
+                            pendingAlbum = ""
+                            pendingId = ""
+                            pendingDur = null
+                        }
+                    }
+                }
+            }
+            require(parsedTracks.isNotEmpty()) { "No tracks found in playlist" }
+            val now = (System.currentTimeMillis() / 1000L).toULong()
+            val created = AndroidPersonalPlaylist(
+                id = "personal:fake_${nextPersonalPlaylistSeq++}",
+                name = resolvedName,
+                tracks = parsedTracks,
+                createdAtEpochSecs = now,
+                updatedAtEpochSecs = now,
+            )
+            fakePersonalPlaylists.add(created)
+            created
+        }
+    } catch (ce: CancellationException) {
+        cancelledPlaylistIoCount.incrementAndGet()
+        throw ce
+    }
+
+    override suspend fun deduplicatePersonalPlaylist(
+        playlistId: String,
+    ): AndroidDeduplicateResult = try {
+        deduplicatePersonalPlaylistHandler?.invoke(playlistId) ?: run {
+            val idx = fakePersonalPlaylists.indexOfFirst { it.id == playlistId }
+            require(idx >= 0) { "Personal playlist $playlistId not found" }
+            val current = fakePersonalPlaylists[idx]
+            val seenIds = HashSet<String>()
+            val seenKeys = HashSet<String>()
+            val deduped = ArrayList<AndroidTrack>(current.tracks.size)
+            for (t in current.tracks) {
+                val normId = if (t.id.startsWith("local:", ignoreCase = true)) {
+                    t.id.trim().lowercase()
+                } else {
+                    t.id.trim()
+                }
+                val normTitle = t.title
+                    .replace(Regex("\\s*\\((?:Official\\s+(?:Audio|Video)|Lyric\\s+Video)\\)\\s*", RegexOption.IGNORE_CASE), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                    .lowercase()
+                val normArtist = t.artist.replace(Regex("\\s+"), " ").trim().lowercase()
+                val key = if (normTitle.isNotEmpty() && normArtist.isNotEmpty()) "$normTitle|$normArtist" else ""
+                if ((normId.isNotEmpty() && !seenIds.add(normId)) || (key.isNotEmpty() && !seenKeys.add(key))) {
+                    continue
+                }
+                deduped.add(t)
+            }
+            val removed = current.tracks.size - deduped.size
+            val updated = current.copy(
+                tracks = deduped,
+                updatedAtEpochSecs = (System.currentTimeMillis() / 1000L).toULong(),
+            )
+            fakePersonalPlaylists[idx] = updated
+            AndroidDeduplicateResult(playlist = updated, removedCount = removed.toUInt())
+        }
+    } catch (ce: CancellationException) {
+        cancelledPlaylistIoCount.incrementAndGet()
+        throw ce
     }
 
     override suspend fun attributePersonalTrackToYtm(track: AndroidTrack): String? {

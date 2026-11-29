@@ -10,7 +10,11 @@ import androidx.lifecycle.viewModelScope
 import dev.sonata.android.PinnedCollectionEntry
 import dev.sonata.android.PlaybackService
 import dev.sonata.android.SavedExternalPlaylist
+import dev.sonata.android.SonataUiState
 import dev.sonata.android.SonataViewModel
+import dev.sonata.android.data.MAX_PLAYLIST_IMPORT_BYTES
+import dev.sonata.android.data.PlaylistExportFormat
+import dev.sonata.android.data.PlaylistImportTooLargeException
 import dev.sonata.android.data.SmbClient
 import dev.sonata.android.data.SonataEngineGateway
 import dev.sonata.android.data.isLocalTrackId
@@ -22,12 +26,14 @@ import dev.sonata.android.ui.components.PERSONAL_PLAYLIST_ID_PREFIX
 import dev.sonata.android.ui.components.isEditableUserPlaylist
 import dev.sonata.android.ui.components.normalizeCollectionId
 import dev.sonata.android.ui.i18n.EnglishSonataStrings
+import dev.sonata.android.ui.i18n.SonataStrings
 import dev.sonata.android.ui.i18n.localizeMoodTitle
 import dev.sonata.android.ui.i18n.sourcesStrings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -35,9 +41,11 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.sonata_android.AndroidArtistPage
+import uniffi.sonata_android.AndroidDeduplicateResult
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeCardKind
 import uniffi.sonata_android.AndroidHomeShelf
+import uniffi.sonata_android.AndroidPersonalPlaylist
 import uniffi.sonata_android.AndroidPlaylist
 import uniffi.sonata_android.AndroidServerKind
 import uniffi.sonata_android.AndroidTrack
@@ -1182,6 +1190,182 @@ internal fun SonataViewModel.removeTrackFromPersonalPlaylistImpl(playlistId: Str
                     )
                 }
             }
+    }
+}
+
+internal suspend fun exportPlaylistContentInternal(
+    engine: SonataEngineGateway,
+    strings: SonataStrings,
+    uiState: MutableStateFlow<SonataUiState>,
+    name: String,
+    tracks: List<AndroidTrack>,
+    format: String,
+): Result<String> {
+    val parsedFormat = PlaylistExportFormat.parse(format)
+    if (parsedFormat == null) {
+        val msg = strings.playlistExportFailed(format)
+        uiState.update { it.copy(status = msg, addToPlaylistStatus = msg) }
+        return Result.failure(IllegalArgumentException(format))
+    }
+    val cleanName = name.trim().ifEmpty { strings.playlistLabel }
+    val result = runSuspendCatching {
+        when (parsedFormat) {
+            PlaylistExportFormat.M3U8 -> engine.exportPlaylistM3u8(cleanName, tracks)
+            PlaylistExportFormat.JSON -> engine.exportPlaylistJson(cleanName, tracks)
+        }
+    }
+    result.onSuccess {
+        val msg = strings.playlistExported(cleanName, parsedFormat.displayLabel)
+        uiState.update { it.copy(status = msg, addToPlaylistStatus = msg) }
+    }.onFailure { err ->
+        val msg = strings.playlistExportFailed(err.message.orEmpty())
+        uiState.update { it.copy(status = msg, addToPlaylistStatus = msg) }
+    }
+    return result
+}
+
+internal suspend fun importPersonalPlaylistContentInternal(
+    engine: SonataEngineGateway,
+    strings: SonataStrings,
+    uiState: MutableStateFlow<SonataUiState>,
+    content: String,
+    fallbackName: String,
+    currentPersonalCache: () -> List<AndroidPersonalPlaylist>,
+    updatePersonalCache: (List<AndroidPersonalPlaylist>) -> Unit,
+    mergePlaylists: (List<AndroidPlaylist>, List<AndroidPersonalPlaylist>) -> List<AndroidPlaylist>,
+): Result<AndroidPersonalPlaylist> {
+    if (content.toByteArray(Charsets.UTF_8).size > MAX_PLAYLIST_IMPORT_BYTES) {
+        val msg = strings.playlistImportTooLarge
+        uiState.update { it.copy(status = msg, addToPlaylistStatus = msg) }
+        return Result.failure(PlaylistImportTooLargeException())
+    }
+    if (content.isBlank()) {
+        val msg = strings.playlistImportFailed("")
+        uiState.update { it.copy(status = msg, addToPlaylistStatus = msg) }
+        return Result.failure(IllegalArgumentException("empty"))
+    }
+    val resolvedFallback = fallbackName.trim().ifEmpty { strings.importedPlaylistDefaultName }
+    val result = runSuspendCatching { engine.importPersonalPlaylist(content, resolvedFallback) }
+    result.onSuccess { imported ->
+        val updatedPersonal = runSuspendCatching { engine.listPersonalPlaylists() }
+            .getOrElse {
+                val existing = currentPersonalCache()
+                if (existing.any { it.id == imported.id }) existing else existing + imported
+            }
+            .also(updatePersonalCache)
+        val msg = strings.playlistImported(imported.name, imported.tracks.size)
+        uiState.update { state ->
+            val baseRemote = state.playlists.filterNot {
+                it.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) || it.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)
+            }
+            state.copy(
+                personalPlaylists = updatedPersonal,
+                playlists = mergePlaylists(baseRemote, updatedPersonal),
+                status = msg,
+                addToPlaylistStatus = msg,
+            )
+        }
+    }.onFailure { err ->
+        val msg = if (err is PlaylistImportTooLargeException) {
+            strings.playlistImportTooLarge
+        } else {
+            strings.playlistImportFailed(err.message.orEmpty())
+        }
+        uiState.update { it.copy(status = msg, addToPlaylistStatus = msg) }
+    }
+    return result
+}
+
+internal suspend fun deduplicatePersonalPlaylistInternal(
+    engine: SonataEngineGateway,
+    strings: SonataStrings,
+    uiState: MutableStateFlow<SonataUiState>,
+    playlistId: String,
+    currentPersonalCache: () -> List<AndroidPersonalPlaylist>,
+    updatePersonalCache: (List<AndroidPersonalPlaylist>) -> Unit,
+    mergePlaylists: (List<AndroidPlaylist>, List<AndroidPersonalPlaylist>) -> List<AndroidPlaylist>,
+): Result<AndroidDeduplicateResult> {
+    if (!playlistId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)) {
+        val msg = strings.playlistDedupPersonalOnly
+        uiState.update { it.copy(status = msg, addToPlaylistStatus = msg) }
+        return Result.failure(IllegalArgumentException(playlistId))
+    }
+    val result = runSuspendCatching { engine.deduplicatePersonalPlaylist(playlistId) }
+    result.onSuccess { dedup ->
+        val updatedPersonal = runSuspendCatching { engine.listPersonalPlaylists() }
+            .getOrElse {
+                currentPersonalCache().map { if (it.id == dedup.playlist.id) dedup.playlist else it }
+            }
+            .also(updatePersonalCache)
+        val removed = dedup.removedCount.toInt()
+        val msg = if (removed > 0) strings.playlistDedupRemoved(removed) else strings.playlistDedupNone
+        uiState.update { state ->
+            val baseRemote = state.playlists.filterNot {
+                it.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) || it.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)
+            }
+            val viewingThis = state.collectionBrowseId == playlistId
+            state.copy(
+                personalPlaylists = updatedPersonal,
+                playlists = mergePlaylists(baseRemote, updatedPersonal),
+                collectionTracks = if (viewingThis) dedup.playlist.tracks else state.collectionTracks,
+                collectionSubtitle = if (viewingThis) {
+                    strings.offlinePlaylistSongsCount(dedup.playlist.tracks.size)
+                } else {
+                    state.collectionSubtitle
+                },
+                status = msg,
+                addToPlaylistStatus = msg,
+            )
+        }
+    }.onFailure { err ->
+        val msg = err.message?.takeIf { it.isNotBlank() } ?: strings.failedUpdatePlaylist
+        uiState.update { it.copy(status = msg, addToPlaylistStatus = msg) }
+    }
+    return result
+}
+
+internal suspend fun SonataViewModel.exportPlaylistContentImpl(
+    name: String,
+    tracks: List<AndroidTrack>,
+    format: String,
+): Result<String> = exportPlaylistContentInternal(
+    engine = requireEngine(),
+    strings = uiStrings(),
+    uiState = _uiState,
+    name = name,
+    tracks = tracks,
+    format = format,
+)
+
+internal fun SonataViewModel.importPersonalPlaylistContentImpl(
+    content: String,
+    fallbackName: String,
+) {
+    viewModelScope.launch(Dispatchers.IO) {
+        importPersonalPlaylistContentInternal(
+            engine = requireEngine(),
+            strings = uiStrings(),
+            uiState = _uiState,
+            content = content,
+            fallbackName = fallbackName,
+            currentPersonalCache = { personalPlaylistsCache },
+            updatePersonalCache = { personalPlaylistsCache = it },
+            mergePlaylists = ::mergePlaylistsWithLocalImpl,
+        )
+    }
+}
+
+internal fun SonataViewModel.deduplicatePersonalPlaylistImpl(playlistId: String) {
+    viewModelScope.launch(Dispatchers.IO) {
+        deduplicatePersonalPlaylistInternal(
+            engine = requireEngine(),
+            strings = uiStrings(),
+            uiState = _uiState,
+            playlistId = playlistId,
+            currentPersonalCache = { personalPlaylistsCache },
+            updatePersonalCache = { personalPlaylistsCache = it },
+            mergePlaylists = ::mergePlaylistsWithLocalImpl,
+        )
     }
 }
 

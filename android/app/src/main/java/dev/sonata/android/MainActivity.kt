@@ -549,6 +549,76 @@ private fun SonataAppContent(
             }
         }
     }
+    var pendingPlaylistExport by remember { mutableStateOf<Triple<String, List<AndroidTrack>, String>?>(null) }
+    val handleExportPlaylistDocument: (Uri?) -> Unit = { uri ->
+        val pending = pendingPlaylistExport
+        pendingPlaylistExport = null
+        if (uri != null && pending != null) {
+            val (exportName, exportTracks, exportFormat) = pending
+            ioScope.launch(Dispatchers.IO) {
+                vm.exportPlaylistContent(exportName, exportTracks, exportFormat)
+                    .onSuccess { content ->
+                        runCatching {
+                            val out = context.contentResolver.openOutputStream(uri)
+                                ?: error("Cannot open output stream")
+                            out.use { stream ->
+                                stream.write(content.toByteArray(Charsets.UTF_8))
+                            }
+                        }.onFailure { err ->
+                            vm.reportPlaylistExportWriteError(err.message)
+                        }
+                    }
+            }
+        }
+    }
+    val exportPlaylistM3u8Launcher = androidx.activity.compose.rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(dev.sonata.android.data.PlaylistExportFormat.M3U8.mimeType),
+        onResult = handleExportPlaylistDocument,
+    )
+    val exportPlaylistJsonLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(dev.sonata.android.data.PlaylistExportFormat.JSON.mimeType),
+        onResult = handleExportPlaylistDocument,
+    )
+    val importPlaylistLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val defaultName = strings.importedPlaylistDefaultName
+            ioScope.launch(Dispatchers.IO) {
+                val displayName = runCatching {
+                    context.contentResolver.query(
+                        uri,
+                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                        null,
+                        null,
+                        null,
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) cursor.getString(idx) else null
+                        } else {
+                            null
+                        }
+                    }
+                }.getOrNull() ?: uri.lastPathSegment
+                val fallbackName = dev.sonata.android.data.derivePlaylistFallbackName(displayName, defaultName)
+                val readRes = runCatching {
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: error("Cannot open input stream")
+                    stream.use { input ->
+                        dev.sonata.android.data.readUtf8Bounded(input).getOrThrow()
+                    }
+                }
+                readRes
+                    .onSuccess { content ->
+                        vm.importPersonalPlaylistContent(content, fallbackName)
+                    }
+                    .onFailure { err ->
+                        vm.reportPlaylistImportError(err)
+                    }
+            }
+        }
+    }
     val localAudioPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -991,6 +1061,31 @@ private fun SonataAppContent(
                         onOpenArtist = { artistName ->
                             vm.openArtist("", artistName)
                         },
+                        onExportM3u8 = state.collectionBrowseId?.takeIf { bid ->
+                            bid.isNotBlank() && !isCollectionAlbumDetail(state.collectionKindLabel, bid, strings)
+                        }?.let {
+                            {
+                                val plName = state.collectionTitle.orEmpty().ifBlank { strings.playlistLabel }
+                                pendingPlaylistExport = Triple(plName, state.collectionTracks, "m3u8")
+                                val stem = dev.sonata.android.data.sanitizePlaylistFilename(plName)
+                                exportPlaylistM3u8Launcher.launch("$stem.m3u8")
+                            }
+                        },
+                        onExportJson = state.collectionBrowseId?.takeIf { bid ->
+                            bid.isNotBlank() && !isCollectionAlbumDetail(state.collectionKindLabel, bid, strings)
+                        }?.let {
+                            {
+                                val plName = state.collectionTitle.orEmpty().ifBlank { strings.playlistLabel }
+                                pendingPlaylistExport = Triple(plName, state.collectionTracks, "json")
+                                val stem = dev.sonata.android.data.sanitizePlaylistFilename(plName)
+                                exportPlaylistJsonLauncher.launch("$stem.json")
+                            }
+                        },
+                        onDeduplicatePersonalPlaylist = state.collectionBrowseId?.takeIf { bid ->
+                            bid.startsWith(dev.sonata.android.ui.components.PERSONAL_PLAYLIST_ID_PREFIX)
+                        }?.let { bid ->
+                            { vm.deduplicatePersonalPlaylist(bid) }
+                        },
                     )
                 }
 
@@ -1184,6 +1279,18 @@ private fun SonataAppContent(
                                     onRequestLocalPermission = requestLocalAudioPermission,
                                     onRescanLocalMusic = vm::scanLocalMusic,
                                     onCreatePersonalPlaylist = vm::createPersonalPlaylist,
+                                    onImportPlaylist = {
+                                        importPlaylistLauncher.launch(
+                                            arrayOf(
+                                                "audio/x-mpegurl",
+                                                "application/vnd.apple.mpegurl",
+                                                "audio/mpegurl",
+                                                "application/json",
+                                                "text/plain",
+                                                "*/*",
+                                            ),
+                                        )
+                                    },
                                     onLoadServerSource = { srvId -> vm.loadServerSourceSummary(srvId) },
                                     onOpenAlbumOrPlaylist = { id, title, cover, sub, kind ->
                                         vm.openAlbumOrPlaylist(
@@ -2153,3 +2260,14 @@ private fun AndroidArtistPage.toArtistScreenData(
         similarArtists = similar,
     )
 }
+
+internal fun isCollectionAlbumDetail(
+    kindLabel: String?,
+    browseId: String,
+    strings: dev.sonata.android.ui.i18n.SonataStrings,
+): Boolean = kindLabel.equals("Album", ignoreCase = true) ||
+    kindLabel.equals("Single", ignoreCase = true) ||
+    kindLabel.equals(strings.albumLabel, ignoreCase = true) ||
+    kindLabel.equals(strings.singleLabel, ignoreCase = true) ||
+    browseId.startsWith("MPRE") ||
+    browseId.startsWith("local:album:")

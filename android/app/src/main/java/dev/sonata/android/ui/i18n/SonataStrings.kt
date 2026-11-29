@@ -167,6 +167,19 @@ data class CommonStrings(
     val quickToggleDark: String,
     val quickToggleAuto: String,
     val translationLangName: (String) -> String,
+    val importPlaylist: String,
+    val exportM3u8: String,
+    val exportJson: String,
+    val removeDuplicates: String,
+    val playlistExported: (String, String) -> String,
+    val playlistExportFailed: (String) -> String,
+    val playlistImported: (String, Int) -> String,
+    val playlistImportFailed: (String) -> String,
+    val playlistImportTooLarge: String,
+    val playlistDedupRemoved: (Int) -> String,
+    val playlistDedupNone: String,
+    val playlistDedupPersonalOnly: String,
+    val importedPlaylistDefaultName: String,
 )
 
 data class FeedStrings(
@@ -898,6 +911,19 @@ data class SonataStrings(
     val quickToggleDark: String get() = common.quickToggleDark
     val quickToggleAuto: String get() = common.quickToggleAuto
     val translationLangName: (String) -> String get() = common.translationLangName
+    val importPlaylist: String get() = common.importPlaylist
+    val exportM3u8: String get() = common.exportM3u8
+    val exportJson: String get() = common.exportJson
+    val removeDuplicates: String get() = common.removeDuplicates
+    val playlistExported: (String, String) -> String get() = common.playlistExported
+    val playlistExportFailed: (String) -> String get() = common.playlistExportFailed
+    val playlistImported: (String, Int) -> String get() = common.playlistImported
+    val playlistImportFailed: (String) -> String get() = common.playlistImportFailed
+    val playlistImportTooLarge: String get() = common.playlistImportTooLarge
+    val playlistDedupRemoved: (Int) -> String get() = common.playlistDedupRemoved
+    val playlistDedupNone: String get() = common.playlistDedupNone
+    val playlistDedupPersonalOnly: String get() = common.playlistDedupPersonalOnly
+    val importedPlaylistDefaultName: String get() = common.importedPlaylistDefaultName
 
     val topPicksForYou: String get() = feed.topPicksForYou
     val lastPlayed: String get() = feed.lastPlayed
@@ -1618,6 +1644,28 @@ val EnglishSonataStrings = SonataStrings(
                 else -> code.uppercase(Locale.ROOT)
             }
         },
+        importPlaylist = "Import Playlist (M3U8 / JSON)",
+        exportM3u8 = "Export M3U8",
+        exportJson = "Export JSON",
+        removeDuplicates = "Remove Duplicates",
+        playlistExported = { name, format -> "Exported \"$name\" ($format)" },
+        playlistExportFailed = { err ->
+            if (err.isBlank()) "Failed to export playlist" else "Export failed: $err"
+        },
+        playlistImported = { name, count ->
+            val trackWord = if (count == 1) "track" else "tracks"
+            "Imported \"$name\" ($count $trackWord)"
+        },
+        playlistImportFailed = { err ->
+            if (err.isBlank()) "Failed to import playlist" else "Import failed: $err"
+        },
+        playlistImportTooLarge = "Playlist file exceeds the 16 MiB limit",
+        playlistDedupRemoved = { count ->
+            if (count == 1) "Removed 1 duplicate track" else "Removed $count duplicate tracks"
+        },
+        playlistDedupNone = "No duplicate tracks found",
+        playlistDedupPersonalOnly = "Duplicate removal is only available for personal playlists",
+        importedPlaylistDefaultName = "Imported Playlist",
     ),
     feed = FeedStrings(
         topPicksForYou = "Top Picks for You",
@@ -2347,6 +2395,23 @@ val TurkishSonataStrings = SonataStrings(
                 else -> code.uppercase(Locale.ROOT)
             }
         },
+        importPlaylist = "Liste İçe Aktar (M3U8 / JSON)",
+        exportM3u8 = "M3U8 Dışa Aktar",
+        exportJson = "JSON Dışa Aktar",
+        removeDuplicates = "Yinelenenleri Kaldır",
+        playlistExported = { name, format -> "\"$name\" ($format) dışa aktarıldı" },
+        playlistExportFailed = { err ->
+            if (err.isBlank()) "Liste dışa aktarılamadı" else "Dışa aktarma başarısız: $err"
+        },
+        playlistImported = { name, count -> "\"$name\" içe aktarıldı ($count parça)" },
+        playlistImportFailed = { err ->
+            if (err.isBlank()) "Liste içe aktarılamadı" else "İçe aktarma başarısız: $err"
+        },
+        playlistImportTooLarge = "Çalma listesi dosyası 16 MiB sınırını aşıyor",
+        playlistDedupRemoved = { count -> "$count yinelenen parça kaldırıldı" },
+        playlistDedupNone = "Yinelenen parça bulunamadı",
+        playlistDedupPersonalOnly = "Yinelenen kaldırma yalnızca kişisel listelerde kullanılabilir",
+        importedPlaylistDefaultName = "İçe Aktarılan Liste",
     ),
     feed = FeedStrings(
         topPicksForYou = "Senin İçin Seçilenler",
@@ -3094,6 +3159,43 @@ val RussianSonataStrings = SonataStrings(
                 else -> code.uppercase(Locale.ROOT)
             }
         },
+        importPlaylist = "Импорт плейлиста (M3U8 / JSON)",
+        exportM3u8 = "Экспорт M3U8",
+        exportJson = "Экспорт JSON",
+        removeDuplicates = "Удалить дубликаты",
+        playlistExported = { name, format -> "Экспортирован плейлист «$name» ($format)" },
+        playlistExportFailed = { err ->
+            if (err.isBlank()) "Не удалось экспортировать плейлист" else "Ошибка экспорта: $err"
+        },
+        playlistImported = { name, count ->
+            val mod100 = count % 100
+            val mod10 = count % 10
+            val trackWord = when {
+                mod100 in 11..14 -> "треков"
+                mod10 == 1 -> "трек"
+                mod10 in 2..4 -> "трека"
+                else -> "треков"
+            }
+            "Импортирован плейлист «$name» ($count $trackWord)"
+        },
+        playlistImportFailed = { err ->
+            if (err.isBlank()) "Не удалось импортировать плейлист" else "Ошибка импорта: $err"
+        },
+        playlistImportTooLarge = "Файл плейлиста превышает ограничение 16 МиБ",
+        playlistDedupRemoved = { count ->
+            val mod100 = count % 100
+            val mod10 = count % 10
+            val word = when {
+                mod100 in 11..14 -> "дубликатов"
+                mod10 == 1 -> "дубликат"
+                mod10 in 2..4 -> "дубликата"
+                else -> "дубликатов"
+            }
+            "Удалено: $count $word"
+        },
+        playlistDedupNone = "Дубликаты треков не найдены",
+        playlistDedupPersonalOnly = "Удаление дубликатов доступно только для личных плейлистов",
+        importedPlaylistDefaultName = "Импортированный плейлист",
     ),
     feed = FeedStrings(
         topPicksForYou = "Рекомендации для вас",

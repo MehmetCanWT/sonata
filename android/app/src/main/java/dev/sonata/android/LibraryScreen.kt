@@ -422,6 +422,7 @@ internal fun LibraryTabContent(
     onRequestLocalPermission: () -> Unit = {},
     onRescanLocalMusic: () -> Unit = {},
     onCreatePersonalPlaylist: (String) -> Unit = {},
+    onImportPlaylist: () -> Unit = {},
     onLoadServerSource: (String) -> Unit = {},
     onOpenAlbumOrPlaylist: (id: String, title: String, coverUrl: String?, subtitle: String?, kindLabel: String?) -> Unit = { _, _, _, _, _ -> },
     onTrackOptions: (AndroidTrack, Rect?) -> Unit = { _, _ -> },
@@ -898,25 +899,35 @@ internal fun LibraryTabContent(
             }
 
             item(key = "library_playlists_header", contentType = "section_header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(end = PAGE_GUTTER),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        SectionHeader(title = strings.playlists)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = PAGE_GUTTER),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            SectionHeader(title = strings.playlists)
+                        }
+                        if (selectedTab == LibrarySourceTab.ALL) {
+                            androidx.compose.material3.TextButton(
+                                onClick = { showCreatePersonalDialog = true },
+                            ) {
+                                Text(
+                                    text = "+ ${srcStrings.addPersonalPlaylist}",
+                                    color = sonataThemeAccent(),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                )
+                            }
+                        }
                     }
                     if (selectedTab == LibrarySourceTab.ALL) {
-                        androidx.compose.material3.TextButton(
-                            onClick = { showCreatePersonalDialog = true },
-                        ) {
-                            Text(
-                                text = "+ ${srcStrings.addPersonalPlaylist}",
-                                color = sonataThemeAccent(),
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            )
-                        }
+                        MonochromePlaylistActionPill(
+                            icon = SonataIcons.Add,
+                            label = strings.importPlaylist,
+                            onClick = onImportPlaylist,
+                            modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 4.dp),
+                        )
                     }
                 }
             }
@@ -1168,20 +1179,28 @@ internal fun LibraryTabContent(
             }
 
             item(key = "local_personal_playlists_hdr", contentType = "section_header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(end = PAGE_GUTTER, top = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        SectionHeader(title = srcStrings.personalPlaylistsTitle)
-                    }
-                    androidx.compose.material3.TextButton(
-                        onClick = { showCreatePersonalDialog = true },
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = PAGE_GUTTER, top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("+ ${srcStrings.addPersonalPlaylist}", color = sonataThemeAccent())
+                        Box(modifier = Modifier.weight(1f)) {
+                            SectionHeader(title = srcStrings.personalPlaylistsTitle)
+                        }
+                        androidx.compose.material3.TextButton(
+                            onClick = { showCreatePersonalDialog = true },
+                        ) {
+                            Text("+ ${srcStrings.addPersonalPlaylist}", color = sonataThemeAccent())
+                        }
                     }
+                    MonochromePlaylistActionPill(
+                        icon = SonataIcons.Add,
+                        label = strings.importPlaylist,
+                        onClick = onImportPlaylist,
+                        modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 4.dp),
+                    )
                 }
             }
             items(

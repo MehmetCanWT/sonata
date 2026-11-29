@@ -2445,6 +2445,37 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     fun removeTrackFromPersonalPlaylist(playlistId: String, trackId: String) =
         removeTrackFromPersonalPlaylistImpl(playlistId, trackId)
 
+    suspend fun exportPlaylistContent(
+        name: String,
+        tracks: List<AndroidTrack>,
+        format: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        exportPlaylistContentImpl(name, tracks, format)
+    }
+
+    fun importPersonalPlaylistContent(
+        content: String,
+        fallbackName: String,
+    ) = importPersonalPlaylistContentImpl(content, fallbackName)
+
+    fun deduplicatePersonalPlaylist(playlistId: String) =
+        deduplicatePersonalPlaylistImpl(playlistId)
+
+    fun reportPlaylistImportError(err: Throwable?) {
+        val s = uiStrings()
+        val msg = if (err is dev.sonata.android.data.PlaylistImportTooLargeException) {
+            s.playlistImportTooLarge
+        } else {
+            s.playlistImportFailed(err?.message.orEmpty())
+        }
+        _uiState.update { it.copy(status = msg, addToPlaylistStatus = msg) }
+    }
+
+    fun reportPlaylistExportWriteError(errorMessage: String?) {
+        val msg = uiStrings().playlistExportFailed(errorMessage.orEmpty())
+        _uiState.update { it.copy(status = msg, addToPlaylistStatus = msg) }
+    }
+
     fun editPlaylist(
         playlistId: String,
         title: String?,

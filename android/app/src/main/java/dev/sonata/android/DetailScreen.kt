@@ -626,6 +626,9 @@ internal fun DetailScreen(
     onToggleSaveToLibrary: (() -> Unit)? = null,
     onMoreOptions: (() -> Unit)? = null,
     onOpenArtist: ((String) -> Unit)? = null,
+    onExportM3u8: (() -> Unit)? = null,
+    onExportJson: (() -> Unit)? = null,
+    onDeduplicatePersonalPlaylist: (() -> Unit)? = null,
 ) {
     val themeTokens = LocalLunariaColors.current
     val useArtworkTint = artworkTintedPages && !themeTokens.isBasic
@@ -776,6 +779,16 @@ internal fun DetailScreen(
                     }
                 }
 
+                if (onExportM3u8 != null || onExportJson != null || onDeduplicatePersonalPlaylist != null) {
+                    item(key = "detail_playlist_io_actions", contentType = "playlist_io_actions") {
+                        DetailPlaylistIoActionRow(
+                            onExportM3u8 = onExportM3u8,
+                            onExportJson = onExportJson,
+                            onDeduplicatePersonalPlaylist = onDeduplicatePersonalPlaylist,
+                        )
+                    }
+                }
+
                 if (state.loading && state.collectionTracks.isEmpty()) {
                     detailSkeleton(trackRows = 8)
                 } else {
@@ -842,6 +855,79 @@ internal fun DetailScreen(
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun DetailPlaylistIoActionRow(
+    onExportM3u8: (() -> Unit)?,
+    onExportJson: (() -> Unit)?,
+    onDeduplicatePersonalPlaylist: (() -> Unit)?,
+) {
+    val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (onExportM3u8 != null) {
+            MonochromePlaylistActionPill(
+                icon = SonataIcons.Download,
+                label = strings.exportM3u8,
+                onClick = onExportM3u8,
+            )
+        }
+        if (onExportJson != null) {
+            MonochromePlaylistActionPill(
+                icon = SonataIcons.Download,
+                label = strings.exportJson,
+                onClick = onExportJson,
+            )
+        }
+        if (onDeduplicatePersonalPlaylist != null) {
+            MonochromePlaylistActionPill(
+                icon = SonataIcons.Check,
+                label = strings.removeDuplicates,
+                onClick = onDeduplicatePersonalPlaylist,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun MonochromePlaylistActionPill(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalLunariaColors.current
+    Row(
+        modifier = modifier
+            .clip(CapsulePillShape)
+            .background(tokens.eclipseCard)
+            .border(0.75.dp, tokens.cardStroke, CapsulePillShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tokens.onSurfacePrimary,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = tokens.onSurfacePrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
