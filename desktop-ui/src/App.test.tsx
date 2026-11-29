@@ -1,6 +1,7 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App } from "@/App";
+import { buildCommandPaletteSections } from "@/components/CommandPalette";
 import { Modals } from "@/components/Modals";
 import { PlayerDock } from "@/components/PlayerDock";
 import { QueuePanel } from "@/components/QueuePanel";
@@ -1117,6 +1118,234 @@ describe("Sonata Desktop UI", () => {
       expect(screen.queryByTestId("lyrics-offset-pill")).toBeNull();
     } finally {
       useSonataStore.setState({ dispatch: originalDispatch });
+    }
+  });
+
+  it("builds grouped Command Palette sections without hardcoded songs and caps playlists/songs at 6", () => {
+    const en = getStrings("en");
+    const baseSnap = createEmptySnapshot();
+    const baseSettings = useSonataStore.getState().settings;
+
+    // Empty snapshot omits Playlists, Songs, and Live Search when query is blank.
+    const emptySections = buildCommandPaletteSections({
+      snapshot: baseSnap,
+      settings: baseSettings,
+      query: "",
+      t: en,
+      queueOpen: true,
+      immersiveOpen: false,
+    });
+    expect(emptySections.map((s) => s.id)).toEqual(["audioEq", "themeNav", "playback"]);
+
+    // Populated snapshot caps playlists and songs at 6 and deduplicates tracks.
+    const manyPlaylists = Array.from({ length: 8 }, (_, idx) => ({
+      id: `test-pl-${idx + 1}`,
+      name: `Test Playlist ${idx + 1}`,
+      track_count: 5,
+      is_owned: true,
+      source: "YouTubeMusic" as const,
+    }));
+    const manyTracks = Array.from({ length: 8 }, (_, idx) => ({
+      id: `test-track-${idx + 1}`,
+      title: `Test Song ${idx + 1}`,
+      artist: "Test Artist",
+      album: "Test Album",
+      duration_secs: 180,
+      source: "YouTubeMusic" as const,
+      liked: false,
+      is_explicit: false,
+    }));
+
+    const populatedSections = buildCommandPaletteSections({
+      snapshot: {
+        ...baseSnap,
+        ytm_playlists: manyPlaylists,
+        queue: manyTracks.slice(0, 2),
+        history_tracks: manyTracks,
+      },
+      settings: baseSettings,
+      query: "test",
+      t: en,
+      queueOpen: true,
+      immersiveOpen: false,
+    });
+    expect(populatedSections.find((s) => s.id === "search")?.items).toHaveLength(1);
+    expect(populatedSections.find((s) => s.id === "playlists")?.items).toHaveLength(6);
+    expect(populatedSections.find((s) => s.id === "songs")?.items).toHaveLength(6);
+  });
+
+  it("opens and toggles Command Palette via Ctrl+K / Cmd+K and executes EQ, audio device, theme, pipeline stats, search, and keyboard nav", async () => {
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    const originalState = useSonataStore.getState();
+    const baseSnap = createEmptySnapshot();
+
+    useSonataStore.setState({
+      activeModal: null,
+      immersiveOpen: false,
+      queueOpen: true,
+      init: vi.fn().mockResolvedValue(() => {}),
+      settings: {
+        ...originalState.settings,
+        theme_mode: "dark",
+      },
+      snapshot: {
+        ...baseSnap,
+        audio_devices: [
+          { name: "auto", description: "Auto" },
+          { name: "alsa/hw:1,0", description: "USB DAC (ALSA Direct)" },
+        ],
+        config: {
+          ...baseSnap.config,
+          eq_enabled: true,
+          eq_bands_db: [0, 0, 0, 0, 0],
+          audio_device: "auto",
+          custom_eq_presets: [
+            { name: "Warm Studio", bands_db: [2.5, 1.5, 0.5, -0.5, -1.0] },
+          ],
+        },
+        personal_playlists: [
+          {
+            id: "test-local-pl-1",
+            name: "Test Mix",
+            tracks: [],
+            created_at_epoch_secs: 1,
+            updated_at_epoch_secs: 1,
+          },
+        ],
+        queue: [
+          {
+            id: "test-track-1",
+            title: "Test Track Alpha",
+            artist: "Test Artist",
+            album: "Test Album",
+            duration_secs: 200,
+            source: "YouTubeMusic",
+            liked: false,
+            is_explicit: false,
+          },
+        ],
+        current_index: 0,
+      },
+      dispatch: dispatchSpy,
+    });
+
+    try {
+      render(<App />);
+
+      // Ctrl+K opens palette, focuses input, and refreshes audio devices.
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      const input = (await screen.findByRole("combobox", {
+        name: "Command Palette",
+      })) as HTMLInputElement;
+      expect(document.activeElement).toBe(input);
+      expect(dispatchSpy).toHaveBeenCalledWith({ type: "RefreshAudioDevices" });
+
+      // Ctrl+K while focus is inside the palette input toggles it closed.
+      fireEvent.keyDown(input, { key: "k", ctrlKey: true });
+      expect(screen.queryByRole("combobox", { name: "Command Palette" })).toBeNull();
+
+      // Cmd+K re-opens palette.
+      fireEvent.keyDown(window, { key: "k", metaKey: true });
+      const reopenedInput = (await screen.findByRole("combobox", {
+        name: "Command Palette",
+      })) as HTMLInputElement;
+
+      // Filter and execute EQ Preset ("Bass Boost") via click.
+      dispatchSpy.mockClear();
+      fireEvent.change(reopenedInput, { target: { value: "Bass Boost" } });
+      fireEvent.click(screen.getByRole("option", { name: /^EQ Preset: Bass Boost/i }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetEqualizer",
+        enabled: true,
+        bands_db: [4.5, 2.5, 0, 0.5, 1.0],
+        persist: true,
+      });
+      expect(screen.queryByRole("combobox", { name: "Command Palette" })).toBeNull();
+
+      // Re-open, filter Output Device, and execute via ArrowDown + Enter (skipping Live Search at index 0).
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      const deviceInput = (await screen.findByRole("combobox", {
+        name: "Command Palette",
+      })) as HTMLInputElement;
+      dispatchSpy.mockClear();
+      fireEvent.change(deviceInput, { target: { value: "USB DAC" } });
+      fireEvent.keyDown(deviceInput, { key: "ArrowDown" });
+      fireEvent.keyDown(deviceInput, { key: "Enter" });
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetAudioDevice",
+        device: "alsa/hw:1,0",
+      });
+      expect(screen.queryByRole("combobox", { name: "Command Palette" })).toBeNull();
+
+      // Re-open, switch Theme to Light.
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      const themeInput = (await screen.findByRole("combobox", {
+        name: "Command Palette",
+      })) as HTMLInputElement;
+      fireEvent.change(themeInput, { target: { value: "Theme: Light" } });
+      fireEvent.click(screen.getByRole("option", { name: /^Theme: Light/i }));
+      expect(useSonataStore.getState().settings.theme_mode).toBe("light");
+      expect(document.documentElement.classList.contains("light")).toBe(true);
+
+      // Re-open, open Audio Pipeline (Stats for Nerds).
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      const statsInput = (await screen.findByRole("combobox", {
+        name: "Command Palette",
+      })) as HTMLInputElement;
+      fireEvent.change(statsInput, { target: { value: "Stats for Nerds" } });
+      fireEvent.click(
+        screen.getByRole("option", { name: /^Audio Pipeline \(Stats for Nerds\)/i }),
+      );
+      expect(useSonataStore.getState().activeModal).toEqual({ type: "audioPipeline" });
+      expect(screen.getByTestId("pipeline-stage-source")).toBeTruthy();
+
+      // Escape closes Audio Pipeline, then test Live Search from Command Palette.
+      useSonataStore.setState({ activeModal: null });
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      const searchInput = (await screen.findByRole("combobox", {
+        name: "Command Palette",
+      })) as HTMLInputElement;
+      dispatchSpy.mockClear();
+      fireEvent.change(searchInput, { target: { value: "test query" } });
+      const listBox = screen.getByRole("listbox", { name: "Command Palette" });
+      const liveSearchOption = within(listBox).getByRole("option", {
+        name: /^Search for "test query"/i,
+      });
+      expect(liveSearchOption.getAttribute("aria-selected")).toBe("true");
+      fireEvent.keyDown(searchInput, { key: "Enter" });
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "Search",
+        query: "test query",
+      });
+      expect(useSonataStore.getState().currentEntry.key).toBe("Search");
+
+      // Filter and execute custom EQ Preset ("Warm Studio").
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      const customEqInput = (await screen.findByRole("combobox", {
+        name: "Command Palette",
+      })) as HTMLInputElement;
+      dispatchSpy.mockClear();
+      fireEvent.change(customEqInput, { target: { value: "Warm Studio" } });
+      fireEvent.click(screen.getByRole("option", { name: /^EQ Preset: Warm Studio/i }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetEqualizer",
+        enabled: true,
+        bands_db: [2.5, 1.5, 0.5, -0.5, -1.0],
+        persist: true,
+      });
+
+      // Re-open and verify Escape closes cleanly.
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      const escInput = await screen.findByRole("combobox", { name: "Command Palette" });
+      fireEvent.keyDown(escInput, { key: "Escape" });
+      expect(screen.queryByRole("combobox", { name: "Command Palette" })).toBeNull();
+    } finally {
+      useSonataStore.setState({
+        init: originalState.init,
+        dispatch: originalState.dispatch,
+        settings: originalState.settings,
+        activeModal: null,
+      });
     }
   });
 });

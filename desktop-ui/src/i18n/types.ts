@@ -346,4 +346,35 @@ export interface UiStrings {
   approve: string;
   reject: string;
   unpair: string;
+
+  // Command Palette
+  cmdPaletteTitle: string;
+  cmdPaletteDescription: string;
+  cmdPalettePlaceholder: string;
+  cmdPaletteEmpty: string;
+  cmdSectionSearch: string;
+  cmdSectionPlaylists: string;
+  cmdSectionSongs: string;
+  cmdSectionAudioEq: string;
+  cmdSectionThemeNav: string;
+  cmdSectionPlayback: string;
+  cmdSearchFor: string;
+  cmdBadgeActive: string;
+  cmdBadgeOn: string;
+  cmdBadgeOff: string;
+  cmdOpenAudioPipeline: string;
+  cmdToggleEqualizer: string;
+  cmdEqPresetPrefix: string;
+  cmdOutputDevicePrefix: string;
+  cmdToggleExclusiveMode: string;
+  cmdNormalizationPrefix: string;
+  cmdThemePrefix: string;
+  cmdGoToPrefix: string;
+  cmdToggleImmersiveLyrics: string;
+  cmdPlayPause: string;
+  cmdRepeatAll: string;
+  cmdRepeatOne: string;
+  cmdHintNavigate: string;
+  cmdHintRun: string;
+  cmdHintClose: string;
 }

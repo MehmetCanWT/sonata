@@ -270,7 +270,7 @@ export function Modals() {
   const isHttpServerUrl =
     serverKind !== "Smb" && serverUrl.trim().toLowerCase().startsWith("http://");
 
-  if (!activeModal) return null;
+  if (!activeModal || activeModal.type === "commandPalette") return null;
 
   return (
     <Dialog open={true} onOpenChange={(open) => !open && setModal(null)}>

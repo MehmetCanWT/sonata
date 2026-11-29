@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { CommandPalette } from "@/components/CommandPalette";
 import { Modals } from "@/components/Modals";
 import { PlayerDock } from "@/components/PlayerDock";
 import { QueuePanel } from "@/components/QueuePanel";
@@ -134,7 +135,10 @@ export function App() {
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        void navigate({ kind: "Search" });
+        const state = useSonataStore.getState();
+        state.setModal(
+          state.activeModal?.type === "commandPalette" ? null : { type: "commandPalette" },
+        );
         return;
       }
       if (e.altKey && e.key === "ArrowLeft") {
@@ -250,6 +254,7 @@ export function App() {
 
         {immersiveOpen && <ImmersiveLyricsView />}
         <Modals />
+        <CommandPalette />
         {pendingPair && (
           <Dialog
             open={true}

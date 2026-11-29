@@ -13,13 +13,18 @@ import {
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import {
+  bandsMatch,
+  detectEqPreset,
   EQ_BAND_LABELS,
   EQ_MAX_DB,
   EQ_MIN_DB,
+  EQ_PRESETS,
   EQ_STEP_DB,
   getActiveDspStages,
+  NORMALIZATION_MODES,
   normalizeEqBands,
   resolveDeviceDisplayName,
+  resolveEqPresetDisplayLabel,
 } from "@/lib/audioPipeline";
 import { getStrings } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -27,7 +32,6 @@ import { useSonataStore } from "@/store/useSonataStore";
 import type {
   AppLanguage,
   AudioOutputDeviceDto,
-  NormalizationMode,
   ThemeModePref,
 } from "@/types/sonata";
 
@@ -35,59 +39,6 @@ const EQ_DRAG_THROTTLE_MS = 50;
 const MAX_CUSTOM_PRESET_NAME_LEN = 48;
 const NO_DEVICE_EQ_VALUE = "__sonata_no_preset__";
 const DEVICE_EQ_VALUE_PREFIX = "preset:";
-
-type EqPresetKey =
-  | "flat"
-  | "bass_boost"
-  | "vocal"
-  | "acoustic"
-  | "electronic"
-  | "late_night";
-
-const EQ_PRESETS: ReadonlyArray<{
-  key: EqPresetKey;
-  canonicalName: string;
-  labelKey:
-    | "eqPresetFlat"
-    | "eqPresetBassBoost"
-    | "eqPresetVocal"
-    | "eqPresetAcoustic"
-    | "eqPresetElectronic"
-    | "eqPresetLateNight";
-  bands: readonly [number, number, number, number, number];
-}> = [
-  { key: "flat", canonicalName: "Flat", labelKey: "eqPresetFlat", bands: [0, 0, 0, 0, 0] },
-  {
-    key: "bass_boost",
-    canonicalName: "Bass Boost",
-    labelKey: "eqPresetBassBoost",
-    bands: [4.5, 2.5, 0, 0.5, 1.0],
-  },
-  {
-    key: "vocal",
-    canonicalName: "Vocal",
-    labelKey: "eqPresetVocal",
-    bands: [-1.5, 1.0, 3.5, 2.5, 0.5],
-  },
-  {
-    key: "acoustic",
-    canonicalName: "Acoustic",
-    labelKey: "eqPresetAcoustic",
-    bands: [2.0, 1.0, 1.5, 2.0, 2.5],
-  },
-  {
-    key: "electronic",
-    canonicalName: "Electronic",
-    labelKey: "eqPresetElectronic",
-    bands: [4.0, 2.0, -0.5, 2.0, 3.5],
-  },
-  {
-    key: "late_night",
-    canonicalName: "Late Night",
-    labelKey: "eqPresetLateNight",
-    bands: [2.5, 1.0, 0, -1.0, -2.5],
-  },
-];
 
 const RESERVED_EQ_PRESET_NAMES = new Set([
   "flat",
@@ -101,38 +52,6 @@ const RESERVED_EQ_PRESET_NAMES = new Set([
 
 function isReservedEqPresetName(raw: string): boolean {
   return RESERVED_EQ_PRESET_NAMES.has(raw.trim().toLowerCase());
-}
-
-function bandsMatch(a: readonly number[], b: readonly number[]): boolean {
-  return EQ_BAND_LABELS.every((_, idx) => Math.abs((a[idx] ?? 0) - (b[idx] ?? 0)) < 0.05);
-}
-
-const NORMALIZATION_MODES: ReadonlyArray<{
-  mode: NormalizationMode;
-  labelKey:
-    | "normModeOff"
-    | "normModeReplayGainTrack"
-    | "normModeReplayGainAlbum"
-    | "normModeDynamic";
-}> = [
-  { mode: "off", labelKey: "normModeOff" },
-  { mode: "replaygain_track", labelKey: "normModeReplayGainTrack" },
-  { mode: "replaygain_album", labelKey: "normModeReplayGainAlbum" },
-  { mode: "dynamic", labelKey: "normModeDynamic" },
-];
-
-function detectEqPreset(bands: readonly number[]): EqPresetKey | "custom" {
-  const match = EQ_PRESETS.find((preset) => bandsMatch(bands, preset.bands));
-  return match ? match.key : "custom";
-}
-
-function resolveEqPresetDisplayLabel(
-  presetName: string,
-  t: ReturnType<typeof getStrings>,
-): string {
-  const normalized = presetName.trim().toLowerCase();
-  const builtin = EQ_PRESETS.find((p) => p.canonicalName.toLowerCase() === normalized);
-  return builtin ? t[builtin.labelKey] : presetName;
 }
 
 function formatDb(db: number): string {

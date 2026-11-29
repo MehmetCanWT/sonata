@@ -7,6 +7,7 @@ import {
   PanelLeft,
   Plus,
   RefreshCw,
+  Search,
   Settings,
 } from "lucide-react";
 import {
@@ -32,6 +33,7 @@ export function TopBar({ heroOverlay = false }: TopBarProps) {
     s.snapshot.current_index != null ? s.snapshot.queue[s.snapshot.current_index] : undefined,
   );
   const showWindowControls = useSonataStore((s) => s.showWindowControls);
+  const platform = useSonataStore((s) => s.platform);
   const queueOpen = useSonataStore((s) => s.queueOpen);
   const sidebarOpen = useSonataStore((s) => s.sidebarOpen);
   const immersiveOpen = useSonataStore((s) => s.immersiveOpen);
@@ -48,6 +50,7 @@ export function TopBar({ heroOverlay = false }: TopBarProps) {
 
   const t = getStrings(language);
   const hasQueue = queueLen > 0;
+  const shortcutHint = platform === "macos" ? "⌘K" : "Ctrl+K";
 
   const pillBtn = cn(
     "flex size-8 items-center justify-center rounded-full border transition-colors",
@@ -152,6 +155,20 @@ export function TopBar({ heroOverlay = false }: TopBarProps) {
 
       {/* Right actions */}
       <div className="pointer-events-auto flex items-center gap-1.5" data-no-drag>
+        {!heroOverlay && (
+          <button
+            type="button"
+            onClick={() => setModal({ type: "commandPalette" })}
+            aria-label={t.cmdPaletteTitle}
+            title={`${t.cmdPaletteTitle} (${shortcutHint})`}
+            className="hidden @sm:inline-flex h-8 items-center gap-2 rounded-full border border-[var(--pill-border)] bg-[var(--pill-bg)] px-3 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--pill-bg-hover)] hover:text-[var(--ink-primary)]"
+          >
+            <Search className="size-3.5" />
+            <kbd className="font-sans text-[11px] font-medium text-[var(--ink-muted)]">
+              {shortcutHint}
+            </kbd>
+          </button>
+        )}
         <button
           type="button"
           onClick={() =>
