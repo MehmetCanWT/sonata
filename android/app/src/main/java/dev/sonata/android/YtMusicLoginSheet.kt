@@ -1,6 +1,7 @@
 package dev.sonata.android
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
@@ -28,6 +29,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -45,6 +47,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.SonataStrings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.net.URI
 import java.util.Locale
@@ -56,11 +59,20 @@ private const val YTM_LOGIN_URL =
         "?ltmpl=music&service=youtube&prompt=select_account" +
         "&continue=https%3A%2F%2Fmusic.youtube.com%2F"
 
-private const val LOGGED_IN_PROBE_JS =
-    "(function(){try{return !!(window.ytcfg&&window.ytcfg.get&&window.ytcfg.get('LOGGED_IN'));}catch(e){return false;}})()"
+internal fun hasYtMusicAuthCookie(raw: String): Boolean =
+    raw.split(';').any { cookie ->
+        val name = cookie.substringBefore('=').trim()
+        (name == "SAPISID" || name == "__Secure-3PAPISID") &&
+            cookie.substringAfter('=', "").isNotBlank()
+    }
 
-private fun hasAuthCookie(raw: String): Boolean =
-    raw.contains("SAPISID=") || raw.contains("__Secure-3PAPISID=")
+internal fun isYtMusicOrigin(url: String?): Boolean {
+    val parsed = url?.let { runCatching { URI(it) }.getOrNull() } ?: return false
+    return parsed.scheme.equals("https", ignoreCase = true) &&
+        parsed.host.equals("music.youtube.com", ignoreCase = true) &&
+        parsed.rawUserInfo == null &&
+        (parsed.port == -1 || parsed.port == 443)
+}
 
 internal fun isAllowedYtMusicNavigationUrl(url: String?): Boolean {
     if (url.isNullOrBlank()) return false
@@ -88,7 +100,6 @@ fun YtMusicLoginScreen(
 ) {
     var onMusicOrigin by remember { mutableStateOf(false) }
     var hasAuthCookies by remember { mutableStateOf(false) }
-    var visitedAuthFlow by remember { mutableStateOf(!freshSignIn) }
     var capturedOnce by remember { mutableStateOf(false) }
     var rendererGone by remember { mutableStateOf(false) }
     var webViewUnavailable by remember { mutableStateOf(false) }
@@ -104,11 +115,29 @@ fun YtMusicLoginScreen(
         }
     }
 
+    fun readMusicCookies(): String = runCatching {
+        CookieManager.getInstance().getCookie(YTM_ORIGIN).orEmpty()
+    }.getOrDefault("")
+
     fun captureOnceIfReady(cookies: String) {
-        if (capturedOnce || !hasAuthCookie(cookies)) return
+        if (!onMusicOrigin || capturedOnce || !hasYtMusicAuthCookie(cookies)) return
         capturedOnce = true
         flushCookiesAsync()
         onCaptured(cookies)
+    }
+
+    // Cookies may arrive after the main-frame redirect while the page is still loading.
+    LaunchedEffect(onMusicOrigin, webViewAttempt, rendererGone, webViewUnavailable) {
+        if (!onMusicOrigin || rendererGone || webViewUnavailable) return@LaunchedEffect
+        while (onMusicOrigin && !capturedOnce && !rendererGone && !webViewUnavailable) {
+            val cookies = readMusicCookies()
+            hasAuthCookies = hasYtMusicAuthCookie(cookies)
+            if (hasAuthCookies) {
+                captureOnceIfReady(cookies)
+                break
+            }
+            delay(500)
+        }
     }
 
     Column(
@@ -146,14 +175,8 @@ fun YtMusicLoginScreen(
                 )
             }
             Button(
-                enabled = hasAuthCookies || onMusicOrigin,
-                onClick = {
-                    val cookies = runCatching {
-                        CookieManager.getInstance().getCookie(YTM_ORIGIN).orEmpty()
-                    }.getOrDefault("")
-                    flushCookiesAsync()
-                    captureOnceIfReady(cookies)
-                },
+                enabled = onMusicOrigin && hasAuthCookies,
+                onClick = { captureOnceIfReady(readMusicCookies()) },
                 shape = SquirclePillShape(),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Color(0xFF79C0FF),
@@ -170,6 +193,8 @@ fun YtMusicLoginScreen(
                 strings = strings,
                 isRendererGone = rendererGone,
                 onRetry = {
+                    onMusicOrigin = false
+                    hasAuthCookies = false
                     rendererGone = false
                     webViewUnavailable = false
                     webViewAttempt += 1
@@ -198,41 +223,27 @@ fun YtMusicLoginScreen(
                                 settings.allowContentAccess = false
                                 cm.setAcceptThirdPartyCookies(this, true)
 
-                                fun inspectOriginAndCookies(view: WebView?, url: String?) {
-                                    if (url?.contains("accounts.google.com") == true ||
-                                        url?.contains("accounts.youtube.com") == true ||
-                                        url?.contains("/signin") == true ||
-                                        url?.contains("ServiceLogin") == true
-                                    ) {
-                                        visitedAuthFlow = true
-                                    }
-                                    val isYtm = url?.startsWith(YTM_ORIGIN) == true
-                                    onMusicOrigin = isYtm
-                                    val raw = cm.getCookie(YTM_ORIGIN).orEmpty()
-                                    val authPresent = hasAuthCookie(raw)
-                                    hasAuthCookies = authPresent
-                                    if (isYtm && authPresent && visitedAuthFlow && !capturedOnce && view != null) {
-                                        view.evaluateJavascript(LOGGED_IN_PROBE_JS) { result ->
-                                            if (result == "true" && !capturedOnce) {
-                                                val latest = cm.getCookie(YTM_ORIGIN).orEmpty()
-                                                captureOnceIfReady(latest)
-                                            }
-                                        }
-                                    }
-                                }
-
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(
                                         view: WebView?,
                                         request: WebResourceRequest?
                                     ): Boolean = !isAllowedYtMusicNavigationUrl(request?.url?.toString())
 
-                                    override fun onPageCommitVisible(view: WebView?, url: String?) {
-                                        inspectOriginAndCookies(view, url)
+                                    private fun updateMusicOrigin(url: String?) {
+                                        onMusicOrigin = isYtMusicOrigin(url)
+                                        if (!onMusicOrigin) hasAuthCookies = false
                                     }
 
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        inspectOriginAndCookies(view, url)
+                                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                        updateMusicOrigin(url)
+                                    }
+
+                                    override fun doUpdateVisitedHistory(
+                                        view: WebView?,
+                                        url: String?,
+                                        isReload: Boolean,
+                                    ) {
+                                        updateMusicOrigin(url)
                                     }
 
                                     override fun onRenderProcessGone(

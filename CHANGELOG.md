@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.12] - 2026-11-30
+
+### Fixed
+
+- **Android YouTube Music Sign-In**: Complete sign-in when the YouTube Music session is available after the Google redirect, even if the WebView page is still loading.
+- **Android YouTube Music Session Persistence**: Save login sessions atomically and report storage failures before marking the user signed in.
+- **Android Playlist Shuffle Glow**: Draw the active Shuffle button’s glow without an elevation shadow in the Basic dark theme.
+
 ## [1.0.11] - 2026-11-30
 
 ### Added

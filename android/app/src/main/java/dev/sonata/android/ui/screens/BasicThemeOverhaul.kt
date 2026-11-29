@@ -48,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -674,13 +675,19 @@ fun BasicDetailHeroHeader(
                         .size(iconButtonSize)
                         .then(
                             if (isShuffleEnabled && tokens.isDark) {
-                                Modifier.shadow(
-                                    elevation = 10.dp,
-                                    shape = BasicActionPillShape,
-                                    clip = false,
-                                    ambientColor = Color.White.copy(alpha = 0.72f),
-                                    spotColor = Color.White.copy(alpha = 0.72f),
-                                )
+                                Modifier.drawBehind {
+                                    val glowRadius = size.maxDimension * 0.86f
+                                    drawCircle(
+                                        brush = Brush.radialGradient(
+                                            0f to Color.White.copy(alpha = 0.18f),
+                                            0.55f to Color.White.copy(alpha = 0.11f),
+                                            1f to Color.Transparent,
+                                            center = center,
+                                            radius = glowRadius,
+                                        ),
+                                        radius = glowRadius,
+                                    )
+                                }
                             } else {
                                 Modifier
                             },

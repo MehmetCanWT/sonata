@@ -145,11 +145,26 @@ impl ExtractedCookies {
     }
 
     pub fn save_ytm_header(&self, paths: &CorePaths) -> std::io::Result<()> {
+        let Some(header) = self.ytm_cookie_header() else {
+            return Ok(());
+        };
+        ensure_private_dir(&paths.config_dir)?;
         let path = paths.ytm_session_cookie_path();
-        if let Some(header) = self.ytm_cookie_header() {
-            write_private_file(&path, header.as_bytes())?;
+        let staged = path.with_extension(format!("{}.tmp", crate::connect::generate_request_id()));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.open(&staged)?;
+        let written = file
+            .write_all(header.as_bytes())
+            .and_then(|()| file.sync_all());
+        drop(file);
+        let result = written.and_then(|()| fs::rename(&staged, &path));
+        if result.is_err() {
+            let _ = fs::remove_file(&staged);
         }
-        Ok(())
+        result
     }
 
     pub fn load_saved_ytm_header(paths: &CorePaths) -> Option<Self> {

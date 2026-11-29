@@ -153,6 +153,18 @@ class AndroidSecurityHardeningTest {
     }
 
     @Test
+    fun youtubeMusicLoginRequiresTheMusicOriginAndANonEmptyAuthCookie() {
+        assertTrue(isYtMusicOrigin("https://music.youtube.com:443/"))
+        assertFalse(isYtMusicOrigin("https://accounts.google.com/"))
+        assertFalse(isYtMusicOrigin("https://music.youtube.com.example.org/"))
+        assertFalse(isYtMusicOrigin("https://music.youtube.com:8443/"))
+        assertTrue(hasYtMusicAuthCookie("PREF=example; SAPISID=test"))
+        assertTrue(hasYtMusicAuthCookie("__Secure-3PAPISID=test"))
+        assertFalse(hasYtMusicAuthCookie("PREF=SAPISID=test; SAPISID= "))
+        assertFalse(hasYtMusicAuthCookie("OTHER_SAPISID=test"))
+    }
+
+    @Test
     fun downloadManagerCanonicalContainmentBlocksEscapesAndSensitiveFiles() {
         val tempRoot = Files.createTempDirectory("sonata-dm-test").toFile()
         try {

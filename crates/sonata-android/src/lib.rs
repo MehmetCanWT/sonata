@@ -1956,13 +1956,20 @@ impl SonataAndroidEngine {
         let paths_for_save = self.paths.clone();
         let cookies_for_save = cookies.clone();
         let cache_db_for_clear = self.cache_db.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            let _ = cookies_for_save.save_ytm_header(&paths_for_save);
+        tokio::task::spawn_blocking(move || {
+            cookies_for_save.save_ytm_header(&paths_for_save)?;
             if let Some(ref db) = cache_db_for_clear {
                 db.clear_stream_cache();
             }
+            Ok::<_, std::io::Error>(())
         })
-        .await;
+        .await
+        .map_err(|_| SonataAndroidError::Internal {
+            reason: "Could not finish saving the YouTube Music session".to_string(),
+        })?
+        .map_err(|_| SonataAndroidError::Io {
+            reason: "Could not save the YouTube Music session".to_string(),
+        })?;
 
         let bridge = self
             .cipher_bridge
@@ -4258,10 +4265,31 @@ mod tests {
             Err(SonataAndroidError::AuthRequired { .. })
         ));
 
+        let session_path = engine.paths.ytm_session_cookie_path();
+        fs::create_dir_all(&session_path).unwrap();
+        let blocked_save = engine
+            .set_ytm_cookie_header("SAPISID=test".to_string())
+            .await;
+        assert!(matches!(blocked_save, Err(SonataAndroidError::Io { .. })));
+        assert!(!engine.is_signed_in());
+        fs::remove_dir(&session_path).unwrap();
+
+        ExtractedCookies::from_ytm_cookie_header("SAPISID=test")
+            .save_ytm_header(&engine.paths)
+            .unwrap();
+        drop(engine);
+        let engine = SonataAndroidEngine::new(
+            cfg_dir.to_string_lossy().into_owned(),
+            cache_dir.to_string_lossy().into_owned(),
+        )
+        .expect("engine should restore the saved session");
+        assert!(engine.is_signed_in());
+
         engine.set_language("tr-TR".to_string()).await;
         assert_eq!(engine.current_language(), "tr-TR");
 
         engine.sign_out().await;
+        assert!(!session_path.exists());
         assert!(!engine.is_signed_in());
         assert_eq!(engine.current_language(), "tr-TR");
         assert!(!engine.paths.cache_dir.join(CACHE_PROFILE_FILE).exists());
