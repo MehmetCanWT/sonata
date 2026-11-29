@@ -12,6 +12,7 @@ mod types;
 pub use sonata_core::providers::ytmusic::{
     AlbumDetail, MoodCategoryTile, MoodChip, RichSearchResult,
 };
+use types::parse_connect_normalization_mode;
 pub use types::{
     build_connect_snapshot, can_play_track_in_mode, filter_transfer_tracks,
     format_server_health_badge_for, format_server_speed_badge_for, BackendCmd, BackendHandle,
@@ -198,6 +199,26 @@ pub(crate) fn apply_equalizer_state(
         };
     }
     sanitized
+}
+
+pub(crate) fn resolve_connect_eq_bands(
+    config: &AppConfig,
+    preset: Option<&str>,
+    bands_db: Option<&[f32]>,
+) -> [f32; EQ_BAND_COUNT] {
+    if let Some(raw_preset) = preset.map(str::trim).filter(|p| !p.is_empty()) {
+        if let Some(resolved) = config.resolve_eq_preset_bands(raw_preset) {
+            return resolved;
+        }
+    }
+    if let Some(raw_bands) = bands_db.filter(|b| !b.is_empty()) {
+        let mut bands = [0.0_f32; EQ_BAND_COUNT];
+        for (slot, val) in bands.iter_mut().zip(raw_bands.iter().copied()) {
+            *slot = val;
+        }
+        return sanitize_eq_bands(bands);
+    }
+    sanitize_eq_bands(config.eq_bands_db)
 }
 
 pub(crate) fn apply_normalization_state(
@@ -851,6 +872,8 @@ struct BackendEngine {
     pub(super) connect_pending_pair: Option<PendingPairRequest>,
     pub(super) connect_error: Option<String>,
     pub(super) pending_connect_seek: Option<(String, f64)>,
+    #[cfg(test)]
+    pub(super) suppress_config_save: bool,
 }
 
 pub(super) struct ActiveListenSession {
@@ -1155,6 +1178,8 @@ async fn run_backend_loop(
         connect_pending_pair: None,
         connect_error: None,
         pending_connect_seek: None,
+        #[cfg(test)]
+        suppress_config_save: false,
     };
 
     engine.spawn_open_stats_db();
@@ -1285,6 +1310,10 @@ async fn recv_connect_pair_change(
 
 impl BackendEngine {
     pub(super) fn save_config_async(&self) {
+        #[cfg(test)]
+        if self.suppress_config_save {
+            return;
+        }
         let cfg = self.config.clone();
         tokio::task::spawn_blocking(move || {
             if let Err(err) = cfg.save() {
@@ -1368,6 +1397,87 @@ impl BackendEngine {
         } else {
             false
         }
+    }
+
+    async fn apply_equalizer_command(
+        &mut self,
+        enabled: bool,
+        bands_db: [f32; EQ_BAND_COUNT],
+        persist: bool,
+    ) {
+        let sanitized = apply_equalizer_state(
+            &mut self.config,
+            &mut self.config_dirty,
+            &mut self.status_line,
+            self.ytm_language,
+            enabled,
+            bands_db,
+            persist,
+        );
+        self.refresh_bit_transparent_dsp();
+        let _ = self
+            .session
+            .send(SessionCommand::SetEqualizer {
+                enabled,
+                bands_db: sanitized,
+            })
+            .await;
+    }
+
+    async fn apply_normalization_command(&mut self, mode: NormalizationMode) {
+        apply_normalization_state(
+            &mut self.config,
+            &mut self.config_dirty,
+            &mut self.status_line,
+            self.ytm_language,
+            mode,
+        );
+        self.refresh_bit_transparent_dsp();
+        let _ = self
+            .session
+            .send(SessionCommand::SetNormalizationMode(mode))
+            .await;
+    }
+
+    async fn apply_audio_device_command(&mut self, device: &str) {
+        let sanitized = sanitize_audio_device(device);
+        self.config.audio_device = sanitized.clone();
+        self.audio_pipeline.configured_device = sanitized.clone();
+        self.audio_pipeline.exclusive_supported =
+            audio_backend_supports_exclusive(&sanitized, self.audio_pipeline.current_ao.as_deref());
+        self.save_config_async();
+        let _ = self
+            .session
+            .send(SessionCommand::SetAudioDevice(sanitized.clone()))
+            .await;
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        let label = if sanitized == DEFAULT_AUDIO_DEVICE {
+            s.output_device_auto
+        } else {
+            self.audio_devices
+                .iter()
+                .find(|d| d.name == sanitized)
+                .map(|d| d.description.as_str())
+                .unwrap_or(sanitized.as_str())
+        };
+        self.status_line = format!("{}: {}", s.output_device, label);
+        self.maybe_apply_auto_eq_for_device(&sanitized).await;
+    }
+
+    async fn apply_audio_exclusive_command(&mut self, enabled: bool) {
+        self.config.audio_exclusive = enabled;
+        self.audio_pipeline.audio_exclusive = enabled;
+        self.save_config_async();
+        let _ = self
+            .session
+            .send(SessionCommand::SetAudioExclusive(enabled))
+            .await;
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        self.status_line = format!(
+            "{}: {}",
+            s.exclusive_mode,
+            if enabled { s.enabled } else { s.disabled }
+        );
     }
 
     fn session_policy(&self) -> SessionPolicy {
@@ -2403,22 +2513,7 @@ impl BackendEngine {
                 bands_db,
                 persist,
             } => {
-                let sanitized = apply_equalizer_state(
-                    &mut self.config,
-                    &mut self.config_dirty,
-                    &mut self.status_line,
-                    self.ytm_language,
-                    enabled,
-                    bands_db,
-                    persist,
-                );
-                self.refresh_bit_transparent_dsp();
-                let _ = self
-                    .session
-                    .send(SessionCommand::SetEqualizer {
-                        enabled,
-                        bands_db: sanitized,
-                    })
+                self.apply_equalizer_command(enabled, bands_db, persist)
                     .await;
             }
             BackendCmd::SaveCustomEqPreset { name, bands_db } => {
@@ -2483,55 +2578,13 @@ impl BackendEngine {
                 }
             }
             BackendCmd::SetNormalizationMode(mode) => {
-                apply_normalization_state(
-                    &mut self.config,
-                    &mut self.config_dirty,
-                    &mut self.status_line,
-                    self.ytm_language,
-                    mode,
-                );
-                self.refresh_bit_transparent_dsp();
-                let _ = self
-                    .session
-                    .send(SessionCommand::SetNormalizationMode(mode))
-                    .await;
+                self.apply_normalization_command(mode).await;
             }
             BackendCmd::SetAudioDevice { device } => {
-                let sanitized = sanitize_audio_device(&device);
-                self.config.audio_device = sanitized.clone();
-                self.audio_pipeline.configured_device = sanitized.clone();
-                self.save_config_async();
-                let _ = self
-                    .session
-                    .send(SessionCommand::SetAudioDevice(sanitized.clone()))
-                    .await;
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                let label = if sanitized == DEFAULT_AUDIO_DEVICE {
-                    s.output_device_auto
-                } else {
-                    self.audio_devices
-                        .iter()
-                        .find(|d| d.name == sanitized)
-                        .map(|d| d.description.as_str())
-                        .unwrap_or(sanitized.as_str())
-                };
-                self.status_line = format!("{}: {}", s.output_device, label);
-                self.maybe_apply_auto_eq_for_device(&sanitized).await;
+                self.apply_audio_device_command(&device).await;
             }
             BackendCmd::SetAudioExclusive { enabled } => {
-                self.config.audio_exclusive = enabled;
-                self.audio_pipeline.audio_exclusive = enabled;
-                self.save_config_async();
-                let _ = self
-                    .session
-                    .send(SessionCommand::SetAudioExclusive(enabled))
-                    .await;
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = format!(
-                    "{}: {}",
-                    s.exclusive_mode,
-                    if enabled { s.enabled } else { s.disabled }
-                );
+                self.apply_audio_exclusive_command(enabled).await;
             }
             BackendCmd::RefreshAudioDevices => {
                 let _ = self.session.send(SessionCommand::RefreshAudioDevices).await;
@@ -3562,6 +3615,12 @@ impl BackendEngine {
             &self.playback,
             self.muted,
             self.playback.loading_track,
+            &self.config,
+            &self.audio_devices,
+            &self.audio_pipeline,
+            self.video_mode,
+            self.playback_speed,
+            self.skip_silence,
         );
         handle.update_state(snapshot);
     }
@@ -3638,6 +3697,29 @@ impl BackendEngine {
                     })
                     .await;
             }
+            ConnectCommand::SetEqualizer {
+                enabled,
+                preset,
+                bands_db,
+            } => {
+                let resolved_bands =
+                    resolve_connect_eq_bands(&self.config, preset.as_deref(), bands_db.as_deref());
+                self.apply_equalizer_command(enabled, resolved_bands, true)
+                    .await;
+            }
+            ConnectCommand::SetNormalization { mode } => {
+                if let Some(parsed) = parse_connect_normalization_mode(&mode) {
+                    self.apply_normalization_command(parsed).await;
+                } else {
+                    tracing::debug!(mode = %mode, "ignoring unknown Connect normalization mode");
+                }
+            }
+            ConnectCommand::SetAudioDevice { device } => {
+                self.apply_audio_device_command(&device).await;
+            }
+            ConnectCommand::SetAudioExclusive { enabled } => {
+                self.apply_audio_exclusive_command(enabled).await;
+            }
         }
     }
 
@@ -3667,9 +3749,9 @@ impl BackendEngine {
     }
 
     async fn publish(&mut self, notify_integrations: bool) {
+        self.refresh_bit_transparent_dsp();
         self.export_now_playing();
         self.publish_connect_snapshot();
-        self.refresh_bit_transparent_dsp();
         if self.config_dirty {
             self.config_dirty = false;
             self.save_config_async();
@@ -3915,11 +3997,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn shutdown_sync_receives_ack_without_polling() {
-        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
-        let (_win_tx, _win_rx) = mpsc::unbounded_channel::<UiWindowCmd>();
-        let (_snap_tx, snap_rx) = watch::channel(Arc::new(DesktopSnapshot {
+    fn sample_test_snapshot() -> DesktopSnapshot {
+        DesktopSnapshot {
             config: AppConfig::default(),
             active_nav: NavTarget::Home,
             status_line: String::new(),
@@ -4037,7 +4116,14 @@ mod tests {
             connect_paired_devices: Vec::new(),
             connect_pending_pair: None,
             connect_error: None,
-        }));
+        }
+    }
+
+    #[test]
+    fn shutdown_sync_receives_ack_without_polling() {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let (_win_tx, _win_rx) = mpsc::unbounded_channel::<UiWindowCmd>();
+        let (_snap_tx, snap_rx) = watch::channel(Arc::new(sample_test_snapshot()));
         let (_progress_tx, progress_rx) = watch::channel((0.0_f64, 0.0_f64));
         let handle = BackendHandle {
             cmd_tx,
@@ -4624,5 +4710,441 @@ mod tests {
         assert!(m3u_path.exists());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum RecordedDriverCall {
+        Equalizer {
+            enabled: bool,
+            bands_db: [f32; EQ_BAND_COUNT],
+        },
+        NormalizationMode(NormalizationMode),
+        AudioDevice(String),
+        AudioExclusive(bool),
+    }
+
+    struct RecordingAudioDriver {
+        calls: Arc<std::sync::Mutex<Vec<RecordedDriverCall>>>,
+    }
+
+    impl RecordingAudioDriver {
+        fn new() -> (Self, Arc<std::sync::Mutex<Vec<RecordedDriverCall>>>) {
+            let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+            (
+                Self {
+                    calls: calls.clone(),
+                },
+                calls,
+            )
+        }
+    }
+
+    impl PlaybackAudioDriver for RecordingAudioDriver {
+        fn load_stream(&self, _stream: &sonata_core::providers::hifi::ResolvedStream) {}
+        fn load_stream_at(
+            &self,
+            _stream: &sonata_core::providers::hifi::ResolvedStream,
+            _start_secs: f64,
+        ) {
+        }
+        fn stop(&self) {}
+        fn set_paused(&self, _paused: bool) {}
+        fn seek_absolute(&self, _secs: f64) {}
+        fn set_volume(&self, _volume: u8) {}
+        fn set_equalizer(&self, enabled: bool, bands_db: [f32; EQ_BAND_COUNT]) {
+            self.calls
+                .lock()
+                .expect("driver calls lock")
+                .push(RecordedDriverCall::Equalizer { enabled, bands_db });
+        }
+        fn set_normalization_mode(&self, mode: NormalizationMode) {
+            self.calls
+                .lock()
+                .expect("driver calls lock")
+                .push(RecordedDriverCall::NormalizationMode(mode));
+        }
+        fn set_audio_device(&self, device: &str) {
+            self.calls
+                .lock()
+                .expect("driver calls lock")
+                .push(RecordedDriverCall::AudioDevice(device.to_string()));
+        }
+        fn set_audio_exclusive(&self, enabled: bool) {
+            self.calls
+                .lock()
+                .expect("driver calls lock")
+                .push(RecordedDriverCall::AudioExclusive(enabled));
+        }
+        fn shutdown(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+            Box::pin(async {})
+        }
+    }
+
+    fn build_test_engine(
+        config: AppConfig,
+    ) -> (
+        BackendEngine,
+        Arc<std::sync::Mutex<Vec<RecordedDriverCall>>>,
+        PathBuf,
+    ) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "sonata_desktop_connect_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let paths = CorePaths::new(root.join("config"), root.join("cache"));
+        let http = build_http_client();
+        let cookies = ExtractedCookies::default();
+        let ytm = YtMusicClient::new(http.clone(), cookies.clone());
+        let resolver = LinuxStreamResolver::with_profile(
+            http.clone(),
+            ytm.clone(),
+            cookies.clone(),
+            None,
+            paths.clone(),
+            linux_resolver_profile(&config),
+        );
+        let (driver, calls) = RecordingAudioDriver::new();
+        let (_mpv_tx, mpv_rx) = mpsc::channel(8);
+        let session_cfg = PlaybackSessionConfig::for_client("desktop-test");
+        let PlaybackSession {
+            handle: session, ..
+        } = PlaybackSession::spawn(
+            session_cfg,
+            Arc::new(driver),
+            Arc::new(resolver.clone()) as Arc<dyn PlaybackStreamSource>,
+            mpv_rx,
+        );
+        let (int_tx, _int_rx) = mpsc::unbounded_channel();
+        let (snap_tx, _snap_rx) = watch::channel(Arc::new(sample_test_snapshot()));
+        let (progress_tx, _progress_rx) = watch::channel((0.0_f64, 0.0_f64));
+        let (mpris_tx, _mpris_rx) = mpsc::unbounded_channel();
+        let (win_tx, _win_rx) = mpsc::unbounded_channel();
+        let discord_rpc = DiscordRpcHandle::spawn_with_socket_discovery(
+            sonata_runtime::discord::DiscordConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            Vec::new,
+        );
+
+        let engine = BackendEngine {
+            config: config.clone(),
+            paths,
+            cache_limit_bytes: Arc::new(AtomicU64::new(0)),
+            http: http.clone(),
+            cookies,
+            ytm,
+            ytm_language: config.language,
+            resolver,
+            cache_db: None,
+            session,
+            int_tx,
+            snap_tx,
+            progress_tx,
+            mpris_tx,
+            win_tx,
+            tray_handle: None,
+            last_tray_state: TrayState::default(),
+            window_visible: true,
+            ui_compact: false,
+            deferred_media_play_seq: None,
+            hyprland_window: None,
+            active_nav: NavTarget::Home,
+            status_line: String::new(),
+            available_browsers: Vec::new(),
+            signed_in_browser: None,
+            user_profile: None,
+            user_avatar_path: None,
+            signing_in: false,
+            sign_in_error: None,
+            ytm_playlists: Vec::new(),
+            library_albums: Vec::new(),
+            library_artists: Vec::new(),
+            library_extras_loading: false,
+            home_chips: Vec::new(),
+            active_home_chip: None,
+            home_shelves: Vec::new(),
+            home_loading: false,
+            home_error: None,
+            explore_shelves: Vec::new(),
+            mood_tiles: Vec::new(),
+            explore_loading: false,
+            mood_page_title: String::new(),
+            mood_page_shelves: Vec::new(),
+            mood_page_loading: false,
+            shelf_detail: None,
+            radio_shelves: Vec::new(),
+            radio_loading: false,
+            history_tracks: Vec::new(),
+            history_loading: false,
+            last_played_tracks: Vec::new(),
+            recent_searches: Vec::new(),
+            search_suggestions: Vec::new(),
+            search_query: String::new(),
+            search_results: Vec::new(),
+            search_rich: RichSearchResult::default(),
+            search_loading: false,
+            playlist_id: None,
+            playlist_heading: String::new(),
+            playlist_subtitle: String::new(),
+            playlist_cover_url: None,
+            playlist_editable: false,
+            playlist_tracks: Vec::new(),
+            playlist_loading: false,
+            active_queue_playlist_id: None,
+            prefetched_autoplay_seed: None,
+            prefetched_autoplay_tracks: Vec::new(),
+            album_detail: None,
+            album_loading: false,
+            album_error: None,
+            artist_page: None,
+            artist_banner_url: None,
+            artist_loading: false,
+            artist_error: None,
+            liked_track_ids: HashSet::new(),
+            playback: PlaybackState::new(config.volume),
+            muted: false,
+            lyrics: LyricsState::Idle,
+            lyrics_offset_ms: 0,
+            art_path: None,
+            motion_cover_path: None,
+            ambient_rgb: (0, 0, 0),
+            spotify_notice: None,
+            update_info: None,
+            checking_updates: false,
+            home_req_id: 0,
+            explore_req_id: 0,
+            mood_req_id: 0,
+            radio_req_id: 0,
+            search_req_id: 0,
+            suggest_req_id: 0,
+            playlist_req_id: 0,
+            album_req_id: 0,
+            artist_req_id: 0,
+            play_seq: 0,
+            media_tasks: PlaybackTaskSet::default(),
+            upgrading_quality: false,
+            cover_started_play_seq: None,
+            config_dirty: false,
+            last_exported_state: None,
+            last_lyrics_export_key: None,
+            playback_speed: 1.0,
+            skip_silence: config.skip_silence,
+            bit_transparent_dsp: true,
+            audio_devices: vec![
+                AudioOutputDevice {
+                    name: "auto".to_string(),
+                    description: "System Default".to_string(),
+                },
+                AudioOutputDevice {
+                    name: "alsa/hw:1,0".to_string(),
+                    description: "Test USB DAC".to_string(),
+                },
+            ],
+            audio_pipeline: initial_audio_pipeline(&config),
+            last_auto_eq_device: None,
+            sleep_timer_deadline: None,
+            video_mode: false,
+            video_loading: false,
+            music_video_candidate: None,
+            resolved_music_video: None,
+            audio_stream_badge_backup: None,
+            translated_lyrics: None,
+            romanized_lyrics: None,
+            discord_rpc,
+            download_store: None,
+            downloaded_tracks: Vec::new(),
+            downloaded_collections: Vec::new(),
+            downloaded_track_ids: HashSet::new(),
+            downloading_track_ids: HashSet::new(),
+            downloads_total_bytes: 0,
+            server_client: ServerClient::new(http),
+            server_profiles: Vec::new(),
+            server_statuses: HashMap::new(),
+            server_health: HashMap::new(),
+            server_speed_tests: HashMap::new(),
+            server_speed_testing: HashSet::new(),
+            active_server_id: None,
+            server_libraries: Vec::new(),
+            server_artists: Vec::new(),
+            server_albums: Vec::new(),
+            server_playlists: Vec::new(),
+            server_tracks: Vec::new(),
+            server_current_folder: None,
+            server_loading: false,
+            server_req_id: 0,
+            server_test_result: None,
+            local_scan: LocalScanResult::default(),
+            local_scanning: false,
+            local_scan_req_id: 0,
+            personal_playlists: Vec::new(),
+            scrobble_config: ScrobbleConfig::default(),
+            scrobble_client: ScrobbleClient::new(),
+            scrobble_tracker: None,
+            scrobble_last_error: None,
+            active_listen_session: None,
+            stats_db: None,
+            stats_window: StatsWindow::Week,
+            stats_summary: StatsSummary::default(),
+            stats_loading: false,
+            connect_handle: None,
+            connect_cmd_rx: None,
+            connect_pair_rx: None,
+            connect_pin: None,
+            connect_http_port: None,
+            connect_paired_devices: Vec::new(),
+            connect_pending_pair: None,
+            connect_error: None,
+            pending_connect_seek: None,
+            suppress_config_save: true,
+        };
+        (engine, calls, root)
+    }
+
+    #[test]
+    fn resolve_connect_eq_bands_supports_presets_custom_and_raw_bands() {
+        let mut cfg = AppConfig {
+            eq_bands_db: [1.0, 2.0, 0.0, -1.0, 0.5],
+            ..Default::default()
+        };
+        cfg.upsert_custom_eq_preset("Studio Test", [3.0, 1.5, 0.0, -0.5, 2.0]);
+
+        assert_eq!(
+            resolve_connect_eq_bands(&cfg, Some("Bass Boost"), None),
+            [4.5, 2.5, 0.0, 0.5, 1.0]
+        );
+        assert_eq!(
+            resolve_connect_eq_bands(&cfg, Some("studio test"), None),
+            [3.0, 1.5, 0.0, -0.5, 2.0]
+        );
+        assert_eq!(
+            resolve_connect_eq_bands(&cfg, None, Some(&[18.0, -15.0, f32::NAN, 1.5])),
+            [12.0, -12.0, 0.0, 1.5, 0.0]
+        );
+        assert_eq!(
+            resolve_connect_eq_bands(&cfg, None, None),
+            [1.0, 2.0, 0.0, -1.0, 0.5]
+        );
+    }
+
+    #[test]
+    fn handle_connect_command_applies_audio_controls_and_forwards_to_session() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test tokio runtime");
+
+        rt.block_on(async {
+            let mut cfg = AppConfig::default();
+            cfg.upsert_custom_eq_preset("Warm Test", [2.5, 1.0, 0.0, -0.5, -1.0]);
+            cfg.set_device_eq_profile("alsa/hw:1,0", Some("Warm Test"));
+            let (mut engine, calls, root) = build_test_engine(cfg);
+
+            // 1. SetEqualizer with built-in preset.
+            engine
+                .handle_connect_command(ConnectCommand::SetEqualizer {
+                    enabled: true,
+                    preset: Some("Bass Boost".to_string()),
+                    bands_db: None,
+                })
+                .await;
+            assert!(engine.config.eq_enabled);
+            assert_eq!(engine.config.eq_bands_db, [4.5, 2.5, 0.0, 0.5, 1.0]);
+            assert!(engine.config_dirty);
+            assert!(!engine.bit_transparent_dsp);
+            assert!(engine.status_line.contains("Bass Boost"));
+
+            // 2. SetEqualizer disabling EQ keeps curve and restores bit transparency.
+            engine
+                .handle_connect_command(ConnectCommand::SetEqualizer {
+                    enabled: false,
+                    preset: None,
+                    bands_db: None,
+                })
+                .await;
+            assert!(!engine.config.eq_enabled);
+            assert_eq!(engine.config.eq_bands_db, [4.5, 2.5, 0.0, 0.5, 1.0]);
+            assert!(engine.bit_transparent_dsp);
+
+            // 3. SetNormalization valid & invalid values.
+            engine
+                .handle_connect_command(ConnectCommand::SetNormalization {
+                    mode: "replaygain_album".to_string(),
+                })
+                .await;
+            assert_eq!(
+                engine.config.normalization_mode,
+                NormalizationMode::ReplayGainAlbum
+            );
+            assert!(!engine.bit_transparent_dsp);
+            assert!(engine.status_line.contains("ReplayGain"));
+
+            engine
+                .handle_connect_command(ConnectCommand::SetNormalization {
+                    mode: "not_a_real_mode".to_string(),
+                })
+                .await;
+            assert_eq!(
+                engine.config.normalization_mode,
+                NormalizationMode::ReplayGainAlbum
+            );
+
+            // 4. SetAudioExclusive updates config, pipeline, and localized status line.
+            engine
+                .handle_connect_command(ConnectCommand::SetAudioExclusive { enabled: true })
+                .await;
+            assert!(engine.config.audio_exclusive);
+            assert!(engine.audio_pipeline.audio_exclusive);
+            assert!(engine.status_line.contains("Exclusive Mode"));
+            assert!(engine.status_line.contains("Enabled"));
+
+            // 5. SetAudioDevice updates config, pipeline, and triggers per-device Auto-EQ.
+            engine
+                .handle_connect_command(ConnectCommand::SetAudioDevice {
+                    device: "alsa/hw:1,0".to_string(),
+                })
+                .await;
+            assert_eq!(engine.config.audio_device, "alsa/hw:1,0");
+            assert_eq!(engine.audio_pipeline.configured_device, "alsa/hw:1,0");
+            assert!(engine.audio_pipeline.exclusive_supported);
+            assert!(engine.config.eq_enabled);
+            assert_eq!(engine.config.eq_bands_db, [2.5, 1.0, 0.0, -0.5, -1.0]);
+            assert!(engine.status_line.contains("Warm Test"));
+
+            // Allow PlaybackSession task to process queued SessionCommands before shutting down.
+            for _ in 0..40 {
+                if calls.lock().expect("lock").len() >= 6 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            engine.session.shutdown().await;
+
+            let recorded = calls.lock().expect("lock").clone();
+            assert!(recorded.contains(&RecordedDriverCall::Equalizer {
+                enabled: true,
+                bands_db: [4.5, 2.5, 0.0, 0.5, 1.0],
+            }));
+            assert!(recorded.contains(&RecordedDriverCall::Equalizer {
+                enabled: false,
+                bands_db: [4.5, 2.5, 0.0, 0.5, 1.0],
+            }));
+            assert!(recorded.contains(&RecordedDriverCall::NormalizationMode(
+                NormalizationMode::ReplayGainAlbum
+            )));
+            assert!(recorded.contains(&RecordedDriverCall::AudioExclusive(true)));
+            assert!(recorded.contains(&RecordedDriverCall::AudioDevice("alsa/hw:1,0".to_string())));
+            assert!(recorded.contains(&RecordedDriverCall::Equalizer {
+                enabled: true,
+                bands_db: [2.5, 1.0, 0.0, -0.5, -1.0],
+            }));
+
+            let _ = std::fs::remove_dir_all(&root);
+        });
     }
 }

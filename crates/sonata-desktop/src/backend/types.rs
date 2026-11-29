@@ -6,7 +6,9 @@
 //! 4. **Internal Events**: `InternalEvent` and `ExportFingerprint` carry async task completions and deduplicate now-playing exports.
 
 use sonata_core::auth::ExtractedCookies;
-use sonata_core::connect::ConnectStateSnapshot;
+use sonata_core::connect::{
+    ConnectAudioDevice, ConnectAudioPipeline, ConnectAudioSettings, ConnectStateSnapshot,
+};
 use sonata_core::lyrics::LyricsState;
 use sonata_core::player::{PlaybackState, RepeatMode};
 use sonata_core::playlists::{is_personal_track_id, PersonalPlaylist};
@@ -23,12 +25,16 @@ use sonata_core::providers::{Playlist, ProviderSource, Track};
 use sonata_core::stats::{StatsSummary, StatsWindow};
 use sonata_core::updater::UpdateCheckResult;
 use sonata_runtime::auth::BrowserOption;
-use sonata_runtime::config::{AppConfig, NormalizationMode, EQ_BAND_COUNT};
+use sonata_runtime::config::{
+    detect_eq_preset, eq_bands_are_flat, sanitize_audio_device, sanitize_crossfade_secs,
+    sanitize_eq_bands, AppConfig, EqPreset, NormalizationMode, EQ_BAND_COUNT,
+};
 use sonata_runtime::connect::{PairedDeviceInfo, PendingPairRequest};
 use sonata_runtime::discord::DiscordRpcStatus;
 use sonata_runtime::downloads::{DownloadCollectionRef, DownloadedCollection, DownloadedTrack};
 use sonata_runtime::i18n::AppLanguage;
 use sonata_runtime::media::NowPlayingAudioTelemetry;
+use sonata_runtime::player::mpv::is_bit_transparent_dsp;
 use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -938,35 +944,275 @@ pub fn track_source_tag(track: &Track) -> &'static str {
     }
 }
 
-/// Builds a live [`ConnectStateSnapshot`] from current desktop playback state.
+/// Returns the canonical Sonata Connect wire name for a [`NormalizationMode`].
+pub fn normalization_mode_wire_name(mode: NormalizationMode) -> &'static str {
+    match mode {
+        NormalizationMode::Off => "off",
+        NormalizationMode::ReplayGainTrack => "replaygain_track",
+        NormalizationMode::ReplayGainAlbum => "replaygain_album",
+        NormalizationMode::Dynamic => "dynamic",
+    }
+}
+
+/// Parses a Sonata Connect `SetNormalization` wire string into [`NormalizationMode`].
+pub fn parse_connect_normalization_mode(raw: &str) -> Option<NormalizationMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "off" => Some(NormalizationMode::Off),
+        "replaygain_track" | "track" => Some(NormalizationMode::ReplayGainTrack),
+        "replaygain_album" | "album" => Some(NormalizationMode::ReplayGainAlbum),
+        "dynamic" => Some(NormalizationMode::Dynamic),
+        _ => None,
+    }
+}
+
+/// Resolves the active equalizer preset label reported in [`ConnectAudioSettings`].
+pub fn resolve_connect_eq_preset_name(config: &AppConfig) -> String {
+    let sanitized = sanitize_eq_bands(config.eq_bands_db);
+    let detected = detect_eq_preset(&sanitized);
+    if detected != EqPreset::Custom {
+        return detected.label().to_string();
+    }
+    if let Some(custom) = config.custom_eq_presets.iter().find(|preset| {
+        let preset_bands = sanitize_eq_bands(preset.bands_db);
+        sanitized
+            .iter()
+            .zip(preset_bands.iter())
+            .all(|(a, b)| (a - b).abs() < 0.05)
+    }) {
+        return custom.name.clone();
+    }
+    EqPreset::Custom.label().to_string()
+}
+
+/// Collects human-readable active DSP stage names for [`ConnectAudioPipeline`].
+pub fn collect_connect_dsp_stages(
+    config: &AppConfig,
+    video_mode: bool,
+    playback_speed: f64,
+    skip_silence: bool,
+) -> Vec<String> {
+    let s = sonata_runtime::i18n::strings(config.language);
+    let sanitized_bands = sanitize_eq_bands(config.eq_bands_db);
+    let mut stages = Vec::new();
+    if config.eq_enabled && !eq_bands_are_flat(&sanitized_bands) {
+        stages.push(s.dsp_stage_eq.to_string());
+    }
+    match config.normalization_mode {
+        NormalizationMode::Off => {}
+        NormalizationMode::ReplayGainTrack | NormalizationMode::ReplayGainAlbum => {
+            stages.push(s.dsp_stage_replaygain.to_string());
+        }
+        NormalizationMode::Dynamic => {
+            stages.push(s.dsp_stage_dynamic.to_string());
+        }
+    }
+    if skip_silence && !video_mode {
+        stages.push(s.dsp_stage_skip_silence.to_string());
+    }
+    if sanitize_crossfade_secs(config.crossfade_secs) > 0 {
+        stages.push(s.dsp_stage_crossfade.to_string());
+    }
+    if (playback_speed - 1.0).abs() >= 0.01 {
+        stages.push(s.dsp_stage_speed.to_string());
+    }
+    stages
+}
+
+/// Builds [`ConnectAudioSettings`] from current desktop configuration and output devices.
+pub fn build_connect_audio_settings(
+    config: &AppConfig,
+    audio_devices: &[AudioOutputDevice],
+) -> ConnectAudioSettings {
+    ConnectAudioSettings {
+        eq_enabled: config.eq_enabled,
+        eq_preset: resolve_connect_eq_preset_name(config),
+        eq_bands_db: sanitize_eq_bands(config.eq_bands_db),
+        custom_eq_presets: config
+            .custom_eq_presets
+            .iter()
+            .map(|p| p.name.clone())
+            .collect(),
+        normalization_mode: normalization_mode_wire_name(config.normalization_mode).to_string(),
+        audio_device: sanitize_audio_device(&config.audio_device),
+        audio_exclusive: config.audio_exclusive,
+        audio_devices: audio_devices
+            .iter()
+            .map(|d| ConnectAudioDevice {
+                name: d.name.clone(),
+                description: d.description.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// Builds [`ConnectAudioPipeline`] from live desktop telemetry and DSP configuration.
+pub fn build_connect_audio_pipeline(
+    config: &AppConfig,
+    audio_pipeline: &AudioPipelineTelemetry,
+    video_mode: bool,
+    playback_speed: f64,
+    skip_silence: bool,
+) -> ConnectAudioPipeline {
+    let delivery = match audio_pipeline.delivery.as_str() {
+        "offline" => "offline",
+        "cached" => "cached",
+        _ => "stream",
+    }
+    .to_string();
+    let active_device = if audio_pipeline.active_device.trim().is_empty() {
+        sanitize_audio_device(&config.audio_device)
+    } else {
+        audio_pipeline.active_device.clone()
+    };
+    let bit_transparent_dsp = is_bit_transparent_dsp(
+        skip_silence,
+        video_mode,
+        config.eq_enabled,
+        &config.eq_bands_db,
+        config.normalization_mode,
+        playback_speed,
+        sanitize_crossfade_secs(config.crossfade_secs),
+    );
+    ConnectAudioPipeline {
+        source_label: audio_pipeline.source_label.clone(),
+        delivery,
+        codec: audio_pipeline.codec.clone().unwrap_or_default(),
+        bitrate_kbps: audio_pipeline.bitrate_kbps,
+        input_sample_rate_hz: audio_pipeline.input_sample_rate_hz,
+        input_bit_depth: audio_pipeline.input_bit_depth,
+        input_channels: audio_pipeline
+            .input_channels
+            .and_then(|c| u8::try_from(c).ok()),
+        output_sample_rate_hz: audio_pipeline.output_sample_rate_hz,
+        output_bit_depth: audio_pipeline.output_bit_depth,
+        output_channels: audio_pipeline
+            .output_channels
+            .and_then(|c| u8::try_from(c).ok()),
+        resampled: audio_pipeline.resampled,
+        active_ao: audio_pipeline.current_ao.clone().unwrap_or_default(),
+        active_device,
+        audio_exclusive: audio_pipeline.audio_exclusive,
+        exclusive_supported: audio_pipeline.exclusive_supported,
+        bit_transparent_dsp,
+        dsp_stages: collect_connect_dsp_stages(config, video_mode, playback_speed, skip_silence),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_connect_snapshot(
+    device_id: &str,
+    device_name: &str,
+    queue: &[Track],
+    current_index: Option<usize>,
+    paused: bool,
+    muted: bool,
+    loading_track: bool,
+    position_secs: f64,
+    duration_secs: f64,
+    volume: u8,
+    shuffle: bool,
+    repeat_mode: RepeatMode,
+    config: &AppConfig,
+    audio_devices: &[AudioOutputDevice],
+    audio_pipeline: &AudioPipelineTelemetry,
+    video_mode: bool,
+    playback_speed: f64,
+    skip_silence: bool,
+) -> ConnectStateSnapshot {
+    let current = current_index.and_then(|idx| queue.get(idx));
+    let playing = current.is_some() && !paused && !loading_track;
+    ConnectStateSnapshot {
+        device_id: device_id.to_string(),
+        device_name: device_name.to_string(),
+        playing,
+        paused,
+        track_id: current.map(|t| t.id.clone()),
+        title: current.map(|t| t.title.clone()),
+        artist: current.map(|t| t.artist.clone()),
+        album: current.map(|t| t.album.clone()),
+        thumbnail_url: current.and_then(|t| t.thumbnail_url.clone()),
+        position_secs: position_secs.max(0.0),
+        duration_secs: duration_secs.max(0.0),
+        volume: if muted { 0 } else { volume.min(100) },
+        shuffle,
+        repeat_mode,
+        queue: queue.to_vec(),
+        current_index,
+        updated_at_unix: 0,
+        audio_settings: Some(build_connect_audio_settings(config, audio_devices)),
+        audio_pipeline: Some(build_connect_audio_pipeline(
+            config,
+            audio_pipeline,
+            video_mode,
+            playback_speed,
+            skip_silence,
+        )),
+    }
+}
+
+/// Builds a live [`ConnectStateSnapshot`] from an immutable [`DesktopSnapshot`].
+#[cfg(test)]
+pub fn build_connect_state_snapshot(
+    device_id: &str,
+    snap: &DesktopSnapshot,
+) -> ConnectStateSnapshot {
+    assemble_connect_snapshot(
+        device_id,
+        snap.config.effective_connect_device_name(),
+        &snap.queue,
+        snap.current_index,
+        snap.paused,
+        snap.muted,
+        snap.loading_track,
+        snap.position_secs,
+        snap.duration_secs,
+        snap.volume,
+        snap.shuffle,
+        snap.repeat,
+        &snap.config,
+        &snap.audio_devices,
+        &snap.audio_pipeline,
+        snap.video_mode,
+        snap.playback_speed,
+        snap.skip_silence,
+    )
+}
+
+/// Builds a live [`ConnectStateSnapshot`] from current desktop playback and audio state.
+#[allow(clippy::too_many_arguments)]
 pub fn build_connect_snapshot(
     device_id: &str,
     device_name: &str,
     playback: &PlaybackState,
     muted: bool,
     loading_track: bool,
+    config: &AppConfig,
+    audio_devices: &[AudioOutputDevice],
+    audio_pipeline: &AudioPipelineTelemetry,
+    video_mode: bool,
+    playback_speed: f64,
+    skip_silence: bool,
 ) -> ConnectStateSnapshot {
-    let current = playback.current_track();
-    let playing = current.is_some() && !playback.paused && !loading_track;
-    ConnectStateSnapshot {
-        device_id: device_id.to_string(),
-        device_name: device_name.to_string(),
-        playing,
-        paused: playback.paused,
-        track_id: current.map(|t| t.id.clone()),
-        title: current.map(|t| t.title.clone()),
-        artist: current.map(|t| t.artist.clone()),
-        album: current.map(|t| t.album.clone()),
-        thumbnail_url: current.and_then(|t| t.thumbnail_url.clone()),
-        position_secs: playback.position_secs.max(0.0),
-        duration_secs: playback.duration_secs.max(0.0),
-        volume: if muted { 0 } else { playback.volume.min(100) },
-        shuffle: playback.shuffle,
-        repeat_mode: playback.repeat,
-        queue: playback.queue.clone(),
-        current_index: playback.current_index,
-        updated_at_unix: 0,
-    }
+    assemble_connect_snapshot(
+        device_id,
+        device_name,
+        &playback.queue,
+        playback.current_index,
+        playback.paused,
+        muted,
+        loading_track,
+        playback.position_secs,
+        playback.duration_secs,
+        playback.volume,
+        playback.shuffle,
+        playback.repeat,
+        config,
+        audio_devices,
+        audio_pipeline,
+        video_mode,
+        playback_speed,
+        skip_silence,
+    )
 }
 
 /// Filters a Connect `TransferQueue` track list for safety, configured roots, and Personal Only Mode.
@@ -1230,7 +1476,21 @@ mod tests {
         playback.position_secs = 42.5;
         playback.duration_secs = 180.0;
 
-        let snap = build_connect_snapshot("dev-1", "Sonata Desk", &playback, false, false);
+        let cfg = AppConfig::default();
+        let default_pipeline = AudioPipelineTelemetry::default();
+        let snap = build_connect_snapshot(
+            "dev-1",
+            "Sonata Desk",
+            &playback,
+            false,
+            false,
+            &cfg,
+            &[],
+            &default_pipeline,
+            false,
+            1.0,
+            false,
+        );
         assert!(snap.playing);
         assert!(!snap.paused);
         assert_eq!(snap.device_name, "Sonata Desk");
@@ -1238,8 +1498,22 @@ mod tests {
         assert_eq!(snap.volume, 72);
         assert_eq!(snap.queue.len(), 3);
         assert_eq!(snap.current_index, Some(2));
+        assert!(snap.audio_settings.is_some());
+        assert!(snap.audio_pipeline.is_some());
 
-        let muted_snap = build_connect_snapshot("dev-1", "Sonata Desk", &playback, true, false);
+        let muted_snap = build_connect_snapshot(
+            "dev-1",
+            "Sonata Desk",
+            &playback,
+            true,
+            false,
+            &cfg,
+            &[],
+            &default_pipeline,
+            false,
+            1.0,
+            false,
+        );
         assert_eq!(muted_snap.volume, 0);
 
         let dl_ids = HashSet::new();
@@ -1303,5 +1577,274 @@ mod tests {
                 .is_none()
         );
         assert!(filter_transfer_tracks(malicious, 0, true, &dl_ids, &[], &smb_profiles).is_none());
+    }
+
+    fn sample_desktop_snapshot() -> DesktopSnapshot {
+        let cfg = AppConfig::default();
+        DesktopSnapshot {
+            config: cfg,
+            active_nav: NavTarget::Home,
+            status_line: String::new(),
+            available_browsers: Vec::new(),
+            signed_in_browser: None,
+            user_profile: None,
+            user_avatar_path: None,
+            signing_in: false,
+            sign_in_error: None,
+            ytm_playlists: Vec::new(),
+            library_albums: Vec::new(),
+            library_artists: Vec::new(),
+            library_extras_loading: false,
+            home_chips: Vec::new(),
+            active_home_chip: None,
+            home_shelves: Vec::new(),
+            home_loading: false,
+            home_error: None,
+            explore_shelves: Vec::new(),
+            mood_tiles: Vec::new(),
+            explore_loading: false,
+            mood_page_title: String::new(),
+            mood_page_shelves: Vec::new(),
+            mood_page_loading: false,
+            shelf_detail: None,
+            radio_shelves: Vec::new(),
+            radio_loading: false,
+            history_tracks: Vec::new(),
+            history_loading: false,
+            last_played_tracks: Vec::new(),
+            recent_searches: Vec::new(),
+            search_suggestions: Vec::new(),
+            search_query: String::new(),
+            search_results: Vec::new(),
+            search_rich: RichSearchResult::default(),
+            search_loading: false,
+            playlist_id: None,
+            playlist_heading: String::new(),
+            playlist_subtitle: String::new(),
+            playlist_cover_url: None,
+            playlist_editable: false,
+            playlist_tracks: Vec::new(),
+            playlist_loading: false,
+            album_detail: None,
+            album_loading: false,
+            album_error: None,
+            artist_page: None,
+            artist_banner_url: None,
+            artist_loading: false,
+            artist_error: None,
+            liked_track_ids: HashSet::new(),
+            queue: Vec::new(),
+            current_index: None,
+            paused: true,
+            muted: false,
+            position_secs: 0.0,
+            duration_secs: 0.0,
+            volume: 80,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            autoplay: true,
+            stream_badge: String::new(),
+            upgrading_quality: false,
+            loading_track: false,
+            playback_speed: 1.0,
+            skip_silence: false,
+            bit_transparent_dsp: true,
+            audio_devices: Vec::new(),
+            audio_pipeline: AudioPipelineTelemetry::default(),
+            sleep_timer_remaining_secs: None,
+            video_mode: false,
+            video_loading: false,
+            music_video_candidate: None,
+            available_video_qualities: Vec::new(),
+            lyrics: LyricsState::Idle,
+            lyrics_offset_ms: 0,
+            translated_lyrics: None,
+            romanized_lyrics: None,
+            art_path: None,
+            motion_cover_path: None,
+            ambient_rgb: (0, 0, 0),
+            spotify_notice: None,
+            update_info: None,
+            checking_updates: false,
+            downloaded_tracks: Vec::new(),
+            downloaded_collections: Vec::new(),
+            downloaded_track_ids: HashSet::new(),
+            downloading_track_ids: HashSet::new(),
+            downloads_total_bytes: 0,
+            discord_status: DiscordRpcStatus::Disabled,
+            server_profiles: Vec::new(),
+            server_statuses: HashMap::new(),
+            server_health: HashMap::new(),
+            server_speed_tests: HashMap::new(),
+            server_speed_testing: HashSet::new(),
+            active_server_id: None,
+            server_libraries: Vec::new(),
+            server_artists: Vec::new(),
+            server_albums: Vec::new(),
+            server_playlists: Vec::new(),
+            server_tracks: Vec::new(),
+            server_current_folder: None,
+            server_loading: false,
+            server_test_result: None,
+            local_scan: LocalScanResult::default(),
+            local_scanning: false,
+            personal_playlists: Vec::new(),
+            scrobble_status: ScrobbleUiStatus::default(),
+            stats_window: StatsWindow::Week,
+            stats_summary: StatsSummary::default(),
+            stats_loading: false,
+            connect_running: true,
+            connect_http_port: Some(45390),
+            connect_pin: Some("123456".to_string()),
+            connect_paired_devices: Vec::new(),
+            connect_pending_pair: None,
+            connect_error: None,
+        }
+    }
+
+    #[test]
+    fn build_connect_state_snapshot_populates_audio_settings_and_pipeline() {
+        let mut desktop_snap = sample_desktop_snapshot();
+        desktop_snap.config.connect_device_name = "Test Desk".to_string();
+        desktop_snap.config.eq_enabled = true;
+        desktop_snap.config.eq_bands_db = [3.0, 1.0, -1.0, 2.0, 0.5];
+        desktop_snap
+            .config
+            .upsert_custom_eq_preset("Studio Test", [3.0, 1.0, -1.0, 2.0, 0.5]);
+        desktop_snap.config.normalization_mode = NormalizationMode::ReplayGainAlbum;
+        desktop_snap.config.audio_device = "alsa/hw:1,0".to_string();
+        desktop_snap.config.audio_exclusive = true;
+        desktop_snap.config.crossfade_secs = 4;
+        desktop_snap.playback_speed = 1.25;
+        desktop_snap.skip_silence = true;
+        desktop_snap.video_mode = false;
+        desktop_snap.queue = vec![dummy_track("test-track-1", ProviderSource::YouTubeMusic)];
+        desktop_snap.current_index = Some(0);
+        desktop_snap.paused = false;
+        desktop_snap.position_secs = 15.0;
+        desktop_snap.duration_secs = 240.0;
+        desktop_snap.volume = 68;
+        desktop_snap.audio_devices = vec![
+            AudioOutputDevice {
+                name: "auto".to_string(),
+                description: "System Default".to_string(),
+            },
+            AudioOutputDevice {
+                name: "alsa/hw:1,0".to_string(),
+                description: "Test USB DAC".to_string(),
+            },
+        ];
+        desktop_snap.audio_pipeline = AudioPipelineTelemetry {
+            source_label: "Test Source".to_string(),
+            delivery: "cached".to_string(),
+            codec: Some("flac".to_string()),
+            bitrate_kbps: Some(980),
+            input_sample_rate_hz: Some(96_000),
+            input_bit_depth: Some(24),
+            input_channels: Some(2),
+            output_sample_rate_hz: Some(96_000),
+            output_bit_depth: Some(24),
+            output_channels: Some(2),
+            resampled: false,
+            current_ao: Some("alsa".to_string()),
+            configured_device: "alsa/hw:1,0".to_string(),
+            active_device: "alsa/hw:1,0".to_string(),
+            device_fallback_active: false,
+            audio_exclusive: true,
+            exclusive_supported: true,
+        };
+
+        let connect_snap = build_connect_state_snapshot("test-dev-1", &desktop_snap);
+        assert_eq!(connect_snap.device_name, "Test Desk");
+        assert!(connect_snap.playing);
+
+        let settings = connect_snap
+            .audio_settings
+            .expect("audio_settings should be populated");
+        assert!(settings.eq_enabled);
+        assert_eq!(settings.eq_preset, "Studio Test");
+        assert_eq!(settings.eq_bands_db, [3.0, 1.0, -1.0, 2.0, 0.5]);
+        assert_eq!(settings.custom_eq_presets, vec!["Studio Test".to_string()]);
+        assert_eq!(settings.normalization_mode, "replaygain_album");
+        assert_eq!(settings.audio_device, "alsa/hw:1,0");
+        assert!(settings.audio_exclusive);
+        assert_eq!(settings.audio_devices.len(), 2);
+        assert_eq!(settings.audio_devices[1].name, "alsa/hw:1,0");
+        assert_eq!(settings.audio_devices[1].description, "Test USB DAC");
+
+        let pipeline = connect_snap
+            .audio_pipeline
+            .expect("audio_pipeline should be populated");
+        assert_eq!(pipeline.source_label, "Test Source");
+        assert_eq!(pipeline.delivery, "cached");
+        assert_eq!(pipeline.codec, "flac");
+        assert_eq!(pipeline.bitrate_kbps, Some(980));
+        assert_eq!(pipeline.input_sample_rate_hz, Some(96_000));
+        assert_eq!(pipeline.input_bit_depth, Some(24));
+        assert_eq!(pipeline.input_channels, Some(2));
+        assert_eq!(pipeline.output_sample_rate_hz, Some(96_000));
+        assert_eq!(pipeline.output_bit_depth, Some(24));
+        assert_eq!(pipeline.output_channels, Some(2));
+        assert!(!pipeline.resampled);
+        assert_eq!(pipeline.active_ao, "alsa");
+        assert_eq!(pipeline.active_device, "alsa/hw:1,0");
+        assert!(pipeline.audio_exclusive);
+        assert!(pipeline.exclusive_supported);
+        assert!(!pipeline.bit_transparent_dsp);
+        let en = sonata_runtime::i18n::strings(AppLanguage::En);
+        assert_eq!(
+            pipeline.dsp_stages,
+            vec![
+                en.dsp_stage_eq,
+                en.dsp_stage_replaygain,
+                en.dsp_stage_skip_silence,
+                en.dsp_stage_crossfade,
+                en.dsp_stage_speed,
+            ]
+        );
+
+        // Video mode disables skip-silence while keeping bit-transparent detection accurate.
+        desktop_snap.config.eq_enabled = false;
+        desktop_snap.config.normalization_mode = NormalizationMode::Off;
+        desktop_snap.config.crossfade_secs = 0;
+        desktop_snap.playback_speed = 1.0;
+        desktop_snap.video_mode = true;
+        let bit_transparent = build_connect_state_snapshot("test-dev-1", &desktop_snap)
+            .audio_pipeline
+            .expect("pipeline")
+            .bit_transparent_dsp;
+        assert!(bit_transparent);
+    }
+
+    #[test]
+    fn connect_normalization_and_preset_resolution_handle_variants() {
+        assert_eq!(
+            parse_connect_normalization_mode("off"),
+            Some(NormalizationMode::Off)
+        );
+        assert_eq!(
+            parse_connect_normalization_mode("replaygain_track"),
+            Some(NormalizationMode::ReplayGainTrack)
+        );
+        assert_eq!(
+            parse_connect_normalization_mode("track"),
+            Some(NormalizationMode::ReplayGainTrack)
+        );
+        assert_eq!(
+            parse_connect_normalization_mode("ReplayGain_Album"),
+            Some(NormalizationMode::ReplayGainAlbum)
+        );
+        assert_eq!(
+            parse_connect_normalization_mode("dynamic"),
+            Some(NormalizationMode::Dynamic)
+        );
+        assert_eq!(parse_connect_normalization_mode("unknown"), None);
+
+        let mut cfg = AppConfig::default();
+        assert_eq!(resolve_connect_eq_preset_name(&cfg), "Flat");
+        cfg.eq_bands_db = [4.5, 2.5, 0.0, 0.5, 1.0];
+        assert_eq!(resolve_connect_eq_preset_name(&cfg), "Bass Boost");
+        cfg.eq_bands_db = [1.0, 0.0, 0.0, 0.0, 0.0];
+        assert_eq!(resolve_connect_eq_preset_name(&cfg), "Custom");
     }
 }

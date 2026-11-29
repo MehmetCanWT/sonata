@@ -11,7 +11,9 @@ use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui_image::protocol::StatefulProtocol;
 use sonata_core::auth::ExtractedCookies;
-use sonata_core::connect::ConnectStateSnapshot;
+use sonata_core::connect::{
+    ConnectAudioDevice, ConnectAudioPipeline, ConnectAudioSettings, ConnectStateSnapshot,
+};
 use sonata_core::lyrics::LyricsState;
 use sonata_core::player::{PlaybackState, RepeatMode};
 use sonata_core::playlists::{is_personal_track_id, PersonalPlaylist};
@@ -23,8 +25,11 @@ use sonata_core::providers::{Playlist, ProviderSource, Track};
 use sonata_core::scrobble::ScrobbleConfig;
 use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow};
 use sonata_core::updater::UpdateCheckResult;
+use sonata_runtime::config::{
+    sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands, EqPreset, NormalizationMode,
+};
 use sonata_runtime::hyprland;
-use sonata_runtime::player::SessionCommand;
+use sonata_runtime::player::{mpv::is_effective_eq_active, SessionCommand};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -710,6 +715,27 @@ pub fn tui_track_source_tag(track: &Track) -> &'static str {
     }
 }
 
+/// Converts a [`NormalizationMode`] into its Sonata Connect wire identifier.
+pub fn normalization_mode_wire(mode: NormalizationMode) -> &'static str {
+    match mode {
+        NormalizationMode::Off => "off",
+        NormalizationMode::ReplayGainTrack => "replaygain_track",
+        NormalizationMode::ReplayGainAlbum => "replaygain_album",
+        NormalizationMode::Dynamic => "dynamic",
+    }
+}
+
+/// Parses a Sonata Connect normalization wire identifier into [`NormalizationMode`].
+pub fn parse_normalization_mode_wire(raw: &str) -> Option<NormalizationMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "off" => Some(NormalizationMode::Off),
+        "replaygain_track" => Some(NormalizationMode::ReplayGainTrack),
+        "replaygain_album" => Some(NormalizationMode::ReplayGainAlbum),
+        "dynamic" => Some(NormalizationMode::Dynamic),
+        _ => None,
+    }
+}
+
 /// Builds a live [`ConnectStateSnapshot`] from current TUI playback state.
 pub fn build_tui_connect_snapshot(
     device_name: &str,
@@ -735,6 +761,8 @@ pub fn build_tui_connect_snapshot(
         queue: playback.queue.clone(),
         current_index: playback.current_index,
         updated_at_unix: 0,
+        audio_settings: None,
+        audio_pipeline: None,
     }
 }
 
@@ -1304,6 +1332,133 @@ impl App {
             }
         }
         self.playback.current_track().cloned()
+    }
+
+    /// Collects human-readable labels for currently active DSP processing stages.
+    pub fn active_connect_dsp_stages(&self) -> Vec<String> {
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        let mut stages = Vec::new();
+        let bands = sanitize_eq_bands(self.config.eq_bands_db);
+        if is_effective_eq_active(self.config.eq_enabled, &bands) {
+            stages.push(format!(
+                "{} ({})",
+                s.dsp_stage_eq,
+                self.current_eq_preset_label()
+            ));
+        }
+        match self.config.normalization_mode {
+            NormalizationMode::Off => {}
+            NormalizationMode::ReplayGainTrack | NormalizationMode::ReplayGainAlbum => {
+                stages.push(format!(
+                    "{} ({})",
+                    s.dsp_stage_replaygain,
+                    self.config
+                        .normalization_mode
+                        .label_for(self.config.language)
+                ));
+            }
+            NormalizationMode::Dynamic => {
+                stages.push(s.dsp_stage_dynamic.to_string());
+            }
+        }
+        if self.config.skip_silence && !self.video_mode {
+            stages.push(s.dsp_stage_skip_silence.to_string());
+        }
+        let crossfade = if self.video_mode {
+            0
+        } else {
+            sanitize_crossfade_secs(self.config.crossfade_secs)
+        };
+        if crossfade > 0 {
+            stages.push(format!("{} ({crossfade}s)", s.dsp_stage_crossfade));
+        }
+        if (self.playback_speed - 1.0).abs() >= 0.01 {
+            stages.push(format!(
+                "{} ({:.2}x)",
+                s.dsp_stage_speed, self.playback_speed
+            ));
+        }
+        stages
+    }
+
+    /// Builds a live [`ConnectStateSnapshot`] including audio settings and pipeline telemetry.
+    pub fn build_connect_state_snapshot(&self) -> ConnectStateSnapshot {
+        let mut snapshot =
+            build_tui_connect_snapshot(self.config.effective_connect_device_name(), &self.playback);
+        let eq_preset = match self.resolve_selected_eq_preset() {
+            Some(SelectedEqPreset::Builtin(preset)) => preset.label().to_string(),
+            Some(SelectedEqPreset::Custom(name)) => name,
+            None => EqPreset::Custom.label().to_string(),
+        };
+        snapshot.audio_settings = Some(ConnectAudioSettings {
+            eq_enabled: self.config.eq_enabled,
+            eq_preset,
+            eq_bands_db: sanitize_eq_bands(self.config.eq_bands_db),
+            custom_eq_presets: self
+                .config
+                .custom_eq_presets
+                .iter()
+                .map(|preset| preset.name.clone())
+                .collect(),
+            normalization_mode: normalization_mode_wire(self.config.normalization_mode).to_string(),
+            audio_device: sanitize_audio_device(&self.config.audio_device),
+            audio_exclusive: self.config.audio_exclusive,
+            audio_devices: self
+                .audio_devices
+                .iter()
+                .map(|dev| ConnectAudioDevice {
+                    name: dev.name.clone(),
+                    description: dev.description.clone(),
+                })
+                .collect(),
+        });
+
+        let source_label = if !self.audio_pipeline.source_label.trim().is_empty() {
+            self.audio_pipeline.source_label.clone()
+        } else if let Some(track) = self.playback.current_track() {
+            tui_track_source_tag(track).to_string()
+        } else {
+            String::new()
+        };
+        let delivery = if !self.audio_pipeline.delivery.trim().is_empty() {
+            self.audio_pipeline.delivery.clone()
+        } else if self.playback.current_track().is_some() {
+            "stream".to_string()
+        } else {
+            String::new()
+        };
+        let bit_transparent_dsp = self.is_bit_transparent_dsp();
+        let dsp_stages = if bit_transparent_dsp {
+            Vec::new()
+        } else {
+            self.active_connect_dsp_stages()
+        };
+        snapshot.audio_pipeline = Some(ConnectAudioPipeline {
+            source_label,
+            delivery,
+            codec: self.audio_pipeline.codec.clone().unwrap_or_default(),
+            bitrate_kbps: self.audio_pipeline.bitrate_kbps,
+            input_sample_rate_hz: self.audio_pipeline.input_sample_rate_hz,
+            input_bit_depth: self.audio_pipeline.input_bit_depth,
+            input_channels: self
+                .audio_pipeline
+                .input_channels
+                .and_then(|c| u8::try_from(c).ok()),
+            output_sample_rate_hz: self.audio_pipeline.output_sample_rate_hz,
+            output_bit_depth: self.audio_pipeline.output_bit_depth,
+            output_channels: self
+                .audio_pipeline
+                .output_channels
+                .and_then(|c| u8::try_from(c).ok()),
+            resampled: self.audio_pipeline.resampled,
+            active_ao: self.audio_pipeline.current_ao.clone().unwrap_or_default(),
+            active_device: self.effective_active_audio_device(),
+            audio_exclusive: self.config.audio_exclusive,
+            exclusive_supported: self.audio_pipeline.exclusive_supported,
+            bit_transparent_dsp,
+            dsp_stages,
+        });
+        snapshot
     }
 }
 

@@ -35,15 +35,17 @@ use sonata_core::scrobble::{ScrobbleClient, ScrobbleConfig, ScrobbleTracker};
 use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow};
 use sonata_core::updater::UpdateCheckResult;
 use sonata_runtime::auth::extract_browser_cookies;
-use sonata_runtime::config::{sanitize_audio_device, sanitize_crossfade_secs, AppConfig};
+use sonata_runtime::config::{
+    sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands, AppConfig, EQ_BAND_COUNT,
+};
 use sonata_runtime::connect::{
     ConnectHandle, ConnectServerConfig, PairedDeviceInfo, PendingPairRequest,
 };
 use sonata_runtime::hyprland;
 use sonata_runtime::player::{
-    AudioOutputDevice, AudioPipelineTelemetry, MpvEvent, PlaybackAudioDriver, PlaybackSession,
-    PlaybackSessionConfig, PlaybackSessionHandle, PlaybackStreamSource, SessionCommand,
-    SessionEvent, SessionPolicy,
+    mpv::audio_backend_supports_exclusive, AudioOutputDevice, AudioPipelineTelemetry, MpvEvent,
+    PlaybackAudioDriver, PlaybackSession, PlaybackSessionConfig, PlaybackSessionHandle,
+    PlaybackStreamSource, SessionCommand, SessionEvent, SessionPolicy,
 };
 use sonata_runtime::process::LinuxStreamResolver;
 use std::collections::VecDeque;
@@ -1744,8 +1746,7 @@ impl App {
         self.connect_paired_devices = handle.paired_devices();
         self.connect_pin = Some(handle.current_pin());
         self.connect_pending_pair = handle.pending_pair_requests().into_iter().next();
-        let snapshot =
-            build_tui_connect_snapshot(self.config.effective_connect_device_name(), &self.playback);
+        let snapshot = self.build_connect_state_snapshot();
         handle.update_state(snapshot);
     }
 
@@ -1772,6 +1773,102 @@ impl App {
             }
             ConnectCommand::SetVolume { volume } => {
                 self.set_volume(volume, true);
+            }
+            ConnectCommand::SetEqualizer {
+                enabled,
+                preset,
+                bands_db,
+            } => {
+                let trimmed_preset = preset
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty());
+                let resolved_bands = if let Some(preset_name) = trimmed_preset {
+                    if let Some(bands) = self.config.resolve_eq_preset_bands(preset_name) {
+                        self.active_eq_preset = Some(
+                            self.config
+                                .canonical_eq_preset_name(preset_name)
+                                .unwrap_or_else(|| preset_name.to_string()),
+                        );
+                        bands
+                    } else {
+                        self.active_eq_preset = None;
+                        bands_db
+                            .as_deref()
+                            .and_then(|raw| <[f32; EQ_BAND_COUNT]>::try_from(raw).ok())
+                            .map(sanitize_eq_bands)
+                            .unwrap_or_else(|| sanitize_eq_bands(self.config.eq_bands_db))
+                    }
+                } else if let Some(raw) = bands_db.as_deref() {
+                    if let Ok(arr) = <[f32; EQ_BAND_COUNT]>::try_from(raw) {
+                        self.active_eq_preset = None;
+                        sanitize_eq_bands(arr)
+                    } else {
+                        sanitize_eq_bands(self.config.eq_bands_db)
+                    }
+                } else {
+                    sanitize_eq_bands(self.config.eq_bands_db)
+                };
+                self.set_equalizer(enabled, resolved_bands, true);
+                let s = sonata_runtime::i18n::strings(self.config.language);
+                self.status_line = if enabled {
+                    format!("{}: {}", s.equalizer, self.current_eq_preset_label())
+                } else {
+                    format!("{}: {}", s.equalizer, s.disabled)
+                };
+            }
+            ConnectCommand::SetNormalization { mode } => {
+                let Some(parsed) = parse_normalization_mode_wire(&mode) else {
+                    return;
+                };
+                self.config.normalization_mode = parsed;
+                self.save_config_async();
+                self.enqueue_session_cmd(SessionCommand::SetNormalizationMode(parsed));
+                let s = sonata_runtime::i18n::strings(self.config.language);
+                self.status_line = format!(
+                    "{}: {}",
+                    s.normalization,
+                    parsed.label_for(self.config.language)
+                );
+            }
+            ConnectCommand::SetAudioDevice { device } => {
+                if device.chars().any(char::is_control) {
+                    return;
+                }
+                let sanitized = sanitize_audio_device(&device);
+                self.config.audio_device = sanitized.clone();
+                self.audio_pipeline.configured_device = sanitized.clone();
+                self.audio_pipeline.active_device = sanitized.clone();
+                self.audio_pipeline.device_fallback_active = false;
+                self.audio_pipeline.exclusive_supported = audio_backend_supports_exclusive(
+                    &sanitized,
+                    self.audio_pipeline.current_ao.as_deref(),
+                );
+                self.save_config_async();
+                self.enqueue_session_cmd(SessionCommand::SetAudioDevice(sanitized.clone()));
+                let s = sonata_runtime::i18n::strings(self.config.language);
+                let label = self.audio_device_label(&sanitized);
+                self.status_line = format!("{}: {label}", s.output_device);
+                self.apply_auto_eq_for_active_device();
+            }
+            ConnectCommand::SetAudioExclusive { enabled } => {
+                self.config.audio_exclusive = enabled;
+                self.audio_pipeline.audio_exclusive = enabled;
+                self.save_config_async();
+                self.enqueue_session_cmd(SessionCommand::SetAudioExclusive(enabled));
+                let s = sonata_runtime::i18n::strings(self.config.language);
+                self.status_line = if enabled && !self.audio_pipeline.exclusive_supported {
+                    format!(
+                        "{}: {} — {}",
+                        s.exclusive_mode, s.enabled, s.exclusive_unsupported_notice
+                    )
+                } else {
+                    format!(
+                        "{}: {}",
+                        s.exclusive_mode,
+                        if enabled { s.enabled } else { s.disabled }
+                    )
+                };
             }
             ConnectCommand::TransferQueue {
                 tracks,
@@ -1822,7 +1919,12 @@ pub(crate) fn validated_https_url(raw: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::validated_https_url;
+    use super::{validated_https_url, App};
+    use sonata_core::connect::{ConnectAudioDevice, ConnectCommand};
+    use sonata_core::providers::{ProviderSource, Track};
+    use sonata_runtime::config::{AppConfig, CustomEqPreset, EqPreset, NormalizationMode};
+    use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry, SessionCommand};
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn validated_https_url_allows_only_https_with_host() {
@@ -1836,5 +1938,290 @@ mod tests {
         assert!(validated_https_url("javascript:alert(1)").is_none());
         assert!(validated_https_url("-flag").is_none());
         assert!(validated_https_url("").is_none());
+    }
+
+    #[tokio::test]
+    async fn build_connect_state_snapshot_populates_audio_settings_and_pipeline() {
+        let cfg = AppConfig {
+            connect_device_name: "TUI Living Room".to_string(),
+            eq_enabled: true,
+            eq_bands_db: EqPreset::BassBoost.bands_db().unwrap(),
+            custom_eq_presets: vec![CustomEqPreset {
+                name: "Warm Vinyl".to_string(),
+                bands_db: [2.0, 1.5, 0.0, -0.5, 1.0],
+            }],
+            normalization_mode: NormalizationMode::ReplayGainAlbum,
+            audio_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+            audio_exclusive: true,
+            crossfade_secs: 3,
+            ..Default::default()
+        };
+
+        let (mut app, _srx, _arx) = App::new_for_test(cfg);
+        app.playback.queue = vec![Track {
+            id: "ytm-test-track-1".to_string(),
+            title: "Test Track".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            duration_secs: Some(210),
+            thumbnail_url: None,
+            source: ProviderSource::YouTubeMusic,
+            audio_badge: None,
+            set_video_id: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        }];
+        app.playback.current_index = Some(0);
+        app.playback.paused = false;
+        app.audio_devices = vec![
+            AudioOutputDevice {
+                name: "auto".to_string(),
+                description: "Autoselect device".to_string(),
+            },
+            AudioOutputDevice {
+                name: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+                description: "USB DAC".to_string(),
+            },
+        ];
+        app.audio_pipeline = AudioPipelineTelemetry {
+            source_label: "Jellyfin".to_string(),
+            delivery: "cached".to_string(),
+            codec: Some("FLAC".to_string()),
+            bitrate_kbps: Some(980),
+            input_sample_rate_hz: Some(96_000),
+            input_bit_depth: Some(24),
+            input_channels: Some(2),
+            output_sample_rate_hz: Some(96_000),
+            output_bit_depth: Some(24),
+            output_channels: Some(2),
+            resampled: false,
+            current_ao: Some("alsa".to_string()),
+            configured_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+            active_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+            device_fallback_active: false,
+            audio_exclusive: true,
+            exclusive_supported: true,
+        };
+
+        let snap = app.build_connect_state_snapshot();
+        assert_eq!(snap.device_name, "TUI Living Room");
+        assert!(snap.playing);
+
+        let settings = snap.audio_settings.expect("audio_settings populated");
+        assert!(settings.eq_enabled);
+        assert_eq!(settings.eq_preset, "Bass Boost");
+        assert_eq!(
+            settings.eq_bands_db,
+            EqPreset::BassBoost.bands_db().unwrap()
+        );
+        assert_eq!(settings.custom_eq_presets, vec!["Warm Vinyl".to_string()]);
+        assert_eq!(settings.normalization_mode, "replaygain_album");
+        assert_eq!(settings.audio_device, "alsa/hw:CARD=DAC,DEV=0");
+        assert!(settings.audio_exclusive);
+        assert_eq!(
+            settings.audio_devices,
+            vec![
+                ConnectAudioDevice {
+                    name: "auto".to_string(),
+                    description: "Autoselect device".to_string(),
+                },
+                ConnectAudioDevice {
+                    name: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+                    description: "USB DAC".to_string(),
+                },
+            ]
+        );
+
+        let pipeline = snap.audio_pipeline.expect("audio_pipeline populated");
+        assert_eq!(pipeline.source_label, "Jellyfin");
+        assert_eq!(pipeline.delivery, "cached");
+        assert_eq!(pipeline.codec, "FLAC");
+        assert_eq!(pipeline.bitrate_kbps, Some(980));
+        assert_eq!(pipeline.input_sample_rate_hz, Some(96_000));
+        assert_eq!(pipeline.input_bit_depth, Some(24));
+        assert_eq!(pipeline.input_channels, Some(2));
+        assert_eq!(pipeline.output_sample_rate_hz, Some(96_000));
+        assert_eq!(pipeline.output_bit_depth, Some(24));
+        assert_eq!(pipeline.output_channels, Some(2));
+        assert!(!pipeline.resampled);
+        assert_eq!(pipeline.active_ao, "alsa");
+        assert_eq!(pipeline.active_device, "alsa/hw:CARD=DAC,DEV=0");
+        assert!(pipeline.audio_exclusive);
+        assert!(pipeline.exclusive_supported);
+        assert!(!pipeline.bit_transparent_dsp);
+        assert_eq!(pipeline.dsp_stages.len(), 3);
+
+        // Switching to bit-transparent clears dsp_stages and sets bit_transparent_dsp.
+        app.config.eq_enabled = false;
+        app.config.normalization_mode = NormalizationMode::Off;
+        app.config.crossfade_secs = 0;
+        let bt_snap = app.build_connect_state_snapshot();
+        let bt_pipeline = bt_snap.audio_pipeline.expect("audio_pipeline populated");
+        assert!(bt_pipeline.bit_transparent_dsp);
+        assert!(bt_pipeline.dsp_stages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn handle_connect_command_handles_audio_controls_and_persists_state() {
+        let mut cfg = AppConfig {
+            custom_eq_presets: vec![CustomEqPreset {
+                name: "Late Desk".to_string(),
+                bands_db: [1.5, 0.5, 0.0, -1.0, -2.0],
+            }],
+            device_auto_eq_enabled: true,
+            ..Default::default()
+        };
+        cfg.device_eq_profiles
+            .insert("alsa/hw:CARD=DAC,DEV=0".to_string(), "Vocal".to_string());
+
+        let (mut app, _srx, _arx) = App::new_for_test(cfg);
+        app.audio_devices = vec![
+            AudioOutputDevice {
+                name: "auto".to_string(),
+                description: "Autoselect device".to_string(),
+            },
+            AudioOutputDevice {
+                name: "pipewire/alsa_output.pci".to_string(),
+                description: "PipeWire Built-in Audio".to_string(),
+            },
+            AudioOutputDevice {
+                name: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+                description: "USB DAC".to_string(),
+            },
+        ];
+        app.pending_session_cmds.clear();
+        let mut expected_saves = app.config_save_count.load(Ordering::Relaxed);
+        let s = sonata_runtime::i18n::strings(app.config.language);
+
+        // 1. SetEqualizer via built-in preset name
+        app.handle_connect_command(ConnectCommand::SetEqualizer {
+            enabled: true,
+            preset: Some("Bass Boost".to_string()),
+            bands_db: None,
+        });
+        expected_saves += 1;
+        assert!(app.config.eq_enabled);
+        assert_eq!(
+            app.config.eq_bands_db,
+            EqPreset::BassBoost.bands_db().unwrap()
+        );
+        assert_eq!(
+            app.config_save_count.load(Ordering::Relaxed),
+            expected_saves
+        );
+        assert_eq!(
+            app.status_line,
+            format!("{}: {}", s.equalizer, s.eq_preset_bass_boost)
+        );
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::SetEqualizer {
+                enabled: true,
+                bands_db,
+            }) if *bands_db == EqPreset::BassBoost.bands_db().unwrap()
+        ));
+
+        // 1b. SetEqualizer via custom preset name
+        app.handle_connect_command(ConnectCommand::SetEqualizer {
+            enabled: true,
+            preset: Some("late desk".to_string()),
+            bands_db: None,
+        });
+        expected_saves += 1;
+        assert_eq!(app.config.eq_bands_db, [1.5, 0.5, 0.0, -1.0, -2.0]);
+        assert_eq!(app.status_line, format!("{}: Late Desk", s.equalizer));
+
+        // 1c. SetEqualizer via raw clamped bands + disabled
+        app.handle_connect_command(ConnectCommand::SetEqualizer {
+            enabled: false,
+            preset: None,
+            bands_db: Some(vec![20.0, -20.0, f32::NAN, 3.0, -1.5]),
+        });
+        expected_saves += 1;
+        assert!(!app.config.eq_enabled);
+        assert_eq!(app.config.eq_bands_db, [12.0, -12.0, 0.0, 3.0, -1.5]);
+        assert_eq!(app.status_line, format!("{}: {}", s.equalizer, s.disabled));
+
+        // 2. SetNormalization valid & invalid
+        app.handle_connect_command(ConnectCommand::SetNormalization {
+            mode: "dynamic".to_string(),
+        });
+        expected_saves += 1;
+        assert_eq!(app.config.normalization_mode, NormalizationMode::Dynamic);
+        assert_eq!(
+            app.config_save_count.load(Ordering::Relaxed),
+            expected_saves
+        );
+        assert_eq!(
+            app.status_line,
+            format!("{}: {}", s.normalization, s.norm_dynamic)
+        );
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::SetNormalizationMode(
+                NormalizationMode::Dynamic
+            ))
+        ));
+
+        app.handle_connect_command(ConnectCommand::SetNormalization {
+            mode: "invalid_mode".to_string(),
+        });
+        assert_eq!(app.config.normalization_mode, NormalizationMode::Dynamic);
+        assert_eq!(
+            app.config_save_count.load(Ordering::Relaxed),
+            expected_saves
+        );
+
+        // 3. SetAudioDevice updates config, rejects control chars, and triggers Auto-EQ
+        app.handle_connect_command(ConnectCommand::SetAudioDevice {
+            device: "bad\ndevice".to_string(),
+        });
+        assert_eq!(app.config.audio_device, "auto");
+        assert_eq!(
+            app.config_save_count.load(Ordering::Relaxed),
+            expected_saves
+        );
+
+        app.handle_connect_command(ConnectCommand::SetAudioDevice {
+            device: "pipewire/alsa_output.pci".to_string(),
+        });
+        expected_saves += 1;
+        assert_eq!(app.config.audio_device, "pipewire/alsa_output.pci");
+        assert!(!app.audio_pipeline.exclusive_supported);
+        assert_eq!(
+            app.status_line,
+            format!("{}: PipeWire Built-in Audio", s.output_device)
+        );
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::SetAudioDevice(dev)) if dev == "pipewire/alsa_output.pci"
+        ));
+
+        // 4. SetAudioExclusive on unsupported PipeWire surfaces unsupported notice
+        app.handle_connect_command(ConnectCommand::SetAudioExclusive { enabled: true });
+        expected_saves += 1;
+        assert!(app.config.audio_exclusive);
+        assert!(app.audio_pipeline.audio_exclusive);
+        assert!(app.status_line.contains(s.exclusive_unsupported_notice));
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::SetAudioExclusive(true))
+        ));
+
+        // Switching to ALSA DAC triggers bound Vocal Auto-EQ and enables exclusive support
+        app.handle_connect_command(ConnectCommand::SetAudioDevice {
+            device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+        });
+        expected_saves += 2; // SetAudioDevice + apply_auto_eq_for_active_device
+        assert_eq!(app.config.audio_device, "alsa/hw:CARD=DAC,DEV=0");
+        assert!(app.audio_pipeline.exclusive_supported);
+        assert!(app.config.eq_enabled);
+        assert_eq!(app.config.eq_bands_db, EqPreset::Vocal.bands_db().unwrap());
+        assert!(app.status_line.contains(s.device_auto_eq_applied));
+        assert_eq!(
+            app.config_save_count.load(Ordering::Relaxed),
+            expected_saves
+        );
     }
 }
