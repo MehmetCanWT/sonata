@@ -1850,7 +1850,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_server_enabled() != 15648.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_ytm_cookie_header() != 54700.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_ytm_cookie_header() != 50252.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_sign_out() != 13398.toShort()) {
@@ -2911,7 +2911,7 @@ public interface SonataAndroidEngineInterface {
     suspend fun `setServerEnabled`(`serverId`: kotlin.String, `enabled`: kotlin.Boolean): List<AndroidServerProfile>
     
     /**
-     * Installs YouTube Music WebView cookies, persists them privately, and returns the account profile.
+     * Installs YouTube Music WebView cookies, persists them privately, and activates the session before profile discovery.
      */
     suspend fun `setYtmCookieHeader`(`cookieHeader`: kotlin.String): AndroidAccountProfile?
     
@@ -5281,7 +5281,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Installs YouTube Music WebView cookies, persists them privately, and returns the account profile.
+     * Installs YouTube Music WebView cookies, persists them privately, and activates the session before profile discovery.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
