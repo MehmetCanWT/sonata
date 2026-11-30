@@ -144,11 +144,18 @@ class AndroidSecurityHardeningTest {
         // YouTube Music navigation
         assertTrue(isAllowedYtMusicNavigationUrl("https://music.youtube.com/"))
         assertTrue(isAllowedYtMusicNavigationUrl("https://accounts.google.com/ServiceLogin"))
+        assertTrue(isAllowedYtMusicNavigationUrl("https://accounts.google.com.tr/accounts/SetSID?foo=a|b"))
+        assertTrue(isAllowedYtMusicNavigationUrl("https://www.google.co.uk/accounts/CheckCookie"))
+        assertTrue(isAllowedYtMusicNavigationUrl("https://accounts.google.de/"))
         assertTrue(isAllowedYtMusicNavigationUrl("https://accounts.youtube.com/accounts/SetSID"))
         assertTrue(isAllowedYtMusicNavigationUrl("https://lh3.googleusercontent.com/avatar"))
         assertTrue(isAllowedYtMusicNavigationUrl("https://ssl.gstatic.com/accounts/ui/"))
+        assertTrue(isAllowedYtMusicNavigationUrl("about:blank", isForMainFrame = false))
+        assertFalse(isAllowedYtMusicNavigationUrl("about:blank", isForMainFrame = true))
         assertFalse(isAllowedYtMusicNavigationUrl("http://music.youtube.com/"))
         assertFalse(isAllowedYtMusicNavigationUrl("https://google.com.evil.example/"))
+        assertFalse(isAllowedYtMusicNavigationUrl("https://evil-google.com.tr/"))
+        assertFalse(isAllowedYtMusicNavigationUrl("https://google.com.tr.evil.org/"))
         assertFalse(isAllowedYtMusicNavigationUrl("file:///etc/passwd"))
     }
 

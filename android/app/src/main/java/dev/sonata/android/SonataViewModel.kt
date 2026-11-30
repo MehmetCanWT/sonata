@@ -14,6 +14,7 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.view.Display
+import android.webkit.CookieManager
 import android.webkit.WebView
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Immutable
@@ -562,6 +563,9 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     @Volatile
     private var engineDeferred = CompletableDeferred<SonataEngineGateway>()
+    @Volatile
+    private var engineInitFailed = false
+    private val bootstrapInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private val cipherSolver = WebViewJsCipherSolver(application)
 
     internal val streamCache = ConcurrentHashMap<String, CachedStream>()
@@ -1292,7 +1296,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     @OptIn(UnstableApi::class)
     private fun startColdLaunchBootstrap(application: Application, supports120Hz: Boolean) {
+        if (!bootstrapInFlight.compareAndSet(false, true)) return
+        engineInitFailed = false
         viewModelScope.launch(Dispatchers.IO) {
+            try {
             // 1. Belt-and-suspenders removal of any legacy Home feed cache + non-blocking prefs load.
             runCatching { File(application.cacheDir, "sonata/android_home.json").delete() }
 
@@ -1344,7 +1351,8 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 )
             }.getOrElse { err ->
-                engineDeferred.cancel(CancellationException("Engine initialization failed"))
+                engineInitFailed = true
+                engineDeferred.completeExceptionally(IllegalStateException("Engine initialization failed", err))
                 Log.e("SonataEngine", "Failed to initialize SonataAndroidEngine", err)
                 _uiState.update {
                     it.copy(
@@ -1442,6 +1450,9 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             launch(Dispatchers.IO) {
                 delay(2_200L)
                 checkForUpdates(autoPopup = true, isManual = false)
+            }
+            } finally {
+                bootstrapInFlight.set(false)
             }
         }
     }
@@ -2732,7 +2743,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     fun completeLogin(cookieHeader: String) {
         if (_uiState.value.loginSubmitting) return
-        if (engineDeferred.isCancelled) {
+        if (engineDeferred.isCancelled || engineInitFailed) {
             engineDeferred = CompletableDeferred()
             startColdLaunchBootstrap(getApplication(), _uiState.value.supports120Hz)
         }
@@ -2742,8 +2753,11 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(status = s.signingInYtmStatus)
             }
-            runSuspendCatching { requireEngine().setYtmCookieHeader(cookieHeader) }
-                .onSuccess { profile ->
+            runSuspendCatching {
+                val engine = requireEngine()
+                engine to engine.setYtmCookieHeader(cookieHeader)
+            }
+                .onSuccess { (engine, profile) ->
                     streamCache.clear()
                     artistPageCache.clear()
                     jioToYtmIdCache.clear()
@@ -2809,6 +2823,19 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     )
                     refreshRadioRateLimited(forceManual = true)
                     refreshListeningHistory()
+                    if (profile == null) {
+                        viewModelScope.launch(Dispatchers.IO) {
+                            val fetched = runSuspendCatching { engine.getAccountProfile() }.getOrNull()
+                            if (fetched != null) {
+                                _uiState.update { state ->
+                                    if (!state.signedIn) state else state.copy(
+                                        accountProfile = fetched,
+                                        status = uiStrings().signedInAsStatus(fetched.name),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 .onFailure {
                     _uiState.update {
@@ -2820,11 +2847,18 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     fun signOut() {
         viewModelScope.launch(Dispatchers.IO) {
-            val engine = requireEngine()
+            val engine = runSuspendCatching { requireEngine() }.getOrNull() ?: return@launch
             engine.signOut()
             if (engine.isSignedIn()) {
                 _uiState.update { it.copy(status = uiStrings().ytmSignOutFailed) }
                 return@launch
+            }
+            withContext(Dispatchers.Main) {
+                runCatching {
+                    val cm = CookieManager.getInstance()
+                    cm.removeAllCookies(null)
+                    cm.flush()
+                }
             }
             streamCache.clear()
             clearAccountLastPlayedHistoryImpl()

@@ -52,6 +52,15 @@ private const val YTM_LOGIN_URL =
         "?ltmpl=music&service=youtube&prompt=select_account" +
         "&continue=https%3A%2F%2Fmusic.youtube.com%2F"
 
+private val GOOGLE_COUNTRY_HOST_REGEX =
+    Regex("^(?:[a-z0-9-]+\\.)*google\\.(?:co\\.[a-z]{2}|com\\.[a-z]{2}|[a-z]{2})$")
+
+private fun parseOriginUri(url: String?): URI? {
+    val trimmed = url?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return runCatching { URI(trimmed) }.getOrNull()
+        ?: runCatching { URI(trimmed.substringBefore('?').substringBefore('#')) }.getOrNull()
+}
+
 internal fun hasYtMusicAuthCookie(raw: String): Boolean =
     raw.split(';').any { cookie ->
         val name = cookie.substringBefore('=').trim()
@@ -60,18 +69,28 @@ internal fun hasYtMusicAuthCookie(raw: String): Boolean =
     }
 
 internal fun isYtMusicOrigin(url: String?): Boolean {
-    val parsed = url?.let { runCatching { URI(it) }.getOrNull() } ?: return false
+    val parsed = parseOriginUri(url) ?: return false
     return parsed.scheme.equals("https", ignoreCase = true) &&
         parsed.host.equals("music.youtube.com", ignoreCase = true) &&
         parsed.rawUserInfo == null &&
         (parsed.port == -1 || parsed.port == 443)
 }
 
-internal fun isAllowedYtMusicNavigationUrl(url: String?): Boolean {
-    if (url.isNullOrBlank()) return false
-    val parsed = runCatching { URI(url) }.getOrNull() ?: return false
+internal fun isAllowedYtMusicNavigationUrl(
+    url: String?,
+    isForMainFrame: Boolean = true,
+): Boolean {
+    val trimmed = url?.trim()
+    if (trimmed.isNullOrEmpty()) return false
+    if (!isForMainFrame) {
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (lower == "about:blank" || lower.startsWith("blob:") || lower.startsWith("data:")) {
+            return true
+        }
+    }
+    val parsed = parseOriginUri(trimmed) ?: return false
     val scheme = parsed.scheme?.lowercase(Locale.ROOT) ?: return false
-    if (scheme != "https") return false
+    if (scheme != "https" || parsed.rawUserInfo != null) return false
     val host = parsed.host?.lowercase(Locale.ROOT) ?: return false
     return host == "music.youtube.com" ||
         host == "youtube.com" ||
@@ -80,7 +99,9 @@ internal fun isAllowedYtMusicNavigationUrl(url: String?): Boolean {
         host == "accounts.google.com" ||
         host == "google.com" ||
         host.endsWith(".google.com") ||
+        GOOGLE_COUNTRY_HOST_REGEX.matches(host) ||
         host.endsWith(".googleusercontent.com") ||
+        host == "gstatic.com" ||
         host.endsWith(".gstatic.com")
 }
 
@@ -139,7 +160,9 @@ fun YtMusicLoginScreen(
             Button(
                 enabled = onMusicOrigin && !submitting,
                 onClick = {
-                    val cookies = CookieManager.getInstance().getCookie("$YTM_ORIGIN/").orEmpty()
+                    val cm = CookieManager.getInstance()
+                    runCatching { cm.flush() }
+                    val cookies = cm.getCookie("$YTM_ORIGIN/").orEmpty()
                     missingCookies = !hasYtMusicAuthCookie(cookies)
                     if (!missingCookies) onCaptured(cookies)
                 },
@@ -187,13 +210,19 @@ fun YtMusicLoginScreen(
                                 settings.domStorageEnabled = true
                                 settings.allowFileAccess = false
                                 settings.allowContentAccess = false
+                                settings.userAgentString = settings.userAgentString
+                                    .replace("; wv)", ")")
+                                    .replace(" wv)", ")")
                                 cm.setAcceptThirdPartyCookies(this, true)
 
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(
                                         view: WebView?,
                                         request: WebResourceRequest?
-                                    ): Boolean = !isAllowedYtMusicNavigationUrl(request?.url?.toString())
+                                    ): Boolean = !isAllowedYtMusicNavigationUrl(
+                                        url = request?.url?.toString(),
+                                        isForMainFrame = request?.isForMainFrame ?: true,
+                                    )
 
                                     private fun updateMusicOrigin(url: String?) {
                                         onMusicOrigin = isYtMusicOrigin(url)
