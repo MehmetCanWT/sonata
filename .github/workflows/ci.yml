@@ -130,8 +130,12 @@ jobs:
           tool: cargo-ndk
       - name: Build arm64-v8a native library
         run: |
+          set -euo pipefail
           yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" >/dev/null
           ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/27.2.12479018" ANDROID_NDK_ROOT="${ANDROID_HOME}/ndk/27.2.12479018" cargo ndk -t arm64-v8a -P 31 -o android/app/src/main/jniLibs build -p sonata-android --release --locked
+          LIBCPP="$(find "${ANDROID_HOME}/ndk/27.2.12479018/toolchains/llvm/prebuilt" -path '*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so' -print -quit)"
+          test -s "${LIBCPP}"
+          cp "${LIBCPP}" android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
       - name: Run instrumented Android tests on arm64 emulator
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:

@@ -455,7 +455,12 @@ jobs:
           diff -u android/app/src/main/java/uniffi/sonata_android/sonata_android.kt /tmp/uniffi-check/uniffi/sonata_android/sonata_android.kt
 
       - name: Build Rust UniFFI shared library
-        run: cargo ndk -t arm64-v8a -P 31 -o android/app/src/main/jniLibs build -p sonata-android --release --locked
+        run: |
+          set -euo pipefail
+          cargo ndk -t arm64-v8a -P 31 -o android/app/src/main/jniLibs build -p sonata-android --release --locked
+          LIBCPP="$(find "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt" -path '*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so' -print -quit)"
+          test -s "${LIBCPP}"
+          cp "${LIBCPP}" android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
 
       - name: Build signed Android APK into dist/
         env:
@@ -483,6 +488,8 @@ jobs:
               --console=plain
             cp app/build/outputs/apk/release/app-release.apk "../dist/${APP_NAME}-v${AV}-arm64.apk"
           )
+          unzip -l "dist/${APP_NAME}-v${AV}-arm64.apk" | grep -q "lib/arm64-v8a/libsonata_android.so"
+          unzip -l "dist/${APP_NAME}-v${AV}-arm64.apk" | grep -q "lib/arm64-v8a/libc++_shared.so"
           ls -lh "dist/${APP_NAME}-v${AV}-arm64.apk"
 
       - name: Remove temporary keystore
