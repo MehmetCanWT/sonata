@@ -1014,8 +1014,8 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         )
 
         applyAudioSettings(initialSettings)
-        SmbClient.initCacheDir(application.cacheDir)
         viewModelScope.launch(Dispatchers.IO) {
+            SmbClient.initCacheDir(application.cacheDir)
             val loadedSettings = preferences.ensureLoadedState()
             preferences.hasDiscordToken()
             connectDeviceId
