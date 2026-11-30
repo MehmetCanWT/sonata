@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-30
+
+### Changed
+
+- Android now confirms YouTube Music session import explicitly, supports first-party secure cookies, preserves other WebView sessions, and allows retry after persistence errors.
+- Android uses new Library artwork and a crescent launcher icon.
+- Media diagnostics omit playback URLs and sign-out handles deletion failures.
+
 ## [1.0.12] - 2026-11-30
 
 ### Fixed

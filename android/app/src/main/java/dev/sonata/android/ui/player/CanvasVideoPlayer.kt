@@ -144,7 +144,7 @@ private object CanvasClipFileCache {
         val target = File(dir, "$key.mp4")
         if (target.isFile && target.length() > 0L) {
             target.setLastModified(System.currentTimeMillis())
-            Log.d(TAG, "mp4 cache hit (${target.length()} bytes) for $url")
+            Log.d(TAG, "mp4 cache hit (${target.length()} bytes)")
             return@withContext target
         }
 
@@ -167,12 +167,12 @@ private object CanvasClipFileCache {
                 }
                 val code = conn.responseCode
                 if (code !in 200..299) {
-                    Log.w(TAG, "mp4 download HTTP $code for $url")
+                    Log.w(TAG, "mp4 download HTTP $code")
                     return@withLock null
                 }
                 val declaredLen = conn.contentLengthLong
                 if (declaredLen > MAX_CLIP_BYTES) {
-                    Log.w(TAG, "mp4 exceeds max clip size ($declaredLen bytes) for $url")
+                    Log.w(TAG, "mp4 exceeds max clip size ($declaredLen bytes)")
                     return@withLock null
                 }
 
@@ -201,11 +201,11 @@ private object CanvasClipFileCache {
                     tmp.delete()
                 }
                 trimLru(dir)
-                Log.d(TAG, "mp4 cached ($total bytes in ${System.currentTimeMillis() - started}ms) for $url")
+                Log.d(TAG, "mp4 cached ($total bytes in ${System.currentTimeMillis() - started}ms)")
                 target
             } catch (e: Exception) {
                 tmp.delete()
-                Log.w(TAG, "mp4 download failed for $url: ${e.message}")
+                Log.w(TAG, "mp4 download failed (${e.javaClass.simpleName})")
                 null
             } finally {
                 conn?.disconnect()
@@ -357,7 +357,7 @@ fun CanvasVideoSurface(
     fun markFirstFrameReady(via: String) {
         if (!firstFrameRendered) {
             firstFrameRendered = true
-            Log.d(TAG, "first frame ready ($via) aspect=$videoAspect url=$activeUrl")
+            Log.d(TAG, "first frame ready ($via) aspect=$videoAspect")
             latestOnFirstFrame()
         }
     }
@@ -399,8 +399,7 @@ fun CanvasVideoSurface(
             override fun onPlayerError(error: PlaybackException) {
                 Log.w(
                     TAG,
-                    "player error code=${error.errorCodeName} msg=${error.message} url=$activeUrl retry=$retryAttempt",
-                    error,
+                    "player error code=${error.errorCodeName} retry=$retryAttempt",
                 )
                 firstFrameRendered = false
                 if (candidateIndex + 1 < candidateUrls.size) {
@@ -447,15 +446,15 @@ fun CanvasVideoSurface(
 
         val itemBuilder = MediaItem.Builder()
         if (isHlsUrl) {
-            Log.d(TAG, "prepare HLS url=$activeUrl")
+            Log.d(TAG, "prepare HLS")
             itemBuilder.setUri(activeUrl).setMimeType(MimeTypes.APPLICATION_M3U8)
         } else {
             val localFile = CanvasClipFileCache.getOrDownloadMp4(context, activeUrl)
             if (localFile != null) {
-                Log.d(TAG, "prepare local MP4 file=${localFile.name} source=$activeUrl")
+                Log.d(TAG, "prepare local MP4 file=${localFile.name}")
                 itemBuilder.setUri(Uri.fromFile(localFile)).setMimeType(MimeTypes.VIDEO_MP4)
             } else {
-                Log.d(TAG, "prepare streaming MP4 fallback url=$activeUrl")
+                Log.d(TAG, "prepare streaming MP4 fallback")
                 itemBuilder.setUri(activeUrl)
                 if (path.endsWith(".mp4")) itemBuilder.setMimeType(MimeTypes.VIDEO_MP4)
             }

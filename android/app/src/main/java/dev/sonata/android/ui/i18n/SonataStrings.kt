@@ -404,6 +404,10 @@ data class PlayerStrings(
     val signedInAsStatus: (String) -> String,
     val signedInYtmStatus: String,
     val signInFailedStatus: (String) -> String,
+    val ytmSessionMissing: String,
+    val ytmConfirmLogin: String,
+    val ytmSaveFailed: String,
+    val ytmSignOutFailed: String,
     val signedOutStatus: String,
     val engineInitErrorStatus: (String) -> String,
     val recoveringStreamStatus: String,
@@ -1222,6 +1226,10 @@ data class SonataStrings(
     val signedInAsStatus: (String) -> String get() = player.signedInAsStatus
     val signedInYtmStatus: String get() = player.signedInYtmStatus
     val signInFailedStatus: (String) -> String get() = player.signInFailedStatus
+    val ytmSessionMissing: String get() = player.ytmSessionMissing
+    val ytmConfirmLogin: String get() = player.ytmConfirmLogin
+    val ytmSaveFailed: String get() = player.ytmSaveFailed
+    val ytmSignOutFailed: String get() = player.ytmSignOutFailed
     val signedOutStatus: String get() = player.signedOutStatus
     val engineInitErrorStatus: (String) -> String get() = player.engineInitErrorStatus
     val recoveringStreamStatus: String get() = player.recoveringStreamStatus
@@ -2040,6 +2048,10 @@ val EnglishSonataStrings = SonataStrings(
         signedInAsStatus = { name -> "Signed in as $name" },
         signedInYtmStatus = "Signed in to YouTube Music",
         signInFailedStatus = { msg -> "Sign-in failed: $msg" },
+        ytmSessionMissing = "Finish signing in to YouTube Music and try again.",
+        ytmConfirmLogin = "Tap Sign in to use this account in Sonata.",
+        ytmSaveFailed = "Could not save this session. Try again.",
+        ytmSignOutFailed = "Could not remove the saved session. Try again.",
         signedOutStatus = "Signed out",
         engineInitErrorStatus = { msg -> "Engine init error: $msg" },
         recoveringStreamStatus = "Recovering stream...",
@@ -2858,6 +2870,10 @@ val TurkishSonataStrings = SonataStrings(
         signedInAsStatus = { name -> "$name olarak giriş yapıldı" },
         signedInYtmStatus = "YouTube Music'e giriş yapıldı",
         signInFailedStatus = { msg -> "Giriş başarısız: $msg" },
+        ytmSessionMissing = "YouTube Music girişini tamamlayıp tekrar dene.",
+        ytmConfirmLogin = "Bu hesabı Sonata’da kullanmak için Giriş yap’a dokun.",
+        ytmSaveFailed = "Oturum kaydedilemedi. Tekrar dene.",
+        ytmSignOutFailed = "Kayıtlı oturum silinemedi. Tekrar dene.",
         signedOutStatus = "Çıkış yapıldı",
         engineInitErrorStatus = { msg -> "Motor başlatma hatası: $msg" },
         recoveringStreamStatus = "Akış kurtarılıyor...",
@@ -3723,6 +3739,10 @@ val RussianSonataStrings = SonataStrings(
         signedInAsStatus = { name -> "Вход выполнен: $name" },
         signedInYtmStatus = "Выполнен вход в YouTube Music",
         signInFailedStatus = { msg -> "Ошибка входа: $msg" },
+        ytmSessionMissing = "Завершите вход в YouTube Music и повторите попытку.",
+        ytmConfirmLogin = "Нажмите «Войти», чтобы использовать этот аккаунт в Sonata.",
+        ytmSaveFailed = "Не удалось сохранить сеанс. Повторите попытку.",
+        ytmSignOutFailed = "Не удалось удалить сеанс. Повторите попытку.",
         signedOutStatus = "Выход выполнен",
         engineInitErrorStatus = { msg -> "Ошибка запуска движка: $msg" },
         recoveringStreamStatus = "Восстановление потока...",

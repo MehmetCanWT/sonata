@@ -408,6 +408,8 @@ data class SonataUiState(
     val refreshing: Boolean = false,
     val status: String = "",
     val authInitialized: Boolean = false,
+    val loginSubmitting: Boolean = false,
+    val loginError: String? = null,
     val signedIn: Boolean = false,
     val accountProfile: AndroidAccountProfile? = null,
     val showLoginSheet: Boolean = false,
@@ -558,7 +560,8 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         val cachedAtMs: Long,
     )
 
-    private val engineDeferred = CompletableDeferred<SonataEngineGateway>()
+    @Volatile
+    private var engineDeferred = CompletableDeferred<SonataEngineGateway>()
     private val cipherSolver = WebViewJsCipherSolver(application)
 
     internal val streamCache = ConcurrentHashMap<String, CachedStream>()
@@ -1341,12 +1344,15 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 )
             }.getOrElse { err ->
+                engineDeferred.cancel(CancellationException("Engine initialization failed"))
                 Log.e("SonataEngine", "Failed to initialize SonataAndroidEngine", err)
                 _uiState.update {
                     it.copy(
                         loading = false,
                         authInitialized = true,
-                        status = uiStrings().engineInitErrorStatus(err.message.orEmpty()),
+                        loginSubmitting = false,
+                        loginError = uiStrings().engineInitErrorStatus(uiStrings().retry),
+                        status = uiStrings().engineInitErrorStatus(uiStrings().retry),
                     )
                 }
                 return@launch
@@ -2331,7 +2337,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openLoginSheet() {
-        _uiState.update { it.copy(showLoginSheet = true, showSettingsSheet = false) }
+        _uiState.update { it.copy(showLoginSheet = true, showSettingsSheet = false, loginError = null) }
     }
 
     fun dismissLoginSheet() {
@@ -2725,13 +2731,18 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun completeLogin(cookieHeader: String) {
+        if (_uiState.value.loginSubmitting) return
+        if (engineDeferred.isCancelled) {
+            engineDeferred = CompletableDeferred()
+            startColdLaunchBootstrap(getApplication(), _uiState.value.supports120Hz)
+        }
+        _uiState.update { it.copy(loginSubmitting = true, loginError = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            val engine = requireEngine()
             val s = uiStrings()
             _uiState.update {
-                it.copy(showLoginSheet = false, loading = true, status = s.signingInYtmStatus)
+                it.copy(status = s.signingInYtmStatus)
             }
-            runSuspendCatching { engine.setYtmCookieHeader(cookieHeader) }
+            runSuspendCatching { requireEngine().setYtmCookieHeader(cookieHeader) }
                 .onSuccess { profile ->
                     streamCache.clear()
                     artistPageCache.clear()
@@ -2772,6 +2783,8 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     fullHomeShelves = emptyList()
                     _uiState.update {
                         it.copy(
+                            showLoginSheet = false,
+                            loginSubmitting = false,
                             authInitialized = true,
                             signedIn = true,
                             accountProfile = profile,
@@ -2797,9 +2810,9 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     refreshRadioRateLimited(forceManual = true)
                     refreshListeningHistory()
                 }
-                .onFailure { err ->
+                .onFailure {
                     _uiState.update {
-                        it.copy(loading = false, status = s.signInFailedStatus(err.message.orEmpty()))
+                        it.copy(loginSubmitting = false, loginError = s.ytmSaveFailed, status = s.ytmSaveFailed)
                     }
                 }
         }
@@ -2809,6 +2822,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             val engine = requireEngine()
             engine.signOut()
+            if (engine.isSignedIn()) {
+                _uiState.update { it.copy(status = uiStrings().ytmSignOutFailed) }
+                return@launch
+            }
             streamCache.clear()
             clearAccountLastPlayedHistoryImpl()
             _lastPlayedTracks.value = emptyList()

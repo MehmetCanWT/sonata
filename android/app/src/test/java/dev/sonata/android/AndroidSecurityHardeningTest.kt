@@ -160,6 +160,8 @@ class AndroidSecurityHardeningTest {
         assertFalse(isYtMusicOrigin("https://music.youtube.com:8443/"))
         assertTrue(hasYtMusicAuthCookie("PREF=example; SAPISID=test"))
         assertTrue(hasYtMusicAuthCookie("__Secure-3PAPISID=test"))
+        assertTrue(hasYtMusicAuthCookie("__Secure-1PAPISID=test"))
+        assertFalse(hasYtMusicAuthCookie("__Secure-1PAPISID= "))
         assertFalse(hasYtMusicAuthCookie("PREF=SAPISID=test; SAPISID= "))
         assertFalse(hasYtMusicAuthCookie("OTHER_SAPISID=test"))
     }

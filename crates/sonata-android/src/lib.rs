@@ -1942,7 +1942,7 @@ impl SonataAndroidEngine {
         .unwrap_or_default()
     }
 
-    /// Installs YouTube Music WebView cookies, persists them privately, and returns the account profile.
+    /// Installs YouTube Music WebView cookies, persists them privately, and activates the session before profile discovery.
     pub async fn set_ytm_cookie_header(
         &self,
         cookie_header: String,
@@ -1958,6 +1958,8 @@ impl SonataAndroidEngine {
         let cache_db_for_clear = self.cache_db.clone();
         tokio::task::spawn_blocking(move || {
             cookies_for_save.save_ytm_header(&paths_for_save)?;
+            remove_cached_json_from(&paths_for_save.cache_dir, CACHE_PROFILE_FILE);
+            remove_cached_json_from(&paths_for_save.cache_dir, CACHE_PLAYLISTS_FILE);
             if let Some(ref db) = cache_db_for_clear {
                 db.clear_stream_cache();
             }
@@ -1985,7 +1987,6 @@ impl SonataAndroidEngine {
             bridge,
             &lang,
         );
-        let ytm = next_session.ytm.clone();
         {
             let mut guard = self
                 .session
@@ -1994,20 +1995,8 @@ impl SonataAndroidEngine {
             *guard = next_session;
         }
 
-        let profile = ytm
-            .fetch_account_profile()
-            .await
-            .ok()
-            .map(AndroidAccountProfile::from);
-        if let Some(ref prof) = profile {
-            let cache_dir = self.paths.cache_dir.clone();
-            let prof_clone = prof.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                save_cached_json_in(&cache_dir, CACHE_PROFILE_FILE, &prof_clone);
-            })
-            .await;
-        }
-        Ok(profile)
+        // Home refresh fetches the profile after the local session is ready.
+        Ok(None)
     }
 
     /// Fetches the signed-in YouTube Music account profile, if authenticated.
@@ -2036,16 +2025,20 @@ impl SonataAndroidEngine {
     pub async fn sign_out(&self) {
         let paths = self.paths.clone();
         let cache_db = self.cache_db.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            ExtractedCookies::clear_saved_ytm_header(&paths);
+        let cleared = tokio::task::spawn_blocking(move || {
+            ExtractedCookies::clear_saved_ytm_header(&paths)?;
             remove_cached_json_from(&paths.cache_dir, CACHE_PROFILE_FILE);
             remove_cached_json_from(&paths.cache_dir, CACHE_HOME_FILE);
             remove_cached_json_from(&paths.cache_dir, CACHE_PLAYLISTS_FILE);
             if let Some(ref db) = cache_db {
                 db.clear_stream_cache();
             }
+            Ok::<_, std::io::Error>(())
         })
         .await;
+        if !matches!(cleared, Ok(Ok(()))) {
+            return;
+        }
 
         let bridge = self
             .cipher_bridge
@@ -4274,9 +4267,11 @@ mod tests {
         assert!(!engine.is_signed_in());
         fs::remove_dir(&session_path).unwrap();
 
-        ExtractedCookies::from_ytm_cookie_header("SAPISID=test")
-            .save_ytm_header(&engine.paths)
+        engine
+            .set_ytm_cookie_header("__Secure-1PAPISID=test".to_string())
+            .await
             .unwrap();
+        assert!(engine.is_signed_in());
         drop(engine);
         let engine = SonataAndroidEngine::new(
             cfg_dir.to_string_lossy().into_owned(),

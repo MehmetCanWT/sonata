@@ -799,11 +799,13 @@ private fun SonataAppContent(
     }
 
     if (state.showLoginSheet) {
-        BackHandler { vm.dismissLoginSheet() }
+        BackHandler { if (!state.loginSubmitting) vm.dismissLoginSheet() }
         YtMusicLoginScreen(
             onCaptured = vm::completeLogin,
             onDismiss = vm::dismissLoginSheet,
             freshSignIn = true,
+            submitting = state.loginSubmitting,
+            submissionError = state.loginError,
         )
         return
     }

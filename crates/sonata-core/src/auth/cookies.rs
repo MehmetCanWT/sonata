@@ -174,9 +174,11 @@ impl ExtractedCookies {
         parsed.has_ytm_auth().then_some(parsed)
     }
 
-    pub fn clear_saved_ytm_header(paths: &CorePaths) {
-        let path = paths.ytm_session_cookie_path();
-        let _ = fs::remove_file(path);
+    pub fn clear_saved_ytm_header(paths: &CorePaths) -> std::io::Result<()> {
+        match fs::remove_file(paths.ytm_session_cookie_path()) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
     }
 }
 
