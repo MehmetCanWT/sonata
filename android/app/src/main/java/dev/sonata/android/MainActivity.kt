@@ -1038,6 +1038,11 @@ private fun SonataAppContent(
                                 vm.reorderCollectionTrack(bid, fromIndex, toIndex)
                             }
                         },
+                        onRemoveTrack = state.collectionBrowseId?.takeIf { vm.canRemoveTrackFromCollection(it) }?.let { bid ->
+                            { track ->
+                                vm.removeTrackFromCollection(bid, track)
+                            }
+                        },
                         onExitReordering = { isReorderingCollection = false },
                     )
                 }
@@ -1562,6 +1567,15 @@ private fun SonataAppContent(
                 onToggleDislike = { t -> vm.toggleDislikeTrack(t) },
                 onShareInApp = { t -> shareTarget = SonataShareTarget.Track(t) },
                 onAddToPlaylist = { t -> vm.openAddToPlaylist(listOf(t)) },
+                onRemoveFromPlaylist = state.collectionBrowseId
+                    ?.takeIf { bid ->
+                        state.collectionTitle != null &&
+                            vm.canRemoveTrackFromCollection(bid) &&
+                            activeTarget?.track?.id?.let { tid -> state.collectionTracks.any { it.id == tid } } == true
+                    }
+                    ?.let { bid ->
+                        { t -> vm.removeTrackFromCollection(bid, t) }
+                    },
                 onStartRadio = { t -> vm.startQuickRadio(t) },
                 onPlayNext = { t -> vm.playNext(t) },
                 onAddToQueue = { t -> vm.addToQueue(t) },
@@ -1687,6 +1701,15 @@ private fun SonataAppContent(
                 },
                 onOpenArtist = { t -> vm.openArtist("", t.artist) },
                 onSongInfo = { showAudioPipeline = true },
+                onRemoveFromPlaylist = state.collectionBrowseId
+                    ?.takeIf { bid ->
+                        state.collectionTitle != null &&
+                            vm.canRemoveTrackFromCollection(bid) &&
+                            targetTrack?.id?.let { tid -> state.collectionTracks.any { it.id == tid } } == true
+                    }
+                    ?.let { bid ->
+                        { t -> vm.removeTrackFromCollection(bid, t) }
+                    },
                 onRemoveFromLastPlayed = vm::removeFromLastPlayed,
                 onPlayCollection = { col ->
                     if (col.browseId == state.collectionBrowseId && state.collectionTracks.isNotEmpty()) {

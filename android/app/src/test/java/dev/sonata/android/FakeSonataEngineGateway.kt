@@ -237,6 +237,14 @@ class FakeSonataEngineGateway : SonataEngineGateway {
         ytmPlaylistAddsLog.add(playlistId to videoIds)
     }
 
+    override suspend fun removeTrackFromPlaylist(
+        playlistId: String,
+        videoId: String,
+        setVideoId: String?,
+    ) {
+        // No-op in unit tests.
+    }
+
     override suspend fun createPlaylist(
         title: String,
         description: String,

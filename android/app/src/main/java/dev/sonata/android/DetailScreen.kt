@@ -113,6 +113,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -625,6 +626,7 @@ internal fun DetailScreen(
     onMoreOptions: (() -> Unit)? = null,
     onOpenArtist: ((String) -> Unit)? = null,
     onMoveTrack: ((fromIndex: Int, toIndex: Int) -> Unit)? = null,
+    onRemoveTrack: ((AndroidTrack) -> Unit)? = null,
     onExitReordering: () -> Unit = {},
 ) {
     val themeTokens = LocalLunariaColors.current
@@ -847,15 +849,24 @@ internal fun DetailScreen(
                         }
                     }
                 } else {
+                    val stableTrackKeys = buildList(state.collectionTracks.size) {
+                        val seen = HashMap<String, Int>(state.collectionTracks.size)
+                        for (t in state.collectionTracks) {
+                            val occ = seen.getOrDefault(t.id, 0)
+                            seen[t.id] = occ + 1
+                            add(if (occ == 0) t.id else "${t.id}#$occ")
+                        }
+                    }
                     itemsIndexed(
                         items = state.collectionTracks,
-                        key = { idx, track -> "${track.id}_$idx" },
+                        key = { idx, _ -> stableTrackKeys[idx] },
                         contentType = { _, _ -> if (isReordering) "detail_track_reorder" else "detail_track" },
                     ) { idx, track ->
                         val activeId = state.activeTrack?.id
                         val current = activeId != null && track.id == activeId
                         if (isReordering && onMoveTrack != null) {
                             ReorderableDetailTrackRow(
+                                stableKey = stableTrackKeys[idx],
                                 track = track,
                                 index = idx,
                                 totalCount = state.collectionTracks.size,
@@ -866,6 +877,7 @@ internal fun DetailScreen(
                                 dividerColor = palette.divider,
                                 showDivider = themeTokens.isMoonflower || themeTokens.isBasic,
                                 onMove = onMoveTrack,
+                                onRemove = onRemoveTrack?.let { remove -> { remove(track) } },
                             )
                         } else {
                             Column(modifier = Modifier.padding(horizontal = PAGE_GUTTER)) {
@@ -930,6 +942,7 @@ internal fun DetailScreen(
 
 @Composable
 private fun ReorderableDetailTrackRow(
+    stableKey: String,
     track: AndroidTrack,
     index: Int,
     totalCount: Int,
@@ -940,20 +953,28 @@ private fun ReorderableDetailTrackRow(
     dividerColor: Color,
     showDivider: Boolean,
     onMove: (fromIndex: Int, toIndex: Int) -> Unit,
+    onRemove: (() -> Unit)? = null,
 ) {
     val haptics = LocalHapticFeedback.current
     val tokens = LocalLunariaColors.current
     val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
     val density = LocalDensity.current
-    val rowHeightPx = with(density) { 64.dp.toPx() }
-    var dragOffsetY by remember(track.id, index) { mutableFloatStateOf(0f) }
-    var isDragging by remember(track.id, index) { mutableStateOf(false) }
-    var currentIndex by remember(index) { mutableIntStateOf(index) }
+    val fallbackRowHeightPx = with(density) { 64.dp.toPx() }
+    var rowHeightPx by remember(stableKey) { mutableFloatStateOf(fallbackRowHeightPx) }
+    var dragOffsetY by remember(stableKey) { mutableFloatStateOf(0f) }
+    var isDragging by remember(stableKey) { mutableStateOf(false) }
+    var activeDragIndex by remember(stableKey) { mutableIntStateOf(index) }
+    val latestIndex by rememberUpdatedState(index)
+    val latestTotalCount by rememberUpdatedState(totalCount)
+    val latestOnMove by rememberUpdatedState(onMove)
     val thumbBorder = if (tokens.isDark) Color.White.copy(alpha = 0.16f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
 
     Column(
         modifier = Modifier
             .padding(horizontal = PAGE_GUTTER)
+            .onSizeChanged { size ->
+                if (size.height > 0) rowHeightPx = size.height.toFloat()
+            }
             .zIndex(if (isDragging) 4f else 0f)
             .graphicsLayer {
                 translationY = dragOffsetY
@@ -970,14 +991,15 @@ private fun ReorderableDetailTrackRow(
                 .padding(vertical = 6.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Drag handle supporting smooth vertical drag-to-reorder
+            // Drag handle supporting continuous vertical drag-to-reorder across multiple rows
             Box(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(CircleShape)
-                    .pointerInput(track.id, totalCount) {
+                    .pointerInput(stableKey) {
                         detectVerticalDragGestures(
                             onDragStart = {
+                                activeDragIndex = latestIndex
                                 isDragging = true
                                 dragOffsetY = 0f
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -993,21 +1015,23 @@ private fun ReorderableDetailTrackRow(
                             onVerticalDrag = { change, dragAmount ->
                                 change.consume()
                                 dragOffsetY += dragAmount
-                                val stepThreshold = rowHeightPx * 0.72f
-                                if (dragOffsetY > stepThreshold && currentIndex < totalCount - 1) {
-                                    val from = currentIndex
-                                    val to = currentIndex + 1
-                                    currentIndex = to
-                                    dragOffsetY -= rowHeightPx
+                                val stepPx = rowHeightPx.coerceAtLeast(1f)
+                                val stepThreshold = stepPx * 0.65f
+                                while (dragOffsetY > stepThreshold && activeDragIndex < latestTotalCount - 1) {
+                                    val from = activeDragIndex
+                                    val to = from + 1
+                                    activeDragIndex = to
+                                    dragOffsetY -= stepPx
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onMove(from, to)
-                                } else if (dragOffsetY < -stepThreshold && currentIndex > 0) {
-                                    val from = currentIndex
-                                    val to = currentIndex - 1
-                                    currentIndex = to
-                                    dragOffsetY += rowHeightPx
+                                    latestOnMove(from, to)
+                                }
+                                while (dragOffsetY < -stepThreshold && activeDragIndex > 0) {
+                                    val from = activeDragIndex
+                                    val to = from - 1
+                                    activeDragIndex = to
+                                    dragOffsetY += stepPx
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onMove(from, to)
+                                    latestOnMove(from, to)
                                 }
                             },
                         )
@@ -1107,6 +1131,25 @@ private fun ReorderableDetailTrackRow(
                         tint = if (canMoveDown) primaryInk else secondaryInk.copy(alpha = 0.30f),
                         modifier = Modifier.size(18.dp),
                     )
+                }
+                if (onRemove != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onRemove()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = dev.sonata.android.ui.components.TrackTrashIcon,
+                            contentDescription = strings.removeFromPlaylist,
+                            tint = secondaryInk,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
                 }
             }
         }

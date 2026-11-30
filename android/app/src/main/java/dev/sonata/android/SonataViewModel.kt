@@ -566,6 +566,8 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     @Volatile
     private var engineInitFailed = false
     private val bootstrapInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    internal val playlistReorderMutex = kotlinx.coroutines.sync.Mutex()
+    internal val playlistReorderGen = java.util.concurrent.atomic.AtomicLong(0L)
     private val cipherSolver = WebViewJsCipherSolver(application)
 
     internal val streamCache = ConcurrentHashMap<String, CachedStream>()
@@ -2605,6 +2607,17 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     fun reorderCollectionTrack(browseId: String, fromIndex: Int, toIndex: Int) =
         reorderCollectionTrackImpl(browseId, fromIndex, toIndex)
+
+    fun canRemoveTrackFromCollection(browseId: String?): Boolean =
+        !browseId.isNullOrBlank() && (
+            browseId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) ||
+                browseId.startsWith(LOCAL_PLAYLIST_PREFIX) ||
+                browseId == DISLIKED_PLAYLIST_ID ||
+                isOwnedEditablePlaylist(browseId)
+            )
+
+    fun removeTrackFromCollection(browseId: String, track: AndroidTrack) =
+        removeTrackFromCollectionImpl(browseId, track)
 
     fun openAddToPlaylist(tracks: List<AndroidTrack>) = openAddToPlaylistImpl(tracks)
 

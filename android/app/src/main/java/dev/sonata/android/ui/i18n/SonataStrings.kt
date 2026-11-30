@@ -111,6 +111,8 @@ data class CommonStrings(
     val addedTracksToPlaylistsCount: (Int, Int) -> String,
     val addedToSomePlaylists: (Int, Int) -> String,
     val couldNotAddToPlaylist: String,
+    val removedFromPlaylistStatus: String,
+    val couldNotRemoveFromPlaylist: String,
     val noTracksInCollection: (String) -> String,
     val loadingNamedStatus: (String) -> String,
     val openingNamedStatus: (String) -> String,
@@ -347,6 +349,7 @@ data class PlayerStrings(
     val playNext: String,
     val addToQueue: String,
     val addToPlaylist: String,
+    val removeFromPlaylist: String,
     val startRadio: String,
     val goToAlbum: String,
     val goToArtist: String,
@@ -931,6 +934,8 @@ data class SonataStrings(
     val addedTracksToPlaylistsCount: (Int, Int) -> String get() = common.addedTracksToPlaylistsCount
     val addedToSomePlaylists: (Int, Int) -> String get() = common.addedToSomePlaylists
     val couldNotAddToPlaylist: String get() = common.couldNotAddToPlaylist
+    val removedFromPlaylistStatus: String get() = common.removedFromPlaylistStatus
+    val couldNotRemoveFromPlaylist: String get() = common.couldNotRemoveFromPlaylist
     val noTracksInCollection: (String) -> String get() = common.noTracksInCollection
     val loadingNamedStatus: (String) -> String get() = common.loadingNamedStatus
     val openingNamedStatus: (String) -> String get() = common.openingNamedStatus
@@ -1163,6 +1168,7 @@ data class SonataStrings(
     val playNext: String get() = player.playNext
     val addToQueue: String get() = player.addToQueue
     val addToPlaylist: String get() = player.addToPlaylist
+    val removeFromPlaylist: String get() = player.removeFromPlaylist
     val startRadio: String get() = player.startRadio
     val goToAlbum: String get() = player.goToAlbum
     val goToArtist: String get() = player.goToArtist
@@ -1728,6 +1734,8 @@ val EnglishSonataStrings = SonataStrings(
         addedTracksToPlaylistsCount = { tracks, playlists -> "Added $tracks tracks to $playlists playlist(s)" },
         addedToSomePlaylists = { ok, total -> "Added to $ok of $total playlists" },
         couldNotAddToPlaylist = "Could not add to playlist",
+        removedFromPlaylistStatus = "Removed from playlist",
+        couldNotRemoveFromPlaylist = "Could not remove from playlist",
         noTracksInCollection = { title -> "No tracks found in $title" },
         loadingNamedStatus = { title -> "Loading $title..." },
         openingNamedStatus = { title -> "Opening $title..." },
@@ -1985,6 +1993,7 @@ val EnglishSonataStrings = SonataStrings(
         playNext = "Play Next",
         addToQueue = "Add to Queue",
         addToPlaylist = "Add to Playlist",
+        removeFromPlaylist = "Remove from Playlist",
         startRadio = "Start Radio",
         goToAlbum = "Go to Album",
         goToArtist = "Go to Artist",
@@ -2559,6 +2568,8 @@ val TurkishSonataStrings = SonataStrings(
         addedTracksToPlaylistsCount = { tracks, playlists -> "$tracks parça $playlists çalma listesine eklendi" },
         addedToSomePlaylists = { ok, total -> "$ok / $total çalma listesine eklendi" },
         couldNotAddToPlaylist = "Çalma listesine eklenemedi",
+        removedFromPlaylistStatus = "Çalma listesinden kaldırıldı",
+        couldNotRemoveFromPlaylist = "Çalma listesinden kaldırılamadı",
         noTracksInCollection = { title -> "$title içinde parça bulunamadı" },
         loadingNamedStatus = { title -> "$title yükleniyor..." },
         openingNamedStatus = { title -> "$title açılıyor..." },
@@ -2811,6 +2822,7 @@ val TurkishSonataStrings = SonataStrings(
         playNext = "Sonra Oynat",
         addToQueue = "Sıraya Ekle",
         addToPlaylist = "Çalma Listesine Ekle",
+        removeFromPlaylist = "Çalma Listesinden Kaldır",
         startRadio = "Radyoyu Başlat",
         goToAlbum = "Albüme Git",
         goToArtist = "Sanatçıya Git",
@@ -3381,6 +3393,8 @@ val RussianSonataStrings = SonataStrings(
         addedTracksToPlaylistsCount = { tracks, playlists -> "Добавлено треков: $tracks, плейлистов: $playlists" },
         addedToSomePlaylists = { ok, total -> "Добавлено в $ok из $total плейлистов" },
         couldNotAddToPlaylist = "Не удалось добавить в плейлист",
+        removedFromPlaylistStatus = "Удалено из плейлиста",
+        couldNotRemoveFromPlaylist = "Не удалось удалить из плейлиста",
         noTracksInCollection = { title -> "В «$title» треки не найдены" },
         loadingNamedStatus = { title -> "Загрузка: $title..." },
         openingNamedStatus = { title -> "Открытие: $title..." },
@@ -3671,6 +3685,7 @@ val RussianSonataStrings = SonataStrings(
         playNext = "Слушать далее",
         addToQueue = "Добавить в очередь",
         addToPlaylist = "В плейлист",
+        removeFromPlaylist = "Удалить из плейлиста",
         startRadio = "Включить радио",
         goToAlbum = "К альбому",
         goToArtist = "К исполнителю",

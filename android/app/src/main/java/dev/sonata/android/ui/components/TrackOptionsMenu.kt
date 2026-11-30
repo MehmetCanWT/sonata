@@ -108,6 +108,7 @@ fun TrackOptionsMenu(
     onToggleDislike: (AndroidTrack) -> Unit = {},
     onShareInApp: (AndroidTrack) -> Unit = {},
     onAddToPlaylist: (AndroidTrack) -> Unit = {},
+    onRemoveFromPlaylist: ((AndroidTrack) -> Unit)? = null,
     onStartRadio: (AndroidTrack) -> Unit = {},
     onPlayNext: (AndroidTrack) -> Unit = {},
     onAddToQueue: (AndroidTrack) -> Unit = {},
@@ -280,6 +281,16 @@ fun TrackOptionsMenu(
                             onAddToPlaylist(currentTrack)
                         },
                     )
+                    if (onRemoveFromPlaylist != null) {
+                        TrackMenuRow(
+                            icon = TrackTrashIcon,
+                            title = strings.removeFromPlaylist,
+                            onClick = {
+                                onRemoveFromPlaylist(currentTrack)
+                                onDismiss()
+                            },
+                        )
+                    }
 
                     HorizontalDivider(
                         color = TrackMenuDivider,

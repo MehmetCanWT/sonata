@@ -955,6 +955,8 @@ internal open class UniffiVTableCallbackInterfaceAndroidJsCipherSolver(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1097,6 +1099,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_record_listening_s
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_remove_from_listening_history(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_remove_track_from_personal_playlist(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_remove_track_from_playlist(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_rename_personal_playlist(
 ): Short
@@ -1363,6 +1367,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_record_listening_stat(`p
 fun uniffi_sonata_android_fn_method_sonataandroidengine_remove_from_listening_history(`ptr`: Pointer,`videoId`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_remove_track_from_personal_playlist(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,`trackId`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_remove_track_from_playlist(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,`videoId`: RustBuffer.ByValue,`setVideoId`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_rename_personal_playlist(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,`newName`: RustBuffer.ByValue,
 ): Long
@@ -1758,6 +1764,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_remove_track_from_personal_playlist() != 19078.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_remove_track_from_playlist() != 22888.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_rename_personal_playlist() != 56253.toShort()) {
@@ -2756,6 +2765,11 @@ public interface SonataAndroidEngineInterface {
      * Removes a track by ID from a locally persisted personal playlist.
      */
     suspend fun `removeTrackFromPersonalPlaylist`(`playlistId`: kotlin.String, `trackId`: kotlin.String): AndroidPersonalPlaylist
+    
+    /**
+     * Removes a track from a user-owned YouTube Music playlist, resolving `set_video_id` when omitted.
+     */
+    suspend fun `removeTrackFromPlaylist`(`playlistId`: kotlin.String, `videoId`: kotlin.String, `setVideoId`: kotlin.String?)
     
     /**
      * Renames an existing locally persisted personal playlist.
@@ -4556,6 +4570,31 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterTypeAndroidPersonalPlaylist.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Removes a track from a user-owned YouTube Music playlist, resolving `set_video_id` when omitted.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `removeTrackFromPlaylist`(`playlistId`: kotlin.String, `videoId`: kotlin.String, `setVideoId`: kotlin.String?) {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_remove_track_from_playlist(
+                thisPtr,
+                FfiConverterString.lower(`playlistId`),FfiConverterString.lower(`videoId`),FfiConverterOptionalString.lower(`setVideoId`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )

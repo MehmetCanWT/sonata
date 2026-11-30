@@ -120,6 +120,7 @@ interface SonataEngineGateway {
     suspend fun setArtistSubscription(channelId: String, subscribed: Boolean)
     suspend fun reportPlayback(videoId: String, playlistId: String?, durationSecs: ULong?)
     suspend fun addTracksToPlaylist(playlistId: String, videoIds: List<String>)
+    suspend fun removeTrackFromPlaylist(playlistId: String, videoId: String, setVideoId: String? = null)
     suspend fun createPlaylist(title: String, description: String, videoIds: List<String>): String
     suspend fun setPlaylistSaved(playlistId: String, saved: Boolean)
     suspend fun editPlaylistMetadata(
@@ -384,6 +385,12 @@ class NativeSonataEngineGateway(
 
     override suspend fun addTracksToPlaylist(playlistId: String, videoIds: List<String>) =
         engine.addTracksToPlaylist(playlistId, videoIds)
+
+    override suspend fun removeTrackFromPlaylist(
+        playlistId: String,
+        videoId: String,
+        setVideoId: String?,
+    ) = engine.removeTrackFromPlaylist(playlistId, videoId, setVideoId)
 
     override suspend fun createPlaylist(
         title: String,

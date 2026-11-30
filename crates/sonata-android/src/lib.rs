@@ -2408,6 +2408,38 @@ impl SonataAndroidEngine {
         Ok(())
     }
 
+    /// Removes a track from a user-owned YouTube Music playlist, resolving `set_video_id` when omitted.
+    pub async fn remove_track_from_playlist(
+        &self,
+        playlist_id: String,
+        video_id: String,
+        set_video_id: Option<String>,
+    ) -> Result<(), SonataAndroidError> {
+        let ytm = self.current_ytm();
+        let resolved_set_id = match set_video_id.filter(|s| !s.trim().is_empty()) {
+            Some(id) => id,
+            None => {
+                let mut found: Option<String> = None;
+                let target_id = video_id.as_str();
+                ytm.fetch_playlist_tracks_progressive(&playlist_id, |batch, _| {
+                    if found.is_none() {
+                        if let Some(track) = batch.into_iter().find(|t| t.id == target_id) {
+                            found = track.set_video_id;
+                        }
+                    }
+                })
+                .await?;
+                found.ok_or_else(|| SonataAndroidError::NotFound {
+                    reason: "Track entry could not be resolved in this YouTube Music playlist"
+                        .to_string(),
+                })?
+            }
+        };
+        ytm.remove_from_playlist(&playlist_id, &video_id, &resolved_set_id)
+            .await?;
+        Ok(())
+    }
+
     /// Creates a new private YouTube Music playlist and optionally seeds it with `video_ids`.
     pub async fn create_playlist(
         &self,

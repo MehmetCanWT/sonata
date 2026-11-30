@@ -132,6 +132,7 @@ fun HeldContextMenu(
     onOpenAlbum: (AndroidTrack) -> Unit = {},
     onOpenArtist: (AndroidTrack) -> Unit = {},
     onSongInfo: (AndroidTrack) -> Unit = {},
+    onRemoveFromPlaylist: ((AndroidTrack) -> Unit)? = null,
     onRemoveFromLastPlayed: ((AndroidTrack) -> Unit)? = null,
     // Album / Playlist actions
     onPlayCollection: (HeldContextTarget.AlbumOrPlaylistCard) -> Unit = {},
@@ -255,6 +256,7 @@ fun HeldContextMenu(
                         onOpenAlbum = onOpenAlbum,
                         onOpenArtist = onOpenArtist,
                         onSongInfo = onSongInfo,
+                        onRemoveFromPlaylist = onRemoveFromPlaylist,
                         onRemoveFromLastPlayed = onRemoveFromLastPlayed,
                         onPlayCollection = onPlayCollection,
                         onShuffleCollection = onShuffleCollection,
@@ -297,6 +299,7 @@ fun HeldContextMenu(
                         onOpenAlbum = onOpenAlbum,
                         onOpenArtist = onOpenArtist,
                         onSongInfo = onSongInfo,
+                        onRemoveFromPlaylist = onRemoveFromPlaylist,
                         onRemoveFromLastPlayed = onRemoveFromLastPlayed,
                         onPlayCollection = onPlayCollection,
                         onShuffleCollection = onShuffleCollection,
@@ -604,6 +607,7 @@ private fun HeldActionMenuCard(
     onOpenAlbum: (AndroidTrack) -> Unit,
     onOpenArtist: (AndroidTrack) -> Unit,
     onSongInfo: (AndroidTrack) -> Unit,
+    onRemoveFromPlaylist: ((AndroidTrack) -> Unit)? = null,
     onRemoveFromLastPlayed: ((AndroidTrack) -> Unit)? = null,
     onPlayCollection: (HeldContextTarget.AlbumOrPlaylistCard) -> Unit,
     onShuffleCollection: (HeldContextTarget.AlbumOrPlaylistCard) -> Unit,
@@ -716,6 +720,16 @@ private fun HeldActionMenuCard(
                         onAddTrackToPlaylist(track)
                     },
                 )
+                if (onRemoveFromPlaylist != null) {
+                    TrackMenuRow(
+                        icon = TrackTrashIcon,
+                        title = strings.removeFromPlaylist,
+                        onClick = {
+                            onRemoveFromPlaylist(track)
+                            onDismiss()
+                        },
+                    )
+                }
 
                 HorizontalDivider(
                     color = TrackMenuDivider,

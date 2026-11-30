@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -1244,6 +1245,7 @@ internal fun SonataViewModel.reorderCollectionTrackImpl(
 ) {
     val currentTracks = _uiState.value.collectionTracks
     if (fromIndex == toIndex || fromIndex !in currentTracks.indices || toIndex !in currentTracks.indices) return
+    val reorderGen = playlistReorderGen.incrementAndGet()
     val reordered = moveTrackInList(currentTracks, fromIndex, toIndex)
     _uiState.update { state ->
         if (state.collectionBrowseId == browseId) {
@@ -1253,50 +1255,175 @@ internal fun SonataViewModel.reorderCollectionTrackImpl(
         }
     }
     viewModelScope.launch(Dispatchers.IO) {
-        when {
-            browseId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) -> {
-                val engine = requireEngine()
-                runSuspendCatching {
-                    engine.reorderPersonalPlaylistTrack(browseId, fromIndex, toIndex)
-                }.onSuccess { updated ->
-                    val updatedList = personalPlaylistsCache.map { if (it.id == updated.id) updated else it }
-                    personalPlaylistsCache = updatedList
+        playlistReorderMutex.withLock {
+            when {
+                browseId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) -> {
+                    val engine = requireEngine()
+                    runSuspendCatching {
+                        engine.reorderPersonalPlaylistTrack(browseId, fromIndex, toIndex)
+                    }.onSuccess { updated ->
+                        val updatedList = personalPlaylistsCache.map { if (it.id == updated.id) updated else it }
+                        personalPlaylistsCache = updatedList
+                        val isLatest = playlistReorderGen.get() == reorderGen
+                        _uiState.update { state ->
+                            val baseRemote = state.playlists.filterNot {
+                                it.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) || it.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)
+                            }
+                            state.copy(
+                                personalPlaylists = updatedList,
+                                playlists = mergePlaylistsWithLocalImpl(baseRemote, updatedList),
+                                collectionTracks = if (isLatest && state.collectionBrowseId == browseId) {
+                                    updated.tracks
+                                } else {
+                                    state.collectionTracks
+                                },
+                            )
+                        }
+                    }.onFailure { err ->
+                        Log.w("SonataLibrary", "Personal playlist reorder failed id=$browseId: ${err.message}")
+                    }
+                }
+                browseId.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) -> {
+                    synchronized(localPlaylistsLock) {
+                        val entries = loadLocalPlaylistsLockedImpl().toMutableList()
+                        val idx = entries.indexOfFirst { it.id == browseId }
+                        if (idx >= 0) {
+                            val existing = entries[idx]
+                            entries[idx] = existing.copy(tracks = moveTrackInList(existing.tracks, fromIndex, toIndex))
+                            saveLocalPlaylistsLockedImpl(entries)
+                        }
+                    }
+                }
+                browseId == SonataViewModel.DISLIKED_PLAYLIST_ID -> {
+                    synchronized(dislikedTracksLock) {
+                        saveDislikedTracksLockedImpl(reordered)
+                    }
+                    if (playlistReorderGen.get() == reorderGen) {
+                        _uiState.update { it.copy(dislikedTracks = reordered) }
+                    }
+                }
+                else -> {
+                    saveCustomPlaylistOrderImpl(browseId, reordered.map { it.id })
+                    autoPlaylistTracksCache[browseId] = reordered
+                }
+            }
+        }
+    }
+}
+
+internal fun SonataViewModel.removeTrackFromCollectionImpl(
+    browseId: String,
+    track: AndroidTrack,
+) {
+    if (browseId.isBlank() || track.id.isBlank()) return
+    if (browseId == SonataViewModel.DISLIKED_PLAYLIST_ID) {
+        toggleDislikeTrack(track)
+        return
+    }
+    if (browseId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)) {
+        val previousTracks = _uiState.value.collectionTracks
+        _uiState.update { state ->
+            if (state.collectionBrowseId == browseId) {
+                state.copy(
+                    collectionTracks = state.collectionTracks.filterNot { it.id == track.id },
+                    status = uiStrings().removedFromPlaylistStatus,
+                )
+            } else {
+                state
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val engine = requireEngine()
+            runSuspendCatching { engine.removeTrackFromPersonalPlaylist(browseId, track.id) }
+                .onSuccess { updatedPl ->
+                    val updatedPersonal = runSuspendCatching { engine.listPersonalPlaylists() }
+                        .getOrDefault(personalPlaylistsCache)
+                        .also { personalPlaylistsCache = it }
                     _uiState.update { state ->
                         val baseRemote = state.playlists.filterNot {
                             it.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) || it.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)
                         }
                         state.copy(
-                            personalPlaylists = updatedList,
-                            playlists = mergePlaylistsWithLocalImpl(baseRemote, updatedList),
-                            collectionTracks = if (state.collectionBrowseId == browseId) updated.tracks else state.collectionTracks,
+                            personalPlaylists = updatedPersonal,
+                            playlists = mergePlaylistsWithLocalImpl(baseRemote, updatedPersonal),
+                            collectionTracks = if (state.collectionBrowseId == browseId) updatedPl.tracks else state.collectionTracks,
+                            status = uiStrings().removedFromPlaylistStatus,
                         )
                     }
-                }.onFailure { err ->
-                    Log.w("SonataLibrary", "Personal playlist reorder failed id=$browseId: ${err.message}")
                 }
-            }
-            browseId.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) -> {
-                synchronized(localPlaylistsLock) {
-                    val entries = loadLocalPlaylistsLockedImpl().toMutableList()
-                    val idx = entries.indexOfFirst { it.id == browseId }
-                    if (idx >= 0) {
-                        val existing = entries[idx]
-                        entries[idx] = existing.copy(tracks = moveTrackInList(existing.tracks, fromIndex, toIndex))
-                        saveLocalPlaylistsLockedImpl(entries)
+                .onFailure {
+                    _uiState.update { state ->
+                        state.copy(
+                            collectionTracks = if (state.collectionBrowseId == browseId) previousTracks else state.collectionTracks,
+                            status = uiStrings().couldNotRemoveFromPlaylist,
+                        )
                     }
                 }
-            }
-            browseId == SonataViewModel.DISLIKED_PLAYLIST_ID -> {
-                synchronized(dislikedTracksLock) {
-                    saveDislikedTracksLockedImpl(reordered)
-                }
-                _uiState.update { it.copy(dislikedTracks = reordered) }
-            }
-            else -> {
-                saveCustomPlaylistOrderImpl(browseId, reordered.map { it.id })
-                autoPlaylistTracksCache[browseId] = reordered
+        }
+        return
+    }
+    if (browseId.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX)) {
+        _uiState.update { state ->
+            if (state.collectionBrowseId == browseId) {
+                state.copy(
+                    collectionTracks = state.collectionTracks.filterNot { it.id == track.id },
+                    status = uiStrings().removedFromPlaylistStatus,
+                )
+            } else {
+                state
             }
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            synchronized(localPlaylistsLock) {
+                val entries = loadLocalPlaylistsLockedImpl().toMutableList()
+                val idx = entries.indexOfFirst { it.id == browseId }
+                if (idx >= 0) {
+                    val existing = entries[idx]
+                    entries[idx] = existing.copy(tracks = existing.tracks.filterNot { it.id == track.id })
+                    saveLocalPlaylistsLockedImpl(entries)
+                }
+            }
+            _uiState.update { state ->
+                val baseRemote = state.playlists.filterNot {
+                    it.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) || it.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)
+                }
+                state.copy(
+                    playlists = mergePlaylistsWithLocalImpl(baseRemote, personalPlaylistsCache),
+                    status = uiStrings().removedFromPlaylistStatus,
+                )
+            }
+        }
+        return
+    }
+    if (!isOwnedEditablePlaylist(browseId)) return
+    val previousTracks = _uiState.value.collectionTracks
+    val nextTracks = previousTracks.filterNot { it.id == track.id }
+    _uiState.update { state ->
+        if (state.collectionBrowseId == browseId) {
+            state.copy(
+                collectionTracks = nextTracks,
+                status = uiStrings().removedFromPlaylistStatus,
+            )
+        } else {
+            state
+        }
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+        val engine = requireEngine()
+        runSuspendCatching { engine.removeTrackFromPlaylist(browseId, track.id, null) }
+            .onSuccess {
+                autoPlaylistTracksCache[browseId] = nextTracks
+                _uiState.update { it.copy(status = uiStrings().removedFromPlaylistStatus) }
+            }
+            .onFailure { err ->
+                Log.w("SonataLibrary", "YTM playlist track removal failed id=$browseId: ${err.message}")
+                _uiState.update { state ->
+                    state.copy(
+                        collectionTracks = if (state.collectionBrowseId == browseId) previousTracks else state.collectionTracks,
+                        status = uiStrings().couldNotRemoveFromPlaylist,
+                    )
+                }
+            }
     }
 }
 
