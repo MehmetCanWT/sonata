@@ -339,6 +339,7 @@ pub struct ScrobbleUiStatus {
 
 #[derive(Debug, Clone)]
 pub struct DesktopSnapshot {
+    pub snapshot_revision: u64,
     pub config: AppConfig,
     pub active_nav: NavTarget,
     pub status_line: String,
@@ -739,6 +740,7 @@ impl BackendHandle {
 #[allow(clippy::large_enum_variant)]
 pub(super) enum InternalEvent {
     SignInFinished {
+        req_id: u64,
         browser_id: String,
         cookies: ExtractedCookies,
         profile: Option<YtAccountProfile>,
@@ -750,6 +752,13 @@ pub(super) enum InternalEvent {
         profile: Option<YtAccountProfile>,
         avatar_path: Option<PathBuf>,
         ytm_playlists: Vec<Playlist>,
+    },
+    LikeMutationFinished {
+        track_id: String,
+        title: String,
+        target_liked: bool,
+        vllm_restore: Option<(usize, Track)>,
+        error: Option<String>,
     },
     HomeLoaded {
         req_id: u64,
@@ -1598,6 +1607,7 @@ mod tests {
     fn sample_desktop_snapshot() -> DesktopSnapshot {
         let cfg = AppConfig::default();
         DesktopSnapshot {
+            snapshot_revision: 0,
             config: cfg,
             active_nav: NavTarget::Home,
             status_line: String::new(),

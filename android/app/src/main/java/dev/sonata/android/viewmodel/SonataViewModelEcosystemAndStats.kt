@@ -104,7 +104,7 @@ internal fun SonataViewModel.playAutoMediaIdImpl(mediaId: String) {
     if (mediaId.startsWith(SonataAutoBrowser.PLAYLIST_PREFIX)) {
         val playlistId = mediaId.removePrefix(SonataAutoBrowser.PLAYLIST_PREFIX)
         viewModelScope.launch(Dispatchers.IO) {
-            val engine = requireEngine()
+            val engine = requireEngineOrNull() ?: return@launch
             val tracks = fetchTracksForCollectionAction(engine, playlistId)
             if (tracks.isNotEmpty()) {
                 autoPlaylistTracksCache[playlistId] = tracks
@@ -127,7 +127,17 @@ internal fun SonataViewModel.checkForUpdatesImpl(autoPopup: Boolean = true, isMa
         dismissedUpdateVersion = null
     }
     viewModelScope.launch(Dispatchers.IO) {
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: run {
+            if (isManual) {
+                _uiState.update {
+                    it.copy(
+                        checkingUpdates = false,
+                        updateError = engineUnavailableMessage(),
+                    )
+                }
+            }
+            return@launch
+        }
         val installedVersion = runCatching {
             val app = getApplication<Application>()
             app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
@@ -323,7 +333,10 @@ internal fun SonataViewModel.refreshListeningStatsImpl(window: AndroidStatsWindo
     statsLoadJob?.cancel()
     statsLoadJob = viewModelScope.launch(Dispatchers.IO) {
         _uiState.update { it.copy(statsLoading = true) }
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: run {
+            _uiState.update { it.copy(statsLoading = false, status = engineUnavailableMessage()) }
+            return@launch
+        }
         runSuspendCatching { engine.queryListeningStats(window) }
             .onSuccess { summary ->
                 _uiState.update {
@@ -342,7 +355,10 @@ internal fun SonataViewModel.refreshListeningStatsImpl(window: AndroidStatsWindo
 
 internal fun SonataViewModel.saveScrobbleConfigImpl(config: AndroidScrobbleConfig) {
     viewModelScope.launch(Dispatchers.IO) {
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: run {
+            _uiState.update { it.copy(status = engineUnavailableMessage()) }
+            return@launch
+        }
         runSuspendCatching { engine.saveScrobbleConfig(config) }
             .onSuccess { saved ->
                 preferences.setLastFmEnabled(saved.lastfm.enabled)
@@ -359,7 +375,7 @@ internal fun SonataViewModel.dispatchScrobbleNowPlayingImpl(track: AndroidTrack)
     val cfg = _uiState.value.scrobbleConfig
     if (!cfg.lastfm.enabled && !cfg.listenbrainz.enabled) return
     viewModelScope.launch(Dispatchers.IO) {
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: return@launch
         runSuspendCatching { engine.scrobbleNowPlaying(track) }
             .onFailure { err ->
                 Log.w("SonataScrobble", "Now playing scrobble failed: ${err.message}")
@@ -371,7 +387,7 @@ internal fun SonataViewModel.dispatchScrobbleSubmitImpl(track: AndroidTrack, tim
     val cfg = _uiState.value.scrobbleConfig
     if (!cfg.lastfm.enabled && !cfg.listenbrainz.enabled) return
     viewModelScope.launch(Dispatchers.IO) {
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: return@launch
         runSuspendCatching { engine.scrobbleSubmit(track, timestampUnix) }
             .onFailure { err ->
                 Log.w("SonataScrobble", "Scrobble submit failed: ${err.message}")
@@ -386,7 +402,7 @@ internal fun SonataViewModel.dispatchRecordListeningStatImpl(
     playedAtUnix: ULong?,
 ) {
     viewModelScope.launch(Dispatchers.IO) {
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: return@launch
         runSuspendCatching {
             engine.recordListeningStat(
                 track = track,

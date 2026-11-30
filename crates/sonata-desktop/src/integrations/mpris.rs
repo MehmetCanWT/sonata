@@ -387,11 +387,53 @@ mod linux_impl {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn safe_non_negative_duration(secs: f64) -> std::time::Duration {
+    if !secs.is_finite() || secs <= 0.0 {
+        return std::time::Duration::ZERO;
+    }
+    std::time::Duration::try_from_secs_f64(secs).unwrap_or(std::time::Duration::ZERO)
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn safe_media_duration(secs: f64) -> Option<std::time::Duration> {
+    if !secs.is_finite() || secs <= 0.5 {
+        return None;
+    }
+    std::time::Duration::try_from_secs_f64(secs).ok()
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn souvlaki_metadata_key(
+    track: Option<&sonata_core::providers::Track>,
+    cover_url: Option<&str>,
+    duration: Option<std::time::Duration>,
+) -> String {
+    track
+        .map(|t| {
+            let rounded_secs = duration
+                .map(|d| d.as_secs_f64().round() as u64)
+                .unwrap_or(0);
+            format!(
+                "{}|{}|{}|{}|{}",
+                t.id,
+                t.title,
+                t.artist,
+                cover_url.unwrap_or_default(),
+                rounded_secs
+            )
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod souvlaki_impl {
     #[cfg(target_os = "windows")]
     use super::WINDOWS_MEDIA_HWND;
-    use super::{BackendCmd, MprisUpdate, UiWindowCmd};
+    use super::{
+        safe_media_duration, safe_non_negative_duration, souvlaki_metadata_key, BackendCmd,
+        MprisUpdate, UiWindowCmd,
+    };
     use souvlaki::{
         MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition,
         PlatformConfig, SeekDirection,
@@ -400,7 +442,6 @@ mod souvlaki_impl {
     use std::ffi::c_void;
     #[cfg(target_os = "windows")]
     use std::sync::atomic::Ordering;
-    use std::time::Duration;
     use tokio::sync::mpsc::{self, UnboundedSender};
 
     pub(super) fn spawn_souvlaki_controls(
@@ -500,7 +541,7 @@ mod souvlaki_impl {
                         MprisUpdate::Seeked(secs) => {
                             if last_has_track {
                                 let progress =
-                                    Some(MediaPosition(Duration::from_secs_f64(secs.max(0.0))));
+                                    Some(MediaPosition(safe_non_negative_duration(secs)));
                                 let playback = if last_paused {
                                     MediaPlayback::Paused { progress }
                                 } else {
@@ -513,34 +554,33 @@ mod souvlaki_impl {
                             let track = snap.current_track();
                             last_has_track = track.is_some();
                             last_paused = snap.paused;
-                            let track_key = track
-                                .map(|t| format!("{}|{}|{}", t.id, t.title, t.artist))
-                                .unwrap_or_default();
+                            let cover_url = track.and_then(|t| {
+                                snap.art_path
+                                    .as_deref()
+                                    .and_then(|p| {
+                                        reqwest::Url::from_file_path(p).ok().map(String::from)
+                                    })
+                                    .or_else(|| t.thumbnail_url.clone())
+                            });
+                            let duration = safe_media_duration(snap.duration_secs);
+                            let track_key =
+                                souvlaki_metadata_key(track, cover_url.as_deref(), duration);
                             if track_key != last_track_key {
                                 last_track_key = track_key;
                                 if let Some(t) = track {
-                                    let cover_url = snap
-                                        .art_path
-                                        .as_deref()
-                                        .and_then(|p| {
-                                            reqwest::Url::from_file_path(p).ok().map(String::from)
-                                        })
-                                        .or_else(|| t.thumbnail_url.clone());
-                                    let dur = (snap.duration_secs > 0.5)
-                                        .then(|| Duration::from_secs_f64(snap.duration_secs));
                                     let _ = controls.set_metadata(MediaMetadata {
                                         title: Some(&t.title),
                                         album: (!t.album.is_empty()).then_some(t.album.as_str()),
                                         artist: (!t.artist.is_empty()).then_some(t.artist.as_str()),
                                         cover_url: cover_url.as_deref(),
-                                        duration: dur,
+                                        duration,
                                     });
                                 } else {
                                     let _ = controls.set_metadata(MediaMetadata::default());
                                 }
                             }
-                            let progress = Some(MediaPosition(Duration::from_secs_f64(
-                                snap.position_secs.max(0.0),
+                            let progress = Some(MediaPosition(safe_non_negative_duration(
+                                snap.position_secs,
                             )));
                             let playback = match track {
                                 None => MediaPlayback::Stopped,
@@ -663,5 +703,64 @@ mod tests {
                 .and_then(|v| <&str>::try_from(v).ok()),
             Some("file:///tmp/motion.mp4")
         );
+    }
+}
+
+#[cfg(test)]
+mod souvlaki_helper_tests {
+    use super::{safe_media_duration, safe_non_negative_duration, souvlaki_metadata_key};
+    use std::time::Duration;
+
+    #[test]
+    fn safe_duration_helpers_handle_non_finite_negative_and_overflow_values() {
+        assert_eq!(safe_non_negative_duration(f64::NAN), Duration::ZERO);
+        assert_eq!(safe_non_negative_duration(f64::INFINITY), Duration::ZERO);
+        assert_eq!(
+            safe_non_negative_duration(f64::NEG_INFINITY),
+            Duration::ZERO
+        );
+        assert_eq!(safe_non_negative_duration(-12.5), Duration::ZERO);
+        assert_eq!(safe_non_negative_duration(f64::MAX), Duration::ZERO);
+        assert_eq!(
+            safe_non_negative_duration(42.5),
+            Duration::from_secs_f64(42.5)
+        );
+
+        assert_eq!(safe_media_duration(f64::NAN), None);
+        assert_eq!(safe_media_duration(f64::INFINITY), None);
+        assert_eq!(safe_media_duration(0.5), None);
+        assert_eq!(safe_media_duration(f64::MAX), None);
+        assert_eq!(
+            safe_media_duration(185.4),
+            Some(Duration::from_secs_f64(185.4))
+        );
+    }
+
+    #[test]
+    fn souvlaki_metadata_key_changes_when_async_artwork_or_duration_arrives() {
+        let track = sonata_core::providers::Track {
+            id: "test-track-1".to_string(),
+            title: "Test Track".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            album_id: None,
+            duration_secs: Some(200),
+            thumbnail_url: None,
+            source: sonata_core::providers::ProviderSource::YouTubeMusic,
+            liked: false,
+            is_explicit: false,
+            set_video_id: None,
+            audio_badge: None,
+        };
+        let initial = souvlaki_metadata_key(Some(&track), None, None);
+        let with_art = souvlaki_metadata_key(Some(&track), Some("file:///tmp/cover.jpg"), None);
+        let with_dur = souvlaki_metadata_key(
+            Some(&track),
+            Some("file:///tmp/cover.jpg"),
+            safe_media_duration(201.2),
+        );
+        assert_ne!(initial, with_art);
+        assert_ne!(with_art, with_dur);
+        assert_eq!(souvlaki_metadata_key(None, None, None), "");
     }
 }

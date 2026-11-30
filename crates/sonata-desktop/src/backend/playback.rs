@@ -379,9 +379,7 @@ impl BackendEngine {
             } => {
                 let prev_track_id = self.playback.current_track().map(|t| t.id.clone());
                 for track in &mut queue {
-                    if self.liked_track_ids.contains(&track.id) {
-                        track.liked = true;
-                    }
+                    track.liked = self.liked_track_ids.contains(&track.id);
                 }
                 self.playback.queue = queue;
                 self.playback.current_index = current_index;

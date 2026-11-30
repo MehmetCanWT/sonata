@@ -31,6 +31,7 @@ enum TestDriverCall {
     Seek(f64),
     Volume(u8),
     Speed(f64),
+    ActiveSpeed(f64),
     SkipSilence(bool),
     Gapless(bool),
     Equalizer {
@@ -136,6 +137,13 @@ impl PlaybackAudioDriver for RecordingDriver {
             .lock()
             .expect("driver lock")
             .push(TestDriverCall::Speed(speed));
+    }
+
+    fn set_active_speed(&self, speed: f64) {
+        self.calls
+            .lock()
+            .expect("driver lock")
+            .push(TestDriverCall::ActiveSpeed(speed));
     }
 
     fn set_skip_silence(&self, enabled: bool) {
@@ -2481,7 +2489,19 @@ async fn automix_tempo_ramp_glides_speed_and_restores_on_completion_and_cancel()
     .await;
     assert!(matches!(mixing_end, SessionEvent::MixingStateChanged(None)));
 
-    let speeds: Vec<f64> = driver
+    let active_speeds: Vec<f64> = driver
+        .calls()
+        .iter()
+        .filter_map(|c| match c {
+            TestDriverCall::ActiveSpeed(s) => Some(*s),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        active_speeds.iter().any(|&s| s < 0.97),
+        "expected ramped active-deck tempo speed < 0.97 during overlap, got {active_speeds:?}"
+    );
+    let both_deck_speeds: Vec<f64> = driver
         .calls()
         .iter()
         .filter_map(|c| match c {
@@ -2490,10 +2510,10 @@ async fn automix_tempo_ramp_glides_speed_and_restores_on_completion_and_cancel()
         })
         .collect();
     assert!(
-        speeds.iter().any(|&s| s < 0.97),
-        "expected ramped tempo speed < 0.97 during overlap, got {speeds:?}"
+        both_deck_speeds.iter().all(|&s| (s - 1.0).abs() < 1e-6),
+        "tempo ramp must not call set_speed on both decks during overlap; got {both_deck_speeds:?}"
     );
-    assert_eq!(speeds.last().copied(), Some(1.0));
+    assert_eq!(both_deck_speeds.last().copied(), Some(1.0));
 
     // Verify cancellation during overlap restores user's custom playback_speed and emits MixingStateChanged(None).
     session
@@ -2675,6 +2695,205 @@ async fn automix_loopmix_engages_and_clears_outgoing_ab_loop() {
     let calls = driver.calls();
     assert!(calls.contains(&TestDriverCall::OutgoingAbLoop(None, None)));
     assert!(calls.contains(&TestDriverCall::StopOutgoing));
+
+    session.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn move_queue_item_preserves_current_index_with_duplicate_track_ids() {
+    let driver = Arc::new(RecordingDriver::default());
+    let source = Arc::new(StaticSource {
+        stream: ResolvedStream {
+            url: "https://example.com/dup.webm".to_string(),
+            badge: "OPUS 256kbps".to_string(),
+            headers: Vec::new(),
+        },
+    });
+    let (_mpv_tx, mpv_rx) = mpsc::channel(32);
+    let mut session = PlaybackSession::spawn(
+        fast_test_config(),
+        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
+        source,
+        mpv_rx,
+    );
+
+    // Queue: [dup (0), other (1), dup (2) <- current, tail (3)]
+    session
+        .handle
+        .send(SessionCommand::PlayQueue {
+            tracks: vec![
+                make_track_with_album("test-dup-1", "Album A", 180),
+                make_track_with_album("test-other-1", "Album B", 180),
+                make_track_with_album("test-dup-1", "Album A", 180),
+                make_track_with_album("test-tail-1", "Album C", 180),
+            ],
+            start_index: 2,
+            push_history: false,
+        })
+        .await
+        .unwrap();
+    recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::TrackTransition { index: 2, .. })
+    })
+    .await;
+
+    // Move index 0 -> 3 (from < cur <= to): current must shift from 2 -> 1 (not snap to 0 or 3).
+    session
+        .handle
+        .send(SessionCommand::MoveQueueItem { from: 0, to: 3 })
+        .await
+        .unwrap();
+    let ev = recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::QueueChanged { .. })
+    })
+    .await;
+    match ev {
+        SessionEvent::QueueChanged {
+            queue,
+            current_index,
+            ..
+        } => {
+            assert_eq!(current_index, Some(1));
+            assert_eq!(queue[1].id, "test-dup-1");
+            assert_eq!(queue[3].id, "test-dup-1");
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    // Move index 3 -> 0 (to <= cur < from): current must shift from 1 -> 2.
+    session
+        .handle
+        .send(SessionCommand::MoveQueueItem { from: 3, to: 0 })
+        .await
+        .unwrap();
+    let ev = recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::QueueChanged { .. })
+    })
+    .await;
+    assert!(matches!(
+        ev,
+        SessionEvent::QueueChanged {
+            current_index: Some(2),
+            ..
+        }
+    ));
+
+    // Move current index itself 2 -> 3 (cur == from): current must follow to 3.
+    session
+        .handle
+        .send(SessionCommand::MoveQueueItem { from: 2, to: 3 })
+        .await
+        .unwrap();
+    let ev = recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::QueueChanged { .. })
+    })
+    .await;
+    assert!(matches!(
+        ev,
+        SessionEvent::QueueChanged {
+            current_index: Some(3),
+            ..
+        }
+    ));
+
+    session.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn update_and_clear_track_likes_sync_session_queue() {
+    let driver = Arc::new(RecordingDriver::default());
+    let source = Arc::new(StaticSource {
+        stream: ResolvedStream {
+            url: "https://example.com/like.webm".to_string(),
+            badge: "OPUS 256kbps".to_string(),
+            headers: Vec::new(),
+        },
+    });
+    let (_mpv_tx, mpv_rx) = mpsc::channel(16);
+    let mut session = PlaybackSession::spawn(
+        fast_test_config(),
+        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
+        source,
+        mpv_rx,
+    );
+
+    let mut t1 = make_track_with_album("test-track-1", "Album A", 180);
+    t1.liked = true;
+    let t2 = make_track_with_album("test-track-2", "Album B", 180);
+    session
+        .handle
+        .send(SessionCommand::PlayQueue {
+            tracks: vec![t1, t2],
+            start_index: 0,
+            push_history: false,
+        })
+        .await
+        .unwrap();
+    recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::QueueChanged { .. })
+    })
+    .await;
+
+    session
+        .handle
+        .send(SessionCommand::UpdateTrackLiked {
+            track_id: "test-track-1".to_string(),
+            liked: false,
+        })
+        .await
+        .unwrap();
+    session
+        .handle
+        .send(SessionCommand::UpdateTrackLiked {
+            track_id: "test-track-2".to_string(),
+            liked: true,
+        })
+        .await
+        .unwrap();
+    // Trigger QueueChanged via MoveQueueItem to inspect session-owned queue state.
+    session
+        .handle
+        .send(SessionCommand::MoveQueueItem { from: 0, to: 1 })
+        .await
+        .unwrap();
+    let ev = recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::QueueChanged { .. })
+    })
+    .await;
+    match ev {
+        SessionEvent::QueueChanged { queue, .. } => {
+            assert!(queue
+                .iter()
+                .find(|t| t.id == "test-track-1")
+                .is_some_and(|t| !t.liked));
+            assert!(queue
+                .iter()
+                .find(|t| t.id == "test-track-2")
+                .is_some_and(|t| t.liked));
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    session
+        .handle
+        .send(SessionCommand::ClearTrackLikes)
+        .await
+        .unwrap();
+    session
+        .handle
+        .send(SessionCommand::MoveQueueItem { from: 0, to: 1 })
+        .await
+        .unwrap();
+    let ev = recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::QueueChanged { .. })
+    })
+    .await;
+    match ev {
+        SessionEvent::QueueChanged { queue, .. } => {
+            assert!(queue.iter().all(|t| !t.liked));
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
 
     session.handle.shutdown().await;
 }

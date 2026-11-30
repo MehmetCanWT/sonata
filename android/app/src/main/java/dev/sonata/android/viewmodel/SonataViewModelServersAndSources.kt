@@ -40,7 +40,10 @@ import uniffi.sonata_android.AndroidServerProfile
 internal fun SonataViewModel.openServersScreenImpl(initialServerId: String? = null) {
     _uiState.update { it.copy(showServersSheet = true) }
     viewModelScope.launch(Dispatchers.IO) {
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: run {
+            _uiState.update { it.copy(status = engineUnavailableMessage()) }
+            return@launch
+        }
         val list = runSuspendCatching { engine.listServers() }.getOrDefault(emptyList())
         SmbProfileRegistry.replaceAll(list)
         _uiState.update { it.copy(servers = list) }
@@ -267,7 +270,24 @@ internal fun SonataViewModel.probeServerHealthImpl(serverId: String) {
         val smbServer = _uiState.value.servers.firstOrNull {
             it.id == serverId && it.kind == AndroidServerKind.SMB
         }
-        val engine = if (smbServer == null) requireEngine() else null
+        val engine = if (smbServer == null) {
+            requireEngineOrNull() ?: run {
+                _uiState.update { state ->
+                    val current = state.serverDiagnostics[serverId] ?: ServerDiagnosticState()
+                    state.copy(
+                        serverDiagnostics = state.serverDiagnostics + (
+                            serverId to current.copy(
+                                checkingHealth = false,
+                                healthError = engineUnavailableMessage(),
+                            )
+                            ),
+                    )
+                }
+                return@launch
+            }
+        } else {
+            null
+        }
         runSuspendCatching {
             if (smbServer != null) SmbClient.probeHealth(smbServer)
             else engine!!.probeServerHealth(serverId)
@@ -318,7 +338,24 @@ internal fun SonataViewModel.runServerSpeedTestImpl(serverId: String) {
         val smbServer = _uiState.value.servers.firstOrNull {
             it.id == serverId && it.kind == AndroidServerKind.SMB
         }
-        val engine = if (smbServer == null) requireEngine() else null
+        val engine = if (smbServer == null) {
+            requireEngineOrNull() ?: run {
+                _uiState.update { state ->
+                    val current = state.serverDiagnostics[serverId] ?: ServerDiagnosticState()
+                    state.copy(
+                        serverDiagnostics = state.serverDiagnostics + (
+                            serverId to current.copy(
+                                runningSpeedTest = false,
+                                speedTestError = engineUnavailableMessage(),
+                            )
+                            ),
+                    )
+                }
+                return@launch
+            }
+        } else {
+            null
+        }
         runSuspendCatching {
             if (smbServer != null) SmbClient.runSpeedTest(smbServer)
             else engine!!.runServerSpeedTest(serverId)
@@ -397,7 +434,7 @@ internal fun SonataViewModel.rescanServerSourceImpl(serverId: String) {
             when (server.kind) {
                 AndroidServerKind.SMB -> SmbClient.scanSummary(server, forceRefresh = true)
                 AndroidServerKind.WEB_DAV -> {
-                    val engine = requireEngine()
+                    val engine = requireEngineOrNull() ?: throw IllegalStateException(engineUnavailableMessage())
                     coroutineScope {
                         val rootDef = async { runSuspendCatching { engine.browseWebdavFolder(serverId, null) } }
                         val albumsDef = async { runSuspendCatching { engine.listServerAlbums(serverId, null, null) } }
@@ -427,7 +464,7 @@ internal fun SonataViewModel.rescanServerSourceImpl(serverId: String) {
                     }
                 }
                 else -> {
-                    val engine = requireEngine()
+                    val engine = requireEngineOrNull() ?: throw IllegalStateException(engineUnavailableMessage())
                     coroutineScope {
                         val albumsDef = async { runSuspendCatching { engine.listServerAlbums(serverId, null, null) } }
                         val playlistsDef = async { runSuspendCatching { engine.listServerPlaylists(serverId) } }
@@ -531,7 +568,20 @@ internal fun SonataViewModel.loadServerSourceSummaryImpl(serverId: String, force
                 }
             return@launch
         }
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: run {
+            _uiState.update { state ->
+                state.copy(
+                    serverSourceSnapshots = state.serverSourceSnapshots + (
+                        serverId to ServerSourceSummary(
+                            serverId = serverId,
+                            loading = false,
+                            error = engineUnavailableMessage(),
+                        )
+                        ),
+                )
+            }
+            return@launch
+        }
         if (server.kind == AndroidServerKind.WEB_DAV) {
             coroutineScope {
                 val rootDef = async { runSuspendCatching { engine.browseWebdavFolder(serverId, null) } }
@@ -615,7 +665,20 @@ internal fun SonataViewModel.testServerConnectionImpl(profile: AndroidServerProf
         it.copy(testingConnection = true, testResultMessage = s.testingConnection, testResultIsError = false)
     }
     serverTestJob = viewModelScope.launch(Dispatchers.IO) {
-        val engine = if (profile.kind == AndroidServerKind.SMB) null else requireEngine()
+        val engine = if (profile.kind == AndroidServerKind.SMB) {
+            null
+        } else {
+            requireEngineOrNull() ?: run {
+                _serverBrowserState.update {
+                    it.copy(
+                        testingConnection = false,
+                        testResultMessage = engineUnavailableMessage(),
+                        testResultIsError = true,
+                    )
+                }
+                return@launch
+            }
+        }
         runSuspendCatching {
             if (profile.kind == AndroidServerKind.SMB) {
                 SmbClient.testConnection(profile)
@@ -648,7 +711,15 @@ internal fun SonataViewModel.saveServerImpl(profile: AndroidServerProfile, onCom
     val s = uiStrings().servers
     _serverBrowserState.update { it.copy(saving = true, error = null) }
     viewModelScope.launch(Dispatchers.IO) {
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: run {
+            _serverBrowserState.update {
+                it.copy(
+                    saving = false,
+                    error = engineUnavailableMessage(),
+                )
+            }
+            return@launch
+        }
         runSuspendCatching { engine.upsertServer(profile) }
             .onSuccess { updated ->
                 SmbProfileRegistry.replaceAll(updated)
@@ -685,7 +756,10 @@ internal fun SonataViewModel.deleteServerImpl(serverId: String) {
     val s = uiStrings().servers
     val removedName = _uiState.value.servers.firstOrNull { it.id == serverId }?.name ?: serverId
     viewModelScope.launch(Dispatchers.IO) {
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: run {
+            _serverBrowserState.update { it.copy(error = engineUnavailableMessage()) }
+            return@launch
+        }
         runSuspendCatching { engine.deleteServer(serverId) }
             .onSuccess { updated ->
                 SmbProfileRegistry.replaceAll(updated)
@@ -708,7 +782,10 @@ internal fun SonataViewModel.deleteServerImpl(serverId: String) {
 
 internal fun SonataViewModel.setServerEnabledImpl(serverId: String, enabled: Boolean) {
     viewModelScope.launch(Dispatchers.IO) {
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: run {
+            _uiState.update { it.copy(status = engineUnavailableMessage()) }
+            return@launch
+        }
         runSuspendCatching { engine.setServerEnabled(serverId, enabled) }
             .onSuccess { updated ->
                 SmbProfileRegistry.replaceAll(updated)
@@ -766,7 +843,12 @@ internal fun SonataViewModel.openServerBrowserImpl(server: AndroidServerProfile)
                 }
             return@launch
         }
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: run {
+            _serverBrowserState.update {
+                it.copy(loading = false, error = engineUnavailableMessage())
+            }
+            return@launch
+        }
         if (server.kind == AndroidServerKind.WEB_DAV) {
             coroutineScope {
                 val rootDef = async { runSuspendCatching { engine.browseWebdavFolder(server.id, null) } }
@@ -846,7 +928,12 @@ internal fun SonataViewModel.selectServerLibraryImpl(libraryId: String?) {
         )
     }
     serverBrowseJob = viewModelScope.launch(Dispatchers.IO) {
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: run {
+            _serverBrowserState.update {
+                it.copy(loading = false, error = engineUnavailableMessage())
+            }
+            return@launch
+        }
         coroutineScope {
             val albumsDef = async {
                 runSuspendCatching { engine.listServerAlbums(server.id, libraryId, null) }
@@ -917,7 +1004,12 @@ internal fun SonataViewModel.openWebDavFolderImpl(folderIdOrPath: String?, label
                 }
             return@launch
         }
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: run {
+            _serverBrowserState.update {
+                it.copy(loading = false, error = engineUnavailableMessage())
+            }
+            return@launch
+        }
         runSuspendCatching { engine.browseWebdavFolder(server.id, folderIdOrPath) }
             .onSuccess { listing ->
                 _serverBrowserState.update {
@@ -971,7 +1063,12 @@ internal fun SonataViewModel.navigateWebDavBackImpl(): Boolean {
                 }
             return@launch
         }
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: run {
+            _serverBrowserState.update {
+                it.copy(loading = false, error = engineUnavailableMessage())
+            }
+            return@launch
+        }
         runSuspendCatching { engine.browseWebdavFolder(server.id, targetPath) }
             .onSuccess { listing ->
                 _serverBrowserState.update {
@@ -1019,7 +1116,12 @@ internal fun SonataViewModel.searchInsideServerImpl(query: String) {
                 }
             return@launch
         }
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: run {
+            _serverBrowserState.update {
+                it.copy(loading = false, error = engineUnavailableMessage())
+            }
+            return@launch
+        }
         runSuspendCatching { engine.searchServer(server.id, clean, 40u) }
             .onSuccess { res ->
                 _serverBrowserState.update {
@@ -1093,7 +1195,12 @@ internal fun SonataViewModel.openServerAlbumByIdImpl(
                 return@launch
             }
         }
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: run {
+            _uiState.update {
+                it.copy(loading = false, status = engineUnavailableMessage())
+            }
+            return@launch
+        }
         runSuspendCatching { engine.getServerAlbum(albumId) }
             .onSuccess { detail ->
                 val resolvedCover = detail.coverUrl ?: coverUrl

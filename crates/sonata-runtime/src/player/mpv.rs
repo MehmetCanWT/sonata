@@ -1693,6 +1693,13 @@ async fn run_ipc_reader<R: tokio::io::AsyncRead + Unpin>(
             None => {}
         }
         match val.get("event").and_then(|e| e.as_str()) {
+            Some("start-file") => {
+                last_bitrate_kbps = None;
+                last_codec = None;
+                last_params = None;
+                last_out_params = None;
+                last_file_size = None;
+            }
             Some("property-change") => {
                 let name = val.get("name").and_then(|n| n.as_str()).unwrap_or("");
                 let data = val.get("data");
@@ -1791,27 +1798,34 @@ async fn run_ipc_reader<R: tokio::io::AsyncRead + Unpin>(
                     _ => {}
                 }
             }
-            Some("end-file") => match val.get("reason").and_then(|r| r.as_str()) {
-                Some("eof") => {
-                    let _ = event_tx.send(MpvEvent::TrackEnded).await;
+            Some("end-file") => {
+                last_bitrate_kbps = None;
+                last_codec = None;
+                last_params = None;
+                last_out_params = None;
+                last_file_size = None;
+                match val.get("reason").and_then(|r| r.as_str()) {
+                    Some("eof") => {
+                        let _ = event_tx.send(MpvEvent::TrackEnded).await;
+                    }
+                    Some("error") => {
+                        let msg = val
+                            .get("file_error")
+                            .and_then(|e| e.as_str())
+                            .unwrap_or("mpv playback error")
+                            .to_string();
+                        let file = val
+                            .pointer("/playlist_entry/filename")
+                            .and_then(|v| v.as_str())
+                            .or_else(|| val.get("file").and_then(|v| v.as_str()))
+                            .map(str::to_string);
+                        let _ = event_tx
+                            .send(MpvEvent::PlaybackError { error: msg, file })
+                            .await;
+                    }
+                    _ => {}
                 }
-                Some("error") => {
-                    let msg = val
-                        .get("file_error")
-                        .and_then(|e| e.as_str())
-                        .unwrap_or("mpv playback error")
-                        .to_string();
-                    let file = val
-                        .pointer("/playlist_entry/filename")
-                        .and_then(|v| v.as_str())
-                        .or_else(|| val.get("file").and_then(|v| v.as_str()))
-                        .map(str::to_string);
-                    let _ = event_tx
-                        .send(MpvEvent::PlaybackError { error: msg, file })
-                        .await;
-                }
-                _ => {}
-            },
+            }
             Some("playback-restart") => {
                 let _ = event_tx.send(MpvEvent::PlaybackStarted).await;
             }
@@ -2810,5 +2824,113 @@ mod tests {
         assert_eq!(dir2, PathBuf::from("/tmp/snt-42"));
         assert_eq!(path2, PathBuf::from("/tmp/snt-42/sonata-mpv-42-b.sock"));
         assert!(path2.as_os_str().len() <= MAX_UNIX_IPC_SOCKET_BYTES);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ipc_reader_resets_cached_telemetry_on_track_boundaries_and_emits_track_ended() {
+        use super::{run_ipc_reader, MpvAudioParams, MpvEvent, MpvRuntimeState};
+        use std::collections::HashSet;
+        use std::sync::{Arc, Mutex as StdMutex};
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::UnixStream;
+        use tokio::sync::{mpsc, Mutex};
+
+        let (read_half, mut write_half) = UnixStream::pair().expect("unix stream pair");
+        let child_slot = Arc::new(Mutex::new(None));
+        let runtime = Arc::new(StdMutex::new(MpvRuntimeState {
+            volume: 80,
+            speed: 1.0,
+            skip_silence: false,
+            gapless_enabled: true,
+            video_mode: false,
+            eq_enabled: false,
+            eq_bands_db: [0.0; 5],
+            normalization_mode: crate::config::NormalizationMode::Off,
+            audio_device: crate::config::DEFAULT_AUDIO_DEVICE.to_string(),
+            audio_exclusive: false,
+            filter_mount: super::MpvFilterMountState::default(),
+            alive: true,
+            last_url: None,
+            last_headers: Vec::new(),
+            ipc_generation: 7,
+        }));
+        let pending_reqs = Arc::new(StdMutex::new(HashSet::new()));
+        let (event_tx, mut event_rx) = mpsc::channel(32);
+
+        let reader_handle = tokio::spawn(run_ipc_reader(
+            read_half,
+            Arc::clone(&runtime),
+            Arc::clone(&child_slot),
+            Arc::clone(&pending_reqs),
+            event_tx,
+            7,
+        ));
+
+        let payload = concat!(
+            "{\"event\":\"start-file\"}\n",
+            "{\"event\":\"property-change\",\"name\":\"audio-codec-name\",\"data\":\"flac\"}\n",
+            "{\"event\":\"property-change\",\"name\":\"audio-bitrate\",\"data\":900000}\n",
+            "{\"event\":\"property-change\",\"name\":\"audio-params\",\"data\":{\"samplerate\":44100,\"format\":\"s16\",\"channel-count\":2}}\n",
+            "{\"event\":\"property-change\",\"name\":\"file-size\",\"data\":123456}\n",
+            "{\"event\":\"end-file\",\"reason\":\"eof\"}\n",
+            "{\"event\":\"start-file\"}\n",
+            "{\"event\":\"property-change\",\"name\":\"audio-codec-name\",\"data\":\"flac\"}\n",
+            "{\"event\":\"property-change\",\"name\":\"audio-bitrate\",\"data\":900000}\n",
+            "{\"event\":\"property-change\",\"name\":\"audio-params\",\"data\":{\"samplerate\":44100,\"format\":\"s16\",\"channel-count\":2}}\n",
+            "{\"event\":\"property-change\",\"name\":\"file-size\",\"data\":123456}\n"
+        );
+        write_half.write_all(payload.as_bytes()).await.unwrap();
+        drop(write_half);
+        reader_handle.await.unwrap();
+
+        let mut events = Vec::new();
+        while let Some(ev) = event_rx.recv().await {
+            events.push(ev);
+        }
+
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, MpvEvent::AudioCodec(Some(c)) if c == "flac"))
+                .count(),
+            2
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, MpvEvent::AudioBitrate(Some(900_000))))
+                .count(),
+            2
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    MpvEvent::AudioParams(Some(MpvAudioParams {
+                        sample_rate_hz: Some(44100),
+                        bit_depth: Some(16),
+                        channels: Some(2),
+                        ..
+                    }))
+                ))
+                .count(),
+            2
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, MpvEvent::FileSize(Some(123_456))))
+                .count(),
+            2
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, MpvEvent::TrackEnded))
+                .count(),
+            1
+        );
     }
 }

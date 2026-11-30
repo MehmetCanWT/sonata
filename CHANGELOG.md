@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-11-30
+
+### Fixed
+
+- **Android Stability, Auth & State Sync (`android`, `sonata-android`)**:
+  - Guarded all `SonataViewModel` engine access paths with `requireEngineOrNull()` and lock-safe bootstrap retry so engine initialization errors surface localized UI errors instead of crashing.
+  - Cleared all account caches, preference keys, pending overrides, and feed cooldown timestamps on `signOut()` and `completeLogin()` to prevent cross-account bleed and stale Home feeds.
+  - Ensured `SmartOfflineSyncCoordinator` and cold-launch bootstrap await `preferences.ensureLoadedState()` before reading settings.
+  - Replaced out-of-order `Dispatchers.IO` drag-reorder writes with a sequential FIFO channel and generation-gated snapshots, added TTL-scoped pending overrides for Artist follow / Saved playlists / Liked Songs, deduplicated Compose `LazyColumn`/`LazyRow` keys, fixed Artist Latest Release save button, open Downloads refresh on delete, single-track reorder banner visibility, and `CancellationException`-safe `runSuspendCatching`.
+  - Enforced post-DNS LAN HTTP transport validation in `SonataAndroidEngine::resolve_stream`, atomic unique temp files and playlist cache invalidation for `android_playlists.json`.
+- **Rust Core & Providers (`sonata-core`)**:
+  - Made `CacheDb::clear_lyrics_cache()` synchronous, offloaded `download_automix_models` disk I/O + SHA-256 verification with `Drop`-guarded `.part` cleanup, prevented transient Brand Account scope errors from poisoning sessions, validated InnerTube mutation/feedback responses and `VLLM`/`LM` removals, fixed empty playlist / truncated pagination caching, `jio:` stream cache invalidation, region-only `set_language` cache clears, and Genius lyrics plain-text fallback.
+- **Desktop, Runtime & TUI (`sonata-runtime`, `sonata-desktop`, `desktop-ui`, `sonata-tui`)**:
+  - Fixed `SetSleepTimer` minutes-to-seconds conversion, replaced partial `snapshot_structure_fingerprint` with monotonic `snapshot_revision`, preserved `originalIndex` when removing filtered/sorted playlist tracks in `AlbumView`, and synced like/unlike state with `VLLM` removal and rollback across Desktop, TUI, and `PlaybackSession`.
+  - Scoped Dual-Deck Automix tempo ramps to the active deck only (`set_active_speed`), fixed `MoveQueueItem` index arithmetic with duplicate track IDs, reset `mpv` codec/audio telemetry at track boundaries, guarded macOS/Windows `souvlaki` metadata/duration updates, fixed frameless window controls with compact Queue open, hardened Desktop `sign_out()`, and switched `path_to_file_url` to `reqwest::Url::from_file_path`.
+- **CI**: Fixed `android-instrumented` macOS `pipefail` / BSD `find -quit` failures in `.github/workflows/ci.yml` and removed the AI issue triage workflow.
+
 ## [1.1.0] - 2026-11-30
 
 ### Changed

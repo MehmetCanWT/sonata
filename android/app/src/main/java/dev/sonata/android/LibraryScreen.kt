@@ -1086,11 +1086,11 @@ internal fun LibraryTabContent(
                             }
                         }
                         1 -> {
-                            items(
+                            itemsIndexed(
                                 items = localLib.albums,
-                                key = { "loc_alb_${it.title}_${it.artist}" },
-                                contentType = { "local_album_row" },
-                            ) { album ->
+                                key = { idx, album -> "loc_alb_${idx}_${album.id}" },
+                                contentType = { _, _ -> "local_album_row" },
+                            ) { _, album ->
                                 val albumQueue = remember(album.tracks) { album.tracks.map { it.toAndroidTrack() } }
                                 Row(
                                     modifier = Modifier
@@ -1147,11 +1147,11 @@ internal fun LibraryTabContent(
                             }
                         }
                         else -> {
-                            items(
+                            itemsIndexed(
                                 items = localLib.folders,
-                                key = { "loc_fld_${it.relativePath}" },
-                                contentType = { "local_folder_row" },
-                            ) { folder ->
+                                key = { idx, folder -> "loc_fld_${idx}_${folder.relativePath.ifBlank { folder.folderName }}" },
+                                contentType = { _, _ -> "local_folder_row" },
+                            ) { _, folder ->
                                 val folderQueue = remember(folder.tracks) { folder.tracks.map { it.toAndroidTrack() } }
                                 Row(
                                     modifier = Modifier
@@ -1803,4 +1803,3 @@ internal fun PlaylistGridCard(
         )
     }
 }
-

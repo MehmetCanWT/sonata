@@ -36,7 +36,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -444,7 +443,7 @@ fun ArtistScreen(
                         ) {
                             itemsIndexed(
                                 items = songColumns,
-                                key = { _, col -> col.firstOrNull()?.track?.id ?: col.hashCode() },
+                                key = { colIdx, col -> "song_col_${colIdx}_${col.firstOrNull()?.track?.id.orEmpty()}" },
                                 contentType = { _, _ -> "artist_song_column" },
                             ) { colIdx, columnTracks ->
                                 Column(
@@ -503,11 +502,11 @@ fun ArtistScreen(
                             contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            items(
+                            itemsIndexed(
                                 items = artist.similarArtists,
-                                key = { it.id },
-                                contentType = { "similar_artist" },
-                            ) { similar ->
+                                key = { index, item -> "similar_${index}_${item.id}" },
+                                contentType = { _, _ -> "similar_artist" },
+                            ) { _, similar ->
                                 SimilarArtistCard(
                                     artist = similar,
                                     onClick = { onOpenSimilarArtist(similar) },
@@ -1248,11 +1247,11 @@ private fun ReleaseHorizontalShelf(
         contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        items(
+        itemsIndexed(
             items = releases,
-            key = { it.id },
-            contentType = { "artist_release" },
-        ) { release ->
+            key = { index, item -> "release_${index}_${item.id}" },
+            contentType = { _, _ -> "artist_release" },
+        ) { _, release ->
             val coverReq = rememberArtworkRequest(
                 url = release.thumbnailUrl.artworkAt(CARD_ART_PX),
                 widthPx = 360,

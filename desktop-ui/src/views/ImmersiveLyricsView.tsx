@@ -219,7 +219,7 @@ export function ImmersiveLyricsView() {
   const durSecs = Math.max(snapshot.duration_secs || currentTrack?.duration_secs || 0, 0);
   const remainingSecs = Math.max(0, durSecs - posSecs);
   const liked = currentTrack
-    ? currentTrack.liked || snapshot.liked_track_ids.includes(currentTrack.id)
+    ? snapshot.liked_track_ids.includes(currentTrack.id)
     : false;
 
   const [ar, ag, ab] = sanitizeAmbientBgRgb(snapshot.ambient_rgb);

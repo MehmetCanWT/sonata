@@ -27,6 +27,7 @@ import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
+import dev.sonata.android.data.runSuspendCatching
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -361,14 +362,14 @@ fun BakedArtworkMeshBackdrop(
     LaunchedEffect(artworkUrl) {
         if (artworkUrl.isNullOrBlank()) return@LaunchedEffect
         val baked = withContext(Dispatchers.IO) {
-            runCatching {
+            runSuspendCatching {
                 val request = ImageRequest.Builder(context)
                     .data(artworkUrl)
                     .size(128, 128)
                     .allowHardware(false)
                     .build()
                 val result = SingletonImageLoader.get(context).execute(request)
-                val bmp = (result as? SuccessResult)?.image?.toBitmap() ?: return@runCatching null
+                val bmp = (result as? SuccessResult)?.image?.toBitmap() ?: return@runSuspendCatching null
                 withContext(Dispatchers.Default) {
                     generateBakedArtworkMesh(bmp, seedKey = artworkUrl).asImageBitmap()
                 }

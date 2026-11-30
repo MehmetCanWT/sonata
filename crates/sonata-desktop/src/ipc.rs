@@ -1685,7 +1685,9 @@ impl From<BackendCmdDto> for BackendCmd {
             BackendCmdDto::SetLanguage { language } => Self::SetLanguage(language),
             BackendCmdDto::SetPlaybackSpeed { speed } => Self::SetPlaybackSpeed(speed),
             BackendCmdDto::ToggleSkipSilence => Self::ToggleSkipSilence,
-            BackendCmdDto::SetSleepTimer { minutes } => Self::SetSleepTimer(minutes),
+            BackendCmdDto::SetSleepTimer { minutes } => {
+                Self::SetSleepTimer(minutes.map(|value| value.saturating_mul(60)))
+            }
             BackendCmdDto::ToggleLyricsTranslate => Self::ToggleLyricsTranslate,
             BackendCmdDto::ToggleLyricsRomanize => Self::ToggleLyricsRomanize,
             BackendCmdDto::SetLyricsOffset { offset_ms } => Self::SetLyricsOffset { offset_ms },
@@ -1922,167 +1924,8 @@ impl From<BackendCmdDto> for BackendCmd {
     }
 }
 
-fn snapshot_structure_fingerprint(snap: &DesktopSnapshot) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    format!("{:?}", snap.active_nav).hash(&mut h);
-    snap.status_line.hash(&mut h);
-    snap.signed_in_browser.hash(&mut h);
-    snap.signing_in.hash(&mut h);
-    snap.sign_in_error.hash(&mut h);
-    snap.ytm_playlists.len().hash(&mut h);
-    snap.home_loading.hash(&mut h);
-    snap.home_shelves.len().hash(&mut h);
-    snap.explore_loading.hash(&mut h);
-    snap.explore_shelves.len().hash(&mut h);
-    snap.radio_loading.hash(&mut h);
-    snap.radio_shelves.len().hash(&mut h);
-    snap.history_loading.hash(&mut h);
-    snap.history_tracks.len().hash(&mut h);
-    snap.search_loading.hash(&mut h);
-    snap.search_query.hash(&mut h);
-    snap.search_results.len().hash(&mut h);
-    snap.search_suggestions.hash(&mut h);
-    snap.playlist_id.hash(&mut h);
-    snap.playlist_loading.hash(&mut h);
-    snap.playlist_tracks.len().hash(&mut h);
-    snap.album_loading.hash(&mut h);
-    snap.album_detail
-        .as_ref()
-        .map(|a| (&a.id, a.saved, a.tracks.len()))
-        .hash(&mut h);
-    snap.artist_loading.hash(&mut h);
-    snap.artist_page
-        .as_ref()
-        .map(|a| (&a.id, a.popular_tracks.len()))
-        .hash(&mut h);
-    snap.queue.len().hash(&mut h);
-    for t in &snap.queue {
-        t.id.hash(&mut h);
-    }
-    snap.current_index.hash(&mut h);
-    snap.paused.hash(&mut h);
-    snap.muted.hash(&mut h);
-    snap.volume.hash(&mut h);
-    snap.shuffle.hash(&mut h);
-    format!("{:?}", snap.repeat).hash(&mut h);
-    snap.autoplay.hash(&mut h);
-    snap.stream_badge.hash(&mut h);
-    snap.loading_track.hash(&mut h);
-    snap.upgrading_quality.hash(&mut h);
-    snap.playback_speed.to_bits().hash(&mut h);
-    snap.skip_silence.hash(&mut h);
-    snap.bit_transparent_dsp.hash(&mut h);
-    snap.sleep_timer_remaining_secs.hash(&mut h);
-    snap.art_path.hash(&mut h);
-    snap.motion_cover_path.hash(&mut h);
-    snap.ambient_rgb.hash(&mut h);
-    snap.liked_track_ids.len().hash(&mut h);
-    format!("{:?}", snap.config.language).hash(&mut h);
-    snap.config.hifi_substitution.hash(&mut h);
-    snap.config.jiosaavn_enabled.hash(&mut h);
-    snap.config.gapless_enabled.hash(&mut h);
-    snap.config.crossfade_secs.hash(&mut h);
-    snap.config.automix_enabled.hash(&mut h);
-    snap.automix_models_ready.hash(&mut h);
-    snap.automix_models_downloading.hash(&mut h);
-    snap.automix_models_total_bytes.hash(&mut h);
-    snap.automix_models_error.hash(&mut h);
-    if let Some(ref ms) = snap.mixing_state {
-        true.hash(&mut h);
-        ms.active.hash(&mut h);
-        ms.kind.hash(&mut h);
-        ms.outgoing_title.hash(&mut h);
-        ms.incoming_title.hash(&mut h);
-        ms.progress.to_bits().hash(&mut h);
-        ms.duration_secs.to_bits().hash(&mut h);
-        ms.out_bpm.map(f64::to_bits).hash(&mut h);
-        ms.in_bpm.map(f64::to_bits).hash(&mut h);
-        ms.current_tempo_ratio.to_bits().hash(&mut h);
-        ms.loop_bars.hash(&mut h);
-    } else {
-        false.hash(&mut h);
-    }
-    snap.config.eq_enabled.hash(&mut h);
-    for band in sanitize_eq_bands(snap.config.eq_bands_db) {
-        band.to_bits().hash(&mut h);
-    }
-    snap.config.custom_eq_presets.len().hash(&mut h);
-    for preset in &snap.config.custom_eq_presets {
-        preset.name.hash(&mut h);
-        for band in sanitize_eq_bands(preset.bands_db) {
-            band.to_bits().hash(&mut h);
-        }
-    }
-    snap.config.device_auto_eq_enabled.hash(&mut h);
-    snap.config.device_eq_profiles.len().hash(&mut h);
-    for (dev, preset) in &snap.config.device_eq_profiles {
-        dev.hash(&mut h);
-        preset.hash(&mut h);
-    }
-    format!("{:?}", snap.config.normalization_mode).hash(&mut h);
-    sanitize_audio_device(&snap.config.audio_device).hash(&mut h);
-    snap.config.audio_exclusive.hash(&mut h);
-    snap.audio_devices.len().hash(&mut h);
-    for dev in &snap.audio_devices {
-        dev.name.hash(&mut h);
-        dev.description.hash(&mut h);
-    }
-    snap.audio_pipeline.source_label.hash(&mut h);
-    snap.audio_pipeline.delivery.hash(&mut h);
-    snap.audio_pipeline.codec.hash(&mut h);
-    snap.audio_pipeline.bitrate_kbps.hash(&mut h);
-    snap.audio_pipeline.input_sample_rate_hz.hash(&mut h);
-    snap.audio_pipeline.input_bit_depth.hash(&mut h);
-    snap.audio_pipeline.input_channels.hash(&mut h);
-    snap.audio_pipeline.output_sample_rate_hz.hash(&mut h);
-    snap.audio_pipeline.output_bit_depth.hash(&mut h);
-    snap.audio_pipeline.output_channels.hash(&mut h);
-    snap.audio_pipeline.resampled.hash(&mut h);
-    snap.audio_pipeline.current_ao.hash(&mut h);
-    snap.audio_pipeline.configured_device.hash(&mut h);
-    snap.audio_pipeline.active_device.hash(&mut h);
-    snap.audio_pipeline.device_fallback_active.hash(&mut h);
-    snap.audio_pipeline.audio_exclusive.hash(&mut h);
-    snap.audio_pipeline.exclusive_supported.hash(&mut h);
-    snap.config.personal_only_mode.hash(&mut h);
-    snap.config.motion_covers.hash(&mut h);
-    snap.config.reduce_motion.hash(&mut h);
-    snap.config.lyrics_translate.hash(&mut h);
-    snap.config.lyrics_romanize.hash(&mut h);
-    snap.connect_running.hash(&mut h);
-    snap.connect_http_port.hash(&mut h);
-    snap.connect_pin.hash(&mut h);
-    snap.config.connect_device_name.hash(&mut h);
-    snap.connect_paired_devices.len().hash(&mut h);
-    for dev in &snap.connect_paired_devices {
-        dev.device_id.hash(&mut h);
-        dev.device_name.hash(&mut h);
-    }
-    snap.connect_pending_pair.hash(&mut h);
-    snap.connect_error.hash(&mut h);
-    snap.config.discord_rpc_enabled.hash(&mut h);
-    format!("{:?}", snap.discord_status).hash(&mut h);
-    format!("{:?}", snap.lyrics).hash(&mut h);
-    snap.lyrics_offset_ms.hash(&mut h);
-    snap.translated_lyrics
-        .as_ref()
-        .map(|v| v.len())
-        .hash(&mut h);
-    snap.romanized_lyrics.as_ref().map(|v| v.len()).hash(&mut h);
-    snap.downloaded_track_ids.len().hash(&mut h);
-    snap.server_profiles.len().hash(&mut h);
-    snap.server_tracks.len().hash(&mut h);
-    snap.local_scan.tracks.len().hash(&mut h);
-    snap.personal_playlists.len().hash(&mut h);
-    for pl in &snap.personal_playlists {
-        pl.id.hash(&mut h);
-        pl.name.hash(&mut h);
-        pl.tracks.len().hash(&mut h);
-    }
-    snap.stats_summary.total_plays.hash(&mut h);
-    snap.stats_window.hash(&mut h);
-    h.finish()
+fn should_emit_snapshot(last_revision: u64, next_revision: u64) -> bool {
+    next_revision != last_revision
 }
 
 #[tauri::command]
@@ -2091,7 +1934,7 @@ pub async fn subscribe_state(
     on_event: Channel<BackendStreamEvent>,
 ) -> Result<(), String> {
     let initial = state.backend.snapshot();
-    let mut last_struct_hash = snapshot_structure_fingerprint(&initial);
+    let mut last_revision = initial.snapshot_revision;
     on_event
         .send(BackendStreamEvent::Snapshot(Box::new(UiSnapshotDto::from(
             initial.as_ref(),
@@ -2113,9 +1956,8 @@ pub async fn subscribe_state(
                         break;
                     }
                     let snap: Arc<DesktopSnapshot> = snap_rx.borrow_and_update().clone();
-                    let next_hash = snapshot_structure_fingerprint(&snap);
-                    if next_hash != last_struct_hash {
-                        last_struct_hash = next_hash;
+                    if should_emit_snapshot(last_revision, snap.snapshot_revision) {
+                        last_revision = snap.snapshot_revision;
                         last_paused = snap.paused;
                         let (live_pos, live_dur) = *progress_rx.borrow();
                         let mut dto = UiSnapshotDto::from(snap.as_ref());
@@ -2632,6 +2474,7 @@ mod tests {
         use std::collections::HashSet;
 
         DesktopSnapshot {
+            snapshot_revision: 0,
             config: AppConfig::default(),
             active_nav: NavTarget::Home,
             status_line: String::new(),
@@ -2861,64 +2704,66 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_structure_fingerprint_tracks_dsp_fields() {
-        let base = sample_desktop_snapshot();
-        let base_hash = snapshot_structure_fingerprint(&base);
+    fn set_sleep_timer_cmd_dto_converts_minutes_to_seconds() {
+        let armed: BackendCmdDto = serde_json::from_str(r#"{"type":"SetSleepTimer","minutes":15}"#)
+            .expect("deserialize armed SetSleepTimer");
+        assert!(matches!(
+            BackendCmd::from(armed),
+            BackendCmd::SetSleepTimer(Some(900))
+        ));
 
-        let mut bit_changed = base.clone();
-        bit_changed.bit_transparent_dsp = false;
-        assert_ne!(base_hash, snapshot_structure_fingerprint(&bit_changed));
+        let off: BackendCmdDto = serde_json::from_str(r#"{"type":"SetSleepTimer","minutes":null}"#)
+            .expect("deserialize off SetSleepTimer");
+        assert!(matches!(
+            BackendCmd::from(off),
+            BackendCmd::SetSleepTimer(None)
+        ));
 
-        let mut eq_enabled_changed = base.clone();
-        eq_enabled_changed.config.eq_enabled = true;
-        assert_ne!(
-            base_hash,
-            snapshot_structure_fingerprint(&eq_enabled_changed)
-        );
+        assert!(matches!(
+            BackendCmd::from(BackendCmdDto::SetSleepTimer {
+                minutes: Some(u64::MAX),
+            }),
+            BackendCmd::SetSleepTimer(Some(u64::MAX))
+        ));
+    }
 
-        let mut eq_bands_changed = base.clone();
-        eq_bands_changed.config.eq_bands_db = [1.5, 0.0, 0.0, 0.0, 0.0];
-        assert_ne!(base_hash, snapshot_structure_fingerprint(&eq_bands_changed));
+    #[test]
+    fn snapshot_revision_gate_emits_on_every_structural_bump_and_serializes_dsp_fields() {
+        assert!(!should_emit_snapshot(0, 0));
+        assert!(should_emit_snapshot(0, 1));
+        assert!(!should_emit_snapshot(5, 5));
+        assert!(should_emit_snapshot(5, 6));
 
-        let mut norm_changed = base.clone();
-        norm_changed.config.normalization_mode = NormalizationMode::Dynamic;
-        assert_ne!(base_hash, snapshot_structure_fingerprint(&norm_changed));
-
-        let mut device_changed = base.clone();
-        device_changed.config.audio_device = "alsa/hw:CARD=DAC,DEV=0".to_string();
-        assert_ne!(base_hash, snapshot_structure_fingerprint(&device_changed));
-
-        let mut exclusive_changed = base.clone();
-        exclusive_changed.config.audio_exclusive = true;
-        assert_ne!(
-            base_hash,
-            snapshot_structure_fingerprint(&exclusive_changed)
-        );
-
-        let mut devices_list_changed = base.clone();
-        devices_list_changed.audio_devices.push(AudioOutputDevice {
+        let mut snap = sample_desktop_snapshot();
+        snap.snapshot_revision = 2;
+        snap.bit_transparent_dsp = false;
+        snap.config.eq_enabled = true;
+        snap.config.eq_bands_db = [1.5, 0.0, 0.0, 0.0, 0.0];
+        snap.config.normalization_mode = NormalizationMode::Dynamic;
+        snap.config.audio_device = "alsa/hw:CARD=DAC,DEV=0".to_string();
+        snap.config.audio_exclusive = true;
+        snap.audio_devices.push(AudioOutputDevice {
             name: "pipewire/alsa_output.pci".to_string(),
             description: "Built-in Audio".to_string(),
         });
-        assert_ne!(
-            base_hash,
-            snapshot_structure_fingerprint(&devices_list_changed)
-        );
+        snap.audio_pipeline.output_sample_rate_hz = Some(96_000);
+        snap.audio_pipeline.device_fallback_active = true;
 
-        let mut pipeline_rate_changed = base.clone();
-        pipeline_rate_changed.audio_pipeline.output_sample_rate_hz = Some(96_000);
-        assert_ne!(
-            base_hash,
-            snapshot_structure_fingerprint(&pipeline_rate_changed)
+        let dto_json =
+            serde_json::to_value(UiSnapshotDto::from(&snap)).expect("serialize UiSnapshotDto");
+        assert_eq!(dto_json["bit_transparent_dsp"], serde_json::json!(false));
+        assert_eq!(dto_json["config"]["eq_enabled"], serde_json::json!(true));
+        assert_eq!(
+            dto_json["config"]["normalization_mode"],
+            serde_json::json!("dynamic")
         );
-
-        let mut pipeline_fallback_changed = base;
-        pipeline_fallback_changed
-            .audio_pipeline
-            .device_fallback_active = true;
-        assert_ne!(
-            base_hash,
-            snapshot_structure_fingerprint(&pipeline_fallback_changed)
+        assert_eq!(
+            dto_json["audio_pipeline"]["output_sample_rate_hz"],
+            serde_json::json!(96_000)
+        );
+        assert_eq!(
+            dto_json["audio_pipeline"]["device_fallback_active"],
+            serde_json::json!(true)
         );
     }
 
@@ -3071,32 +2916,15 @@ mod tests {
             BackendCmd::SetDeviceEqProfile { device, preset: None } if device == "pipewire/dac"
         ));
 
-        let base = sample_desktop_snapshot();
-        let base_hash = snapshot_structure_fingerprint(&base);
-
-        let mut with_preset = base.clone();
-        with_preset.config.custom_eq_presets.push(CustomEqPreset {
+        let mut with_binding = sample_desktop_snapshot();
+        with_binding.config.custom_eq_presets.push(CustomEqPreset {
             name: "Studio".to_string(),
             bands_db: [1.5, 0.0, -1.0, 2.0, 3.0],
         });
-        assert_ne!(base_hash, snapshot_structure_fingerprint(&with_preset));
-
-        let mut auto_off = with_preset.clone();
-        auto_off.config.device_auto_eq_enabled = false;
-        assert_ne!(
-            snapshot_structure_fingerprint(&with_preset),
-            snapshot_structure_fingerprint(&auto_off)
-        );
-
-        let mut with_binding = with_preset.clone();
         with_binding
             .config
             .device_eq_profiles
             .insert("pipewire/dac".to_string(), "Studio".to_string());
-        assert_ne!(
-            snapshot_structure_fingerprint(&with_preset),
-            snapshot_structure_fingerprint(&with_binding)
-        );
 
         let cfg_json = serde_json::to_value(UiConfigDto::from(&with_binding.config))
             .expect("serialize UiConfigDto");
@@ -3129,12 +2957,8 @@ mod tests {
             BackendCmd::StepLyricsOffset { delta_ms: 100 }
         ));
 
-        let base = sample_desktop_snapshot();
-        let base_hash = snapshot_structure_fingerprint(&base);
-
-        let mut shifted = base.clone();
+        let mut shifted = sample_desktop_snapshot();
         shifted.lyrics_offset_ms = 300;
-        assert_ne!(base_hash, snapshot_structure_fingerprint(&shifted));
 
         let dto_json =
             serde_json::to_value(UiSnapshotDto::from(&shifted)).expect("serialize UiSnapshotDto");
@@ -3270,10 +3094,12 @@ mod tests {
         assert_eq!(json["automix_models_downloading"], false);
         assert_eq!(json["automix_models_total_bytes"], 0);
 
-        let fp_before = snapshot_structure_fingerprint(&snap);
         snap.config.automix_enabled = true;
         snap.automix_models_ready = true;
-        assert_ne!(snapshot_structure_fingerprint(&snap), fp_before);
+        let updated_json =
+            serde_json::to_value(UiSnapshotDto::from(&snap)).expect("serialize updated automix");
+        assert_eq!(updated_json["config"]["automix_enabled"], true);
+        assert_eq!(updated_json["automix_models_ready"], true);
 
         let toggle: BackendCmdDto =
             serde_json::from_str(r#"{"type":"ToggleAutomix"}"#).expect("ToggleAutomix");

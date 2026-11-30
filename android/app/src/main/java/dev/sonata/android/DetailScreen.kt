@@ -630,6 +630,11 @@ internal fun DetailScreen(
     onExitReordering: () -> Unit = {},
 ) {
     val themeTokens = LocalLunariaColors.current
+    LaunchedEffect(isReordering, state.loading, state.collectionTracks.isEmpty()) {
+        if (isReordering && !state.loading && state.collectionTracks.isEmpty()) {
+            onExitReordering()
+        }
+    }
     val useArtworkTint = artworkTintedPages && !themeTokens.isBasic
     val rawPalette = rememberArtworkPalette(
         artworkUrl = if (useArtworkTint) state.collectionCoverUrl else null,
@@ -771,7 +776,7 @@ internal fun DetailScreen(
                     }
                 }
 
-                if (isReordering && onMoveTrack != null && state.collectionTracks.size > 1) {
+                if (isReordering && onMoveTrack != null && state.collectionTracks.isNotEmpty()) {
                     item(key = "detail_reorder_banner", contentType = "reorder_banner") {
                         val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
                         Row(
@@ -1196,4 +1201,3 @@ internal fun MonochromePlaylistActionPill(
         )
     }
 }
-

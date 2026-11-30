@@ -80,7 +80,7 @@ export function PlayerDock({ compact = false }: PlayerDockProps) {
     snapshot.current_index != null ? snapshot.queue[snapshot.current_index] : undefined;
   const durSecs = Math.max(snapshot.duration_secs || currentTrack?.duration_secs || 0, 0);
   const liked = currentTrack
-    ? currentTrack.liked || snapshot.liked_track_ids.includes(currentTrack.id)
+    ? snapshot.liked_track_ids.includes(currentTrack.id)
     : false;
 
   const iconBtn =

@@ -136,7 +136,17 @@ internal fun SonataViewModel.downloadTrackImpl(track: AndroidTrack, collectionId
                     addToPlaylistStatus = s.downloadingVideoStatus,
                 )
             }
-            val videoOk = downloadCompanionMusicVideoIfEnabledImpl(requireEngine(), track, wifiOnly)
+            val engine = requireEngineOrNull() ?: run {
+                val msg = engineUnavailableMessage()
+                _uiState.update {
+                    it.copy(
+                        status = msg,
+                        addToPlaylistStatus = msg,
+                    )
+                }
+                return@launch
+            }
+            val videoOk = downloadCompanionMusicVideoIfEnabledImpl(engine, track, wifiOnly)
             val statusMsg = if (videoOk) s.downloadedNamed(track.title) else s.alreadyDownloadedNamed(track.title)
             val shortMsg = if (videoOk) statusMsg else s.alreadyDownloadedShort
             _uiState.update {
@@ -167,7 +177,16 @@ internal fun SonataViewModel.downloadTrackImpl(track: AndroidTrack, collectionId
         downloadNotifications.onBatchEnqueued(1)
         var trackSucceeded = false
         try {
-            val engine = requireEngine()
+            val engine = requireEngineOrNull() ?: run {
+                val msg = engineUnavailableMessage()
+                _uiState.update {
+                    it.copy(
+                        status = msg,
+                        addToPlaylistStatus = msg,
+                    )
+                }
+                return@launch
+            }
             val stream = resolveBestDownloadStreamImpl(engine, track) ?: run {
                 _uiState.update {
                     it.copy(
@@ -291,6 +310,16 @@ internal fun SonataViewModel.downloadCollectionImpl(tracks: List<AndroidTrack>, 
             }
             return@launch
         }
+        val engine = requireEngineOrNull() ?: run {
+            val msg = engineUnavailableMessage()
+            _uiState.update {
+                it.copy(
+                    status = msg,
+                    addToPlaylistStatus = msg,
+                )
+            }
+            return@launch
+        }
         val batchMsg = s.downloadingTracksCount(pending.size)
         _uiState.update {
             it.copy(
@@ -299,7 +328,6 @@ internal fun SonataViewModel.downloadCollectionImpl(tracks: List<AndroidTrack>, 
             )
         }
         downloadNotifications.onBatchEnqueued(pending.size)
-        val engine = requireEngine()
         val exportExternal = settings.value.usesExternalDownloadStorage()
         var savedCount = 0
         var handledCount = 0
@@ -455,9 +483,40 @@ internal suspend fun SonataViewModel.downloadCompanionMusicVideoIfEnabledImpl(
     }
 }
 
+internal fun SonataViewModel.refreshOpenDownloadsCollectionIfVisibleImpl() {
+    if (_uiState.value.collectionBrowseId != SonataViewModel.DOWNLOADS_PLAYLIST_ID) return
+    val s = uiStrings()
+    val currentDownloads = downloads.value
+    val latestDownloadCover = currentDownloads.maxByOrNull { it.downloadedAtMs }?.coverUrl?.takeIf { it.isNotBlank() }
+    val offlineTracks = applyCustomTrackOrder(
+        currentDownloads.map { downloadedRecordToAndroidTrack(it) },
+        loadCustomPlaylistOrderImpl(SonataViewModel.DOWNLOADS_PLAYLIST_ID),
+    )
+    val resolvedCover = latestDownloadCover
+        ?: offlineTracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
+    syncCollectionMetadataToSavedAndPinnedImpl(
+        id = SonataViewModel.DOWNLOADS_PLAYLIST_ID,
+        title = s.downloads,
+        subtitle = s.offlineSongsCount(offlineTracks.size),
+        coverUrl = resolvedCover,
+    )
+    _uiState.update { state ->
+        if (state.collectionBrowseId == SonataViewModel.DOWNLOADS_PLAYLIST_ID) {
+            state.copy(
+                collectionTracks = offlineTracks,
+                collectionSubtitle = s.offlineSongsCount(offlineTracks.size),
+                collectionCoverUrl = resolvedCover,
+            )
+        } else {
+            state
+        }
+    }
+}
+
 internal fun SonataViewModel.removeDownloadImpl(videoId: String) {
     viewModelScope.launch(Dispatchers.IO) {
         downloadManager.removeDownload(videoId)
+        refreshOpenDownloadsCollectionIfVisibleImpl()
     }
 }
 
@@ -465,6 +524,7 @@ internal fun SonataViewModel.clearAllDownloadsImpl() {
     viewModelScope.launch(Dispatchers.IO) {
         downloadNotifications.onAllCancelled()
         downloadManager.clearAllDownloads()
+        refreshOpenDownloadsCollectionIfVisibleImpl()
         _uiState.update { it.copy(status = uiStrings().downloadsClearedStatus) }
     }
 }
@@ -502,7 +562,6 @@ internal fun SonataViewModel.collectPersonalRadioPoolImpl(): List<AndroidTrack> 
 
 internal fun SonataViewModel.startQuickRadioImpl(seedTrack: AndroidTrack?) {
     viewModelScope.launch(Dispatchers.IO) {
-        val engine = requireEngine()
         val s = uiStrings()
         val dislikedIds = _uiState.value.dislikedTrackIds
         _uiState.update { it.copy(status = s.startingRadio) }
@@ -518,6 +577,10 @@ internal fun SonataViewModel.startQuickRadioImpl(seedTrack: AndroidTrack?) {
             } else {
                 _uiState.update { it.copy(status = s.radioUnavailable) }
             }
+            return@launch
+        }
+        val engine = requireEngineOrNull() ?: run {
+            _uiState.update { it.copy(status = engineUnavailableMessage()) }
             return@launch
         }
         val preferredArtists = buildPreferredArtists()
@@ -587,7 +650,6 @@ internal fun SonataViewModel.startQuickRadioImpl(seedTrack: AndroidTrack?) {
 
 internal fun SonataViewModel.startPersonalStationImpl() {
     viewModelScope.launch(Dispatchers.IO) {
-        val engine = requireEngine()
         val s = uiStrings()
         _uiState.update { it.copy(status = s.startingPersonalMix) }
         val state = _uiState.value
@@ -598,6 +660,10 @@ internal fun SonataViewModel.startPersonalStationImpl() {
             } else {
                 _uiState.update { it.copy(status = s.radioUnavailable) }
             }
+            return@launch
+        }
+        val engine = requireEngineOrNull() ?: run {
+            _uiState.update { it.copy(status = engineUnavailableMessage()) }
             return@launch
         }
         // Prefer YouTube Music's real personalized "My Supermix" when signed in.
@@ -648,7 +714,6 @@ internal fun SonataViewModel.startPersonalStationImpl() {
 
 internal fun SonataViewModel.startDiscoveryStationImpl() {
     viewModelScope.launch(Dispatchers.IO) {
-        val engine = requireEngine()
         val s = uiStrings()
         _uiState.update { it.copy(status = s.startingDiscoveryMix) }
         val state = _uiState.value
@@ -661,6 +726,10 @@ internal fun SonataViewModel.startDiscoveryStationImpl() {
             } else {
                 _uiState.update { it.copy(status = s.radioUnavailable) }
             }
+            return@launch
+        }
+        val engine = requireEngineOrNull() ?: run {
+            _uiState.update { it.copy(status = engineUnavailableMessage()) }
             return@launch
         }
         // Prefer YouTube Music's real "Discover Mix" when signed in.
@@ -792,7 +861,7 @@ internal fun SonataViewModel.resolveCanvasForTrackImpl(
         if (cm?.isActiveNetworkMetered == true) return
     }
     canvasJob = viewModelScope.launch(Dispatchers.IO) {
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: return@launch
         val resolved = runSuspendCatching {
             CanvasResolver.resolve(
                 videoId = trackId,
@@ -873,7 +942,7 @@ internal fun SonataViewModel.probeMusicVideoForTrackImpl(
         return
     }
     musicVideoProbeJob = viewModelScope.launch(Dispatchers.IO) {
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: return@launch
         val fetched = runSuspendCatching { engine.resolveMusicVideoCandidate(track) }.getOrNull()
         val candidate = fetched?.let { cand ->
             if (cand.syncSegments.isEmpty() && offlineVideo?.syncSegments?.isNotEmpty() == true) {
@@ -1205,7 +1274,6 @@ internal fun SonataViewModel.disableVideoModeImpl() {
         resolveCanvasForTrack(track, generation)
     }
     videoSwitchJob = viewModelScope.launch(Dispatchers.IO) {
-        val engine = requireEngine()
         val (activeVideoPosMs, shouldPlay) = withContext(Dispatchers.Main) {
             val pos = controller?.currentPosition?.coerceAtLeast(0L) ?: playbackClock.positionMs
             val play = controller?.playWhenReady ?: _uiState.value.isPlaying
@@ -1248,19 +1316,27 @@ internal fun SonataViewModel.disableVideoModeImpl() {
             }
             return@launch
         }
+        val engine = requireEngineOrNull()
         val stream = getCachedStream(track.id)
-            ?: runSuspendCatching {
-                if (track.id.startsWith("jiosaavn:")) {
-                    val js = engine.resolveJiosaavnById(track.id) ?: error(uiStrings().jioSaavnStreamUnavailable)
-                    AndroidResolvedStream(url = js.url, badge = js.badge, headers = emptyList())
-                } else {
-                    engine.resolveStream(track)
-                }
-            }.onSuccess { putCachedStream(track.id, it) }.getOrNull()
+            ?: engine?.let { eng ->
+                runSuspendCatching {
+                    if (track.id.startsWith("jiosaavn:")) {
+                        val js = eng.resolveJiosaavnById(track.id) ?: error(uiStrings().jioSaavnStreamUnavailable)
+                        AndroidResolvedStream(url = js.url, badge = js.badge, headers = emptyList())
+                    } else {
+                        eng.resolveStream(track)
+                    }
+                }.onSuccess { putCachedStream(track.id, it) }.getOrNull()
+            }
 
         if (!isActive || !isGenerationActive(generation, track.id) || stream == null) {
             PlaybackAudioBridge.setVideoModePlayback(false)
-            _uiState.update { it.copy(videoLoading = false) }
+            _uiState.update {
+                it.copy(
+                    videoLoading = false,
+                    status = if (engine == null) engineUnavailableMessage() else it.status,
+                )
+            }
             return@launch
         }
         baseStreamBadges[track.id] = stream.badge
@@ -1289,12 +1365,14 @@ internal fun SonataViewModel.disableVideoModeImpl() {
                 it
             }
         }
-        launchBackgroundQualityUpgrade(
-            generation = generation,
-            engine = engine,
-            effectiveTrack = track,
-            currentStream = stream,
-        )
+        if (engine != null) {
+            launchBackgroundQualityUpgrade(
+                generation = generation,
+                engine = engine,
+                effectiveTrack = track,
+                currentStream = stream,
+            )
+        }
     }
 }
 
@@ -1302,7 +1380,7 @@ internal suspend fun SonataViewModel.resolveOrFetchMusicVideoImpl(videoId: Strin
     val now = SystemClock.elapsedRealtime()
     val cached = resolvedMusicVideoCache[videoId]?.takeIf { now - it.cachedAtMs < SonataViewModel.STREAM_CACHE_TTL_MS }
     if (cached != null) return cached.resolved
-    val engine = requireEngine()
+    val engine = requireEngineOrNull() ?: return null
     val fetched = runSuspendCatching { engine.resolveMusicVideoStreams(videoId) }.getOrNull()
         ?: return null
     if (fetched.qualities.isNotEmpty()) {
@@ -1313,7 +1391,12 @@ internal suspend fun SonataViewModel.resolveOrFetchMusicVideoImpl(videoId: Strin
 
 internal fun SonataViewModel.triggerSmartOfflineSyncImpl(manual: Boolean = true) {
     viewModelScope.launch(Dispatchers.IO) {
-        requireEngine()
+        if (requireEngineOrNull() == null) {
+            if (manual) {
+                _uiState.update { it.copy(status = engineUnavailableMessage()) }
+            }
+            return@launch
+        }
         SmartOfflineSyncCoordinator.runSync(getApplication(), manual = manual)
     }
 }

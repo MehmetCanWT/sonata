@@ -145,8 +145,12 @@ impl StreamResolver {
     pub async fn invalidate_stream(&self, track_id: &str) {
         {
             let mut cache = self.cache.lock().await;
+            cache.remove(track_id);
             cache.remove(&format!("yt:{track_id}"));
             cache.remove(&format!("hifi:{track_id}"));
+            if !track_id.starts_with("jio:") {
+                cache.remove(&format!("jio:{track_id}"));
+            }
         }
         if let Some(database) = self.cache_db.clone() {
             let track_id = track_id.to_string();
@@ -374,5 +378,86 @@ impl StreamResolver {
             "audio cache entry ready"
         );
         cached_audio_stream_async(&self.paths, track_id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::ExtractedCookies;
+    use crate::cache::CacheDb;
+    use crate::providers::profile::{
+        FastStartMode, ResolverProfile, StreamFallbackMode, UpgradeDelivery,
+    };
+    use crate::providers::ytmusic::YtMusicClient;
+
+    #[tokio::test]
+    async fn invalidate_stream_evicts_jio_and_raw_keys_from_memory_and_sqlite() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "sonata_hifi_invalidate_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let paths = CorePaths::for_app_roots(&root, &root);
+        let cache_db = CacheDb::open_at(&root.join("cache.sqlite")).expect("open sqlite cache");
+        let http = crate::providers::build_http_client();
+        let cookies = ExtractedCookies::default();
+        let ytm = YtMusicClient::new(http.clone(), cookies.clone());
+        let profile = ResolverProfile {
+            fast_start: FastStartMode::BoundedRange,
+            upgrade_delivery: UpgradeDelivery::ReturnRemoteStream,
+            fallback: StreamFallbackMode::InnerTubeOnly,
+            bootstrap_timeout: Duration::from_secs(2),
+            jiosaavn_enabled: true,
+            cache_limit_bytes: 64 * 1024 * 1024,
+        };
+        let resolver = StreamResolver::with_profile(
+            http,
+            ytm,
+            cookies,
+            Some(cache_db.clone()),
+            paths,
+            profile,
+        );
+
+        let stream = ResolvedStream {
+            url: "https://example.test/stream.m4a".to_string(),
+            badge: "320k AAC".to_string(),
+            headers: Vec::new(),
+        };
+        resolver
+            .put_cached("jio:jiosaavn:test-track-1".to_string(), stream.clone())
+            .await;
+        resolver
+            .put_cached("jiosaavn:test-track-1".to_string(), stream.clone())
+            .await;
+        resolver
+            .put_cached("jio:test-track-2".to_string(), stream.clone())
+            .await;
+        resolver
+            .put_cached("yt:other-track".to_string(), stream)
+            .await;
+
+        resolver.invalidate_stream("jiosaavn:test-track-1").await;
+        {
+            let mem = resolver.cache.lock().await;
+            assert!(!mem.contains_key("jio:jiosaavn:test-track-1"));
+            assert!(!mem.contains_key("jiosaavn:test-track-1"));
+            assert!(mem.contains_key("jio:test-track-2"));
+            assert!(mem.contains_key("yt:other-track"));
+        }
+        assert!(cache_db.get_stream("jio:jiosaavn:test-track-1").is_none());
+        assert!(cache_db.get_stream("jiosaavn:test-track-1").is_none());
+
+        resolver.invalidate_stream("jio:test-track-2").await;
+        assert!(!resolver.cache.lock().await.contains_key("jio:test-track-2"));
+        assert!(cache_db.get_stream("jio:test-track-2").is_none());
+        assert!(resolver.cache.lock().await.contains_key("yt:other-track"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

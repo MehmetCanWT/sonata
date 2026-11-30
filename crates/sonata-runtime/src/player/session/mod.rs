@@ -249,6 +249,9 @@ pub trait PlaybackAudioDriver: Send + Sync + 'static {
     fn seek_absolute(&self, secs: f64);
     fn set_volume(&self, volume: u8);
     fn set_speed(&self, _speed: f64) {}
+    fn set_active_speed(&self, speed: f64) {
+        self.set_speed(speed);
+    }
     fn set_skip_silence(&self, _enabled: bool) {}
     fn set_gapless(&self, _enabled: bool) {}
     fn set_equalizer(&self, _enabled: bool, _bands_db: [f32; EQ_BAND_COUNT]) {}
@@ -495,6 +498,10 @@ pub enum SessionCommand {
     ShuffleQueue,
     /// Updates a track's artwork URL inside the session queue after cover enrichment.
     UpdateTrackThumbnail { track_id: String, url: String },
+    /// Updates a track's liked flag inside the session-owned queue.
+    UpdateTrackLiked { track_id: String, liked: bool },
+    /// Clears all track liked flags inside the session-owned queue (e.g. on sign-out).
+    ClearTrackLikes,
     /// Sets explicit pause state.
     SetPaused(bool),
     /// Toggles pause state.
@@ -1224,13 +1231,20 @@ impl SessionActor {
             SessionCommand::MoveQueueItem { from, to } => {
                 let len = self.playback.queue.len();
                 if from < len && to < len && from != to {
-                    let cur_id = self.playback.current_track().map(|t| t.id.clone());
+                    let current_index = self.playback.current_index;
                     let item = self.playback.queue.remove(from);
                     self.playback.queue.insert(to, item);
-                    if let Some(cid) = cur_id {
-                        self.playback.current_index =
-                            self.playback.queue.iter().position(|t| t.id == cid);
-                    }
+                    self.playback.current_index = current_index.map(|current| {
+                        if current == from {
+                            to
+                        } else if from < current && current <= to {
+                            current - 1
+                        } else if to <= current && current < from {
+                            current + 1
+                        } else {
+                            current
+                        }
+                    });
                     self.playback.clear_upcoming();
                     self.prepared_crossfade_next = None;
                     if self.crossfade_exit_active
@@ -1317,6 +1331,21 @@ impl SessionActor {
                     .find(|track| track.id == track_id)
                 {
                     track.thumbnail_url = Some(url);
+                }
+            }
+            SessionCommand::UpdateTrackLiked { track_id, liked } => {
+                for track in self
+                    .playback
+                    .queue
+                    .iter_mut()
+                    .filter(|track| track.id == track_id)
+                {
+                    track.liked = liked;
+                }
+            }
+            SessionCommand::ClearTrackLikes => {
+                for track in &mut self.playback.queue {
+                    track.liked = false;
                 }
             }
             SessionCommand::SetPaused(paused) => {

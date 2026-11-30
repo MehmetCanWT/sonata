@@ -55,13 +55,14 @@ use std::io::Write as _;
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const CACHE_PROFILE_FILE: &str = "android_profile.json";
 const CACHE_HOME_FILE: &str = "android_home.json";
 const CACHE_PLAYLISTS_FILE: &str = "android_playlists.json";
+static CACHE_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 fn save_cached_json_in<T: Serialize>(dir: &Path, file_name: &str, value: &T) {
     if fs::create_dir_all(dir).is_err() {
@@ -74,13 +75,16 @@ fn save_cached_json_in<T: Serialize>(dir: &Path, file_name: &str, value: &T) {
         return;
     };
     let target = dir.join(file_name);
-    let tmp = dir.join(format!("{file_name}.{}.tmp", std::process::id()));
+    let sequence = CACHE_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!("{file_name}.{}.{sequence}.tmp", std::process::id()));
     let mut opts = OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     opts.mode(0o600);
     if let Ok(mut file) = opts.open(&tmp) {
-        if file.write_all(&bytes).is_ok() && file.sync_all().is_ok() {
+        let written = file.write_all(&bytes).is_ok() && file.sync_all().is_ok();
+        drop(file);
+        if written {
             #[cfg(unix)]
             let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
             if fs::rename(&tmp, &target).is_err() {
@@ -1564,6 +1568,14 @@ pub struct SonataAndroidEngine {
 }
 
 impl SonataAndroidEngine {
+    async fn invalidate_cached_playlists(&self) {
+        let cache_dir = self.paths.cache_dir.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            remove_cached_json_from(&cache_dir, CACHE_PLAYLISTS_FILE);
+        })
+        .await;
+    }
+
     fn server_client(&self) -> ServerClient {
         ServerClient::new(self.http.clone()).with_cache_dir(self.paths.cache_dir.clone())
     }
@@ -2405,6 +2417,7 @@ impl SonataAndroidEngine {
     ) -> Result<(), SonataAndroidError> {
         let ytm = self.current_ytm();
         ytm.add_tracks_to_playlist(&playlist_id, &video_ids).await?;
+        self.invalidate_cached_playlists().await;
         Ok(())
     }
 
@@ -2416,11 +2429,21 @@ impl SonataAndroidEngine {
         set_video_id: Option<String>,
     ) -> Result<(), SonataAndroidError> {
         let ytm = self.current_ytm();
+        let raw_playlist_id = playlist_id
+            .trim()
+            .strip_prefix("VL")
+            .unwrap_or(playlist_id.trim());
+        if raw_playlist_id == "LM" {
+            ytm.remove_from_playlist(&playlist_id, &video_id, "")
+                .await?;
+            self.invalidate_cached_playlists().await;
+            return Ok(());
+        }
         let resolved_set_id = match set_video_id.filter(|s| !s.trim().is_empty()) {
             Some(id) => id,
             None => {
                 let mut found: Option<String> = None;
-                let target_id = video_id.as_str();
+                let target_id = video_id.trim();
                 ytm.fetch_playlist_tracks_progressive(&playlist_id, |batch, _| {
                     if found.is_none() {
                         if let Some(track) = batch.into_iter().find(|t| t.id == target_id) {
@@ -2437,6 +2460,7 @@ impl SonataAndroidEngine {
         };
         ytm.remove_from_playlist(&playlist_id, &video_id, &resolved_set_id)
             .await?;
+        self.invalidate_cached_playlists().await;
         Ok(())
     }
 
@@ -2451,6 +2475,7 @@ impl SonataAndroidEngine {
         let pid = ytm
             .create_playlist_with_tracks(&title, &description, &video_ids)
             .await?;
+        self.invalidate_cached_playlists().await;
         Ok(pid)
     }
 
@@ -2462,6 +2487,7 @@ impl SonataAndroidEngine {
     ) -> Result<(), SonataAndroidError> {
         let ytm = self.current_ytm();
         ytm.set_playlist_saved(&playlist_id, saved).await?;
+        self.invalidate_cached_playlists().await;
         Ok(())
     }
 
@@ -2481,6 +2507,7 @@ impl SonataAndroidEngine {
             privacy.as_deref(),
         )
         .await?;
+        self.invalidate_cached_playlists().await;
         Ok(())
     }
 
@@ -2494,6 +2521,7 @@ impl SonataAndroidEngine {
         let ytm = self.current_ytm();
         ytm.upload_playlist_cover(&playlist_id, &image_bytes, &mime_type)
             .await?;
+        self.invalidate_cached_playlists().await;
         Ok(())
     }
 
@@ -2504,6 +2532,7 @@ impl SonataAndroidEngine {
     ) -> Result<AndroidResolvedStream, SonataAndroidError> {
         if parse_server_item_id(&track.id).is_some() {
             let (profile, _item_ref) = self.find_server_for_item(&track.id).await?;
+            sonata_core::providers::servers::validate_server_transport(&profile).await?;
             let core_track: Track = track.into();
             let stream = self.server_client().resolve_stream(&profile, &core_track)?;
             let badge = stream
@@ -5296,6 +5325,163 @@ mod tests {
             .await
             .expect("delete automix models");
         assert!(!deleted.ready);
+
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn resolve_stream_enforces_post_dns_lan_http_validation() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let base_dir = std::env::temp_dir().join(format!(
+            "sonata_android_resolve_stream_lan_http_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let engine = SonataAndroidEngine::new(
+            base_dir.join("config").to_string_lossy().into_owned(),
+            base_dir.join("cache").to_string_lossy().into_owned(),
+        )
+        .expect("create android engine");
+
+        // Persist a credentialed cleartext HTTP profile whose hostname passes sync checks when
+        // allow_insecure_lan_http=true (simulating DNS rebinding after save) so resolve_stream
+        // must enforce async post-DNS validate_server_transport and reject it.
+        let invalid_http: ServerProfile = AndroidServerProfile {
+            id: "jf-invalid-http".to_string(),
+            kind: AndroidServerKind::Jellyfin,
+            name: "Invalid HTTP".to_string(),
+            base_url: "http://nonexistent.invalid:8096".to_string(),
+            enabled: true,
+            username: Some("test-user".to_string()),
+            password: None,
+            api_key: None,
+            access_token: Some("test-token-1".to_string()),
+            user_id: Some("test-user-1".to_string()),
+            bearer_token: None,
+            library_ids: vec![],
+            share: None,
+            domain: None,
+            local_mount_path: None,
+            allow_insecure_lan_http: true,
+        }
+        .into();
+        let lan_http: ServerProfile = AndroidServerProfile {
+            id: "jf-lan-http".to_string(),
+            kind: AndroidServerKind::Jellyfin,
+            name: "Loopback HTTP".to_string(),
+            base_url: "http://127.0.0.1:8096".to_string(),
+            enabled: true,
+            username: Some("test-user".to_string()),
+            password: None,
+            api_key: None,
+            access_token: Some("test-token-1".to_string()),
+            user_id: Some("test-user-1".to_string()),
+            bearer_token: None,
+            library_ids: vec![],
+            share: None,
+            domain: None,
+            local_mount_path: None,
+            allow_insecure_lan_http: true,
+        }
+        .into();
+        save_server_profiles(&engine.paths, &[invalid_http, lan_http])
+            .expect("persist server profiles");
+
+        let blocked_track = AndroidTrack {
+            id: "jellyfin:jf-invalid-http:test-track-1".to_string(),
+            title: "Test Track".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            duration_secs: Some(180),
+            thumbnail_url: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        };
+        assert!(
+            engine.resolve_stream(blocked_track).await.is_err(),
+            "resolve_stream must reject cleartext HTTP host failing post-DNS LAN check"
+        );
+
+        let lan_track = AndroidTrack {
+            id: "jellyfin:jf-lan-http:test-track-1".to_string(),
+            title: "Test Track".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            duration_secs: Some(180),
+            thumbnail_url: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        };
+        let resolved = engine
+            .resolve_stream(lan_track)
+            .await
+            .expect("loopback HTTP with opt-in should resolve");
+        assert!(resolved.url.starts_with("http://127.0.0.1:8096/"));
+
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn save_cached_json_concurrent_writes_and_playlist_cache_invalidation() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let base_dir = std::env::temp_dir().join(format!(
+            "sonata_android_cached_json_concurrency_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let engine = SonataAndroidEngine::new(
+            base_dir.join("config").to_string_lossy().into_owned(),
+            base_dir.join("cache").to_string_lossy().into_owned(),
+        )
+        .expect("create android engine");
+
+        let dir = engine.paths.cache_dir.clone();
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let dir_clone = dir.clone();
+                std::thread::spawn(move || {
+                    for j in 0..10 {
+                        let playlists = vec![AndroidPlaylist {
+                            id: format!("VLPL-{i}-{j}"),
+                            name: format!("Test Playlist {i}-{j}"),
+                            thumbnail_url: None,
+                            is_owned: true,
+                        }];
+                        save_cached_json_in(&dir_clone, CACHE_PLAYLISTS_FILE, &playlists);
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("writer thread join");
+        }
+
+        let loaded: Vec<AndroidPlaylist> =
+            load_cached_json_from(&dir, CACHE_PLAYLISTS_FILE).expect("valid json after race");
+        assert_eq!(loaded.len(), 1);
+
+        // No leftover .tmp files should remain in cache_dir.
+        let leftover_tmps: Vec<_> = fs::read_dir(&dir)
+            .expect("read cache dir")
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftover_tmps.is_empty(),
+            "expected zero leftover .tmp files, found: {leftover_tmps:?}"
+        );
+
+        engine.invalidate_cached_playlists().await;
+        assert!(
+            !dir.join(CACHE_PLAYLISTS_FILE).exists(),
+            "invalidate_cached_playlists must remove stale android_playlists.json"
+        );
 
         let _ = fs::remove_dir_all(&base_dir);
     }

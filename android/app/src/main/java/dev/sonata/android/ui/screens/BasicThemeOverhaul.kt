@@ -33,7 +33,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import dev.sonata.android.ui.components.SonataEditorialCard
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -298,10 +298,10 @@ fun BasicExploreScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.padding(bottom = 18.dp),
                         ) {
-                            items(
+                            itemsIndexed(
                                 items = personalizedHeroCards,
-                                key = { c -> "basic_pick_${c.kind}_${c.id}" },
-                            ) { card ->
+                                key = { idx, c -> "basic_pick_${idx}_${c.kind}_${c.id}" },
+                            ) { _, card ->
                                 SonataEditorialCard(
                                     title = card.title,
                                     subtitle = card.subtitle,
@@ -327,10 +327,10 @@ fun BasicExploreScreen(
                                 contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                items(
+                                itemsIndexed(
                                     items = cols,
-                                    key = { col -> "basic_viral_${col.first().id}" },
-                                ) { col ->
+                                    key = { idx, col -> "basic_viral_${idx}_${col.first().id}" },
+                                ) { _, col ->
                                     Column(
                                         verticalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier.width(272.dp),
@@ -393,11 +393,11 @@ fun BasicExploreScreen(
                         }
                     }
                 }
-                items(
+                itemsIndexed(
                     items = exploreShelves.take(6),
-                    key = { shelf -> "basic_explore_shelf_${shelf.title}" },
-                    contentType = { "basic_explore_shelf" },
-                ) { shelf ->
+                    key = { shelfIdx, shelf -> "basic_explore_shelf_${shelfIdx}_${shelf.title}" },
+                    contentType = { _, _ -> "basic_explore_shelf" },
+                ) { shelfIdx, shelf ->
                     val shelfCards = remember(shelf.cards) {
                         shelf.cards.filter { it.kind != AndroidHomeCardKind.MOOD }
                     }
@@ -413,10 +413,10 @@ fun BasicExploreScreen(
                                 contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                items(
+                                itemsIndexed(
                                     items = shelfCards,
-                                    key = { c -> "basic_shelf_${shelf.title}_${c.id}" },
-                                ) { card ->
+                                    key = { idx, c -> "basic_shelf_${shelfIdx}_${shelf.title}_${idx}_${c.id}" },
+                                ) { _, card ->
                                     SonataEditorialCard(
                                         title = card.title,
                                         subtitle = card.subtitle,
@@ -429,11 +429,11 @@ fun BasicExploreScreen(
                         }
                     }
                 }
-                items(
+                itemsIndexed(
                     items = rows,
-                    key = { row -> "basic_mood_row_${row.first().browseId}_${row.first().params}_${row.first().title}" },
-                    contentType = { "basic_mood_row" },
-                ) { row ->
+                    key = { rowIdx, row -> "basic_mood_row_${rowIdx}_${row.first().browseId}_${row.first().params}_${row.first().title}" },
+                    contentType = { _, _ -> "basic_mood_row" },
+                ) { _, row ->
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(BasicMoodSpacing),
                         modifier = Modifier

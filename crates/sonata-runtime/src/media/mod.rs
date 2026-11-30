@@ -120,21 +120,7 @@ pub fn path_to_file_url(path: &Path) -> Option<String> {
     } else {
         std::env::current_dir().ok()?.join(path)
     };
-    let raw = abs.to_str()?;
-    let mut encoded = String::with_capacity(raw.len() + 8);
-    encoded.push_str("file://");
-    for byte in raw.as_bytes() {
-        if matches!(
-            *byte,
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~'
-        ) {
-            encoded.push(*byte as char);
-        } else {
-            encoded.push('%');
-            encoded.push_str(&format!("{byte:02X}"));
-        }
-    }
-    Some(encoded)
+    reqwest::Url::from_file_path(abs).ok().map(String::from)
 }
 
 fn write_atomic_pretty_json<T: serde::Serialize>(path: PathBuf, payload: &T) {
@@ -666,5 +652,21 @@ mod tests {
             cache
         );
         assert_eq!(resolve_runtime_export_dir(None, None, cache.clone()), cache);
+    }
+
+    #[test]
+    fn path_to_file_url_encodes_absolute_paths_cleanly() {
+        #[cfg(unix)]
+        {
+            let url = path_to_file_url(Path::new("/tmp/My Cover #1?.jpg"))
+                .expect("unix absolute path converts to file URL");
+            assert_eq!(url, "file:///tmp/My%20Cover%20%231%3F.jpg");
+        }
+        #[cfg(windows)]
+        {
+            let url = path_to_file_url(Path::new(r"C:\Users\Test User\cover #1.jpg"))
+                .expect("windows absolute path converts to file URL");
+            assert_eq!(url, "file:///C:/Users/Test%20User/cover%20%231.jpg");
+        }
     }
 }

@@ -34,6 +34,7 @@ import type { Track } from "@/types/sonata";
 interface TrackRowProps {
   track: Track;
   index: number;
+  playlistIndex?: number;
   allTracks: Track[];
   showCover?: boolean;
   showAlbum?: boolean;
@@ -43,6 +44,7 @@ interface TrackRowProps {
 export function TrackRow({
   track,
   index,
+  playlistIndex = index,
   allTracks,
   showCover = false,
   showAlbum = false,
@@ -56,7 +58,7 @@ export function TrackRow({
   const currentTrack =
     snapshot.current_index != null ? snapshot.queue[snapshot.current_index] : undefined;
   const isPlaying = currentTrack?.id === track.id;
-  const isLiked = track.liked || snapshot.liked_track_ids.includes(track.id);
+  const isLiked = snapshot.liked_track_ids.includes(track.id);
   const isDownloaded = snapshot.downloaded_track_ids.includes(track.id);
 
   const handlePlay = () => {
@@ -130,7 +132,11 @@ export function TrackRow({
         </MenuItemComp>
       )}
       {removableFromPlaylist && (
-        <MenuItemComp onSelect={() => void dispatch({ type: "RemoveTrackFromPlaylist", index })}>
+        <MenuItemComp
+          onSelect={() =>
+            void dispatch({ type: "RemoveTrackFromPlaylist", index: playlistIndex })
+          }
+        >
           <Trash2 className="h-3.5 w-3.5 text-red-400" />
           {t.removeFromPlaylist}
         </MenuItemComp>

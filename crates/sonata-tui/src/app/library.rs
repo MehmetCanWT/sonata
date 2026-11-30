@@ -19,7 +19,74 @@ use sonata_runtime::config::{AppConfig, ProviderMode};
 use sonata_runtime::player::SessionCommand;
 use std::sync::atomic::Ordering;
 
+pub(super) fn is_liked_songs_playlist_id(id: &str) -> bool {
+    matches!(id.trim().strip_prefix("VL").unwrap_or(id.trim()), "LM")
+}
+
 impl App {
+    pub(super) fn sync_loaded_tracks_liked(&mut self, tracks: &mut [Track]) {
+        for track in tracks {
+            if track.liked {
+                self.liked_track_ids.insert(track.id.clone());
+            } else if self.liked_track_ids.contains(&track.id) {
+                track.liked = true;
+            }
+        }
+    }
+
+    pub(super) fn apply_track_like_state(&mut self, track_id: &str, liked: bool) {
+        if liked {
+            self.liked_track_ids.insert(track_id.to_string());
+        } else {
+            self.liked_track_ids.remove(track_id);
+        }
+        for t in &mut self.visible_tracks {
+            if t.id == track_id {
+                t.liked = liked;
+            }
+        }
+        for t in &mut self.playback.queue {
+            if t.id == track_id {
+                t.liked = liked;
+            }
+        }
+        for t in &mut self.server_tracks {
+            if t.id == track_id {
+                t.liked = liked;
+            }
+        }
+        for t in &mut self.local_scan.tracks {
+            if t.id == track_id {
+                t.liked = liked;
+            }
+        }
+        for pl in &mut self.personal_playlists {
+            for t in &mut pl.tracks {
+                if t.id == track_id {
+                    t.liked = liked;
+                }
+            }
+        }
+        if !liked
+            && self
+                .current_playlist_id
+                .as_deref()
+                .is_some_and(is_liked_songs_playlist_id)
+        {
+            let prev_sel = self.track_table_state.selected();
+            self.visible_tracks.retain(|t| t.id != track_id);
+            if self.visible_tracks.is_empty() {
+                self.track_table_state.select(None);
+            } else if let Some(sel) = prev_sel {
+                self.track_table_state
+                    .select(Some(sel.min(self.visible_tracks.len() - 1)));
+            }
+        }
+        self.enqueue_session_cmd(SessionCommand::UpdateTrackLiked {
+            track_id: track_id.to_string(),
+            liked,
+        });
+    }
     pub fn cycle_provider_mode(&mut self, forward: bool) {
         let next = if forward {
             self.config.provider_mode.next()
@@ -471,36 +538,45 @@ impl App {
     }
 
     pub fn toggle_like_selected(&mut self) {
+        let Some(track) = self.selected_or_playing_track() else {
+            return;
+        };
+        let target_liked = !self.liked_track_ids.contains(&track.id);
+        self.set_like_for_track(track, target_liked);
+    }
+
+    fn set_like_for_track(&mut self, track: Track, target_liked: bool) {
         let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         if !self.ytm.is_authenticated() {
             self.status_line = s.sign_in_ytm_sync_likes.to_string();
             return;
         }
-        let Some(track) = self.selected_or_playing_track() else {
-            return;
-        };
         if track.is_self_hosted() {
             self.status_line = s.self_hosted_no_ytm_likes.to_string();
             return;
         }
-        let new_liked = !track.liked;
-        for t in &mut self.visible_tracks {
-            if t.id == track.id {
-                t.liked = new_liked;
-            }
-        }
-        for t in &mut self.playback.queue {
-            if t.id == track.id {
-                t.liked = new_liked;
-            }
-        }
+        let vllm_restore = if !target_liked
+            && self
+                .current_playlist_id
+                .as_deref()
+                .is_some_and(is_liked_songs_playlist_id)
+        {
+            self.visible_tracks
+                .iter()
+                .position(|t| t.id == track.id)
+                .map(|idx| (idx, self.visible_tracks[idx].clone()))
+        } else {
+            None
+        };
+        self.apply_track_like_state(&track.id, target_liked);
 
         let ytm = self.ytm.clone();
         let cache_db = self.cache_db.clone();
         let tx = self.tx.clone();
         let title = track.title.clone();
-        self.status_line = sonata_runtime::i18n::fmt_liking_on_ytm(lang, new_liked, &title);
+        let original_track_id = track.id.clone();
+        self.status_line = sonata_runtime::i18n::fmt_liking_on_ytm(lang, target_liked, &title);
 
         tokio::spawn(async move {
             let s = sonata_runtime::i18n::strings(lang);
@@ -518,10 +594,16 @@ impl App {
                     .map(|t| t.id)
             };
             let Some(vid) = video_id else {
-                let _ = tx.send(AppEvent::StatusMessage(s.could_not_match_ytm.to_string()));
+                let _ = tx.send(AppEvent::LikeMutationFinished {
+                    track_id: original_track_id,
+                    title,
+                    target_liked,
+                    vllm_restore,
+                    error: Some(s.could_not_match_ytm.to_string()),
+                });
                 return;
             };
-            match ytm.set_like_status(&vid, new_liked).await {
+            let error = match ytm.set_like_status(&vid, target_liked).await {
                 Ok(()) => {
                     if let Some(db) = cache_db.clone() {
                         let _ = tokio::task::spawn_blocking(move || {
@@ -529,20 +611,17 @@ impl App {
                         })
                         .await;
                     }
-                    let msg = if new_liked {
-                        sonata_runtime::i18n::fmt_saved_to_liked(lang, &title)
-                    } else {
-                        sonata_runtime::i18n::fmt_removed_from_liked(lang, &title)
-                    };
-                    let _ = tx.send(AppEvent::StatusMessage(msg));
+                    None
                 }
-                Err(e) => {
-                    let _ = tx.send(AppEvent::StatusMessage(format!(
-                        "{}: {e}",
-                        s.like_sync_failed
-                    )));
-                }
-            }
+                Err(e) => Some(format!("{}: {e}", s.like_sync_failed)),
+            };
+            let _ = tx.send(AppEvent::LikeMutationFinished {
+                track_id: original_track_id,
+                title,
+                target_liked,
+                vllm_restore,
+                error,
+            });
         });
     }
 
@@ -635,8 +714,15 @@ impl App {
             self.status_line = s.open_playlist_to_remove.to_string();
             return;
         };
-        if pl_id == "VLLM" {
-            self.toggle_like_selected();
+        if is_liked_songs_playlist_id(&pl_id) {
+            if let Some(track) = self
+                .track_table_state
+                .selected()
+                .and_then(|idx| self.visible_tracks.get(idx).cloned())
+                .or_else(|| self.selected_or_playing_track())
+            {
+                self.set_like_for_track(track, false);
+            }
             return;
         }
         let Some(idx) = self.track_table_state.selected() else {

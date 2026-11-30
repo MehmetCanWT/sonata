@@ -344,18 +344,30 @@ pub async fn fetch_lyrics(
             return LyricsState::Plain(plain);
         }
         persist_lyrics(cache_db, track, None, None, "NOT_FOUND").await;
-    } else if let Some(lines) = providers::fetch_genius_lyrics(http, &clean_title, artist).await {
-        if let Some(lines) = usable_plain_lyrics(lines, track) {
-            mark_word_upgrade_checked(&cache_key, &check_path, cache_limit_bytes).await;
-            save_text(&txt_path, &lines.join("\n"), paths, cache_limit_bytes).await;
-            return LyricsState::Plain(lines);
-        }
-    } else if let Some(plain) = cached_plain_fallback {
+    } else if let Some((lines, from_genius)) = select_non_ytm_plain_fallback(
+        providers::fetch_genius_lyrics(http, &clean_title, artist).await,
+        cached_plain_fallback,
+        track,
+    ) {
         mark_word_upgrade_checked(&cache_key, &check_path, cache_limit_bytes).await;
-        return LyricsState::Plain(plain);
+        if from_genius {
+            save_text(&txt_path, &lines.join("\n"), paths, cache_limit_bytes).await;
+        }
+        return LyricsState::Plain(lines);
     }
 
     LyricsState::NotFound
+}
+
+fn select_non_ytm_plain_fallback(
+    genius_lines: Option<Vec<String>>,
+    cached_plain_fallback: Option<Vec<String>>,
+    track: &Track,
+) -> Option<(Vec<String>, bool)> {
+    if let Some(lines) = genius_lines.and_then(|raw| usable_plain_lyrics(raw, track)) {
+        return Some((lines, true));
+    }
+    cached_plain_fallback.map(|plain| (plain, false))
 }
 
 /// Scores synced lyric candidates deterministically by word-timing density, dual-voice lines,
@@ -925,5 +937,52 @@ mod tests {
         )));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn non_ytm_plain_fallback_uses_cached_plain_when_genius_is_unusable_or_missing() {
+        let track = Track {
+            id: "local:%2Fmusic%2Ftest-track-1.flac".into(),
+            title: "Test Song".into(),
+            artist: "Test Artist".into(),
+            album: String::new(),
+            duration_secs: Some(180),
+            thumbnail_url: None,
+            source: ProviderSource::YouTubeMusic,
+            audio_badge: None,
+            set_video_id: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        };
+        let cached = vec![
+            "First cached lyric line".to_string(),
+            "Second cached lyric line".to_string(),
+            "Third cached lyric line".to_string(),
+        ];
+
+        // Unusable Genius output (metadata/credits only) must fall back to cached plain lyrics.
+        let unusable_genius = Some(vec![
+            "Lyrics by: Test Writer".to_string(),
+            "Test Artist".to_string(),
+            "Test Song".to_string(),
+        ]);
+        let resolved = select_non_ytm_plain_fallback(unusable_genius, Some(cached.clone()), &track);
+        assert_eq!(resolved, Some((cached.clone(), false)));
+
+        // Missing Genius output must also fall back to cached plain lyrics.
+        let resolved_none = select_non_ytm_plain_fallback(None, Some(cached.clone()), &track);
+        assert_eq!(resolved_none, Some((cached.clone(), false)));
+
+        // Usable Genius output takes precedence and marks itself for disk persistence.
+        let usable_genius = vec![
+            "Fresh lyric line one".to_string(),
+            "Fresh lyric line two".to_string(),
+            "Fresh lyric line three".to_string(),
+            "Fresh lyric line four".to_string(),
+        ];
+        let resolved_fresh =
+            select_non_ytm_plain_fallback(Some(usable_genius.clone()), Some(cached), &track);
+        assert_eq!(resolved_fresh, Some((usable_genius, true)));
     }
 }

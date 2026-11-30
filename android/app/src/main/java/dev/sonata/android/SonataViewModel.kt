@@ -75,6 +75,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -561,12 +562,15 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         val cachedAtMs: Long,
     )
 
+    private val engineLock = Any()
     @Volatile
     private var engineDeferred = CompletableDeferred<SonataEngineGateway>()
     @Volatile
     private var engineInitFailed = false
-    private val bootstrapInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
-    internal val playlistReorderMutex = kotlinx.coroutines.sync.Mutex()
+    private var bootstrapRunning = false
+    internal val playlistReorderEnqueueLock = Any()
+    internal val playlistReorderChannel = Channel<PlaylistReorderOp>(Channel.UNLIMITED)
+    internal var playlistReorderWorkerJob: Job? = null
     internal val playlistReorderGen = java.util.concurrent.atomic.AtomicLong(0L)
     private val cipherSolver = WebViewJsCipherSolver(application)
 
@@ -585,6 +589,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     internal val localTracksById = ConcurrentHashMap<String, LocalAudioTrack>()
     @Volatile internal var personalPlaylistsCache: List<AndroidPersonalPlaylist> = emptyList()
     @Volatile internal var likedTracksCache: List<AndroidTrack> = emptyList()
+    internal val pendingLikeOverrides = ConcurrentHashMap<String, Pair<Boolean, Long>>()
+    internal val pendingLikedTrackSnapshots = ConcurrentHashMap<String, AndroidTrack>()
+    internal val pendingArtistSubscriptionOverrides = ConcurrentHashMap<String, Pair<Boolean, Long>>()
+    internal val pendingSavedPlaylistOverrides = ConcurrentHashMap<String, Pair<Boolean, Long>>()
     internal val autoPlaylistTracksCache = ConcurrentHashMap<String, List<AndroidTrack>>()
     internal var localScanJob: Job? = null
     internal val serverHealthJobs = ConcurrentHashMap<String, Job>()
@@ -762,6 +770,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     internal val localPlaylistsLock = Any()
     internal val pinnedSavedLock = Any()
     internal val dislikedTracksLock = Any()
+    internal val localLikedLock = Any()
     internal val customPlaylistOrderLock = Any()
     internal var cachedPinnedCollections: List<PinnedCollectionEntry> = emptyList()
     internal var cachedSavedExternalPlaylists: List<SavedExternalPlaylist> = emptyList()
@@ -880,7 +889,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         if (currentSettings.personalOnlyMode || track.id.isBlank()) return
         if (isPersonalTrackId(track.id)) {
             viewModelScope.launch(Dispatchers.IO) {
-                val engine = requireEngine()
+                val engine = requireEngineOrNull() ?: return@launch
                 val signedIn = runCatching { engine.isSignedIn() }.getOrDefault(false)
                 if (!shouldAttributePersonalPlay(
                         personalOnlyMode = currentSettings.personalOnlyMode,
@@ -899,7 +908,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val engine = requireEngine()
+            val engine = requireEngineOrNull() ?: return@launch
             if (!runCatching { engine.isSignedIn() }.getOrDefault(false)) return@launch
             val ytmVideoId = resolveYtmVideoIdForTrack(engine, track) ?: return@launch
             runSuspendCatching {
@@ -939,7 +948,24 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 personalOnlyMode = preferences.state.value.personalOnlyMode,
             )
 
-    internal suspend fun requireEngine(): SonataEngineGateway = engineDeferred.await()
+    internal suspend fun requireEngineOrNull(): SonataEngineGateway? {
+        val deferred = synchronized(engineLock) { engineDeferred }
+        return runSuspendCatching { deferred.await() }.getOrNull()
+    }
+
+    internal fun ensureEngineBootstrapIfFailed() {
+        val shouldRestart = synchronized(engineLock) {
+            !bootstrapRunning && (engineInitFailed || engineDeferred.isCancelled)
+        }
+        if (shouldRestart) {
+            startColdLaunchBootstrap(getApplication(), _uiState.value.supports120Hz)
+        }
+    }
+
+    internal fun engineUnavailableMessage(): String {
+        val s = uiStrings()
+        return s.engineInitErrorStatus(s.retry)
+    }
 
     internal fun getCachedStream(trackId: String): AndroidResolvedStream? {
         val entry = streamCache[trackId] ?: return null
@@ -1287,7 +1313,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     lastHomeExploreFetchAtMs = 0L
                     lastRadioFetchAtMs = 0L
                     viewModelScope.launch(Dispatchers.IO) {
-                        val engine = requireEngine()
+                        val engine = requireEngineOrNull() ?: return@launch
                         runSuspendCatching { engine.setLanguage(effectiveLang) }
                         loadHome(forceRefresh = true)
                     }
@@ -1298,16 +1324,24 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     @OptIn(UnstableApi::class)
     private fun startColdLaunchBootstrap(application: Application, supports120Hz: Boolean) {
-        if (!bootstrapInFlight.compareAndSet(false, true)) return
-        engineInitFailed = false
+        val activeDeferred = synchronized(engineLock) {
+            if (bootstrapRunning) return
+            bootstrapRunning = true
+            if (engineDeferred.isCompleted || engineDeferred.isCancelled) {
+                engineDeferred = CompletableDeferred()
+            }
+            engineInitFailed = false
+            engineDeferred
+        }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-            // 1. Belt-and-suspenders removal of any legacy Home feed cache + non-blocking prefs load.
+            // 1. Belt-and-suspenders removal of any legacy Home feed cache + synchronous prefs load on IO.
             runCatching { File(application.cacheDir, "sonata/android_home.json").delete() }
 
-            val prefsFps = preferences.state.value.fpsLimit
+            val loadedSettings = preferences.ensureLoadedState()
+            val prefsFps = loadedSettings.fpsLimit
             val savedFps = if (prefsFps >= 120 && supports120Hz) 120 else 60
-            val initialPersonalOnly = preferences.state.value.personalOnlyMode
+            val initialPersonalOnly = loadedSettings.personalOnlyMode
             val restoredTrack = loadSavedActiveTrack(emptyList())?.takeIf {
                 !initialPersonalOnly || isPersonalTrackId(it.id)
             }
@@ -1353,8 +1387,11 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 )
             }.getOrElse { err ->
-                engineInitFailed = true
-                engineDeferred.completeExceptionally(IllegalStateException("Engine initialization failed", err))
+                synchronized(engineLock) {
+                    engineInitFailed = true
+                    bootstrapRunning = false
+                    activeDeferred.completeExceptionally(IllegalStateException("Engine initialization failed", err))
+                }
                 Log.e("SonataEngine", "Failed to initialize SonataAndroidEngine", err)
                 _uiState.update {
                     it.copy(
@@ -1367,11 +1404,13 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 return@launch
             }
-            val initialLangCode = resolveEffectiveLanguageCode(preferences.state.value.appLanguage)
+            val initialLangCode = resolveEffectiveLanguageCode(loadedSettings.appLanguage)
             lastAppliedLanguageCode = initialLangCode
             runSuspendCatching { engine.setLanguage(initialLangCode) }
             CanvasResolver.attachGateway(engine)
-            engineDeferred.complete(engine)
+            synchronized(engineLock) {
+                activeDeferred.complete(engine)
+            }
             refreshAutomixModelsStatus()
             SmartOfflineSyncCoordinator.attachRuntime(
                 context = application,
@@ -1379,9 +1418,8 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 downloadManager = downloadManager,
                 engine = engine,
             )
-            val initialSettings = preferences.state.value
-            SmartOfflineSyncScheduler.syncSchedule(application, initialSettings)
-            if (initialSettings.smartOfflineSyncEnabled) {
+            SmartOfflineSyncScheduler.syncSchedule(application, loadedSettings)
+            if (loadedSettings.smartOfflineSyncEnabled) {
                 val lastSyncMs = SmartOfflineSyncCoordinator.lastRunAtMs(application)
                 if (System.currentTimeMillis() - lastSyncMs > 60L * 60L * 1000L) {
                     triggerSmartOfflineSync(manual = false)
@@ -1397,7 +1435,8 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             initPinnedAndSavedFromPrefs()
             initDislikedTracksFromPrefs()
             initSubscribedArtistsFromPrefs()
-            val cachedPlaylists = if (signedIn && !preferences.state.value.personalOnlyMode) {
+            initLocalLikedIdsFromPrefsImpl(signedIn = signedIn, personalOnlyMode = loadedSettings.personalOnlyMode)
+            val cachedPlaylists = if (signedIn && !loadedSettings.personalOnlyMode) {
                 runSuspendCatching { engine.getCachedLibraryPlaylists() }.getOrDefault(emptyList())
             } else {
                 emptyList()
@@ -1414,7 +1453,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 engine.queryListeningStats(_uiState.value.statsWindow)
             }.getOrNull()
             val savedHistory = loadLocalLastPlayedHistory(signedInOverride = signedIn).let { hist ->
-                if (preferences.state.value.personalOnlyMode) hist.filter { isPersonalTrackId(it.id) } else hist
+                if (loadedSettings.personalOnlyMode) hist.filter { isPersonalTrackId(it.id) } else hist
             }
             _lastPlayedTracks.value = savedHistory
 
@@ -1431,13 +1470,13 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     servers = initialServers,
                     scrobbleConfig = initialScrobbleCfg ?: it.scrobbleConfig,
                     statsSummary = initialStatsSummary ?: it.statsSummary,
-                    personalOnlyMode = preferences.state.value.personalOnlyMode,
-                    localMusicEnabled = preferences.state.value.localMusicEnabled,
-                    attributePersonalToYtm = preferences.state.value.attributePersonalToYtm,
+                    personalOnlyMode = loadedSettings.personalOnlyMode,
+                    localMusicEnabled = loadedSettings.localMusicEnabled,
+                    attributePersonalToYtm = loadedSettings.attributePersonalToYtm,
                 )
             }
 
-            if (preferences.state.value.localMusicEnabled) {
+            if (loadedSettings.localMusicEnabled) {
                 scanLocalMusic()
             }
 
@@ -1454,7 +1493,13 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 checkForUpdates(autoPopup = true, isManual = false)
             }
             } finally {
-                bootstrapInFlight.set(false)
+                synchronized(engineLock) {
+                    if (!activeDeferred.isCompleted) {
+                        engineInitFailed = true
+                        activeDeferred.cancel()
+                    }
+                    bootstrapRunning = false
+                }
             }
         }
     }
@@ -1556,7 +1601,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         lyricsJob?.cancel()
         lyricsFetchedForTrackId = track.id
         lyricsJob = viewModelScope.launch(Dispatchers.IO) {
-            val engine = requireEngine()
+            val engine = requireEngineOrNull() ?: return@launch
             _uiState.update {
                 if (isGenerationActive(generation, track.id)) {
                     it.copy(lyricsLoading = true, lyricsUnavailable = false)
@@ -1661,7 +1706,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         speculativePrefetchJob?.cancel()
         speculativePrefetchJob = viewModelScope.launch(prefetchDispatcher) {
             // Warm the WebView cipher solver promptly so signed-in TVHTML5 Extreme streams work on the first tap.
-            val engine = requireEngine()
+            val engine = requireEngineOrNull() ?: return@launch
             if (!cipherWarmupScheduled) {
                 cipherWarmupScheduled = true
                 delay(300L)
@@ -1717,12 +1762,24 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         ) {
             return
         }
+        if ((forceManual || forceBypassCooldown) && engineInitFailed) {
+            ensureEngineBootstrapIfFailed()
+        }
         val fetchSeq = homeFetchSequence.incrementAndGet()
         homeFetchInFlight = true
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val engine = requireEngine()
+                val engine = requireEngineOrNull() ?: run {
+                    _uiState.update {
+                        it.copy(
+                            loading = false,
+                            refreshing = false,
+                            status = engineUnavailableMessage(),
+                        )
+                    }
+                    return@launch
+                }
                 lastHomeExploreFetchAtMs = SystemClock.elapsedRealtime()
                 _uiState.update {
                     it.copy(
@@ -1760,9 +1817,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                                 .getOrNull() ?: playlists
                         }
                         if (playlists != null) {
+                            val reconciledPlaylists = reconcileRemotePlaylistsWithPendingOverridesImpl(playlists)
                             val savedIds = _uiState.value.savedExternalPlaylistIds
-                            val ownedIds = computeOwnedPlaylistIds(playlists, savedIds)
-                            val merged = mergePlaylistsWithLocal(playlists)
+                            val ownedIds = computeOwnedPlaylistIds(reconciledPlaylists, savedIds)
+                            val merged = mergePlaylistsWithLocal(reconciledPlaylists)
                             _uiState.update { state ->
                                 state.copy(
                                     playlists = merged,
@@ -1784,21 +1842,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     launch {
                         runSuspendCatching { engine.fetchCollectionTracks("VLLM") }
                             .onSuccess { likedTracks ->
-                                if (likedTracks.isNotEmpty()) {
-                                    likedTracksCache = likedTracks
-                                    autoPlaylistTracksCache["VLLM"] = likedTracks
-                                    autoPlaylistTracksCache["LM"] = likedTracks
-                                    val likedIds = likedTracks.mapNotNull { t -> t.id.takeIf { it.isNotBlank() } }
-                                    if (likedIds.isNotEmpty()) {
-                                        _uiState.update { state ->
-                                            val mergedLiked = state.likedTrackIds + likedIds
-                                            if (mergedLiked == state.likedTrackIds) state else state.copy(likedTrackIds = mergedLiked)
-                                        }
-                                    }
-                                    updateLatestLikedCover(
-                                        likedTracks.firstNotNullOfOrNull { resolveTrackCoverUrl(it) },
-                                    )
-                                }
+                                val reconciled = reconcileRemoteLikedTracksImpl(likedTracks)
+                                updateLatestLikedCover(
+                                    reconciled.firstNotNullOfOrNull { resolveTrackCoverUrl(it) },
+                                )
                             }
                             .onFailure { err ->
                                 handleRateLimitIfNeeded(err)
@@ -1927,7 +1974,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         radioRefreshJob?.cancel()
         radioRefreshJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val engine = requireEngine()
+                val engine = requireEngineOrNull() ?: return@launch
                 lastRadioFetchAtMs = SystemClock.elapsedRealtime()
                 runSuspendCatching { engine.fetchRadioMixes() }
                     .onSuccess { rawMixes ->
@@ -2150,7 +2197,14 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                         recoveryJob?.cancel()
                         upgradeJob?.cancel()
                         recoveryJob = viewModelScope.launch(Dispatchers.IO) {
-                            val engine = requireEngine()
+                            val engine = requireEngineOrNull() ?: run {
+                                _uiState.update {
+                                    if (isGenerationActive(generation, active.id)) {
+                                        it.copy(isBuffering = false, status = engineUnavailableMessage())
+                                    } else it
+                                }
+                                return@launch
+                            }
                             streamCache.remove(active.id)
                             if (rawCacheKey != null) {
                                 PlaybackService.evictCacheKey(rawCacheKey)
@@ -2461,7 +2515,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshAutomixModelsStatus() {
         viewModelScope.launch(Dispatchers.IO) {
-            val engine = requireEngine()
+            val engine = requireEngineOrNull() ?: return@launch
             val status = runSuspendCatching { engine.automixModelsStatus() }.getOrNull()
             if (status != null) {
                 _uiState.update { it.copy(automixModelsStatus = status) }
@@ -2483,7 +2537,16 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             ui.copy(automixModelsStatus = current.copy(downloading = true, lastError = null))
         }
         automixModelsJob = viewModelScope.launch(Dispatchers.IO) {
-            val engine = requireEngine()
+            val engine = requireEngineOrNull() ?: run {
+                val msg = engineUnavailableMessage()
+                _uiState.update { ui ->
+                    ui.copy(
+                        automixModelsStatus = ui.automixModelsStatus?.copy(downloading = false, lastError = msg),
+                        status = msg,
+                    )
+                }
+                return@launch
+            }
             val result = runSuspendCatching { engine.downloadAutomixModels() }
             result.onSuccess { status ->
                 _uiState.update { it.copy(automixModelsStatus = status) }
@@ -2509,7 +2572,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteAutomixModels() {
         automixModelsJob?.cancel()
         automixModelsJob = viewModelScope.launch(Dispatchers.IO) {
-            val engine = requireEngine()
+            val engine = requireEngineOrNull() ?: return@launch
             val result = runSuspendCatching { engine.deleteAutomixModels() }
             result.onSuccess { status ->
                 _uiState.update { it.copy(automixModelsStatus = status) }
@@ -2730,14 +2793,16 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     @OptIn(UnstableApi::class)
     fun clearMediaCache() {
         viewModelScope.launch(Dispatchers.IO) {
-            val engine = requireEngine()
+            val engine = requireEngineOrNull()
             streamCache.clear()
             lyricsFetchedForTrackId = null
             runCatching {
                 PlaybackService.clearMediaCache(getApplication())
             }
-            runSuspendCatching {
-                engine.clearLyricsCache()
+            if (engine != null) {
+                runSuspendCatching {
+                    engine.clearLyricsCache()
+                }
             }
             _uiState.update { it.copy(status = uiStrings().mediaCacheClearedStatus) }
         }
@@ -2756,18 +2821,21 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     fun completeLogin(cookieHeader: String) {
         if (_uiState.value.loginSubmitting) return
-        if (engineDeferred.isCancelled || engineInitFailed) {
-            engineDeferred = CompletableDeferred()
-            startColdLaunchBootstrap(getApplication(), _uiState.value.supports120Hz)
-        }
+        ensureEngineBootstrapIfFailed()
         _uiState.update { it.copy(loginSubmitting = true, loginError = null) }
         viewModelScope.launch(Dispatchers.IO) {
             val s = uiStrings()
             _uiState.update {
                 it.copy(status = s.signingInYtmStatus)
             }
+            val engine = requireEngineOrNull() ?: run {
+                val msg = engineUnavailableMessage()
+                _uiState.update {
+                    it.copy(loginSubmitting = false, loginError = msg, status = msg)
+                }
+                return@launch
+            }
             runSuspendCatching {
-                val engine = requireEngine()
                 engine to engine.setYtmCookieHeader(cookieHeader)
             }
                 .onSuccess { (engine, profile) ->
@@ -2776,6 +2844,27 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     jioToYtmIdCache.clear()
                     trackCollectionContext.clear()
                     resolvedArtistCardCache.clear()
+                    likedTracksCache = emptyList()
+                    pendingLikeOverrides.clear()
+                    pendingLikedTrackSnapshots.clear()
+                    pendingArtistSubscriptionOverrides.clear()
+                    pendingSavedPlaylistOverrides.clear()
+                    autoPlaylistTracksCache.clear()
+                    latestLikedCoverUrl = null
+                    synchronized(pinnedSavedLock) {
+                        cachedSavedExternalPlaylists = emptyList()
+                    }
+                    synchronized(dislikedTracksLock) {
+                        prefs.edit().remove(DISLIKED_TRACKS_PREFS_KEY).apply()
+                    }
+                    synchronized(localLikedLock) {
+                        prefs.edit().remove(LOCAL_LIKED_IDS_PREFS_KEY).apply()
+                    }
+                    prefs.edit()
+                        .remove("last_liked_cover_url")
+                        .remove(SUBSCRIBED_ARTISTS_PREFS_KEY)
+                        .remove("saved_external_playlists_v1")
+                        .apply()
                     lastHomeExploreFetchAtMs = 0L
                     lastRadioFetchAtMs = 0L
                     cipherWarmupScheduled = false
@@ -2806,7 +2895,9 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                     refreshJob?.cancel()
+                    radioRefreshJob?.cancel()
                     homeFetchInFlight = false
+                    radioFetchInFlight = false
                     fullHomeShelves = emptyList()
                     _uiState.update {
                         it.copy(
@@ -2815,9 +2906,29 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                             authInitialized = true,
                             signedIn = true,
                             accountProfile = profile,
+                            likedTrackIds = emptySet(),
+                            subscribedArtistIds = emptySet(),
+                            dislikedTracks = emptyList(),
+                            dislikedTrackIds = emptySet(),
+                            savedExternalPlaylistIds = emptySet(),
+                            ownedPlaylistIds = emptySet(),
+                            playlists = mergePlaylistsWithLocal(emptyList()),
                             shelves = emptyList(),
                             exploreShelves = emptyList(),
                             radioMixShelves = emptyList(),
+                            selectedHomeMoodParams = null,
+                            collectionBrowseId = null,
+                            collectionTitle = null,
+                            collectionCoverUrl = null,
+                            collectionSubtitle = null,
+                            collectionKindLabel = null,
+                            collectionYear = null,
+                            collectionTracks = emptyList(),
+                            artistPage = null,
+                            artistLoading = false,
+                            moodCategoryTitle = null,
+                            moodCategoryShelves = emptyList(),
+                            moodCategoryLoading = false,
                             lastPlayedTracks = emptyList(),
                             recentArtistCards = emptyList(),
                             activeTrack = if (dropGuestTrack) null else it.activeTrack,
@@ -2860,9 +2971,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     fun signOut() {
         viewModelScope.launch(Dispatchers.IO) {
-            val engine = runSuspendCatching { requireEngine() }.getOrNull() ?: return@launch
-            engine.signOut()
-            if (engine.isSignedIn()) {
+            val engine = requireEngineOrNull() ?: run {
+                _uiState.update { it.copy(status = engineUnavailableMessage()) }
+                return@launch
+            }
+            runSuspendCatching { engine.signOut() }
+            if (runCatching { engine.isSignedIn() }.getOrDefault(false)) {
                 _uiState.update { it.copy(status = uiStrings().ytmSignOutFailed) }
                 return@launch
             }
@@ -2874,21 +2988,80 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             streamCache.clear()
+            likedTracksCache = emptyList()
+            pendingLikeOverrides.clear()
+            pendingLikedTrackSnapshots.clear()
+            pendingArtistSubscriptionOverrides.clear()
+            pendingSavedPlaylistOverrides.clear()
+            autoPlaylistTracksCache.clear()
+            latestLikedCoverUrl = null
+            artistPageCache.clear()
+            resolvedArtistCardCache.clear()
+            jioToYtmIdCache.clear()
+            trackCollectionContext.clear()
+            synchronized(pinnedSavedLock) {
+                cachedSavedExternalPlaylists = emptyList()
+            }
+            synchronized(dislikedTracksLock) {
+                prefs.edit().remove(DISLIKED_TRACKS_PREFS_KEY).apply()
+            }
+            synchronized(localLikedLock) {
+                prefs.edit().remove(LOCAL_LIKED_IDS_PREFS_KEY).apply()
+            }
+            prefs.edit()
+                .remove("last_liked_cover_url")
+                .remove(SUBSCRIBED_ARTISTS_PREFS_KEY)
+                .remove("saved_external_playlists_v1")
+                .apply()
             clearAccountLastPlayedHistoryImpl()
             _lastPlayedTracks.value = emptyList()
+            refreshJob?.cancel()
+            radioRefreshJob?.cancel()
+            homeFetchInFlight = false
+            radioFetchInFlight = false
+            fullHomeShelves = emptyList()
+            lastHomeExploreFetchAtMs = 0L
+            lastRadioFetchAtMs = 0L
             _uiState.update {
                 it.copy(
                     authInitialized = true,
                     signedIn = false,
                     accountProfile = null,
+                    likedTrackIds = emptySet(),
+                    subscribedArtistIds = emptySet(),
+                    dislikedTracks = emptyList(),
+                    dislikedTrackIds = emptySet(),
+                    savedExternalPlaylistIds = emptySet(),
                     ownedPlaylistIds = emptySet(),
                     playlists = mergePlaylistsWithLocal(emptyList()),
+                    shelves = emptyList(),
+                    exploreShelves = emptyList(),
+                    radioMixShelves = emptyList(),
+                    selectedHomeMoodParams = null,
+                    homeMoodChips = emptyList(),
+                    collectionBrowseId = null,
+                    collectionTitle = null,
+                    collectionCoverUrl = null,
+                    collectionSubtitle = null,
+                    collectionKindLabel = null,
+                    collectionYear = null,
+                    collectionTracks = emptyList(),
+                    artistPage = null,
+                    artistLoading = false,
+                    moodCategoryTitle = null,
+                    moodCategoryShelves = emptyList(),
+                    moodCategoryLoading = false,
                     lastPlayedTracks = emptyList(),
                     recentArtistCards = emptyList(),
-                    status = uiStrings().signedOutStatus
+                    status = uiStrings().signedOutStatus,
                 )
             }
-            refreshInBackground(showBlockingSpinner = false)
+            refreshHomeAndExploreRateLimited(
+                forceManual = true,
+                showBlockingSpinner = false,
+                forceBypassCooldown = true,
+            )
+            refreshRadioRateLimited(forceManual = true)
         }
     }
 
@@ -2913,6 +3086,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     fun loadHome(forceRefresh: Boolean = false) {
         if (forceRefresh) {
+            ensureEngineBootstrapIfFailed()
             refreshJob?.cancel()
             lastHomeExploreFetchAtMs = 0L
             lastRadioFetchAtMs = 0L
@@ -2932,7 +3106,16 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         speculativePrefetchJob?.cancel()
         searchJob?.cancel()
         searchJob = viewModelScope.launch(Dispatchers.IO) {
-            val engine = requireEngine()
+            val engine = requireEngineOrNull() ?: run {
+                _uiState.update {
+                    it.copy(
+                        loading = false,
+                        serverSearchLoading = false,
+                        status = engineUnavailableMessage(),
+                    )
+                }
+                return@launch
+            }
             val s = uiStrings()
             val currentSettings = settings.value
             val personalOnly = currentSettings.personalOnlyMode
@@ -3221,7 +3404,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             if (expectedGeneration != null && !playbackGeneration.isCurrent(expectedGeneration)) {
                 return@launch
             }
-            val engine = requireEngine()
+            val engine = requireEngineOrNull() ?: return@launch
             resolvePrefetchList(engine, candidates, expectedGeneration)
         }
         if (cancelPrevious) {
@@ -3509,22 +3692,37 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 reportTrackPlaybackToYtm(track, playbackPlaylistId)
                 stageCrossfadeNextIfEligible()
                 if (localMediaUri == null) {
-                    val engine = requireEngine()
-                    launchBackgroundQualityUpgrade(
-                        generation = generation,
-                        engine = engine,
-                        effectiveTrack = track,
-                        currentStream = AndroidResolvedStream(
-                            url = offlineUri,
-                            badge = offlineBadge,
-                            headers = emptyList(),
-                        ),
-                    )
+                    val engine = requireEngineOrNull()
+                    if (engine != null) {
+                        launchBackgroundQualityUpgrade(
+                            generation = generation,
+                            engine = engine,
+                            effectiveTrack = track,
+                            currentStream = AndroidResolvedStream(
+                                url = offlineUri,
+                                badge = offlineBadge,
+                                headers = emptyList(),
+                            ),
+                        )
+                    }
                 }
                 return@launch
             }
 
-            val engine = requireEngine()
+            val engine = requireEngineOrNull() ?: run {
+                _uiState.update {
+                    if (isGenerationActive(generation, track.id)) {
+                        it.copy(
+                            isBuffering = false,
+                            isPlaying = false,
+                            status = engineUnavailableMessage(),
+                        )
+                    } else {
+                        it
+                    }
+                }
+                return@launch
+            }
             if (!isActive || !playbackGeneration.isCurrent(generation)) return@launch
             val cachedStream = getCachedStream(track.id)
             if (cachedStream != null) {
@@ -3773,7 +3971,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         replayGainJob?.cancel()
         replayGainJob = viewModelScope.launch(Dispatchers.IO) {
             val filePath = resolveLocalFilePathForUri(uriString) ?: return@launch
-            val engine = requireEngine()
+            val engine = requireEngineOrNull() ?: return@launch
             val tags = engine.readReplayGainTags(filePath) ?: return@launch
             if (!isActive || !isGenerationActive(generation, track.id)) return@launch
             PlaybackAudioBridge.applyTrackReplayGain(
@@ -4105,7 +4303,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             val cached = prefetchedAutoplayTracks.filter { it.id !in existingIds }
             if (cached.isNotEmpty()) return cached
         }
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: return emptyList()
         val excludes = buildExcludeIds(queue)
         val preferredArtists = buildPreferredArtists()
         val dislikedIds = _uiState.value.dislikedTrackIds
@@ -4520,7 +4718,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
             try {
-                val engine = requireEngine()
+                val engine = requireEngineOrNull() ?: return@launch
                 val resolved = if (targetTrack.id.startsWith("jiosaavn:")) {
                     runSuspendCatching {
                         val js = engine.resolveJiosaavnById(targetTrack.id) ?: error("JioSaavn stream unavailable")
@@ -4579,7 +4777,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        val engine = requireEngine()
+        val engine = requireEngineOrNull() ?: return
         val outgoingLocalUri = downloadManager.localUriFor(outgoingTrack.id)
             ?: resolveLocalContentUri(outgoingTrack.id)
         val outgoingDurationSecs = playbackClock.durationMs
@@ -5097,6 +5295,9 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         serverRescanJobs.clear()
         updateDownloadJob?.cancel()
         updateDownloadJob = null
+        playlistReorderWorkerJob?.cancel()
+        playlistReorderWorkerJob = null
+        playlistReorderChannel.close()
         discordRpcClient.disconnect()
         cipherSolver.destroy()
         runCatching { controller?.release() }
@@ -5108,6 +5309,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         const val DOWNLOADS_PLAYLIST_ID = "local:downloads"
         const val DISLIKED_PLAYLIST_ID = "local:disliked"
         internal const val DISLIKED_TRACKS_PREFS_KEY = "disliked_tracks_v1"
+        internal const val LOCAL_LIKED_IDS_PREFS_KEY = "local_liked_track_ids_v1"
         internal const val SUBSCRIBED_ARTISTS_PREFS_KEY = "subscribed_artists_v1"
         internal const val CUSTOM_PLAYLIST_ORDERS_PREFS_KEY = "custom_playlist_orders_v1"
         private const val LOCAL_PLAYLISTS_PREFS_NAME = "sonata_local_playlists"

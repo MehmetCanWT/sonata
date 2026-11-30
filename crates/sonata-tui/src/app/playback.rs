@@ -729,11 +729,14 @@ impl App {
     pub fn handle_session_event(&mut self, event: SessionEvent) {
         match event {
             SessionEvent::QueueChanged {
-                queue,
+                mut queue,
                 current_index,
                 status,
             } => {
                 let prev_track_id = self.playback.current_track().map(|t| t.id.clone());
+                for track in &mut queue {
+                    track.liked = self.liked_track_ids.contains(&track.id);
+                }
                 self.playback.queue = queue;
                 self.playback.current_index = current_index;
                 let next_track_id = self.playback.current_track().map(|t| t.id.clone());

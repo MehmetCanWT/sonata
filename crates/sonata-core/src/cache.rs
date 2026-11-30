@@ -299,20 +299,24 @@ impl CacheDb {
 
     /// Clears all persisted synced/plain lyrics from SQLite enrichment and on-disk `.lrc`/`.txt` files.
     pub fn clear_lyrics_cache(&self) {
-        let conn = Arc::clone(&self.conn);
-        let lyrics_cache_dir = self.lyrics_cache_dir.clone();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn_blocking(move || Self::clear_lyrics_records(&conn, &lyrics_cache_dir));
-        } else {
-            Self::clear_lyrics_records(&conn, &lyrics_cache_dir);
-        }
+        Self::clear_lyrics_records(&self.conn, &self.lyrics_cache_dir);
     }
 
     pub fn invalidate_stream(&self, track_id: &str) {
         let guard = self.lock_conn();
+        let jio_key = if track_id.starts_with("jio:") {
+            track_id.to_string()
+        } else {
+            format!("jio:{track_id}")
+        };
         if let Err(error) = guard.execute(
-            "DELETE FROM stream_cache WHERE cache_key IN (?1, ?2)",
-            params![format!("yt:{track_id}"), format!("hifi:{track_id}")],
+            "DELETE FROM stream_cache WHERE cache_key IN (?1, ?2, ?3, ?4)",
+            params![
+                track_id,
+                format!("yt:{track_id}"),
+                format!("hifi:{track_id}"),
+                jio_key
+            ],
         ) {
             tracing::warn!("[sonata:cache] stream-invalidate failed error={error}");
         }
@@ -1240,6 +1244,69 @@ mod tests {
         assert_eq!(enrichment.synced_lyrics.as_deref(), Some("[00:01.00]Hello"));
         assert_eq!(enrichment.lyrics_status, "FOUND");
         assert_eq!(db.get_lyric_offset_ms("test-track-1"), 250);
+
+        cleanup_test_db(&tmp);
+    }
+
+    #[tokio::test]
+    async fn clear_lyrics_cache_completes_synchronously_inside_tokio_runtime() {
+        let tmp = unique_test_db_path("clear_lyrics_sync");
+        let db = std::sync::Arc::new(CacheDb::open_at(&tmp).expect("open sqlite cache"));
+        db.set_track_lyrics(
+            "test-track-1",
+            Some("[00:01.00]Synced line"),
+            Some("Plain line"),
+            "FOUND",
+            1_700_000_000,
+        );
+        std::fs::create_dir_all(&db.lyrics_cache_dir).expect("create lyrics dir");
+        let lrc_file = db.lyrics_cache_dir.join("test-track-1.lrc");
+        std::fs::write(&lrc_file, "[00:01.00]Synced line").expect("write cached lrc");
+
+        let db_for_blocking = std::sync::Arc::clone(&db);
+        tokio::task::spawn_blocking(move || {
+            db_for_blocking.clear_lyrics_cache();
+            let enrichment = db_for_blocking
+                .get_track_enrichment("test-track-1")
+                .expect("track_enrichment row remains");
+            assert!(enrichment.synced_lyrics.is_none());
+            assert!(enrichment.plain_lyrics.is_none());
+            assert_eq!(enrichment.lyrics_status, "NONE");
+            assert!(
+                !db_for_blocking.lyrics_cache_dir.exists(),
+                "lyrics cache directory must be removed before clear_lyrics_cache returns"
+            );
+        })
+        .await
+        .expect("spawn_blocking join");
+
+        cleanup_test_db(&tmp);
+    }
+
+    #[test]
+    fn invalidate_stream_clears_raw_yt_hifi_and_jio_keys() {
+        let tmp = unique_test_db_path("invalidate_stream_jio");
+        let db = CacheDb::open_at(&tmp).expect("open sqlite cache");
+
+        db.put_stream("test-track-1", "https://example.test/raw", "RAW");
+        db.put_stream("yt:test-track-1", "https://example.test/yt", "AAC");
+        db.put_stream("hifi:test-track-1", "https://example.test/hifi", "FLAC");
+        db.put_stream("jio:test-track-1", "https://example.test/jio", "320");
+        db.put_stream("jio:test-track-2", "https://example.test/jio2", "320");
+        db.put_stream("yt:other-track", "https://example.test/other", "AAC");
+
+        db.invalidate_stream("test-track-1");
+        assert!(db.get_stream("test-track-1").is_none());
+        assert!(db.get_stream("yt:test-track-1").is_none());
+        assert!(db.get_stream("hifi:test-track-1").is_none());
+        assert!(db.get_stream("jio:test-track-1").is_none());
+        assert!(db.get_stream("jio:test-track-2").is_some());
+        assert!(db.get_stream("yt:other-track").is_some());
+
+        // Already jio:-prefixed ID is deleted cleanly without double-prefixing.
+        db.invalidate_stream("jio:test-track-2");
+        assert!(db.get_stream("jio:test-track-2").is_none());
+        assert!(db.get_stream("yt:other-track").is_some());
 
         cleanup_test_db(&tmp);
     }

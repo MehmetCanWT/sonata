@@ -290,7 +290,7 @@ object SmartOfflineSyncCoordinator {
                 ),
             )
 
-            val settings = preferences.state.value
+            val settings = preferences.ensureLoadedState()
             val config = settings.toSmartSyncConfig()
 
             if (!config.enabled) {

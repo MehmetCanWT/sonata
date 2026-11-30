@@ -25,9 +25,10 @@ import { useSonataStore } from "@/store/useSonataStore";
 
 interface TopBarProps {
   heroOverlay?: boolean;
+  isCompactQueue?: boolean;
 }
 
-export function TopBar({ heroOverlay = false }: TopBarProps) {
+export function TopBar({ heroOverlay = false, isCompactQueue = false }: TopBarProps) {
   const language = useSonataStore((s) => s.snapshot.config.language);
   const queueLen = useSonataStore((s) => s.snapshot.queue.length);
   const currentTrack = useSonataStore((s) =>
@@ -235,7 +236,7 @@ export function TopBar({ heroOverlay = false }: TopBarProps) {
           <PictureInPicture2 className="size-4" />
         </button>
 
-        {showWindowControls && !queueOpen && (
+        {showWindowControls && (!queueOpen || isCompactQueue) && (
           <>
             <div className="mx-1 h-4 w-px bg-[var(--border-hairline)]" />
             <WindowControls />

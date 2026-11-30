@@ -5,6 +5,7 @@ import { buildCommandPaletteSections, CommandPalette } from "@/components/Comman
 import { Modals } from "@/components/Modals";
 import { PlayerDock } from "@/components/PlayerDock";
 import { QueuePanel } from "@/components/QueuePanel";
+import { TopBar } from "@/components/TopBar";
 import { AlbumView } from "@/views/AlbumView";
 import { ArtistView } from "@/views/ArtistView";
 import { ImmersiveLyricsView } from "@/views/ImmersiveLyricsView";
@@ -1961,5 +1962,162 @@ describe("Sonata Desktop UI", () => {
     useSonataStore.setState({ snapshot: { ...baseSnap, mixing_state: null } });
     rerender(<PlayerDock />);
     expect(screen.queryByTestId("mixing-indicator-pill")).toBeNull();
+  });
+
+  it("uses original playlist index when removing a filtered track in AlbumView", async () => {
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    const originalDispatch = useSonataStore.getState().dispatch;
+    const baseSnap = createEmptySnapshot();
+
+    const tracks = [
+      {
+        id: "test-track-1",
+        title: "Alpha Song",
+        artist: "Test Artist",
+        album: "Test Album",
+        album_id: null,
+        duration_secs: 200,
+        thumbnail_url: null,
+        source: "YouTubeMusic" as const,
+        liked: false,
+        is_explicit: false,
+        set_video_id: "sv-1",
+        audio_badge: null,
+      },
+      {
+        id: "test-track-2",
+        title: "Beta Song",
+        artist: "Test Artist",
+        album: "Test Album",
+        album_id: null,
+        duration_secs: 180,
+        thumbnail_url: null,
+        source: "YouTubeMusic" as const,
+        liked: false,
+        is_explicit: false,
+        set_video_id: "sv-2",
+        audio_badge: null,
+      },
+      {
+        id: "test-track-3",
+        title: "Gamma Song",
+        artist: "Test Artist",
+        album: "Test Album",
+        album_id: null,
+        duration_secs: 150,
+        thumbnail_url: null,
+        source: "YouTubeMusic" as const,
+        liked: false,
+        is_explicit: false,
+        set_video_id: "sv-3",
+        audio_badge: null,
+      },
+    ];
+
+    useSonataStore.setState({
+      dispatch: dispatchSpy,
+      snapshot: {
+        ...baseSnap,
+        playlist_id: "PL_TEST",
+        playlist_heading: "Test Playlist",
+        playlist_editable: true,
+        playlist_tracks: tracks,
+      },
+    });
+
+    try {
+      render(<AlbumView mode="playlist" />);
+
+      const filterInput = screen.getByPlaceholderText("Filter tracks...");
+      fireEvent.change(filterInput, { target: { value: "Gamma" } });
+
+      expect(screen.queryByText("Alpha Song")).toBeNull();
+      const gammaTitle = screen.getByText("Gamma Song");
+
+      // Playing the filtered row still uses filtered index 0 with the filtered track list.
+      fireEvent.click(gammaTitle);
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "PlayTracks",
+        tracks: [tracks[2]],
+        start_index: 0,
+        shuffle: false,
+      });
+
+      dispatchSpy.mockClear();
+      fireEvent.contextMenu(gammaTitle);
+      const removeItem = await screen.findByText("Remove from Playlist");
+      fireEvent.click(removeItem);
+
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "RemoveTrackFromPlaylist",
+        index: 2,
+      });
+    } finally {
+      useSonataStore.setState({ dispatch: originalDispatch });
+    }
+  });
+
+  it("treats snapshot.liked_track_ids as source of truth in PlayerDock even when track.liked is stale", () => {
+    const baseSnap = createEmptySnapshot();
+    const staleLikedTrack = {
+      id: "test-track-stale",
+      title: "Test Song",
+      artist: "Test Artist",
+      album: "Test Album",
+      album_id: null,
+      duration_secs: 200,
+      thumbnail_url: null,
+      source: "YouTubeMusic" as const,
+      liked: true,
+      is_explicit: false,
+      set_video_id: null,
+      audio_badge: null,
+    };
+
+    useSonataStore.setState({
+      snapshot: {
+        ...baseSnap,
+        queue: [staleLikedTrack],
+        current_index: 0,
+        liked_track_ids: [],
+      },
+    });
+
+    const { rerender } = render(<PlayerDock />);
+    const unlikedBtn = screen.getByRole("button", { name: "Like track" });
+    expect(unlikedBtn.className).not.toContain("text-[var(--accent)]");
+
+    useSonataStore.setState({
+      snapshot: {
+        ...baseSnap,
+        queue: [staleLikedTrack],
+        current_index: 0,
+        liked_track_ids: ["test-track-stale"],
+      },
+    });
+    rerender(<PlayerDock />);
+    const likedBtn = screen.getByRole("button", { name: "Like track" });
+    expect(likedBtn.className).toContain("text-[var(--accent)]");
+  });
+
+  it("keeps WindowControls visible in TopBar when Queue is open in compact overlay mode", () => {
+    const originalState = useSonataStore.getState();
+    useSonataStore.setState({
+      showWindowControls: true,
+      queueOpen: true,
+    });
+
+    try {
+      const { rerender } = render(<TopBar isCompactQueue={true} />);
+      expect(screen.getByRole("button", { name: "Close window" })).toBeTruthy();
+
+      rerender(<TopBar isCompactQueue={false} />);
+      expect(screen.queryByRole("button", { name: "Close window" })).toBeNull();
+    } finally {
+      useSonataStore.setState({
+        showWindowControls: originalState.showWindowControls,
+        queueOpen: originalState.queueOpen,
+      });
+    }
   });
 });

@@ -90,22 +90,29 @@ export function AlbumView({ mode }: AlbumViewProps) {
     }
   };
 
-  const filteredTracks = useMemo(() => {
+  const filteredEntries = useMemo(() => {
     const q = filterText.trim().toLowerCase();
-    let list = q
-      ? tracks.filter(
-          (tr) =>
-            tr.title.toLowerCase().includes(q) ||
-            tr.artist.toLowerCase().includes(q),
-        )
-      : [...tracks];
+    let list = tracks.map((track, originalIndex) => ({ track, originalIndex }));
+    if (q) {
+      list = list.filter(
+        ({ track }) =>
+          track.title.toLowerCase().includes(q) ||
+          track.artist.toLowerCase().includes(q),
+      );
+    }
     if (sortBy === "title") {
-      list.sort((a, b) => a.title.localeCompare(b.title));
+      list.sort((a, b) => a.track.title.localeCompare(b.track.title));
     } else if (sortBy === "duration") {
-      list.sort((a, b) => (a.duration_secs ?? 0) - (b.duration_secs ?? 0));
+      list.sort(
+        (a, b) => (a.track.duration_secs ?? 0) - (b.track.duration_secs ?? 0),
+      );
     }
     return list;
   }, [tracks, filterText, sortBy]);
+  const filteredTracks = useMemo(
+    () => filteredEntries.map(({ track }) => track),
+    [filteredEntries],
+  );
 
   const [ar, ag, ab] = sanitizeAmbientBgRgb(
     settings.adaptive_art_color ? snapshot.ambient_rgb : null,
@@ -358,11 +365,12 @@ export function AlbumView({ mode }: AlbumViewProps) {
             {t.noMatchingTracks}
           </div>
         ) : (
-          filteredTracks.map((track, idx) => (
+          filteredEntries.map(({ track, originalIndex }, idx) => (
             <TrackRow
-              key={`${track.id}-${idx}`}
+              key={`${track.id}-${originalIndex}`}
               track={track}
               index={idx}
+              playlistIndex={originalIndex}
               allTracks={filteredTracks}
               showCover={isPlaylist}
               showAlbum={isPlaylist}

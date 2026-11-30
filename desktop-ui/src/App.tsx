@@ -237,7 +237,7 @@ export function App() {
 
         {/* Center matte rounded-2xl main viewport */}
         <main className="isolate @container relative flex flex-1 min-w-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
-          <TopBar heroOverlay={isHeroView} />
+          <TopBar heroOverlay={isHeroView} isCompactQueue={isCompactQueue} />
           <div className="flex-1 min-h-0">
             <CenterContent />
           </div>

@@ -290,6 +290,12 @@ impl PlaybackAudioDriver for DualDeckMpvDriver {
         }
     }
 
+    fn set_active_speed(&self, speed: f64) {
+        if let Some(active) = self.active_controller() {
+            active.set_speed(speed);
+        }
+    }
+
     fn set_skip_silence(&self, enabled: bool) {
         if let Ok(mut guard) = self.cached.lock() {
             guard.skip_silence = enabled;
@@ -562,5 +568,30 @@ mod tests {
         assert!(state.gapless);
         assert!(!state.audio_exclusive);
         assert!(!state.video_mode);
+    }
+
+    #[test]
+    fn set_active_speed_preserves_cached_deck_speed() {
+        use super::{DualDeckMpvDriver, PlaybackAudioDriver};
+        use std::sync::Mutex;
+
+        let (tx, _rx) = mpsc::channel(4);
+        let driver = DualDeckMpvDriver {
+            decks: [Mutex::new(None), Mutex::new(None)],
+            relay_handles: [Mutex::new(None), Mutex::new(None)],
+            active_deck: Arc::new(AtomicU8::new(DECK_A)),
+            cached: Mutex::new(CachedDeckAudioState::new(80)),
+            session_event_tx: tx,
+            secondary_lifecycle_lock: tokio::sync::Mutex::new(()),
+        };
+
+        driver.set_speed(1.25);
+        assert!((driver.cached.lock().unwrap().speed - 1.25).abs() < 1e-6);
+
+        driver.set_active_speed(1.05);
+        assert!(
+            (driver.cached.lock().unwrap().speed - 1.25).abs() < 1e-6,
+            "set_active_speed must not overwrite cached.speed mirrored to standby deck"
+        );
     }
 }

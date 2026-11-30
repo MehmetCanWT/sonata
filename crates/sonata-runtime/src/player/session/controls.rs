@@ -548,7 +548,7 @@ impl SessionActor {
         let initial_tempo_ratio = if (tempo_ramp_start_ratio - 1.0).abs() >= 1e-4 {
             let ratio = compute_tempo_ramp_ratio(tempo_ramp_start_ratio, 1.0, 0.0);
             self.driver
-                .set_speed(clamp_playback_speed(self.playback_speed * ratio));
+                .set_active_speed(clamp_playback_speed(self.playback_speed * ratio));
             ratio
         } else {
             1.0
@@ -693,7 +693,7 @@ impl SessionActor {
         let current_tempo_ratio = if (overlap.tempo_ramp_start_ratio - 1.0).abs() >= 1e-4 {
             let ratio = compute_tempo_ramp_ratio(overlap.tempo_ramp_start_ratio, 1.0, progress);
             self.driver
-                .set_speed(clamp_playback_speed(self.playback_speed * ratio));
+                .set_active_speed(clamp_playback_speed(self.playback_speed * ratio));
             ratio
         } else {
             1.0

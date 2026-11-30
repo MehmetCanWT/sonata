@@ -115,6 +115,7 @@ pub struct App {
     pub spotify_playlists: Vec<Playlist>,
     pub imported_playlists: Vec<Playlist>,
     pub visible_tracks: Vec<Track>,
+    pub liked_track_ids: std::collections::HashSet<String>,
     pub current_playlist_id: Option<String>,
     pub tracks_heading: String,
     pub track_table_state: TableState,
@@ -419,6 +420,12 @@ impl App {
             mpv_rx,
         );
 
+        let initial_liked_ids: std::collections::HashSet<String> = cache_db
+            .as_ref()
+            .and_then(|db| db.get_playlist("YTM:VLLM"))
+            .map(|(_, tracks, _)| tracks.into_iter().map(|t| t.id).collect())
+            .unwrap_or_default();
+
         let sidebar_items = vec![SidebarEntry::Search, SidebarEntry::Queue];
         let mut sidebar_state = ListState::default();
         sidebar_state.select(Some(0));
@@ -489,6 +496,7 @@ impl App {
             spotify_playlists,
             imported_playlists,
             visible_tracks: Vec::new(),
+            liked_track_ids: initial_liked_ids,
             current_playlist_id: None,
             tracks_heading: initial_heading,
             track_table_state,
@@ -792,7 +800,7 @@ impl App {
                 req_id,
                 playlist_id,
                 heading,
-                tracks,
+                mut tracks,
                 silent_replace,
             } => {
                 if req_id != self.tracks_req_id {
@@ -801,6 +809,18 @@ impl App {
                 let prev_sel = self.track_table_state.selected();
                 self.current_playlist_id = playlist_id;
                 self.tracks_heading = heading;
+                if self
+                    .current_playlist_id
+                    .as_deref()
+                    .is_some_and(library::is_liked_songs_playlist_id)
+                {
+                    self.liked_track_ids = tracks.iter().map(|t| t.id.clone()).collect();
+                    for t in &mut tracks {
+                        t.liked = true;
+                    }
+                } else {
+                    self.sync_loaded_tracks_liked(&mut tracks);
+                }
                 self.visible_tracks = tracks;
                 if self.visible_tracks.is_empty() {
                     self.track_table_state.select(None);
@@ -818,9 +838,21 @@ impl App {
             AppEvent::TracksAppended {
                 req_id,
                 heading,
-                tracks,
+                mut tracks,
             } => {
                 if req_id == self.tracks_req_id && self.tracks_heading == heading {
+                    if self
+                        .current_playlist_id
+                        .as_deref()
+                        .is_some_and(library::is_liked_songs_playlist_id)
+                    {
+                        for t in &mut tracks {
+                            t.liked = true;
+                            self.liked_track_ids.insert(t.id.clone());
+                        }
+                    } else {
+                        self.sync_loaded_tracks_liked(&mut tracks);
+                    }
                     self.visible_tracks.extend(tracks);
                     self.status_line = sonata_runtime::i18n::fmt_loaded_tracks(
                         self.config.language,
@@ -1056,6 +1088,39 @@ impl App {
             }
             AppEvent::StatusMessage(msg) => {
                 self.status_line = msg;
+            }
+            AppEvent::LikeMutationFinished {
+                track_id,
+                title,
+                target_liked,
+                vllm_restore,
+                error,
+            } => {
+                if let Some(error) = error {
+                    self.apply_track_like_state(&track_id, !target_liked);
+                    if !target_liked
+                        && self
+                            .current_playlist_id
+                            .as_deref()
+                            .is_some_and(library::is_liked_songs_playlist_id)
+                    {
+                        if let Some((idx, mut restored)) = vllm_restore {
+                            if !self.visible_tracks.iter().any(|t| t.id == restored.id) {
+                                restored.liked = true;
+                                let insert_at = idx.min(self.visible_tracks.len());
+                                self.visible_tracks.insert(insert_at, restored);
+                                self.track_table_state.select(Some(insert_at));
+                            }
+                        }
+                    }
+                    self.status_line = error;
+                } else {
+                    self.status_line = if target_liked {
+                        sonata_runtime::i18n::fmt_saved_to_liked(self.config.language, &title)
+                    } else {
+                        sonata_runtime::i18n::fmt_removed_from_liked(self.config.language, &title)
+                    };
+                }
             }
             AppEvent::AutomixModelsDownloadFinished(res) => {
                 self.automix_downloading = false;
@@ -1945,11 +2010,13 @@ pub(crate) fn validated_https_url(raw: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{validated_https_url, App};
+    use super::{validated_https_url, App, AppEvent};
     use sonata_core::connect::{ConnectAudioDevice, ConnectCommand};
     use sonata_core::providers::{ProviderSource, Track};
     use sonata_runtime::config::{AppConfig, CustomEqPreset, EqPreset, NormalizationMode};
-    use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry, SessionCommand};
+    use sonata_runtime::player::{
+        AudioOutputDevice, AudioPipelineTelemetry, SessionCommand, SessionEvent,
+    };
     use std::sync::atomic::Ordering;
 
     #[test]
@@ -2256,5 +2323,68 @@ mod tests {
             app.config_save_count.load(Ordering::Relaxed),
             expected_saves
         );
+    }
+
+    #[tokio::test]
+    async fn tui_like_sync_prevents_queue_revert_and_rolls_back_vllm_on_error() {
+        let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
+        let mut track = Track {
+            id: "test-track-tui-1".to_string(),
+            title: "Test Track".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            album_id: None,
+            duration_secs: Some(180),
+            thumbnail_url: None,
+            source: ProviderSource::YouTubeMusic,
+            liked: true,
+            is_explicit: false,
+            set_video_id: None,
+            audio_badge: None,
+        };
+        app.liked_track_ids.insert(track.id.clone());
+        app.current_playlist_id = Some("VLLM".to_string());
+        app.visible_tracks = vec![track.clone()];
+        app.track_table_state.select(Some(0));
+        app.playback.queue = vec![track.clone()];
+        app.playback.current_index = Some(0);
+
+        // Optimistically unlike: removes from VLLM, clears liked, enqueues UpdateTrackLiked(false).
+        app.apply_track_like_state(&track.id, false);
+        assert!(!app.liked_track_ids.contains(&track.id));
+        assert!(app.visible_tracks.is_empty());
+        assert!(!app.playback.queue[0].liked);
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::UpdateTrackLiked { track_id, liked: false })
+                if track_id == "test-track-tui-1"
+        ));
+
+        // Stale QueueChanged with track.liked = true must NOT revert unlike.
+        track.liked = true;
+        app.handle_session_event(SessionEvent::QueueChanged {
+            queue: vec![track.clone()],
+            current_index: Some(0),
+            status: None,
+        });
+        assert!(!app.playback.queue[0].liked);
+
+        // Rollback on failed YTM mutation restores VLLM row and liked flags.
+        app.handle_app_event(AppEvent::LikeMutationFinished {
+            track_id: track.id.clone(),
+            title: track.title.clone(),
+            target_liked: false,
+            vllm_restore: Some((0, track.clone())),
+            error: Some("network failure".to_string()),
+        });
+        assert!(app.liked_track_ids.contains(&track.id));
+        assert_eq!(app.visible_tracks.len(), 1);
+        assert!(app.visible_tracks[0].liked);
+        assert!(app.playback.queue[0].liked);
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::UpdateTrackLiked { track_id, liked: true })
+                if track_id == "test-track-tui-1"
+        ));
     }
 }

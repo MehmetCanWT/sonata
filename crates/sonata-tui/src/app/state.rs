@@ -630,6 +630,13 @@ pub enum AppEvent {
     },
     UpdateChecked(UpdateCheckResult),
     StatusMessage(String),
+    LikeMutationFinished {
+        track_id: String,
+        title: String,
+        target_liked: bool,
+        vllm_restore: Option<(usize, Track)>,
+        error: Option<String>,
+    },
     DownloadsLoaded {
         tracks: Vec<sonata_runtime::downloads::DownloadedTrack>,
         collections: Vec<sonata_runtime::downloads::DownloadedCollection>,

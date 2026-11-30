@@ -550,6 +550,7 @@ pub fn spawn_backend(win_tx: mpsc::UnboundedSender<UiWindowCmd>) -> anyhow::Resu
         sonata_core::automix::inspect_models_status(&paths.automix_models_dir(), false, None);
 
     let initial_snapshot = Arc::new(DesktopSnapshot {
+        snapshot_revision: 0,
         config: config.clone(),
         active_nav: initial_nav,
         status_line: initial_status,
@@ -738,6 +739,7 @@ struct BackendEngine {
     pub(super) session: PlaybackSessionHandle,
     pub(super) int_tx: mpsc::UnboundedSender<InternalEvent>,
     pub(super) snap_tx: watch::Sender<Arc<DesktopSnapshot>>,
+    pub(super) snapshot_revision: u64,
     pub(super) progress_tx: watch::Sender<(f64, f64)>,
     pub(super) mpris_tx: mpsc::UnboundedSender<MprisUpdate>,
     pub(super) win_tx: mpsc::UnboundedSender<UiWindowCmd>,
@@ -755,6 +757,7 @@ struct BackendEngine {
     pub(super) user_avatar_path: Option<PathBuf>,
     pub(super) signing_in: bool,
     pub(super) sign_in_error: Option<String>,
+    pub(super) auth_req_id: u64,
     pub(super) ytm_playlists: Vec<Playlist>,
     pub(super) library_albums: Vec<sonata_core::providers::ytmusic::HomeCard>,
     pub(super) library_artists: Vec<sonata_core::providers::ytmusic::HomeCard>,
@@ -1051,6 +1054,7 @@ async fn run_backend_loop(
         session,
         int_tx,
         snap_tx,
+        snapshot_revision: 0,
         progress_tx,
         mpris_tx,
         win_tx,
@@ -1071,6 +1075,7 @@ async fn run_backend_loop(
         user_avatar_path: None,
         signing_in: false,
         sign_in_error: None,
+        auth_req_id: 0,
         ytm_playlists,
         library_albums: Vec::new(),
         library_artists: Vec::new(),
@@ -2839,6 +2844,7 @@ impl BackendEngine {
     async fn handle_internal_event(&mut self, ev: InternalEvent) {
         match ev {
             InternalEvent::SignInFinished {
+                req_id,
                 browser_id,
                 cookies,
                 profile,
@@ -2846,6 +2852,9 @@ impl BackendEngine {
                 ytm_playlists,
                 error,
             } => {
+                if req_id != self.auth_req_id {
+                    return;
+                }
                 self.signing_in = false;
                 if let Some(err) = error {
                     self.sign_in_error = Some(err.clone());
@@ -2916,11 +2925,43 @@ impl BackendEngine {
                     self.ytm_playlists.len(),
                 );
             }
+            InternalEvent::LikeMutationFinished {
+                track_id,
+                title,
+                target_liked,
+                vllm_restore,
+                error,
+            } => {
+                if let Some(error) = error {
+                    self.apply_track_like_state(&track_id, !target_liked);
+                    if !target_liked
+                        && self
+                            .playlist_id
+                            .as_deref()
+                            .is_some_and(library::is_liked_songs_playlist_id)
+                    {
+                        if let Some((idx, mut restored)) = vllm_restore {
+                            if !self.playlist_tracks.iter().any(|t| t.id == restored.id) {
+                                restored.liked = true;
+                                let insert_at = idx.min(self.playlist_tracks.len());
+                                self.playlist_tracks.insert(insert_at, restored);
+                            }
+                        }
+                    }
+                    self.status_line = error;
+                } else {
+                    self.status_line = if target_liked {
+                        sonata_runtime::i18n::fmt_liked_track(self.ytm_language, &title)
+                    } else {
+                        sonata_runtime::i18n::fmt_removed_like(self.ytm_language, &title)
+                    };
+                }
+            }
             InternalEvent::HomeLoaded {
                 req_id,
                 chips,
                 chip_selected,
-                shelves,
+                mut shelves,
                 error,
             } => {
                 if req_id != self.home_req_id {
@@ -2932,6 +2973,7 @@ impl BackendEngine {
                     self.home_chips = chips;
                 }
                 if !shelves.is_empty() {
+                    self.sync_loaded_shelves_liked(&mut shelves);
                     self.home_shelves = shelves;
                     let s = sonata_runtime::i18n::strings(self.ytm_language);
                     self.status_line = s.home_ready.to_string();
@@ -2939,20 +2981,21 @@ impl BackendEngine {
             }
             InternalEvent::ExploreLoaded {
                 req_id,
-                shelves,
+                mut shelves,
                 mood_tiles,
             } => {
                 if req_id != self.explore_req_id {
                     return;
                 }
                 self.explore_loading = false;
+                self.sync_loaded_shelves_liked(&mut shelves);
                 self.explore_shelves = shelves;
                 self.mood_tiles = mood_tiles;
             }
             InternalEvent::MoodCategoryLoaded {
                 req_id,
                 title,
-                shelves,
+                mut shelves,
             } => {
                 if req_id != self.mood_req_id {
                     return;
@@ -2960,6 +3003,7 @@ impl BackendEngine {
                 self.mood_page_loading = false;
                 self.status_line = sonata_runtime::i18n::fmt_loaded_item(self.ytm_language, &title);
                 self.mood_page_title = title;
+                self.sync_loaded_shelves_liked(&mut shelves);
                 self.mood_page_shelves = shelves;
             }
             InternalEvent::LibraryExtrasLoaded { albums, artists } => {
@@ -2967,17 +3011,22 @@ impl BackendEngine {
                 self.library_albums = albums;
                 self.library_artists = artists;
             }
-            InternalEvent::RadioLoaded { req_id, shelves } => {
+            InternalEvent::RadioLoaded {
+                req_id,
+                mut shelves,
+            } => {
                 if req_id != self.radio_req_id {
                     return;
                 }
                 self.radio_loading = false;
                 if !shelves.is_empty() {
+                    self.sync_loaded_shelves_liked(&mut shelves);
                     self.radio_shelves = shelves;
                 }
             }
-            InternalEvent::HistoryLoaded(tracks) => {
+            InternalEvent::HistoryLoaded(mut tracks) => {
                 self.history_loading = false;
+                self.sync_loaded_tracks_liked(&mut tracks);
                 if !tracks.is_empty() {
                     self.history_tracks = tracks.clone();
                 }
@@ -3062,7 +3111,7 @@ impl BackendEngine {
             }
             InternalEvent::AlbumDetailLoaded {
                 req_id,
-                album,
+                mut album,
                 error,
             } => {
                 if req_id != self.album_req_id {
@@ -3070,7 +3119,8 @@ impl BackendEngine {
                 }
                 self.album_loading = false;
                 self.album_error = error;
-                if let Some(ref alb) = album {
+                if let Some(ref mut alb) = album {
+                    self.sync_loaded_tracks_liked(&mut alb.tracks);
                     self.active_nav = NavTarget::Album(alb.id.clone());
                     self.status_line =
                         sonata_runtime::i18n::fmt_loaded_item(self.ytm_language, &alb.title);
@@ -3087,7 +3137,7 @@ impl BackendEngine {
             }
             InternalEvent::ArtistLoaded {
                 req_id,
-                artist,
+                mut artist,
                 banner_url,
                 error,
             } => {
@@ -3097,6 +3147,9 @@ impl BackendEngine {
                 self.artist_loading = false;
                 self.artist_error = error;
                 self.artist_banner_url = banner_url;
+                if let Some(ref mut art) = artist {
+                    self.sync_loaded_tracks_liked(&mut art.popular_tracks);
+                }
                 self.artist_page = artist;
                 let s = sonata_runtime::i18n::strings(self.ytm_language);
                 self.status_line = self
@@ -3107,8 +3160,8 @@ impl BackendEngine {
             }
             InternalEvent::SearchLoaded {
                 req_id,
-                tracks,
-                rich,
+                mut tracks,
+                mut rich,
                 error,
             } => {
                 if req_id != self.search_req_id {
@@ -3121,6 +3174,9 @@ impl BackendEngine {
                     return;
                 }
                 let count = tracks.len();
+                self.sync_loaded_tracks_liked(&mut tracks);
+                self.sync_loaded_tracks_liked(&mut rich.songs);
+                self.sync_loaded_tracks_liked(&mut rich.videos);
                 self.search_results = tracks;
                 self.search_rich = rich;
                 self.status_line =
@@ -3130,7 +3186,7 @@ impl BackendEngine {
                 req_id,
                 id,
                 heading,
-                tracks,
+                mut tracks,
                 silent_replace,
             } => {
                 if req_id != self.playlist_req_id {
@@ -3140,8 +3196,15 @@ impl BackendEngine {
                 self.playlist_id = Some(id);
                 self.playlist_heading = heading;
                 let count = tracks.len();
-                if self.playlist_id.as_deref() == Some("VLLM") {
+                if self
+                    .playlist_id
+                    .as_deref()
+                    .is_some_and(library::is_liked_songs_playlist_id)
+                {
                     self.liked_track_ids = tracks.iter().map(|t| t.id.clone()).collect();
+                    for t in &mut tracks {
+                        t.liked = true;
+                    }
                     if let Some(latest_thumb) = tracks.first().and_then(|t| t.thumbnail_url.clone())
                     {
                         self.playlist_cover_url = Some(latest_thumb.clone());
@@ -3150,11 +3213,7 @@ impl BackendEngine {
                         }
                     }
                 } else {
-                    for t in &tracks {
-                        if t.liked {
-                            self.liked_track_ids.insert(t.id.clone());
-                        }
-                    }
+                    self.sync_loaded_tracks_liked(&mut tracks);
                 }
                 self.playlist_tracks = tracks;
                 self.status_line = if silent_replace {
@@ -3163,9 +3222,21 @@ impl BackendEngine {
                     sonata_runtime::i18n::fmt_loaded_tracks(self.ytm_language, count)
                 };
             }
-            InternalEvent::CollectionAppended { req_id, tracks } => {
+            InternalEvent::CollectionAppended { req_id, mut tracks } => {
                 if req_id != self.playlist_req_id || tracks.is_empty() {
                     return;
+                }
+                if self
+                    .playlist_id
+                    .as_deref()
+                    .is_some_and(library::is_liked_songs_playlist_id)
+                {
+                    for t in &mut tracks {
+                        t.liked = true;
+                        self.liked_track_ids.insert(t.id.clone());
+                    }
+                } else {
+                    self.sync_loaded_tracks_liked(&mut tracks);
                 }
                 self.playlist_tracks.extend(tracks);
             }
@@ -3855,7 +3926,10 @@ impl BackendEngine {
         let automix_models_ready = !automix_models_downloading && automix_status.ready;
         let automix_models_error = self.automix_error.clone().or(automix_status.last_error);
 
+        self.snapshot_revision = self.snapshot_revision.wrapping_add(1);
+
         let snap = Arc::new(DesktopSnapshot {
+            snapshot_revision: self.snapshot_revision,
             config: self.config.clone(),
             active_nav: self.active_nav.clone(),
             status_line: self.status_line.clone(),
@@ -4091,6 +4165,7 @@ mod tests {
 
     fn sample_test_snapshot() -> DesktopSnapshot {
         DesktopSnapshot {
+            snapshot_revision: 0,
             config: AppConfig::default(),
             active_nav: NavTarget::Home,
             status_line: String::new(),
@@ -4953,6 +5028,7 @@ mod tests {
             session,
             int_tx,
             snap_tx,
+            snapshot_revision: 0,
             progress_tx,
             mpris_tx,
             win_tx,
@@ -4970,6 +5046,7 @@ mod tests {
             user_avatar_path: None,
             signing_in: false,
             sign_in_error: None,
+            auth_req_id: 0,
             ytm_playlists: Vec::new(),
             library_albums: Vec::new(),
             library_artists: Vec::new(),
@@ -5276,6 +5353,168 @@ mod tests {
 
             engine.handle_command(BackendCmd::DeleteAutomixModels).await;
             assert!(engine.status_line.contains("removed"));
+
+            engine.session.shutdown().await;
+            let _ = std::fs::remove_dir_all(&root);
+        });
+    }
+
+    #[test]
+    fn publish_increments_snapshot_revision_for_all_structural_updates() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
+            let snap_rx = engine.snap_tx.subscribe();
+
+            engine.publish(false).await;
+            let rev1 = snap_rx.borrow().snapshot_revision;
+            assert_eq!(rev1, 1);
+
+            // Mutate fields that were previously omitted from manual fingerprinting without changing status_line.
+            engine.checking_updates = true;
+            engine.library_extras_loading = true;
+            engine.server_loading = true;
+            engine.scrobble_last_error = Some("rate limited".to_string());
+            engine.publish(false).await;
+            let snap2 = snap_rx.borrow().clone();
+            assert_eq!(snap2.snapshot_revision, 2);
+            assert!(snap2.checking_updates);
+            assert!(snap2.library_extras_loading);
+            assert!(snap2.server_loading);
+            assert_eq!(
+                snap2.scrobble_status.last_error.as_deref(),
+                Some("rate limited")
+            );
+
+            engine.session.shutdown().await;
+            let _ = std::fs::remove_dir_all(&root);
+        });
+    }
+
+    #[test]
+    fn like_state_propagates_across_collections_rolls_back_vllm_and_survives_queue_sync() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
+            let mut track = Track {
+                id: "test-track-like-1".to_string(),
+                title: "Test Track".to_string(),
+                artist: "Test Artist".to_string(),
+                album: "Test Album".to_string(),
+                album_id: None,
+                duration_secs: Some(180),
+                thumbnail_url: None,
+                source: sonata_core::providers::ProviderSource::YouTubeMusic,
+                liked: true,
+                is_explicit: false,
+                set_video_id: None,
+                audio_badge: None,
+            };
+            engine.liked_track_ids.insert(track.id.clone());
+            engine.playlist_id = Some("VLLM".to_string());
+            engine.playlist_tracks = vec![track.clone()];
+            engine.search_rich.songs = vec![track.clone()];
+            engine.history_tracks = vec![track.clone()];
+            engine.last_played_tracks = vec![track.clone()];
+            engine.playback.queue = vec![track.clone()];
+
+            // Optimistically unlike: removes from VLLM and clears liked across every collection.
+            engine.apply_track_like_state(&track.id, false);
+            assert!(!engine.liked_track_ids.contains(&track.id));
+            assert!(engine.playlist_tracks.is_empty());
+            assert!(!engine.search_rich.songs[0].liked);
+            assert!(!engine.history_tracks[0].liked);
+            assert!(!engine.last_played_tracks[0].liked);
+            assert!(!engine.playback.queue[0].liked);
+
+            // Stale QueueChanged with track.liked = true must NOT revert unlike.
+            track.liked = true;
+            engine
+                .handle_session_event(sonata_runtime::player::SessionEvent::QueueChanged {
+                    queue: vec![track.clone()],
+                    current_index: Some(0),
+                    status: None,
+                })
+                .await;
+            assert!(!engine.playback.queue[0].liked);
+
+            // Rollback on failed YTM unlike restores liked state and VLLM row.
+            engine
+                .handle_internal_event(InternalEvent::LikeMutationFinished {
+                    track_id: track.id.clone(),
+                    title: track.title.clone(),
+                    target_liked: false,
+                    vllm_restore: Some((0, track.clone())),
+                    error: Some("network error".to_string()),
+                })
+                .await;
+            assert!(engine.liked_track_ids.contains(&track.id));
+            assert_eq!(engine.playlist_tracks.len(), 1);
+            assert!(engine.playlist_tracks[0].liked);
+            assert!(engine.search_rich.songs[0].liked);
+            assert!(engine.playback.queue[0].liked);
+
+            engine.session.shutdown().await;
+            let _ = std::fs::remove_dir_all(&root);
+        });
+    }
+
+    #[test]
+    fn sign_out_clears_likes_deletes_cookie_jar_and_ignores_stale_sign_in() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
+            let cookie_jar = engine.paths.yt_cookies_path();
+            std::fs::create_dir_all(cookie_jar.parent().unwrap()).unwrap();
+            std::fs::write(&cookie_jar, "# Netscape HTTP Cookie File\n").unwrap();
+            assert!(cookie_jar.exists());
+
+            let stale_req_id = engine.auth_req_id;
+            engine.signing_in = true;
+            engine.liked_track_ids.insert("test-track-1".to_string());
+            engine.playback.queue.push(Track {
+                id: "test-track-1".to_string(),
+                title: "Test Song".to_string(),
+                artist: "Test Artist".to_string(),
+                album: "Test Album".to_string(),
+                album_id: None,
+                duration_secs: Some(200),
+                thumbnail_url: None,
+                source: sonata_core::providers::ProviderSource::YouTubeMusic,
+                liked: true,
+                is_explicit: false,
+                set_video_id: None,
+                audio_badge: None,
+            });
+
+            engine.sign_out().await;
+            assert!(!engine.signing_in);
+            assert!(engine.liked_track_ids.is_empty());
+            assert!(!engine.playback.queue[0].liked);
+            assert!(!cookie_jar.exists(), "sign_out must remove yt_cookies.txt");
+
+            // A late SignInFinished from before sign_out must be ignored.
+            engine
+                .handle_internal_event(InternalEvent::SignInFinished {
+                    req_id: stale_req_id,
+                    browser_id: "firefox".to_string(),
+                    cookies: ExtractedCookies::default(),
+                    profile: None,
+                    avatar_path: None,
+                    ytm_playlists: Vec::new(),
+                    error: None,
+                })
+                .await;
+            assert!(engine.signed_in_browser.is_none());
 
             engine.session.shutdown().await;
             let _ = std::fs::remove_dir_all(&root);

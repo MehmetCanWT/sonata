@@ -15,9 +15,11 @@ use crate::redaction::sensitive_text;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::fs::{self, File};
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use tokio::io::AsyncWriteExt as _;
 
 /// Static GitHub Release tag hosting verified Automix ONNX models and manifest JSON.
 pub const AUTOMIX_MODELS_RELEASE_TAG: &str = "automix-models-v1";
@@ -35,6 +37,49 @@ pub const UMXHQ_VOCALS_MODEL_FILENAME: &str = "vocals_umxhq_int8.onnx";
 const STREAM_BUF_BYTES: usize = 64 * 1024;
 const MANIFEST_TIMEOUT_SECS: u64 = 15;
 const MODEL_DOWNLOAD_TIMEOUT_SECS: u64 = 300;
+static STAGED_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+struct StagedPathGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl StagedPathGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StagedPathGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn staged_path(models_dir: &Path, filename: &str) -> PathBuf {
+    let sequence = STAGED_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    models_dir.join(format!("{filename}.part-{}-{sequence}", std::process::id()))
+}
+
+async fn create_private_async(path: &Path) -> Result<tokio::fs::File, CoreError> {
+    let owned_path = path.to_path_buf();
+    let display_path = owned_path.display().to_string();
+    let file = tokio::task::spawn_blocking(move || create_private_file(&owned_path))
+        .await
+        .map_err(|err| CoreError::internal(format!("staged file task failed: {err}")))?
+        .map_err(|err| {
+            CoreError::io(format!(
+                "failed creating staged model file {display_path}: {err}"
+            ))
+        })?;
+    Ok(tokio::fs::File::from_std(file))
+}
 
 /// Supported Automix ONNX model identifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -346,12 +391,16 @@ pub async fn download_automix_models(
     manifest_url: Option<&str>,
 ) -> Result<AutomixModelsStatus, CoreError> {
     let url = validate_https_url(manifest_url.unwrap_or(AUTOMIX_MODELS_MANIFEST_URL))?;
-    ensure_private_dir(models_dir).map_err(|err| {
-        CoreError::io(format!(
-            "failed to create private automix models directory {}: {err}",
-            models_dir.display()
-        ))
-    })?;
+    let private_dir = models_dir.to_path_buf();
+    let private_dir_display = private_dir.display().to_string();
+    tokio::task::spawn_blocking(move || ensure_private_dir(&private_dir))
+        .await
+        .map_err(|err| CoreError::internal(format!("automix directory task failed: {err}")))?
+        .map_err(|err| {
+            CoreError::io(format!(
+                "failed to create private automix models directory {private_dir_display}: {err}"
+            ))
+        })?;
 
     let user_agent = format!("sonata/{}", env!("CARGO_PKG_VERSION"));
     let manifest_resp = http
@@ -371,7 +420,6 @@ pub async fn download_automix_models(
     })?;
     validate_manifest(&manifest)?;
 
-    let pid = std::process::id();
     for kind in AutomixModelKind::all() {
         let entry = manifest
             .models
@@ -379,10 +427,19 @@ pub async fn download_automix_models(
             .find(|m| m.kind == kind)
             .expect("validated manifest contains all models");
         let final_path = models_dir.join(kind.filename());
-        let staged_path = models_dir.join(format!("{}.part-{pid}", kind.filename()));
+        let staged_path = staged_path(models_dir, kind.filename());
+        let mut staged_guard = StagedPathGuard::new(staged_path.clone());
 
         // Skip re-downloading if the exact verified model is already installed.
-        if final_path.is_file() && verify_file_sha256(&final_path, &entry.sha256).is_ok() {
+        let verify_path = final_path.clone();
+        let expected_sha = entry.sha256.clone();
+        let existing_verified = tokio::task::spawn_blocking(move || {
+            verify_path.is_file() && verify_file_sha256(&verify_path, &expected_sha).is_ok()
+        })
+        .await
+        .map_err(|err| CoreError::internal(format!("model verification task failed: {err}")))?;
+        if existing_verified {
+            staged_guard.disarm();
             continue;
         }
 
@@ -397,7 +454,6 @@ pub async fn download_automix_models(
         {
             Ok(resp) => resp,
             Err(err) => {
-                let _ = fs::remove_file(&staged_path);
                 return Err(CoreError::io(format!(
                     "failed downloading {}: {err}",
                     kind.filename()
@@ -405,77 +461,71 @@ pub async fn download_automix_models(
             }
         };
 
-        let mut file = match create_private_file(&staged_path) {
-            Ok(f) => f,
-            Err(err) => {
-                let _ = fs::remove_file(&staged_path);
-                return Err(CoreError::io(format!(
-                    "failed creating staged model file {}: {err}",
-                    staged_path.display()
-                )));
-            }
-        };
+        let mut file = create_private_async(&staged_path).await?;
 
-        let stream_result: Result<(), CoreError> = async {
-            while let Some(chunk) = response
-                .chunk()
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|err| CoreError::io(format!("stream read error: {err}")))?
+        {
+            file.write_all(&chunk)
                 .await
-                .map_err(|err| CoreError::io(format!("stream read error: {err}")))?
-            {
-                file.write_all(&chunk)
-                    .map_err(|err| CoreError::io(format!("staged write error: {err}")))?;
-            }
-            file.sync_all()
-                .map_err(|err| CoreError::io(format!("staged sync error: {err}")))?;
-            Ok(())
+                .map_err(|err| CoreError::io(format!("staged write error: {err}")))?;
         }
-        .await;
-
+        file.sync_all()
+            .await
+            .map_err(|err| CoreError::io(format!("staged sync error: {err}")))?;
         drop(file);
-        if let Err(err) = stream_result {
-            let _ = fs::remove_file(&staged_path);
-            return Err(err);
-        }
 
-        verify_and_commit_staged_model(
-            &staged_path,
-            &final_path,
-            &entry.sha256,
-            Some(entry.size_bytes),
-        )?;
+        let verify_staged = staged_path.clone();
+        let verify_final = final_path.clone();
+        let expected_sha = entry.sha256.clone();
+        let expected_size = entry.size_bytes;
+        tokio::task::spawn_blocking(move || {
+            verify_and_commit_staged_model(
+                &verify_staged,
+                &verify_final,
+                &expected_sha,
+                Some(expected_size),
+            )
+        })
+        .await
+        .map_err(|err| CoreError::internal(format!("model commit task failed: {err}")))??;
+        staged_guard.disarm();
     }
 
     // Persist manifest JSON alongside models with 0o600 permissions.
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|err| {
         CoreError::internal(format!("failed serializing automix manifest: {err}"))
     })?;
-    let manifest_staged = models_dir.join(format!("{AUTOMIX_MODELS_MANIFEST_FILENAME}.part-{pid}"));
+    let manifest_staged = staged_path(models_dir, AUTOMIX_MODELS_MANIFEST_FILENAME);
+    let mut manifest_guard = StagedPathGuard::new(manifest_staged.clone());
     let manifest_final = models_dir.join(AUTOMIX_MODELS_MANIFEST_FILENAME);
-    let mut mf = create_private_file(&manifest_staged)
-        .map_err(|err| CoreError::io(format!("failed creating manifest temp file: {err}")))?;
-    if let Err(err) = mf.write_all(&manifest_bytes).and_then(|_| mf.sync_all()) {
-        drop(mf);
-        let _ = fs::remove_file(&manifest_staged);
-        return Err(CoreError::io(format!(
-            "failed writing manifest file: {err}"
-        )));
-    }
+    let mut mf = create_private_async(&manifest_staged).await?;
+    mf.write_all(&manifest_bytes)
+        .await
+        .map_err(|err| CoreError::io(format!("failed writing manifest file: {err}")))?;
+    mf.sync_all()
+        .await
+        .map_err(|err| CoreError::io(format!("failed syncing manifest file: {err}")))?;
     drop(mf);
-    if let Err(err) = fs::rename(&manifest_staged, &manifest_final) {
-        let _ = fs::remove_file(&manifest_staged);
-        return Err(CoreError::io(format!(
-            "failed installing manifest file: {err}"
-        )));
-    }
+    let rename_staged = manifest_staged.clone();
+    tokio::task::spawn_blocking(move || fs::rename(&rename_staged, &manifest_final))
+        .await
+        .map_err(|err| CoreError::internal(format!("manifest commit task failed: {err}")))?
+        .map_err(|err| CoreError::io(format!("failed installing manifest file: {err}")))?;
+    manifest_guard.disarm();
 
-    Ok(inspect_models_status(models_dir, false, None))
+    let status_dir = models_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || inspect_models_status(&status_dir, false, None))
+        .await
+        .map_err(|err| CoreError::internal(format!("model status task failed: {err}")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
+    use std::io::Write as _;
     static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
     fn temp_models_dir(prefix: &str) -> PathBuf {
@@ -615,6 +665,53 @@ mod tests {
         let parsed: AutomixModelsManifest =
             serde_json::from_value(valid_json).expect("parse manifest json");
         validate_manifest(&parsed).expect("valid manifest passes");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn staged_path_guard_cleans_up_part_file_on_drop_and_preserves_when_disarmed() {
+        let dir = temp_models_dir("staged_guard");
+
+        let dropped_part = staged_path(&dir, BEAT_THIS_MODEL_FILENAME);
+        {
+            let mut guard = StagedPathGuard::new(dropped_part.clone());
+            let mut file = create_private_async(&dropped_part)
+                .await
+                .expect("create staged part file");
+            file.write_all(b"partial-model-bytes")
+                .await
+                .expect("write partial bytes");
+            file.sync_all().await.expect("sync partial file");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = fs::metadata(&dropped_part).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600);
+            }
+            assert!(dropped_part.is_file());
+            let _ = &mut guard;
+        }
+        assert!(
+            !dropped_part.exists(),
+            "armed StagedPathGuard must remove staged .part file on drop/cancellation"
+        );
+
+        let kept_part = staged_path(&dir, UMXHQ_VOCALS_MODEL_FILENAME);
+        {
+            let mut guard = StagedPathGuard::new(kept_part.clone());
+            let mut file = create_private_async(&kept_part)
+                .await
+                .expect("create kept staged file");
+            file.write_all(b"verified-bytes")
+                .await
+                .expect("write bytes");
+            guard.disarm();
+        }
+        assert!(
+            kept_part.is_file(),
+            "disarmed StagedPathGuard must not delete committed/kept file"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

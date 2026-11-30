@@ -274,6 +274,7 @@ import dev.sonata.android.ui.components.SonataShareTarget
 import dev.sonata.android.ui.components.SonataSplitHeroHeader
 import dev.sonata.android.ui.components.TrackOptionsMenu
 import dev.sonata.android.ui.components.UserMenuSheet
+import dev.sonata.android.ui.components.normalizeCollectionId
 import dev.sonata.android.ui.lyrics.EnhancedLyricsPanel
 import dev.sonata.android.ui.player.AudioControlsSheet
 import dev.sonata.android.ui.player.AudioPipelineModal
@@ -1302,8 +1303,34 @@ private fun SonataAppContent(
         if (state.artistPage != null || state.artistLoading) {
             val downloads by vm.downloads.collectAsStateWithLifecycle()
             val downloadedIds = remember(downloads) { downloads.map { it.videoId }.toSet() }
-            val artistData = remember(state.artistPage, state.subscribedArtistIds, downloadedIds, strings) {
-                state.artistPage?.toArtistScreenData(downloadedIds, strings, state.subscribedArtistIds)
+            val savedCollectionIds = remember(
+                state.savedExternalPlaylistIds,
+                state.ownedPlaylistIds,
+                state.playlists,
+            ) {
+                buildSet {
+                    addAll(state.savedExternalPlaylistIds)
+                    for (pl in state.playlists) {
+                        val norm = normalizeCollectionId(pl.id)
+                        if (norm.isNotBlank() && norm !in state.ownedPlaylistIds) {
+                            add(norm)
+                        }
+                    }
+                }
+            }
+            val artistData = remember(
+                state.artistPage,
+                state.subscribedArtistIds,
+                savedCollectionIds,
+                downloadedIds,
+                strings,
+            ) {
+                state.artistPage?.toArtistScreenData(
+                    downloadedIds = downloadedIds,
+                    strings = strings,
+                    subscribedArtistIds = state.subscribedArtistIds,
+                    savedCollectionIds = savedCollectionIds,
+                )
             }
             BackHandler(
                 enabled = !showNowPlaying &&
@@ -1371,13 +1398,12 @@ private fun SonataAppContent(
                     )
                 },
                 onSaveRelease = { release ->
-                    vm.openAlbumOrPlaylist(
+                    vm.toggleSaveExternalPlaylist(
                         id = release.id,
                         title = release.title,
-                        coverUrl = release.thumbnailUrl,
                         subtitle = release.subtitle,
+                        coverUrl = release.thumbnailUrl,
                         kindLabel = release.kindLabel,
-                        year = release.year,
                     )
                 },
                 onPlayTrack = { track, queue -> vm.playTrack(track, queue) },
@@ -2225,7 +2251,12 @@ private fun AndroidArtistPage.toArtistScreenData(
     downloadedIds: Set<String>,
     strings: SonataStrings,
     subscribedArtistIds: Set<String> = emptySet(),
+    savedCollectionIds: Set<String> = emptySet(),
 ): ArtistScreenData {
+    val isReleaseSaved: (String) -> Boolean = { releaseId ->
+        val norm = normalizeCollectionId(releaseId)
+        norm.isNotBlank() && norm in savedCollectionIds
+    }
     val latest = latestRelease?.let { card ->
         ArtistReleaseItem(
             id = card.id,
@@ -2233,6 +2264,7 @@ private fun AndroidArtistPage.toArtistScreenData(
             subtitle = card.subtitle,
             kindLabel = if (card.kind == AndroidHomeCardKind.ALBUM) strings.albumLabel else strings.singleLabel,
             thumbnailUrl = card.thumbnailUrl,
+            isSaved = isReleaseSaved(card.id),
         )
     }
     val songs = popularTracks.map { t ->
@@ -2255,6 +2287,7 @@ private fun AndroidArtistPage.toArtistScreenData(
                 subtitle = card.subtitle,
                 kindLabel = strings.albumLabel,
                 thumbnailUrl = card.thumbnailUrl,
+                isSaved = isReleaseSaved(card.id),
             )
         }
     val singleItems = releases
@@ -2270,6 +2303,7 @@ private fun AndroidArtistPage.toArtistScreenData(
                 subtitle = card.subtitle,
                 kindLabel = if (card.subtitle.contains("EP", ignoreCase = true)) "EP" else strings.singleLabel,
                 thumbnailUrl = card.thumbnailUrl,
+                isSaved = isReleaseSaved(card.id),
             )
         }
     val similar = relatedArtists.map { card ->

@@ -266,10 +266,11 @@ impl YtMusicClient {
     }
 
     /// Updates the active YouTube Music `hl` language (`"tr"`, `"ru"`, or `"en"`) and inferred
-    /// `gl` region, clearing cached playlists and artist pages when the normalized language changes.
+    /// `gl` region, clearing cached playlists and artist pages when the normalized language or
+    /// region changes.
     pub async fn set_language(&self, lang: &str) {
         let normalized = normalize_ytm_language(lang);
-        let changed = {
+        let language_changed = {
             let mut guard = self.language.write().await;
             if *guard == normalized {
                 false
@@ -278,10 +279,18 @@ impl YtMusicClient {
                 true
             }
         };
-        if let Some(cc) = normalize_ytm_region(lang) {
-            *self.region.write().await = cc;
-        }
-        if changed {
+        let region_changed = if let Some(cc) = normalize_ytm_region(lang) {
+            let mut guard = self.region.write().await;
+            if *guard == cc {
+                false
+            } else {
+                *guard = cc;
+                true
+            }
+        } else {
+            false
+        };
+        if language_changed || region_changed {
             self.playlist_cache.lock().await.clear();
             self.artist_cache.lock().await.clear();
             self.radio_continuations.lock().await.clear();
@@ -354,15 +363,22 @@ impl YtMusicClient {
         if self.channel_scope.read().await.is_some() {
             return;
         }
-        let detected = self.fetch_active_brand_scope().await.unwrap_or_default();
-        *self.channel_scope.write().await = Some(detected);
+        let detected = self.fetch_active_brand_scope().await;
+        self.apply_brand_scope_result(detected).await;
     }
 
-    async fn fetch_active_brand_scope(&self) -> Option<ChannelScope> {
-        let cookie_hdr = self.cookies.ytm_cookie_header()?;
+    async fn apply_brand_scope_result(&self, detected: Result<Option<ChannelScope>, ()>) {
+        if let Ok(scope) = detected {
+            *self.channel_scope.write().await = Some(scope.unwrap_or_default());
+        }
+    }
+
+    async fn fetch_active_brand_scope(&self) -> Result<Option<ChannelScope>, ()> {
+        let cookie_hdr = self.cookies.ytm_cookie_header().ok_or(())?;
         let auth_hdr = self
             .cookies
-            .ytm_sapisidhash_for_origin("https://www.youtube.com")?;
+            .ytm_sapisidhash_for_origin("https://www.youtube.com")
+            .ok_or(())?;
         let lang = self.language.read().await.clone();
         let resp = self
             .http
@@ -377,18 +393,57 @@ impl YtMusicClient {
             .timeout(Duration::from_secs(4))
             .send()
             .await
-            .ok()?;
+            .map_err(|_| ())?;
         if !resp.status().is_success() {
-            return None;
+            return Err(());
         }
-        let raw = resp.text().await.ok()?;
+        let raw = resp.text().await.map_err(|_| ())?;
         let body = raw
             .strip_prefix(")]}'\n")
             .or_else(|| raw.strip_prefix(")]}'"))
             .unwrap_or(&raw)
             .trim();
-        let val: Value = serde_json::from_str(body).ok()?;
-        find_selected_brand_scope(&val)
+        let val: Value = serde_json::from_str(body).map_err(|_| ())?;
+        Ok(find_selected_brand_scope(&val))
+    }
+
+    fn ensure_playlist_mutation_succeeded(response: &Value, action: &str) -> Result<()> {
+        let succeeded = response.get("status").and_then(Value::as_str) == Some("STATUS_SUCCEEDED");
+        let has_error = response.get("error").is_some_and(|value| !value.is_null());
+        if !succeeded || has_error {
+            return Err(anyhow!("YouTube Music rejected {action}"));
+        }
+        Ok(())
+    }
+
+    fn ensure_feedback_succeeded(response: &Value, action: &str) -> Result<()> {
+        let has_error = response.get("error").is_some_and(|value| !value.is_null());
+        let processed = response
+            .get("feedbackResponses")
+            .and_then(Value::as_array)
+            .filter(|responses| !responses.is_empty())
+            .is_some_and(|responses| {
+                responses
+                    .iter()
+                    .all(|entry| entry.get("isProcessed").and_then(Value::as_bool) == Some(true))
+            });
+        if has_error || !processed {
+            return Err(anyhow!("YouTube Music rejected {action}"));
+        }
+        Ok(())
+    }
+
+    fn is_valid_browse_response(response: &Result<Value>) -> bool {
+        response
+            .as_ref()
+            .is_ok_and(|data| data.get("error").is_none_or(Value::is_null))
+    }
+
+    fn should_cache_playlist_tracks(
+        pagination_complete: bool,
+        remaining_continuation: Option<&str>,
+    ) -> bool {
+        pagination_complete && remaining_continuation.is_none()
     }
 
     async fn post(&self, endpoint: &str, mut body: Value) -> Result<Value> {
@@ -563,6 +618,7 @@ impl YtMusicClient {
         let mut body = self.base_context().await;
         body["browseId"] = json!(browse_id);
         let browse_res = self.post("browse", body).await;
+        let browse_succeeded = Self::is_valid_browse_response(&browse_res);
 
         let mut header = CollectionHeader::default();
         let mut page1 = Vec::new();
@@ -592,7 +648,7 @@ impl YtMusicClient {
             }
         }
 
-        if page1.is_empty() && cont.is_none() {
+        if page1.is_empty() && cont.is_none() && !browse_succeeded {
             return Err(anyhow!(
                 "YouTube Music returned no tracks for collection {browse_id}"
             ));
@@ -603,16 +659,19 @@ impl YtMusicClient {
 
         let mut all_tracks = page1;
         let cont_endpoint = if used_next_endpoint { "next" } else { "browse" };
+        let mut pagination_complete = true;
         for _ in 0..20 {
-            let Some(token) = cont else { break };
+            let Some(token) = cont.take() else { break };
             let mut next_body = self.base_context().await;
             next_body["continuation"] = json!(token);
             let Ok(page) = self.post(cont_endpoint, next_body).await else {
+                pagination_complete = false;
                 break;
             };
             let mut batch = Vec::new();
             collect_tracks(&page, &mut batch);
             if batch.is_empty() {
+                pagination_complete = false;
                 break;
             }
             apply_collection_backfill(&mut batch, &browse_id, &header);
@@ -624,13 +683,16 @@ impl YtMusicClient {
                 find_shelf_continuation(&page)
             };
             if next_cont.as_deref() == Some(token.as_str()) {
+                pagination_complete = false;
                 break;
             }
             cont = next_cont;
         }
 
-        let mut guard = self.playlist_cache.lock().await;
-        insert_bounded_playlist_cache(&mut guard, browse_id, all_tracks);
+        if Self::should_cache_playlist_tracks(pagination_complete, cont.as_deref()) {
+            let mut guard = self.playlist_cache.lock().await;
+            insert_bounded_playlist_cache(&mut guard, browse_id, all_tracks);
+        }
 
         Ok(())
     }
@@ -1219,10 +1281,8 @@ impl YtMusicClient {
         body["playlistId"] = json!(raw_id);
         body["actions"] = json!(actions);
         let resp = self.post("browse/edit_playlist", body).await?;
-        if resp.get("status").and_then(|v| v.as_str()) == Some("STATUS_FAILED") {
-            return Err(anyhow!("YouTube Music rejected playlist update"));
-        }
-        self.invalidate_cache(Some(playlist_browse_id)).await;
+        Self::ensure_playlist_mutation_succeeded(&resp, "playlist update")?;
+        self.invalidate_cache(Some(raw_id)).await;
         Ok(())
     }
 
@@ -1236,20 +1296,31 @@ impl YtMusicClient {
             return Err(anyhow!("Sign in to YouTube Music in your browser first"));
         }
         let raw_id = playlist_browse_id
+            .trim()
             .strip_prefix("VL")
-            .unwrap_or(playlist_browse_id);
+            .unwrap_or(playlist_browse_id.trim());
+        let clean_video_id = video_id.trim();
+        let clean_set_video_id = set_video_id.trim();
+        if raw_id.is_empty() || clean_video_id.is_empty() {
+            return Err(anyhow!("Missing playlist or video ID"));
+        }
+        if raw_id == "LM" {
+            self.set_like_status(clean_video_id, false).await?;
+            return Ok(());
+        }
+        if clean_set_video_id.is_empty() {
+            return Err(anyhow!("Missing playlist item ID"));
+        }
         let mut body = self.base_context().await;
         body["playlistId"] = json!(raw_id);
         body["actions"] = json!([{
             "action": "ACTION_REMOVE_VIDEO",
-            "removedVideoId": video_id,
-            "setVideoId": set_video_id
+            "removedVideoId": clean_video_id,
+            "setVideoId": clean_set_video_id
         }]);
         let resp = self.post("browse/edit_playlist", body).await?;
-        if resp.get("status").and_then(|v| v.as_str()) == Some("STATUS_FAILED") {
-            return Err(anyhow!("YouTube Music rejected playlist item removal"));
-        }
-        self.invalidate_cache(Some(playlist_browse_id)).await;
+        Self::ensure_playlist_mutation_succeeded(&resp, "playlist item removal")?;
+        self.invalidate_cache(Some(raw_id)).await;
         Ok(())
     }
 
@@ -1291,6 +1362,9 @@ impl YtMusicClient {
             body["videoIds"] = json!(clean_ids);
         }
         let resp = self.post("playlist/create", body).await?;
+        if resp.get("error").is_some_and(|value| !value.is_null()) {
+            return Err(anyhow!("YouTube Music rejected playlist creation"));
+        }
         let pid = resp
             .get("playlistId")
             .and_then(|v| v.as_str())
@@ -1356,10 +1430,8 @@ impl YtMusicClient {
         body["playlistId"] = json!(raw_id);
         body["actions"] = json!(actions);
         let resp = self.post("browse/edit_playlist", body).await?;
-        if resp.get("status").and_then(|v| v.as_str()) == Some("STATUS_FAILED") {
-            return Err(anyhow!("YouTube Music rejected playlist metadata update"));
-        }
-        self.invalidate_cache(Some(playlist_browse_id)).await;
+        Self::ensure_playlist_mutation_succeeded(&resp, "playlist metadata update")?;
+        self.invalidate_cache(Some(raw_id)).await;
         Ok(())
     }
 
@@ -1512,10 +1584,9 @@ impl YtMusicClient {
             }
         }]);
         let primary = self.post("browse/edit_playlist", body).await;
-        let ok = matches!(
-            primary,
-            Ok(resp) if resp.get("status").and_then(|v| v.as_str()) != Some("STATUS_FAILED")
-        );
+        let ok = primary.as_ref().is_ok_and(|resp| {
+            Self::ensure_playlist_mutation_succeeded(resp, "custom playlist cover").is_ok()
+        });
         if !ok {
             let mut fallback = self.base_context().await;
             fallback["playlistId"] = json!(raw_id);
@@ -1526,11 +1597,9 @@ impl YtMusicClient {
                 }
             }]);
             let resp = self.post("browse/edit_playlist", fallback).await?;
-            if resp.get("status").and_then(|v| v.as_str()) == Some("STATUS_FAILED") {
-                return Err(anyhow!("YouTube Music rejected custom playlist cover"));
-            }
+            Self::ensure_playlist_mutation_succeeded(&resp, "custom playlist cover")?;
         }
-        self.invalidate_cache(Some(playlist_browse_id)).await;
+        self.invalidate_cache(Some(raw_id)).await;
         Ok(())
     }
 
@@ -1874,7 +1943,8 @@ impl YtMusicClient {
         body["feedbackTokens"] = json!(tokens);
         body["isFeedbackTokenUnencrypted"] = json!(false);
         body["shouldMerge"] = json!(false);
-        let _ = self.post("feedback", body).await?;
+        let response = self.post("feedback", body).await?;
+        Self::ensure_feedback_succeeded(&response, "listening history removal")?;
         self.history_feedback_tokens.write().await.remove(vid);
         Ok(true)
     }
@@ -3424,11 +3494,30 @@ mod tests {
             .await
             .insert("UC1".to_string(), (Instant::now(), ArtistPage::default()));
 
-        // Same normalized language ("en-GB" -> "en") keeps caches intact.
-        client.set_language("en-GB").await;
+        // Same normalized language and region ("en-US" -> hl="en", gl="US") keeps caches intact.
+        client.set_language("en-US").await;
         assert_eq!(client.language.read().await.as_str(), "en");
+        assert_eq!(client.region.read().await.as_str(), "US");
         assert_eq!(client.playlist_cache.lock().await.len(), 1);
         assert_eq!(client.artist_cache.lock().await.len(), 1);
+
+        // Region-only change ("en-GB" -> hl="en", gl="GB") clears both caches.
+        client.set_language("en-GB").await;
+        assert_eq!(client.language.read().await.as_str(), "en");
+        assert_eq!(client.region.read().await.as_str(), "GB");
+        assert!(client.playlist_cache.lock().await.is_empty());
+        assert!(client.artist_cache.lock().await.is_empty());
+
+        client
+            .playlist_cache
+            .lock()
+            .await
+            .insert("VL1".to_string(), (Instant::now(), Vec::new()));
+        client
+            .artist_cache
+            .lock()
+            .await
+            .insert("UC1".to_string(), (Instant::now(), ArtistPage::default()));
 
         // Switching to Turkish normalizes "tr-TR" -> "tr" and clears both caches.
         client.set_language("tr-TR").await;
@@ -3613,5 +3702,226 @@ mod tests {
             YtMusicClient::canonical_artist_channel_id("MPLAcustom"),
             "MPLAcustom"
         );
+    }
+
+    #[tokio::test]
+    async fn ensure_channel_scope_does_not_cache_transient_error_and_caches_confirmed_results() {
+        use super::ChannelScope;
+        use std::time::Duration;
+
+        let offline_http = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:1").expect("build offline proxy"))
+            .timeout(Duration::from_millis(250))
+            .build()
+            .expect("build offline client");
+        let cookies = ExtractedCookies::from_ytm_cookie_header("SAPISID=test-token-1");
+        let client = YtMusicClient::new(offline_http, cookies);
+
+        // Transient network failure must not poison channel_scope with default empty scope.
+        client.ensure_channel_scope().await;
+        assert!(
+            client.channel_scope.read().await.is_none(),
+            "transient failure must leave channel_scope uncached for retry"
+        );
+
+        // Explicit Err(()) leaves channel_scope None.
+        client.apply_brand_scope_result(Err(())).await;
+        assert!(client.channel_scope.read().await.is_none());
+
+        // Confirmed brand account caches the scope.
+        let brand = ChannelScope {
+            data_sync_id: Some("1234567890||".to_string()),
+            page_id: Some("1000000000".to_string()),
+        };
+        client
+            .apply_brand_scope_result(Ok(Some(brand.clone())))
+            .await;
+        assert_eq!(
+            client
+                .channel_scope
+                .read()
+                .await
+                .as_ref()
+                .and_then(|s| s.page_id.as_deref()),
+            brand.page_id.as_deref()
+        );
+
+        // Confirmed non-brand account (Ok(None)) caches default scope so we do not re-query.
+        *client.channel_scope.write().await = None;
+        client.apply_brand_scope_result(Ok(None)).await;
+        assert!(client.channel_scope.read().await.is_some());
+        assert!(client
+            .channel_scope
+            .read()
+            .await
+            .as_ref()
+            .unwrap()
+            .page_id
+            .is_none());
+    }
+
+    #[test]
+    fn ensure_playlist_mutation_and_feedback_validators_enforce_success() {
+        use serde_json::json;
+
+        // browse/edit_playlist validator
+        assert!(YtMusicClient::ensure_playlist_mutation_succeeded(
+            &json!({"status": "STATUS_SUCCEEDED"}),
+            "playlist update"
+        )
+        .is_ok());
+        assert!(YtMusicClient::ensure_playlist_mutation_succeeded(
+            &json!({"status": "STATUS_FAILED"}),
+            "playlist update"
+        )
+        .is_err());
+        assert!(YtMusicClient::ensure_playlist_mutation_succeeded(
+            &json!({"status": "STATUS_UNKNOWN"}),
+            "playlist update"
+        )
+        .is_err());
+        assert!(
+            YtMusicClient::ensure_playlist_mutation_succeeded(&json!({}), "playlist update")
+                .is_err()
+        );
+        assert!(YtMusicClient::ensure_playlist_mutation_succeeded(
+            &json!({"status": "STATUS_SUCCEEDED", "error": {"code": 403}}),
+            "playlist update"
+        )
+        .is_err());
+
+        // feedback validator
+        assert!(YtMusicClient::ensure_feedback_succeeded(
+            &json!({"feedbackResponses": [{"isProcessed": true}]}),
+            "listening history removal"
+        )
+        .is_ok());
+        assert!(YtMusicClient::ensure_feedback_succeeded(
+            &json!({"feedbackResponses": [{"isProcessed": false}]}),
+            "listening history removal"
+        )
+        .is_err());
+        assert!(YtMusicClient::ensure_feedback_succeeded(
+            &json!({"feedbackResponses": [{"isProcessed": true}, {"isProcessed": false}]}),
+            "listening history removal"
+        )
+        .is_err());
+        assert!(YtMusicClient::ensure_feedback_succeeded(
+            &json!({"feedbackResponses": []}),
+            "listening history removal"
+        )
+        .is_err());
+        assert!(YtMusicClient::ensure_feedback_succeeded(
+            &json!({"feedbackResponses": [{"isProcessed": true}], "error": {"code": 400}}),
+            "listening history removal"
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn remove_from_playlist_validates_ids_and_routes_liked_music_without_set_video_id() {
+        use std::time::Duration;
+
+        let offline_http = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:1").expect("build offline proxy"))
+            .timeout(Duration::from_millis(250))
+            .build()
+            .expect("build offline client");
+        let cookies = ExtractedCookies::from_ytm_cookie_header("SAPISID=test-token-1");
+        let client = YtMusicClient::new(offline_http, cookies);
+
+        let empty_pl = client
+            .remove_from_playlist("   ", "test-track-1", "set-1")
+            .await
+            .expect_err("blank playlist id rejected");
+        assert!(empty_pl
+            .to_string()
+            .contains("Missing playlist or video ID"));
+
+        let empty_vid = client
+            .remove_from_playlist("VLPL123", "   ", "set-1")
+            .await
+            .expect_err("blank video id rejected");
+        assert!(empty_vid
+            .to_string()
+            .contains("Missing playlist or video ID"));
+
+        let empty_set = client
+            .remove_from_playlist("VLPL123", "test-track-1", "   ")
+            .await
+            .expect_err("regular playlist requires set_video_id");
+        assert!(empty_set.to_string().contains("Missing playlist item ID"));
+
+        // VLLM and LM must bypass set_video_id validation and route directly to like/removelike
+        // (which fails here due to the offline proxy rather than "Missing playlist item ID").
+        for liked_id in ["VLLM", "LM", " VLLM "] {
+            let err = client
+                .remove_from_playlist(liked_id, "test-track-1", "")
+                .await
+                .expect_err("offline proxy rejects network call");
+            assert!(
+                !err.to_string().contains("Missing playlist item ID"),
+                "liked playlist {liked_id} should route to set_like_status without set_video_id, got: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn set_language_clears_caches_on_region_only_change() {
+        let client = YtMusicClient::new(
+            crate::providers::build_http_client(),
+            ExtractedCookies::default(),
+        );
+        client.set_language("en-US").await;
+        client.playlist_cache.lock().await.insert(
+            "VLPL1".to_string(),
+            (
+                Instant::now(),
+                vec![dummy("test-track-1", "Song", "Test Artist", false)],
+            ),
+        );
+        client.artist_cache.lock().await.insert(
+            "UCtest".to_string(),
+            (Instant::now(), ArtistPage::default()),
+        );
+
+        // Switching region only (en-US -> en-GB) must clear locale-dependent caches.
+        client.set_language("en-GB").await;
+        assert!(client.playlist_cache.lock().await.is_empty());
+        assert!(client.artist_cache.lock().await.is_empty());
+
+        // Re-populating and calling set_language with the same en-GB locale preserves caches.
+        client.playlist_cache.lock().await.insert(
+            "VLPL1".to_string(),
+            (
+                Instant::now(),
+                vec![dummy("test-track-1", "Song", "Test Artist", false)],
+            ),
+        );
+        client.set_language("en-GB").await;
+        assert_eq!(client.playlist_cache.lock().await.len(), 1);
+    }
+
+    #[test]
+    fn empty_playlist_browse_validity_and_truncation_cache_guards() {
+        use anyhow::anyhow;
+        use serde_json::json;
+
+        assert!(YtMusicClient::is_valid_browse_response(&Ok(json!({
+            "contents": {}
+        }))));
+        assert!(!YtMusicClient::is_valid_browse_response(&Ok(json!({
+            "error": {"code": 404}
+        }))));
+        assert!(!YtMusicClient::is_valid_browse_response(&Err(anyhow!(
+            "network failure"
+        ))));
+
+        assert!(YtMusicClient::should_cache_playlist_tracks(true, None));
+        assert!(!YtMusicClient::should_cache_playlist_tracks(false, None));
+        assert!(!YtMusicClient::should_cache_playlist_tracks(
+            true,
+            Some("next-page-token")
+        ));
     }
 }
