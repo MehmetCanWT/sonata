@@ -450,7 +450,7 @@ jobs:
       - name: Verify UniFFI Kotlin bindings match Rust crate
         run: |
           cargo build --locked -p sonata-android --lib
-          cargo run --locked -p sonata-android --bin uniffi-bindgen -- generate --no-format --library target/debug/libsonata_android.so --language kotlin --out-dir /tmp/uniffi-check
+          cargo run --locked -p sonata-android --features bindgen-cli --bin uniffi-bindgen -- generate --no-format --library target/debug/libsonata_android.so --language kotlin --out-dir /tmp/uniffi-check
           diff -u android/app/src/main/java/uniffi/sonata_android/sonata_android.kt /tmp/uniffi-check/uniffi/sonata_android/sonata_android.kt
 
       - name: Build Rust UniFFI shared library

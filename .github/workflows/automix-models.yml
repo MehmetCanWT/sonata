@@ -22,7 +22,7 @@ env:
 
 jobs:
   export-and-publish:
-    name: Export & Publish Automix ONNX Models (${{ env.RELEASE_TAG }})
+    name: Export & Publish Automix ONNX Models (automix-models-v1)
     permissions:
       contents: write
     runs-on: ubuntu-latest
