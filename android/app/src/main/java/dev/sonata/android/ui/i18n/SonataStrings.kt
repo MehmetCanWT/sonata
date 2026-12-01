@@ -1,5 +1,6 @@
 package dev.sonata.android.ui.i18n
 
+import android.content.Context
 import androidx.compose.runtime.staticCompositionLocalOf
 import dev.sonata.android.data.AppLanguage
 import java.util.Locale
@@ -56,6 +57,10 @@ data class CommonStrings(
     val downloadAll: String,
     val removeDownload: String,
     val removeAllDownloads: String,
+    val removePlaylistDownloads: String,
+    val removedPlaylistDownloads: (Int) -> String,
+    val playlistSyncedOffline: String,
+    val cancelCollectionDownload: String,
     val topSongs: String,
     val releases: String,
     val fansMightLike: String,
@@ -92,6 +97,10 @@ data class CommonStrings(
     val offlineLibrary: String,
     val offlinePlaylist: String,
     val artistDefault: String,
+    val unknownArtist: String,
+    val unknownAlbum: String,
+    val unknownTrack: String,
+    val badgeLocal: String,
     val nothingToUpdate: String,
     val signInToEditPlaylists: String,
     val selectAtLeastOnePlaylist: String,
@@ -249,6 +258,9 @@ data class FeedStrings(
     val similarArtists: String,
     val fromYourLibrary: String,
     val mixedForYou: String,
+    val shelfSignatureMixes: String,
+    val shelfYourMixes: String,
+    val shelfMoodMixes: String,
     val musicVideos: String,
     val moodRelax: String,
     val moodWorkout: String,
@@ -365,6 +377,8 @@ data class PlayerStrings(
     val downloadNotifProgress: (Int, Int, Int) -> String,
     val downloadNotifCompleteTitle: String,
     val downloadNotifCompleteBody: (Int) -> String,
+    val downloadNotifWaitingWifi: String,
+    val downloadNotifWaitingNetwork: String,
     val removeFromCache: String,
     val playCollection: String,
     val shufflePlay: String,
@@ -440,6 +454,7 @@ data class PlayerStrings(
     val losslessLabel: String,
     val cachedLabel: String,
     val pipelineSourceOfflineDownload: String,
+    val pipelineSourceLocalMusic: String,
     val pipelineSourceAudioStream: String,
     val pipelineSourceIdle: String,
     val pipelineDspBypassed: String,
@@ -599,6 +614,7 @@ data class SettingsStrings(
     val automixModelsDownloading: String,
     val automixDownloadModels: String,
     val automixDeleteModels: String,
+    val automixModelsReleaseMissing: String,
     val automixModelsFallbackHint: String,
     val durationLabel: String,
     val skipSilenceDesc: String,
@@ -738,6 +754,9 @@ data class EqStrings(
     val eqDeviceKindWired: String,
     val eqDeviceKindSpeaker: String,
     val eqDeviceKindOther: String,
+    val eqDeviceLabelBluetoothAudio: String,
+    val eqDeviceLabelUsbAudio: String,
+    val eqDeviceLabelWiredHeadphones: String,
 )
 
 data class SmartSyncStrings(
@@ -879,6 +898,10 @@ data class SonataStrings(
     val downloadAll: String get() = common.downloadAll
     val removeDownload: String get() = common.removeDownload
     val removeAllDownloads: String get() = common.removeAllDownloads
+    val removePlaylistDownloads: String get() = common.removePlaylistDownloads
+    val removedPlaylistDownloads: (Int) -> String get() = common.removedPlaylistDownloads
+    val playlistSyncedOffline: String get() = common.playlistSyncedOffline
+    val cancelCollectionDownload: String get() = common.cancelCollectionDownload
     val topSongs: String get() = common.topSongs
     val releases: String get() = common.releases
     val fansMightLike: String get() = common.fansMightLike
@@ -915,6 +938,10 @@ data class SonataStrings(
     val offlineLibrary: String get() = common.offlineLibrary
     val offlinePlaylist: String get() = common.offlinePlaylist
     val artistDefault: String get() = common.artistDefault
+    val unknownArtist: String get() = common.unknownArtist
+    val unknownAlbum: String get() = common.unknownAlbum
+    val unknownTrack: String get() = common.unknownTrack
+    val badgeLocal: String get() = common.badgeLocal
     val nothingToUpdate: String get() = common.nothingToUpdate
     val signInToEditPlaylists: String get() = common.signInToEditPlaylists
     val selectAtLeastOnePlaylist: String get() = common.selectAtLeastOnePlaylist
@@ -1070,6 +1097,9 @@ data class SonataStrings(
     val similarArtists: String get() = feed.similarArtists
     val fromYourLibrary: String get() = feed.fromYourLibrary
     val mixedForYou: String get() = feed.mixedForYou
+    val shelfSignatureMixes: String get() = feed.shelfSignatureMixes
+    val shelfYourMixes: String get() = feed.shelfYourMixes
+    val shelfMoodMixes: String get() = feed.shelfMoodMixes
     val musicVideos: String get() = feed.musicVideos
     val moodRelax: String get() = feed.moodRelax
     val moodWorkout: String get() = feed.moodWorkout
@@ -1190,6 +1220,8 @@ data class SonataStrings(
     val downloadNotificationCompleteTitle: String get() = player.downloadNotifCompleteTitle
     val downloadNotifCompleteBody: (Int) -> String get() = player.downloadNotifCompleteBody
     val downloadNotificationCompleteText: (Int) -> String get() = player.downloadNotifCompleteBody
+    val downloadNotifWaitingWifi: String get() = player.downloadNotifWaitingWifi
+    val downloadNotifWaitingNetwork: String get() = player.downloadNotifWaitingNetwork
     val removeFromCache: String get() = player.removeFromCache
     val playCollection: String get() = player.playCollection
     val shufflePlay: String get() = player.shufflePlay
@@ -1265,6 +1297,7 @@ data class SonataStrings(
     val losslessLabel: String get() = player.losslessLabel
     val cachedLabel: String get() = player.cachedLabel
     val pipelineSourceOfflineDownload: String get() = player.pipelineSourceOfflineDownload
+    val pipelineSourceLocalMusic: String get() = player.pipelineSourceLocalMusic
     val pipelineSourceAudioStream: String get() = player.pipelineSourceAudioStream
     val pipelineSourceIdle: String get() = player.pipelineSourceIdle
     val pipelineDspBypassed: String get() = player.pipelineDspBypassed
@@ -1443,6 +1476,7 @@ data class SonataStrings(
     val automixModelsDownloading: String get() = settings.automixModelsDownloading
     val automixDownloadModels: String get() = settings.automixDownloadModels
     val automixDeleteModels: String get() = settings.automixDeleteModels
+    val automixModelsReleaseMissing: String get() = settings.automixModelsReleaseMissing
     val automixModelsFallbackHint: String get() = settings.automixModelsFallbackHint
     val durationLabel: String get() = settings.durationLabel
     val skipSilenceDesc: String get() = settings.skipSilenceDesc
@@ -1578,6 +1612,9 @@ data class SonataStrings(
     val eqDeviceKindWired: String get() = eq.eqDeviceKindWired
     val eqDeviceKindSpeaker: String get() = eq.eqDeviceKindSpeaker
     val eqDeviceKindOther: String get() = eq.eqDeviceKindOther
+    val eqDeviceLabelBluetoothAudio: String get() = eq.eqDeviceLabelBluetoothAudio
+    val eqDeviceLabelUsbAudio: String get() = eq.eqDeviceLabelUsbAudio
+    val eqDeviceLabelWiredHeadphones: String get() = eq.eqDeviceLabelWiredHeadphones
     val storageFreeOf: (String, String) -> String get() = settings.storageFreeOf
     val catDiscord: String get() = discord.catDiscord
     val discordSummary: String get() = discord.discordSummary
@@ -1679,6 +1716,12 @@ val EnglishSonataStrings = SonataStrings(
         downloadAll = "Download All",
         removeDownload = "Remove Download",
         removeAllDownloads = "Remove All Downloads",
+        removePlaylistDownloads = "Remove downloaded playlist",
+        removedPlaylistDownloads = { n ->
+            if (n == 0) "Playlist offline sync disabled" else "Removed playlist download ($n tracks deleted)"
+        },
+        playlistSyncedOffline = "Synced offline",
+        cancelCollectionDownload = "Cancel playlist download",
         topSongs = "Top Songs",
         releases = "Releases",
         fansMightLike = "Fans Might Also Like",
@@ -1715,6 +1758,10 @@ val EnglishSonataStrings = SonataStrings(
         offlineLibrary = "Offline Library",
         offlinePlaylist = "Offline Playlist",
         artistDefault = "Artist",
+        unknownArtist = "Unknown Artist",
+        unknownAlbum = "Unknown Album",
+        unknownTrack = "Unknown Track",
+        badgeLocal = "Local",
         nothingToUpdate = "Nothing to update",
         signInToEditPlaylists = "Sign in to YouTube Music to edit playlists",
         selectAtLeastOnePlaylist = "Select at least one playlist",
@@ -1894,6 +1941,9 @@ val EnglishSonataStrings = SonataStrings(
         similarArtists = "Similar Artists",
         fromYourLibrary = "From Your Library",
         mixedForYou = "Mixed for You",
+        shelfSignatureMixes = "Signature Mixes",
+        shelfYourMixes = "Your Mixes",
+        shelfMoodMixes = "Mood Mixes",
         musicVideos = "Music Videos",
         moodRelax = "Relax",
         moodWorkout = "Workout",
@@ -2015,6 +2065,8 @@ val EnglishSonataStrings = SonataStrings(
         downloadNotifCompleteBody = { total ->
             if (total == 1) "1 / 1 song downloaded" else "$total / $total songs downloaded"
         },
+        downloadNotifWaitingWifi = "Waiting for Wi-Fi…",
+        downloadNotifWaitingNetwork = "Waiting for network…",
         removeFromCache = "Remove Download",
         playCollection = "Play",
         shufflePlay = "Shuffle",
@@ -2090,6 +2142,7 @@ val EnglishSonataStrings = SonataStrings(
         losslessLabel = "Lossless",
         cachedLabel = "Cached",
         pipelineSourceOfflineDownload = "Offline Download",
+        pipelineSourceLocalMusic = "Local Music",
         pipelineSourceAudioStream = "Audio Stream",
         pipelineSourceIdle = "Idle",
         pipelineDspBypassed = "Bypassed",
@@ -2248,6 +2301,7 @@ val EnglishSonataStrings = SonataStrings(
         automixModelsDownloading = "Downloading...",
         automixDownloadModels = "Download Models",
         automixDeleteModels = "Delete Models",
+        automixModelsReleaseMissing = "Automix models release (automix-models-v1) is not published yet on GitHub",
         automixModelsFallbackHint = "Falls back to plain crossfade until ONNX models are downloaded",
         durationLabel = "Duration",
         skipSilenceDesc = "Shorten silent gaps during playback",
@@ -2433,6 +2487,9 @@ val EnglishSonataStrings = SonataStrings(
         eqDeviceKindWired = "Wired",
         eqDeviceKindSpeaker = "Speaker",
         eqDeviceKindOther = "Audio Output",
+        eqDeviceLabelBluetoothAudio = "Bluetooth Audio",
+        eqDeviceLabelUsbAudio = "USB Audio",
+        eqDeviceLabelWiredHeadphones = "Wired Headphones",
     ),
     smartSync = SmartSyncStrings(
         hdrSmartOfflineSync = "Smart Offline Sync",
@@ -2513,6 +2570,12 @@ val TurkishSonataStrings = SonataStrings(
         downloadAll = "Tümünü İndir",
         removeDownload = "İndirmeyi Kaldır",
         removeAllDownloads = "Tüm İndirmeleri Sil",
+        removePlaylistDownloads = "İndirilen listeyi kaldır",
+        removedPlaylistDownloads = { n ->
+            if (n == 0) "Liste çevrimdışı eşitlemesi kapatıldı" else "Liste indirmesi kaldırıldı ($n parça silindi)"
+        },
+        playlistSyncedOffline = "Çevrimdışı eşitlendi",
+        cancelCollectionDownload = "Liste indirmesini iptal et",
         topSongs = "Popüler Şarkılar",
         releases = "Albümler ve Tekliler",
         fansMightLike = "Hayranların Sevebilecekleri",
@@ -2549,6 +2612,10 @@ val TurkishSonataStrings = SonataStrings(
         offlineLibrary = "Çevrimdışı Kitaplık",
         offlinePlaylist = "Çevrimdışı Çalma Listesi",
         artistDefault = "Sanatçı",
+        unknownArtist = "Bilinmeyen Sanatçı",
+        unknownAlbum = "Bilinmeyen Albüm",
+        unknownTrack = "Bilinmeyen Parça",
+        badgeLocal = "Yerel",
         nothingToUpdate = "Güncellenecek bir şey yok",
         signInToEditPlaylists = "Çalma listelerini düzenlemek için YouTube Music'e giriş yap",
         selectAtLeastOnePlaylist = "En az bir çalma listesi seç",
@@ -2723,6 +2790,9 @@ val TurkishSonataStrings = SonataStrings(
         similarArtists = "Benzer Sanatçılar",
         fromYourLibrary = "Kitaplığından",
         mixedForYou = "Senin İçin Mikslendi",
+        shelfSignatureMixes = "Öne çıkan miksler",
+        shelfYourMixes = "Mikslerin",
+        shelfMoodMixes = "Ruh hali miksleri",
         musicVideos = "Müzik Videoları",
         moodRelax = "Rahatla",
         moodWorkout = "Antrenman",
@@ -2840,6 +2910,8 @@ val TurkishSonataStrings = SonataStrings(
         },
         downloadNotifCompleteTitle = "İndirmeler tamamlandı",
         downloadNotifCompleteBody = { total -> "$total / $total şarkı indirildi" },
+        downloadNotifWaitingWifi = "Wi-Fi bekleniyor…",
+        downloadNotifWaitingNetwork = "İnternet bağlantısı bekleniyor…",
         removeFromCache = "İndirmeyi Kaldır",
         playCollection = "Oynat",
         shufflePlay = "Karıştır",
@@ -2915,6 +2987,7 @@ val TurkishSonataStrings = SonataStrings(
         losslessLabel = "Kayıpsız",
         cachedLabel = "Önbellekte",
         pipelineSourceOfflineDownload = "Çevrimdışı İndirme",
+        pipelineSourceLocalMusic = "Yerel Müzik",
         pipelineSourceAudioStream = "Ses Akışı",
         pipelineSourceIdle = "Boşta",
         pipelineDspBypassed = "Doğrudan",
@@ -3073,6 +3146,7 @@ val TurkishSonataStrings = SonataStrings(
         automixModelsDownloading = "İndiriliyor...",
         automixDownloadModels = "Modelleri İndir",
         automixDeleteModels = "Modelleri Sil",
+        automixModelsReleaseMissing = "Automix model sürümü (automix-models-v1) henüz GitHub'da yayınlanmadı",
         automixModelsFallbackHint = "ONNX modelleri indirilene kadar standart crossfade uygulanır",
         durationLabel = "Süre",
         skipSilenceDesc = "Oynatma sırasındaki sessiz boşlukları atla",
@@ -3258,6 +3332,9 @@ val TurkishSonataStrings = SonataStrings(
         eqDeviceKindWired = "Kablolu",
         eqDeviceKindSpeaker = "Hoparlör",
         eqDeviceKindOther = "Ses Çıkışı",
+        eqDeviceLabelBluetoothAudio = "Bluetooth Ses",
+        eqDeviceLabelUsbAudio = "USB Ses",
+        eqDeviceLabelWiredHeadphones = "Kablolu Kulaklık",
     ),
     smartSync = SmartSyncStrings(
         hdrSmartOfflineSync = "Akıllı Çevrimdışı Senkronizasyon",
@@ -3338,6 +3415,12 @@ val RussianSonataStrings = SonataStrings(
         downloadAll = "Скачать все",
         removeDownload = "Удалить загрузку",
         removeAllDownloads = "Удалить все загрузки",
+        removePlaylistDownloads = "Удалить загрузки плейлиста",
+        removedPlaylistDownloads = { n ->
+            if (n == 0) "Офлайн-синхронизация плейлиста отключена" else "Загрузка плейлиста удалена (удалено треков: $n)"
+        },
+        playlistSyncedOffline = "Синхронизирован офлайн",
+        cancelCollectionDownload = "Отменить загрузку плейлиста",
         topSongs = "Популярные треки",
         releases = "Релизы",
         fansMightLike = "Похожие исполнители",
@@ -3374,6 +3457,10 @@ val RussianSonataStrings = SonataStrings(
         offlineLibrary = "Офлайн-медиатека",
         offlinePlaylist = "Офлайн-плейлист",
         artistDefault = "Исполнитель",
+        unknownArtist = "Неизвестный исполнитель",
+        unknownAlbum = "Неизвестный альбом",
+        unknownTrack = "Неизвестный трек",
+        badgeLocal = "Локально",
         nothingToUpdate = "Нечего обновлять",
         signInToEditPlaylists = "Войдите в YouTube Music, чтобы редактировать плейлисты",
         selectAtLeastOnePlaylist = "Выберите хотя бы один плейлист",
@@ -3586,6 +3673,9 @@ val RussianSonataStrings = SonataStrings(
         similarArtists = "Похожие исполнители",
         fromYourLibrary = "Из вашей медиатеки",
         mixedForYou = "Микс для вас",
+        shelfSignatureMixes = "Фирменные миксы",
+        shelfYourMixes = "Ваши миксы",
+        shelfMoodMixes = "Миксы по настроению",
         musicVideos = "Музыкальные клипы",
         moodRelax = "Отдых",
         moodWorkout = "Тренировка",
@@ -3712,6 +3802,8 @@ val RussianSonataStrings = SonataStrings(
         },
         downloadNotifCompleteTitle = "Загрузки завершены",
         downloadNotifCompleteBody = { total -> "Скачано: $total / $total" },
+        downloadNotifWaitingWifi = "Ожидание Wi-Fi…",
+        downloadNotifWaitingNetwork = "Ожидание сети…",
         removeFromCache = "Удалить из загрузок",
         playCollection = "Слушать",
         shufflePlay = "Перемешать",
@@ -3787,6 +3879,7 @@ val RussianSonataStrings = SonataStrings(
         losslessLabel = "Lossless",
         cachedLabel = "Кэш",
         pipelineSourceOfflineDownload = "Офлайн-загрузка",
+        pipelineSourceLocalMusic = "Локальная музыка",
         pipelineSourceAudioStream = "Аудиопоток",
         pipelineSourceIdle = "Ожидание",
         pipelineDspBypassed = "Обход DSP",
@@ -3945,6 +4038,7 @@ val RussianSonataStrings = SonataStrings(
         automixModelsDownloading = "Загрузка...",
         automixDownloadModels = "Загрузить модели",
         automixDeleteModels = "Удалить модели",
+        automixModelsReleaseMissing = "Релиз моделей автомикса (automix-models-v1) ещё не опубликован на GitHub",
         automixModelsFallbackHint = "Пока модели ONNX не загружены, используется обычный кроссфейд",
         durationLabel = "Длительность",
         skipSilenceDesc = "Сокращать тихие паузы во время воспроизведения",
@@ -4130,6 +4224,9 @@ val RussianSonataStrings = SonataStrings(
         eqDeviceKindWired = "Проводное",
         eqDeviceKindSpeaker = "Динамик",
         eqDeviceKindOther = "Аудиовыход",
+        eqDeviceLabelBluetoothAudio = "Bluetooth-аудио",
+        eqDeviceLabelUsbAudio = "USB-аудио",
+        eqDeviceLabelWiredHeadphones = "Проводные наушники",
     ),
     smartSync = SmartSyncStrings(
         hdrSmartOfflineSync = "Умная офлайн-синхронизация",
@@ -4187,6 +4284,9 @@ fun localizeShelfTitle(raw: String, strings: SonataStrings): String {
         "fans might also like" -> strings.fansMightLike
         "from your library" -> strings.fromYourLibrary
         "mixed for you", "your mixes" -> strings.mixedForYou
+        "shelf_signature_mixes", "signature mixes" -> strings.shelfSignatureMixes
+        "shelf_your_mixes" -> strings.shelfYourMixes
+        "shelf_mood_mixes", "mood mixes" -> strings.shelfMoodMixes
         "music videos" -> strings.musicVideos
         "featured playlists for you" -> strings.featuredPlaylistsForYou
         "from the community" -> strings.fromTheCommunity
@@ -4249,6 +4349,41 @@ fun resolveSonataStrings(
             else -> EnglishSonataStrings
         }
     }
+}
+
+/**
+ * Resolves the active [SonataStrings] from persisted `sonata_preferences` (`app_language`)
+ * and the current device locale, usable from background services and managers.
+ */
+fun resolveAppSonataStrings(context: Context): SonataStrings {
+    val rawLang = runCatching {
+        context.applicationContext
+            .getSharedPreferences("sonata_preferences", Context.MODE_PRIVATE)
+            .getString("app_language", null)
+    }.getOrNull()
+    val appLanguage = rawLang
+        ?.let { name -> AppLanguage.entries.firstOrNull { it.name == name } }
+        ?: AppLanguage.SYSTEM
+    return resolveSonataStrings(appLanguage)
+}
+
+/**
+ * Shared active [SonataStrings] resolver for background components without direct Compose access.
+ */
+object SonataStringsResolver {
+    @Volatile
+    private var provider: (() -> SonataStrings)? = null
+
+    fun registerProvider(stringsProvider: () -> SonataStrings) {
+        provider = stringsProvider
+    }
+
+    fun clearProvider() {
+        provider = null
+    }
+
+    fun current(): SonataStrings =
+        provider?.invoke() ?: resolveSonataStrings(AppLanguage.SYSTEM)
 }
 
 val LocalSonataStrings = staticCompositionLocalOf { EnglishSonataStrings }

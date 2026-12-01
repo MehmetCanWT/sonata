@@ -13,25 +13,23 @@
 
 use super::{
     default_http_timeout, encode_server_item_id, format_audio_badge, map_http_status,
-    no_redirect_http_client, validate_server_transport, validate_server_transport_sync, ServerKind,
-    ServerProfile, ServerSearchResult, ServerStream,
+    safe_no_redirect_client_for, validate_server_transport, validate_server_transport_sync,
+    ServerKind, ServerProfile, ServerSearchResult, ServerStream,
 };
-use crate::auth::{create_private_file, ensure_private_dir};
+use crate::auth::write_private_file_atomic;
 use crate::error::CoreError;
 use crate::providers::hifi::extract_badge_kbps;
 use crate::providers::local::{format_local_audio_badge, parse_flac_header_bytes};
 use crate::providers::ytmusic::{AlbumDetail, HomeCard, HomeCardKind};
-use crate::providers::{ProviderSource, Track};
+use crate::providers::{read_response_text_limited, ProviderSource, Track};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use reqwest::header::{HeaderMap, HeaderValue};
-use reqwest::{Client, Method, StatusCode, Url};
+use reqwest::{Method, StatusCode, Url};
 use roxmltree::{Document, Node};
 use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::Write as _;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8" ?>
 <D:propfind xmlns:D="DAV:">
@@ -192,7 +190,6 @@ fn resolve_target_url(
 }
 
 async fn send_propfind(
-    _http: &Client,
     profile: &ServerProfile,
     target_url: &Url,
     depth: &str,
@@ -209,7 +206,7 @@ async fn send_propfind(
         ],
     )?;
 
-    let resp = no_redirect_http_client()
+    let resp = safe_no_redirect_client_for(target_url.as_str())
         .request(method, target_url.clone())
         .timeout(default_http_timeout())
         .headers(header_map)
@@ -218,15 +215,11 @@ async fn send_propfind(
         .await
         .map_err(|err| CoreError::from_reqwest("webdav", &err))?;
     let status = resp.status();
-    let body = resp
-        .text()
-        .await
-        .map_err(|err| CoreError::from_reqwest("webdav", &err))?;
+    let body = read_response_text_limited(resp, 32 * 1024 * 1024, "webdav").await?;
     Ok((status, body))
 }
 
 async fn fetch_url_bytes_bounded(
-    _http: &Client,
     profile: &ServerProfile,
     url: &str,
     range_end_inclusive: Option<usize>,
@@ -240,7 +233,7 @@ async fn fetch_url_bytes_bounded(
         .map(|r| vec![("Range", r)])
         .unwrap_or_default();
     let header_map = apply_profile_headers(profile, &extra)?;
-    let mut resp = no_redirect_http_client()
+    let mut resp = safe_no_redirect_client_for(validated_url.as_str())
         .get(validated_url)
         .timeout(default_http_timeout())
         .headers(header_map)
@@ -274,8 +267,13 @@ async fn fetch_url_bytes_bounded(
     Ok(buf)
 }
 
+fn cached_art_file_url(path: &Path) -> String {
+    reqwest::Url::from_file_path(path)
+        .map(|u| u.to_string())
+        .unwrap_or_else(|()| format!("file://{}", path.to_string_lossy()))
+}
+
 async fn cache_authenticated_artwork(
-    http: &Client,
     profile: &ServerProfile,
     image_url: &str,
     cache_dir: Option<&Path>,
@@ -292,47 +290,29 @@ async fn cache_authenticated_artwork(
         .map(str::to_ascii_lowercase)
         .filter(|e| IMAGE_EXTENSIONS.iter().any(|cand| cand == e))
         .unwrap_or_else(|| "jpg".to_string());
-    let art_dir = root_cache.join("webdav_art");
+    let art_dir = root_cache.join("art").join("webdav");
     let target = art_dir.join(format!("{digest}.{ext}"));
 
     if tokio::fs::metadata(&target)
         .await
         .is_ok_and(|m| m.is_file() && m.len() > 0)
     {
-        return format!("file://{}", target.to_string_lossy());
+        return cached_art_file_url(&target);
     }
 
-    let Ok(bytes) = fetch_url_bytes_bounded(http, profile, image_url, None, MAX_ART_BYTES).await
-    else {
+    let Ok(bytes) = fetch_url_bytes_bounded(profile, image_url, None, MAX_ART_BYTES).await else {
         return image_url.to_string();
     };
     if bytes.is_empty() {
         return image_url.to_string();
     }
 
-    static COVER_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
     let target_clone = target.clone();
-    let written = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        ensure_private_dir(&art_dir)?;
-        let seq = COVER_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp = art_dir.join(format!("{digest}.{ext}.{}.{seq}.tmp", std::process::id()));
-        let mut f = create_private_file(&tmp)?;
-        if let Err(err) = f.write_all(&bytes).and_then(|()| f.sync_all()) {
-            drop(f);
-            let _ = std::fs::remove_file(&tmp);
-            return Err(err);
-        }
-        drop(f);
-        if let Err(err) = std::fs::rename(&tmp, &target_clone) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(err);
-        }
-        Ok(())
-    })
-    .await;
+    let written =
+        tokio::task::spawn_blocking(move || write_private_file_atomic(&target_clone, &bytes)).await;
 
     if matches!(written, Ok(Ok(()))) {
-        format!("file://{}", target.to_string_lossy())
+        cached_art_file_url(&target)
     } else {
         image_url.to_string()
     }
@@ -340,23 +320,21 @@ async fn cache_authenticated_artwork(
 
 /// Lists immediate subfolders and audio tracks at `folder_or_path` (`Depth: 1`).
 pub async fn browse_folder(
-    http: &Client,
     profile: &ServerProfile,
     folder_or_path: Option<&str>,
 ) -> Result<WebDavListing, CoreError> {
-    browse_folder_enriched(http, profile, folder_or_path, None).await
+    browse_folder_enriched(profile, folder_or_path, None).await
 }
 
 /// Lists immediate subfolders and audio tracks at `folder_or_path` (`Depth: 1`), enriching tracks
 /// with sibling cover artwork, `album.json`/`metadata.json`, and HTTP `Range` FLAC headers.
 pub async fn browse_folder_enriched(
-    http: &Client,
     profile: &ServerProfile,
     folder_or_path: Option<&str>,
     cache_dir: Option<&Path>,
 ) -> Result<WebDavListing, CoreError> {
     let target_url = resolve_target_url(profile, folder_or_path)?;
-    let (status, body) = send_propfind(http, profile, &target_url, "1").await?;
+    let (status, body) = send_propfind(profile, &target_url, "1").await?;
     if !status.is_success() && status.as_u16() != 207 {
         return Err(map_http_status("webdav", status, &body));
     }
@@ -364,7 +342,7 @@ pub async fn browse_folder_enriched(
     let mut listing = build_listing(profile, &target_url, entries.clone());
 
     let folder_meta = if let Some(meta_entry) = find_album_metadata_entry(&entries) {
-        fetch_url_bytes_bounded(http, profile, &meta_entry.url, None, MAX_META_TEXT_BYTES)
+        fetch_url_bytes_bounded(profile, &meta_entry.url, None, MAX_META_TEXT_BYTES)
             .await
             .ok()
             .and_then(|raw| String::from_utf8(raw).ok())
@@ -375,8 +353,7 @@ pub async fn browse_folder_enriched(
 
     let mut cached_images: HashMap<String, String> = HashMap::new();
     let default_cover_url = if let Some(cover_entry) = choose_folder_cover(&entries) {
-        let resolved =
-            cache_authenticated_artwork(http, profile, &cover_entry.url, cache_dir).await;
+        let resolved = cache_authenticated_artwork(profile, &cover_entry.url, cache_dir).await;
         cached_images.insert(cover_entry.url.clone(), resolved.clone());
         Some(resolved)
     } else {
@@ -387,7 +364,7 @@ pub async fn browse_folder_enriched(
         .iter()
         .filter(|e| !e.is_dir && is_audio_entry(e))
         .collect();
-    let mut flac_reads = 0usize;
+    let mut flac_jobs: Vec<(usize, String, Option<u64>)> = Vec::new();
 
     for (idx, track) in listing.tracks.iter_mut().enumerate() {
         let Some(entry) = audio_entries.get(idx) else {
@@ -399,7 +376,7 @@ pub async fn browse_folder_enriched(
             if let Some(existing) = cached_images.get(&img.url) {
                 Some(existing.clone())
             } else {
-                let u = cache_authenticated_artwork(http, profile, &img.url, cache_dir).await;
+                let u = cache_authenticated_artwork(profile, &img.url, cache_dir).await;
                 cached_images.insert(img.url.clone(), u.clone());
                 Some(u)
             }
@@ -420,45 +397,65 @@ pub async fn browse_folder_enriched(
         }
 
         if entry.path.to_ascii_lowercase().ends_with(".flac")
-            && flac_reads < MAX_FLAC_RANGE_READS_PER_FOLDER
+            && flac_jobs.len() < MAX_FLAC_RANGE_READS_PER_FOLDER
         {
-            flac_reads += 1;
-            if let Ok(slice) = fetch_url_bytes_bounded(
-                http,
-                profile,
-                &entry.url,
-                Some(FLAC_HEADER_RANGE_BYTES - 1),
-                FLAC_HEADER_RANGE_BYTES,
-            )
-            .await
+            flac_jobs.push((idx, entry.url.clone(), entry.content_length));
+        }
+    }
+
+    if !flac_jobs.is_empty() {
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, entry_url, content_length) in flac_jobs {
+            let Ok(permit) = std::sync::Arc::clone(&sem).acquire_owned().await else {
+                break;
+            };
+            let profile_c = profile.clone();
+            set.spawn(async move {
+                let _permit = permit;
+                let tags = fetch_url_bytes_bounded(
+                    &profile_c,
+                    &entry_url,
+                    Some(FLAC_HEADER_RANGE_BYTES - 1),
+                    FLAC_HEADER_RANGE_BYTES,
+                )
+                .await
+                .ok()
+                .and_then(|slice| parse_flac_header_bytes(&slice, content_length));
+                (idx, tags)
+            });
+        }
+        while let Some(res) = set.join_next().await {
+            let Ok((idx, Some(tags))) = res else {
+                continue;
+            };
+            let Some(track) = listing.tracks.get_mut(idx) else {
+                continue;
+            };
+            if let Some(t) = tags.title.filter(|s| !s.trim().is_empty()) {
+                track.title = t;
+            }
+            if let Some(a) = tags
+                .artist
+                .or(tags.album_artist)
+                .filter(|s| !s.trim().is_empty())
             {
-                if let Some(tags) = parse_flac_header_bytes(&slice, entry.content_length) {
-                    if let Some(t) = tags.title.filter(|s| !s.trim().is_empty()) {
-                        track.title = t;
-                    }
-                    if let Some(a) = tags
-                        .artist
-                        .or(tags.album_artist)
-                        .filter(|s| !s.trim().is_empty())
-                    {
-                        track.artist = a;
-                    }
-                    if let Some(alb) = tags.album.filter(|s| !s.trim().is_empty()) {
-                        track.album = alb;
-                    }
-                    if tags.duration_secs.is_some() {
-                        track.duration_secs = tags.duration_secs;
-                    }
-                    let badge = format_local_audio_badge(
-                        "FLAC",
-                        tags.bitrate_kbps,
-                        tags.bits_per_sample,
-                        tags.sample_rate,
-                    );
-                    if !badge.ends_with("· Local") {
-                        track.audio_badge = Some(badge);
-                    }
-                }
+                track.artist = a;
+            }
+            if let Some(alb) = tags.album.filter(|s| !s.trim().is_empty()) {
+                track.album = alb;
+            }
+            if tags.duration_secs.is_some() {
+                track.duration_secs = tags.duration_secs;
+            }
+            let badge = format_local_audio_badge(
+                "FLAC",
+                tags.bitrate_kbps,
+                tags.bits_per_sample,
+                tags.sample_rate,
+            );
+            if !badge.ends_with("· Local") {
+                track.audio_badge = Some(badge);
             }
         }
     }
@@ -469,7 +466,6 @@ pub async fn browse_folder_enriched(
 /// Crawls all directories and files recursively, trying `Depth: infinity` first and falling back
 /// to bounded `Depth: 1` BFS traversal when the server restricts infinite depth.
 pub async fn crawl_entries(
-    http: &Client,
     profile: &ServerProfile,
     folder_or_path: Option<&str>,
     max_depth: Option<usize>,
@@ -484,7 +480,7 @@ pub async fn crawl_entries(
     }
 
     if max_depth.is_none() {
-        let (status, body) = send_propfind(http, profile, &start_url, "infinity").await?;
+        let (status, body) = send_propfind(profile, &start_url, "infinity").await?;
         if status.is_success() || status.as_u16() == 207 {
             let entries = parse_propfind_xml(&body, start_url.as_str())?;
             return Ok(entries.into_iter().take(limit).collect());
@@ -505,7 +501,7 @@ pub async fn crawl_entries(
         if all_entries.len() >= limit {
             break;
         }
-        let (status, body) = send_propfind(http, profile, &dir_url, "1").await?;
+        let (status, body) = send_propfind(profile, &dir_url, "1").await?;
         if !status.is_success() && status.as_u16() != 207 {
             return Err(map_http_status("webdav", status, &body));
         }
@@ -530,7 +526,6 @@ pub async fn crawl_entries(
 
 /// Crawls audio tracks recursively, attaching folder cover art where available.
 pub async fn crawl_audio(
-    http: &Client,
     profile: &ServerProfile,
     folder_or_path: Option<&str>,
     max_depth: Option<usize>,
@@ -540,7 +535,7 @@ pub async fn crawl_audio(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let entries = crawl_entries(http, profile, folder_or_path, max_depth, max_items).await?;
+    let entries = crawl_entries(profile, folder_or_path, max_depth, max_items).await?;
     let dir_images = index_images_by_dir(&entries);
     let mut tracks = entries
         .iter()
@@ -562,16 +557,13 @@ pub async fn crawl_audio(
     Ok(tracks)
 }
 
-/// Lists inferred album folders across the WebDAV repository as [`HomeCardKind::Album`] cards.
-pub async fn list_albums(
-    http: &Client,
+async fn albums_from_entries(
     profile: &ServerProfile,
-    library_id: Option<&str>,
+    entries: &[WebDavEntry],
     artist_filter: Option<&str>,
     cache_dir: Option<&Path>,
-) -> Result<Vec<HomeCard>, CoreError> {
-    let entries = crawl_entries(http, profile, library_id, None, None).await?;
-    let dir_images = index_images_by_dir(&entries);
+) -> Vec<HomeCard> {
+    let dir_images = index_images_by_dir(entries);
     let needle = artist_filter
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -612,7 +604,7 @@ pub async fn list_albums(
             }
         }
         let thumb = match first.thumbnail_url.as_deref() {
-            Some(url) => Some(cache_authenticated_artwork(http, profile, url, cache_dir).await),
+            Some(url) => Some(cache_authenticated_artwork(profile, url, cache_dir).await),
             None => None,
         };
         let mut first_with_thumb = first.clone();
@@ -626,17 +618,27 @@ pub async fn list_albums(
             track: Some(first_with_thumb),
         });
     }
-    Ok(cards)
+    cards
+}
+
+/// Lists inferred album folders across the WebDAV repository as [`HomeCardKind::Album`] cards.
+pub async fn list_albums(
+    profile: &ServerProfile,
+    library_id: Option<&str>,
+    artist_filter: Option<&str>,
+    cache_dir: Option<&Path>,
+) -> Result<Vec<HomeCard>, CoreError> {
+    let entries = crawl_entries(profile, library_id, None, None).await?;
+    Ok(albums_from_entries(profile, &entries, artist_filter, cache_dir).await)
 }
 
 /// Fetches album details and enriched tracks for a WebDAV directory path.
 pub async fn get_album_detail(
-    http: &Client,
     profile: &ServerProfile,
     album_dir_path: &str,
     cache_dir: Option<&Path>,
 ) -> Result<AlbumDetail, CoreError> {
-    let listing = browse_folder_enriched(http, profile, Some(album_dir_path), cache_dir).await?;
+    let listing = browse_folder_enriched(profile, Some(album_dir_path), cache_dir).await?;
     let tracks = listing.tracks;
     let first = tracks.first();
     let (_, inferred_album) = infer_artist_and_album(profile, album_dir_path, false);
@@ -685,16 +687,13 @@ pub async fn get_album_detail(
     })
 }
 
-/// Lists artists discovered from WebDAV folder hierarchy, `artist.json`/`artist.nfo`, and artwork.
-pub async fn list_artists(
-    http: &Client,
+async fn artists_from_entries(
     profile: &ServerProfile,
-    library_id: Option<&str>,
+    entries: &[WebDavEntry],
     cache_dir: Option<&Path>,
-) -> Result<Vec<HomeCard>, CoreError> {
-    let entries = crawl_entries(http, profile, library_id, None, None).await?;
-    let dir_images = index_images_by_dir(&entries);
-    let artist_meta_map = collect_artist_folder_metadata(http, profile, &entries).await;
+) -> Vec<HomeCard> {
+    let dir_images = index_images_by_dir(entries);
+    let artist_meta_map = collect_artist_folder_metadata(profile, entries).await;
 
     let mut grouped: BTreeMap<String, Vec<Track>> = BTreeMap::new();
     for e in entries.iter().filter(|e| !e.is_dir && is_audio_entry(e)) {
@@ -730,7 +729,7 @@ pub async fn list_artists(
             .or_else(|| tracks.iter().find_map(|t| t.thumbnail_url.clone()));
 
         let avatar = match raw_avatar.as_deref() {
-            Some(url) => Some(cache_authenticated_artwork(http, profile, url, cache_dir).await),
+            Some(url) => Some(cache_authenticated_artwork(profile, url, cache_dir).await),
             None => None,
         };
         let display_name = meta
@@ -753,12 +752,21 @@ pub async fn list_artists(
             track: tracks.into_iter().next(),
         });
     }
-    Ok(cards)
+    cards
+}
+
+/// Lists artists discovered from WebDAV folder hierarchy, `artist.json`/`artist.nfo`, and artwork.
+pub async fn list_artists(
+    profile: &ServerProfile,
+    library_id: Option<&str>,
+    cache_dir: Option<&Path>,
+) -> Result<Vec<HomeCard>, CoreError> {
+    let entries = crawl_entries(profile, library_id, None, None).await?;
+    Ok(artists_from_entries(profile, &entries, cache_dir).await)
 }
 
 /// Fetches full artist metadata (`artist.json`/`artist.nfo`/`artist.jpg`), albums, and tracks from WebDAV.
 pub async fn fetch_artist_profile(
-    http: &Client,
     profile: &ServerProfile,
     artist_id_or_name: &str,
     cache_dir: Option<&Path>,
@@ -770,9 +778,9 @@ pub async fn fetch_artist_profile(
     if clean_target.is_empty() {
         return Ok(None);
     }
-    let entries = crawl_entries(http, profile, None, None, None).await?;
+    let entries = crawl_entries(profile, None, None, None).await?;
     let dir_images = index_images_by_dir(&entries);
-    let artist_meta_map = collect_artist_folder_metadata(http, profile, &entries).await;
+    let artist_meta_map = collect_artist_folder_metadata(profile, &entries).await;
 
     let target_lower = clean_target.to_ascii_lowercase();
     let mut matched_tracks = Vec::new();
@@ -815,14 +823,13 @@ pub async fn fetch_artist_profile(
     }
 
     let avatar_url = match raw_avatar.as_deref() {
-        Some(url) => Some(cache_authenticated_artwork(http, profile, url, cache_dir).await),
+        Some(url) => Some(cache_authenticated_artwork(profile, url, cache_dir).await),
         None => None,
     };
 
     for t in &mut matched_tracks {
         if let Some(url) = t.thumbnail_url.clone() {
-            t.thumbnail_url =
-                Some(cache_authenticated_artwork(http, profile, &url, cache_dir).await);
+            t.thumbnail_url = Some(cache_authenticated_artwork(profile, &url, cache_dir).await);
         }
     }
 
@@ -837,7 +844,7 @@ pub async fn fetch_artist_profile(
             fallback_name_from_path(&dir)
         };
         let thumb = match first.thumbnail_url.as_deref() {
-            Some(url) => Some(cache_authenticated_artwork(http, profile, url, cache_dir).await),
+            Some(url) => Some(cache_authenticated_artwork(profile, url, cache_dir).await),
             None => None,
         };
         albums.push(HomeCard {
@@ -880,7 +887,6 @@ pub async fn fetch_artist_profile(
 
 /// Fetches sidecar `.ttml`/`.lrc`/`.txt` lyrics or embedded FLAC `LYRICS` tags for a WebDAV file path.
 pub async fn fetch_lyrics(
-    http: &Client,
     profile: &ServerProfile,
     raw_file_path: &str,
 ) -> Result<Option<String>, CoreError> {
@@ -892,7 +898,7 @@ pub async fn fetch_lyrics(
         resolve_target_url(profile, Some(&format!("{parent_dir}/")))?
     };
 
-    if let Ok((status, xml)) = send_propfind(http, profile, &parent_url, "1").await {
+    if let Ok((status, xml)) = send_propfind(profile, &parent_url, "1").await {
         if status.is_success() || status.as_u16() == 207 {
             if let Ok(entries) = parse_propfind_xml(&xml, parent_url.as_str()) {
                 let raw_name = fallback_name_from_path(raw_file_path);
@@ -907,14 +913,9 @@ pub async fn fetch_lyrics(
                 if let Some(lyric_entry) =
                     choose_lyric_entry(&entries, file_stem, &clean_stem, audio_count)
                 {
-                    if let Ok(raw_bytes) = fetch_url_bytes_bounded(
-                        http,
-                        profile,
-                        &lyric_entry.url,
-                        None,
-                        MAX_LYRICS_BYTES,
-                    )
-                    .await
+                    if let Ok(raw_bytes) =
+                        fetch_url_bytes_bounded(profile, &lyric_entry.url, None, MAX_LYRICS_BYTES)
+                            .await
                     {
                         if let Ok(text) = String::from_utf8(raw_bytes) {
                             let clean = text.trim().trim_start_matches('\u{FEFF}').trim();
@@ -930,7 +931,6 @@ pub async fn fetch_lyrics(
 
     if raw_file_path.to_ascii_lowercase().ends_with(".flac") {
         if let Ok(slice) = fetch_url_bytes_bounded(
-            http,
             profile,
             track_url.as_str(),
             Some(FLAC_HEADER_RANGE_BYTES - 1),
@@ -951,7 +951,6 @@ pub async fn fetch_lyrics(
 
 /// Searches the configured WebDAV root across tracks, inferred albums, and artists.
 pub async fn search(
-    http: &Client,
     profile: &ServerProfile,
     query: &str,
     limit: usize,
@@ -960,29 +959,37 @@ pub async fn search(
     if limit == 0 {
         return Ok(ServerSearchResult::default());
     }
+    let entries = crawl_entries(profile, None, None, Some(DEFAULT_MAX_CRAWL_ITEMS)).await?;
+    let dir_images = index_images_by_dir(&entries);
+    let mut crawled = entries
+        .iter()
+        .filter(|e| !e.is_dir && is_audio_entry(e))
+        .map(|e| {
+            let mut t = entry_to_track(profile, e);
+            let dir = parent_dir_of_path(&e.path);
+            if let Some(cover) = dir_images
+                .get(&dir)
+                .and_then(|imgs| choose_folder_cover(imgs))
+            {
+                t.thumbnail_url = Some(cover.url.clone());
+            }
+            t
+        })
+        .collect::<Vec<_>>();
+    crawled.sort_by(|a, b| a.title.cmp(&b.title));
+
+    let all_albums = albums_from_entries(profile, &entries, None, None).await;
+    let all_artists = artists_from_entries(profile, &entries, None).await;
+
     if needle.is_empty() {
-        let crawled = crawl_audio(http, profile, None, None, Some(limit)).await?;
-        let albums = list_albums(http, profile, None, None, None)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .take(limit)
-            .collect();
-        let artists = list_artists(http, profile, None, None)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .take(limit)
-            .collect();
         return Ok(ServerSearchResult {
-            tracks: crawled,
-            albums,
-            artists,
+            tracks: crawled.into_iter().take(limit).collect(),
+            albums: all_albums.into_iter().take(limit).collect(),
+            artists: all_artists.into_iter().take(limit).collect(),
             playlists: Vec::new(),
         });
     }
 
-    let crawled = crawl_audio(http, profile, None, None, Some(DEFAULT_MAX_CRAWL_ITEMS)).await?;
     let tracks: Vec<Track> = crawled
         .into_iter()
         .filter(|t| {
@@ -993,9 +1000,7 @@ pub async fn search(
         })
         .take(limit)
         .collect();
-    let albums = list_albums(http, profile, None, None, None)
-        .await
-        .unwrap_or_default()
+    let albums = all_albums
         .into_iter()
         .filter(|c| {
             c.title.to_ascii_lowercase().contains(&needle)
@@ -1003,9 +1008,7 @@ pub async fn search(
         })
         .take(limit)
         .collect();
-    let artists = list_artists(http, profile, None, None)
-        .await
-        .unwrap_or_default()
+    let artists = all_artists
         .into_iter()
         .filter(|c| c.title.to_ascii_lowercase().contains(&needle))
         .take(limit)
@@ -1285,7 +1288,6 @@ fn parse_album_metadata_json(raw: &str) -> (Option<String>, Option<String>) {
 }
 
 async fn collect_artist_folder_metadata(
-    http: &Client,
     profile: &ServerProfile,
     entries: &[WebDavEntry],
 ) -> HashMap<String, WebDavArtistMetadata> {
@@ -1315,7 +1317,7 @@ async fn collect_artist_folder_metadata(
         reads += 1;
         let is_xml = meta_entry.path.to_ascii_lowercase().ends_with(".nfo");
         if let Ok(raw) =
-            fetch_url_bytes_bounded(http, profile, &meta_entry.url, None, MAX_META_TEXT_BYTES).await
+            fetch_url_bytes_bounded(profile, &meta_entry.url, None, MAX_META_TEXT_BYTES).await
         {
             if let Ok(text) = String::from_utf8(raw) {
                 let parsed = parse_artist_metadata_text(&text, is_xml);
@@ -2018,9 +2020,7 @@ mod tests {
         profile.username = Some("alice".to_string());
         profile.password = Some("test-password".to_string());
 
-        let http = crate::providers::build_http_client();
         assert!(fetch_url_bytes_bounded(
-            &http,
             &profile,
             &format!("http://{redirect_addr}/Music/track.flac"),
             None,
@@ -2031,7 +2031,6 @@ mod tests {
 
         profile.allow_insecure_lan_http = true;
         let err = fetch_url_bytes_bounded(
-            &http,
             &profile,
             &format!("http://{redirect_addr}/Music/track.flac"),
             None,
@@ -2044,5 +2043,17 @@ mod tests {
 
         redirect_task.abort();
         trap_task.abort();
+    }
+
+    #[test]
+    fn cached_art_file_url_encodes_spaces_and_produces_file_url() {
+        let dir = std::env::temp_dir().join("sonata webdav art");
+        let path = dir.join("cover 01.jpg");
+        let url = cached_art_file_url(&path);
+        assert!(
+            url.starts_with("file:///"),
+            "expected file:/// URL, got {url}"
+        );
+        assert!(url.contains("sonata%20webdav%20art/cover%2001.jpg"));
     }
 }

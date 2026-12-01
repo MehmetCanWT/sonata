@@ -27,11 +27,12 @@ pub use loopmix::{
     plan_instrumental_loopmix, synthesize_loopmix_tail, LoopMixBarCount, LoopMixPlan,
 };
 pub use models::{
-    delete_automix_models, download_automix_models, inspect_models_status, verify_file_sha256,
-    AutomixModelKind, AutomixModelManifestEntry, AutomixModelSpec, AutomixModelsManifest,
-    AutomixModelsStatus, AUTOMIX_MODELS_MANIFEST_FILENAME, AUTOMIX_MODELS_MANIFEST_URL,
-    AUTOMIX_MODELS_RELEASE_TAG, AUTOMIX_MODEL_SPECS, BEAT_THIS_MODEL_FILENAME,
-    UMXHQ_VOCALS_MODEL_FILENAME,
+    automix_model_download_url, delete_automix_models, download_automix_models,
+    inspect_models_status, verify_file_sha256, AutomixModelKind, AutomixModelManifestEntry,
+    AutomixModelSpec, AutomixModelsManifest, AutomixModelsStatus, AUTOMIX_MODELS_MANIFEST_FILENAME,
+    AUTOMIX_MODELS_MANIFEST_URL, AUTOMIX_MODELS_RELEASE_BASE_URL,
+    AUTOMIX_MODELS_RELEASE_MISSING_CODE, AUTOMIX_MODELS_RELEASE_TAG, AUTOMIX_MODEL_SPECS,
+    BEAT_THIS_MODEL_FILENAME, UMXHQ_VOCALS_MODEL_FILENAME,
 };
 pub use planner::{
     compute_octave_folded_tempo_ratio, TransitionKind, TransitionPlan, TransitionPlanner,

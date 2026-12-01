@@ -11,30 +11,30 @@ use super::StreamResolver;
 use crate::paths::CorePaths;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
-#[cfg(unix)]
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::borrow::Cow;
+use std::fs;
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-static CIPHER_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
 const PLAYER_CACHE_TTL_SECS: u64 = 86_400;
 const DEFAULT_SIGNATURE_TIMESTAMP: u64 = 20_774;
-const EMBED_PROBE_URL: &str = "https://www.youtube.com/embed/fHI8X4OXluQ";
+const PLAYER_PROBE_FALLBACK_URLS: [&str; 2] =
+    ["https://music.youtube.com/", "https://www.youtube.com/"];
 const DESKTOP_BROWSER_UA: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 
+const POLYFILL_MARKER: &str = r#"if(typeof globalThis.document==="undefined"){"#;
 const GLOBAL_POLYFILL_PRELUDE: &str = concat!(
-    "var window=globalThis,self=globalThis,",
-    "document={createElement:function(){return{style:{}}},body:{},head:{},addEventListener:function(){},",
-    "location:{href:\"https://www.youtube.com/watch?v=yt-dlp-wins\",hostname:\"www.youtube.com\",protocol:\"https:\"}},",
-    "navigator={userAgent:\"Mozilla/5.0\"},",
-    "location=new URL(\"https://www.youtube.com/watch?v=yt-dlp-wins\"),",
-    "XMLHttpRequest=function(){};XMLHttpRequest.prototype={open:function(){},send:function(){}};\n"
+    "if(typeof globalThis.document===\"undefined\"){",
+    "if(typeof globalThis.window===\"undefined\")globalThis.window=globalThis;",
+    "if(typeof globalThis.self===\"undefined\")globalThis.self=globalThis;",
+    "if(typeof globalThis.location===\"undefined\")globalThis.location=new URL(\"https://www.youtube.com/\");",
+    "globalThis.document={createElement:function(){return{style:{}}},body:{},head:{},addEventListener:function(){},",
+    "location:{href:\"https://www.youtube.com/\",hostname:\"www.youtube.com\",protocol:\"https:\"}};",
+    "if(typeof globalThis.navigator===\"undefined\")globalThis.navigator={userAgent:\"Mozilla/5.0\"};",
+    "if(typeof globalThis.XMLHttpRequest===\"undefined\"){globalThis.XMLHttpRequest=function(){};globalThis.XMLHttpRequest.prototype={open:function(){},send:function(){}};}",
+    "}\n"
 );
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -63,40 +63,6 @@ fn now_epoch_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn write_private_cache_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    crate::auth::ensure_private_dir(parent)?;
-
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("cipher_cache");
-    let seq = CIPHER_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let rand_suffix = crate::connect::generate_request_id();
-    let tmp = parent.join(format!(
-        "{file_name}.{}.{seq}.{rand_suffix}.tmp",
-        std::process::id()
-    ));
-
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    opts.mode(0o600);
-    let write_res = (|| -> std::io::Result<()> {
-        let mut file = opts.open(&tmp)?;
-        #[cfg(unix)]
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&tmp, path)?;
-        Ok(())
-    })();
-    if write_res.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    write_res
-}
-
 fn player_cache_json_path(paths: &CorePaths) -> PathBuf {
     paths.cipher_player_cache_path()
 }
@@ -115,28 +81,49 @@ fn load_disk_cached_player_js(paths: &CorePaths) -> Option<PreparedPlayerJs> {
     let age = now_epoch_secs().saturating_sub(parsed.cached_at_epoch_secs);
     (age < PLAYER_CACHE_TTL_SECS
         && !parsed.player_hash.is_empty()
+        && parsed.hooked_script.contains(POLYFILL_MARKER)
         && parsed.hooked_script.contains("globalThis._yt_solve="))
     .then_some(parsed)
 }
 
 fn save_disk_cached_player_js(paths: &CorePaths, prepared: &PreparedPlayerJs) {
     if let Ok(json) = serde_json::to_vec(prepared) {
-        let _ = write_private_cache_file(&player_cache_json_path(paths), &json);
+        let _ = crate::auth::write_private_file_atomic(&player_cache_json_path(paths), &json);
     }
     let js_path = player_cache_js_path(paths, &prepared.player_hash);
-    if !js_path.exists() {
-        let _ = write_private_cache_file(&js_path, prepared.hooked_script.as_bytes());
+    let _ = crate::auth::write_private_file_atomic(&js_path, prepared.hooked_script.as_bytes());
+}
+
+pub(super) fn probe_urls_for_video_id(video_id: Option<&str>) -> Vec<String> {
+    let mut urls = Vec::with_capacity(3);
+    if let Some(vid) = video_id.map(str::trim).filter(|v| {
+        !v.is_empty()
+            && v.len() <= 32
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    }) {
+        urls.push(format!("https://www.youtube.com/embed/{vid}"));
     }
+    for fallback in PLAYER_PROBE_FALLBACK_URLS {
+        urls.push(fallback.to_string());
+    }
+    urls
 }
 
 pub(super) fn extract_player_js_url(embed_html: &str) -> Option<(String, String)> {
     static FULL_PATH_RE: OnceLock<Regex> = OnceLock::new();
     static HASH_ONLY_RE: OnceLock<Regex> = OnceLock::new();
 
+    let normalized: Cow<'_, str> = if embed_html.contains(r"\/s\/player\/") {
+        Cow::Owned(embed_html.replace(r"\/", "/"))
+    } else {
+        Cow::Borrowed(embed_html)
+    };
+
     let full_re = FULL_PATH_RE.get_or_init(|| {
         Regex::new(r#"(/s/player/([a-zA-Z0-9_-]+)/[^"'\s\\]+/base\.js)"#).expect("valid regex")
     });
-    if let Some(caps) = full_re.captures(embed_html) {
+    if let Some(caps) = full_re.captures(&normalized) {
         let path = caps.get(1)?.as_str();
         let hash = caps.get(2)?.as_str().to_string();
         return Some((hash, format!("https://www.youtube.com{path}")));
@@ -144,7 +131,7 @@ pub(super) fn extract_player_js_url(embed_html: &str) -> Option<(String, String)
 
     let hash_re = HASH_ONLY_RE
         .get_or_init(|| Regex::new(r#"/s/player/([a-zA-Z0-9_-]+)/"#).expect("valid regex"));
-    let caps = hash_re.captures(embed_html)?;
+    let caps = hash_re.captures(&normalized)?;
     let hash = caps.get(1)?.as_str().to_string();
     let url = format!("https://www.youtube.com/s/player/{hash}/player_es6.vflset/en_US/base.js");
     Some((hash, url))
@@ -175,7 +162,7 @@ pub(super) fn inject_zero_ast_cipher_hook(
     let tail_idx = raw_base_js.rfind("})(_yt_player)")?;
 
     let hook = format!(
-        ";globalThis._yt_solve=function(sig,n){{var u={fn_name}(\"https://youtube.com/watch?v=yt-dlp-wins\",\"s\",sig?encodeURIComponent(sig):undefined);if(n)u.set(\"n\",n);var p=Object.getPrototypeOf(u),k=Object.keys(p).concat(Object.getOwnPropertyNames(p));for(var i=0;i<k.length;i++){{var x=k[i];if(x!==\"constructor\"&&x!==\"set\"&&x!==\"get\"&&x!==\"clone\"){{try{{u[x]();break}}catch(e){{}}}}}}var s=u.get(\"s\");return JSON.stringify({{sig:s?decodeURIComponent(s):null,n:u.get(\"n\")||null}})}};"
+        ";globalThis._yt_solve=function(sig,n){{var u={fn_name}(\"https://www.youtube.com/\",\"s\",sig?encodeURIComponent(sig):undefined);if(n)u.set(\"n\",n);var p=Object.getPrototypeOf(u),k=Object.keys(p).concat(Object.getOwnPropertyNames(p));for(var i=0;i<k.length;i++){{var x=k[i];if(x!==\"constructor\"&&x!==\"set\"&&x!==\"get\"&&x!==\"clone\"){{try{{u[x]();break}}catch(e){{}}}}}}var s=u.get(\"s\");return JSON.stringify({{sig:s?decodeURIComponent(s):null,n:u.get(\"n\")||null}})}};"
     );
 
     let mut hooked_script =
@@ -193,11 +180,19 @@ pub(super) fn inject_zero_ast_cipher_hook(
     })
 }
 
-pub fn apply_cipher_solution_to_url(
+struct ParsedCipherInput {
+    stream_url: String,
+    base_path: String,
+    query_parts: Vec<(String, String)>,
+    sp_param: String,
+    raw_sig: Option<String>,
+    raw_n: Option<String>,
+}
+
+fn parse_cipher_input(
     raw_url: Option<&str>,
     signature_cipher: Option<&str>,
-    mut solve_fn: impl FnMut(Option<&str>, Option<&str>) -> Option<SolvedCipherPair>,
-) -> Option<String> {
+) -> Option<ParsedCipherInput> {
     let mut base_stream_url: Option<String> = raw_url
         .map(str::trim)
         .filter(|u| u.starts_with("https://"))
@@ -224,6 +219,7 @@ pub fn apply_cipher_solution_to_url(
 
     let stream_url = base_stream_url?;
     let (base_path, query_str) = stream_url.split_once('?')?;
+    let base_path = base_path.to_string();
     let mut query_parts: Vec<(String, String)> = Vec::new();
     let mut raw_n: Option<String> = None;
 
@@ -246,21 +242,30 @@ pub fn apply_cipher_solution_to_url(
         }
     }
 
-    if raw_sig.is_none() && raw_n.is_none() {
-        return Some(stream_url);
-    }
+    Some(ParsedCipherInput {
+        stream_url,
+        base_path,
+        query_parts,
+        sp_param,
+        raw_sig,
+        raw_n,
+    })
+}
 
-    let solved = solve_fn(raw_sig.as_deref(), raw_n.as_deref())?;
-    if raw_sig.is_some() && solved.sig.as_deref().unwrap_or("").is_empty() {
+fn rebuild_ciphered_url(
+    mut parsed: ParsedCipherInput,
+    solved: &SolvedCipherPair,
+) -> Option<String> {
+    if parsed.raw_sig.is_some() && solved.sig.as_deref().unwrap_or("").is_empty() {
         return None;
     }
-    if raw_n.is_some() && solved.n.as_deref().unwrap_or("").is_empty() {
+    if parsed.raw_n.is_some() && solved.n.as_deref().unwrap_or("").is_empty() {
         return None;
     }
 
     if let Some(new_n) = solved.n.as_deref().filter(|s| !s.is_empty()) {
         let encoded_n = urlencoding::encode(new_n).into_owned();
-        for (k, v) in &mut query_parts {
+        for (k, v) in &mut parsed.query_parts {
             if k == "n" {
                 *v = encoded_n.clone();
             }
@@ -269,17 +274,31 @@ pub fn apply_cipher_solution_to_url(
 
     if let Some(new_sig) = solved.sig.as_deref().filter(|s| !s.is_empty()) {
         let encoded_sig = urlencoding::encode(new_sig).into_owned();
-        query_parts.retain(|(k, _)| k != &sp_param);
-        query_parts.push((sp_param, encoded_sig));
+        parsed.query_parts.retain(|(k, _)| k != &parsed.sp_param);
+        parsed.query_parts.push((parsed.sp_param, encoded_sig));
     }
 
-    let rebuilt_query = query_parts
+    let rebuilt_query = parsed
+        .query_parts
         .into_iter()
         .map(|(k, v)| if v.is_empty() { k } else { format!("{k}={v}") })
         .collect::<Vec<_>>()
         .join("&");
 
-    Some(format!("{base_path}?{rebuilt_query}"))
+    Some(format!("{}?{rebuilt_query}", parsed.base_path))
+}
+
+pub fn apply_cipher_solution_to_url(
+    raw_url: Option<&str>,
+    signature_cipher: Option<&str>,
+    mut solve_fn: impl FnMut(Option<&str>, Option<&str>) -> Option<SolvedCipherPair>,
+) -> Option<String> {
+    let parsed = parse_cipher_input(raw_url, signature_cipher)?;
+    if parsed.raw_sig.is_none() && parsed.raw_n.is_none() {
+        return Some(parsed.stream_url);
+    }
+    let solved = solve_fn(parsed.raw_sig.as_deref(), parsed.raw_n.as_deref())?;
+    rebuild_ciphered_url(parsed, &solved)
 }
 
 impl StreamResolver {
@@ -290,6 +309,13 @@ impl StreamResolver {
     }
 
     pub async fn ensure_prepared_player_js(&self) -> Option<PreparedPlayerJs> {
+        self.ensure_prepared_player_js_for(None).await
+    }
+
+    pub async fn ensure_prepared_player_js_for(
+        &self,
+        video_id: Option<&str>,
+    ) -> Option<PreparedPlayerJs> {
         if let Some(cached) = self.player_cipher.read().await.clone() {
             let age = now_epoch_secs().saturating_sub(cached.cached_at_epoch_secs);
             if age < PLAYER_CACHE_TTL_SECS {
@@ -319,7 +345,7 @@ impl StreamResolver {
             return Some(disk);
         }
 
-        let fetched = self.fetch_and_hook_player_js().await?;
+        let fetched = self.fetch_and_hook_player_js(video_id).await?;
         let to_save = fetched.clone();
         let paths_for_save = self.paths.clone();
         let _ = tokio::task::spawn_blocking(move || {
@@ -340,20 +366,34 @@ impl StreamResolver {
         }
     }
 
-    async fn fetch_and_hook_player_js(&self) -> Option<PreparedPlayerJs> {
-        let embed_resp = self
-            .http
-            .get(EMBED_PROBE_URL)
-            .header("User-Agent", DESKTOP_BROWSER_UA)
-            .timeout(Duration::from_millis(4500))
-            .send()
-            .await
-            .ok()?;
-        if !embed_resp.status().is_success() {
-            return None;
+    async fn fetch_and_hook_player_js(&self, video_id: Option<&str>) -> Option<PreparedPlayerJs> {
+        let mut discovered: Option<(String, String)> = None;
+        for probe_url in probe_urls_for_video_id(video_id) {
+            let Ok(probe_resp) = self
+                .http
+                .get(&probe_url)
+                .header("User-Agent", DESKTOP_BROWSER_UA)
+                .timeout(Duration::from_millis(4500))
+                .send()
+                .await
+            else {
+                continue;
+            };
+            if !probe_resp.status().is_success() {
+                continue;
+            }
+            let Ok(html) =
+                crate::providers::read_response_text_limited(probe_resp, 4 * 1024 * 1024, "cipher")
+                    .await
+            else {
+                continue;
+            };
+            if let Some(found) = extract_player_js_url(&html) {
+                discovered = Some(found);
+                break;
+            }
         }
-        let embed_html = embed_resp.text().await.ok()?;
-        let (player_hash, base_js_url) = extract_player_js_url(&embed_html)?;
+        let (player_hash, base_js_url) = discovered?;
 
         let js_resp = self
             .http
@@ -366,7 +406,10 @@ impl StreamResolver {
         if !js_resp.status().is_success() {
             return None;
         }
-        let raw_base_js = js_resp.text().await.ok()?;
+        let raw_base_js =
+            crate::providers::read_response_text_limited(js_resp, 16 * 1024 * 1024, "cipher")
+                .await
+                .ok()?;
         let prepared = tokio::task::spawn_blocking(move || {
             inject_zero_ast_cipher_hook(&player_hash, &raw_base_js)
         })
@@ -409,53 +452,15 @@ impl StreamResolver {
         raw_url: Option<&str>,
         signature_cipher: Option<&str>,
     ) -> Option<String> {
-        // Pre-parse signature_cipher / raw_url to extract (raw_sig, raw_n) once before awaiting.
-        let mut base_stream_url: Option<String> = raw_url
-            .map(str::trim)
-            .filter(|u| u.starts_with("https://"))
-            .map(str::to_string);
-        let mut raw_sig: Option<String> = None;
-
-        if let Some(sc) = signature_cipher {
-            for pair in sc.split('&') {
-                let Some((k, v)) = pair.split_once('=') else {
-                    continue;
-                };
-                let decoded = urlencoding::decode(v)
-                    .map(|c| c.into_owned())
-                    .unwrap_or_else(|_| v.to_string());
-                match k {
-                    "s" if !decoded.is_empty() => raw_sig = Some(decoded),
-                    "url" if decoded.starts_with("https://") => base_stream_url = Some(decoded),
-                    _ => {}
-                }
-            }
-        }
-
-        let stream_url = base_stream_url?;
-        let (_, query_str) = stream_url.split_once('?')?;
-        let mut raw_n: Option<String> = None;
-        for part in query_str.split('&') {
-            if let Some(("n", v)) = part.split_once('=') {
-                let decoded_n = urlencoding::decode(v)
-                    .map(|c| c.into_owned())
-                    .unwrap_or_else(|_| v.to_string());
-                if !decoded_n.is_empty() {
-                    raw_n = Some(decoded_n);
-                    break;
-                }
-            }
-        }
-
-        if raw_sig.is_none() && raw_n.is_none() {
-            return Some(stream_url);
+        let parsed = parse_cipher_input(raw_url, signature_cipher)?;
+        if parsed.raw_sig.is_none() && parsed.raw_n.is_none() {
+            return Some(parsed.stream_url);
         }
 
         let solved = self
-            .solve_player_cipher(prepared, raw_sig.as_deref(), raw_n.as_deref())
+            .solve_player_cipher(prepared, parsed.raw_sig.as_deref(), parsed.raw_n.as_deref())
             .await?;
-
-        apply_cipher_solution_to_url(raw_url, signature_cipher, |_, _| Some(solved.clone()))
+        rebuild_ciphered_url(parsed, &solved)
     }
 }
 
@@ -500,5 +505,59 @@ mod tests {
             resolved,
             "https://rr3.googlevideo.com/videoplayback?itag=774&n=SOLVED_N_774&sparams=id%2Citag&sig=SOLVED_SIG_774"
         );
+    }
+
+    #[test]
+    fn builds_dynamic_probe_urls_and_parses_escaped_js_url() {
+        let with_id = probe_urls_for_video_id(Some("test_vid-1"));
+        assert_eq!(with_id[0], "https://www.youtube.com/embed/test_vid-1");
+        assert_eq!(with_id[1], "https://music.youtube.com/");
+        assert_eq!(with_id[2], "https://www.youtube.com/");
+
+        let without_id = probe_urls_for_video_id(None);
+        assert_eq!(
+            without_id,
+            vec![
+                "https://music.youtube.com/".to_string(),
+                "https://www.youtube.com/".to_string()
+            ]
+        );
+        assert!(!GLOBAL_POLYFILL_PRELUDE.contains("yt-dlp-wins"));
+
+        let escaped_html =
+            r#"{"jsUrl":"\/s\/player\/ab12cd34\/player_ias.vflset\/en_US\/base.js"}"#;
+        let (hash, url) = extract_player_js_url(escaped_html).expect("extract escaped player url");
+        assert_eq!(hash, "ab12cd34");
+        assert_eq!(
+            url,
+            "https://www.youtube.com/s/player/ab12cd34/player_ias.vflset/en_US/base.js"
+        );
+
+        let synthetic_js = r#"var _yt_player={};(function(g){var sts={signatureTimestamp:20774};hw=function(a,b,c){d=new g.Url(a);d.set("alr","yes");if(b&&c)d.set(b,c);return d};})(_yt_player);"#;
+        let prepared =
+            inject_zero_ast_cipher_hook(&hash, synthetic_js).expect("inject zero-ast hook");
+        assert!(!prepared.hooked_script.contains("yt-dlp-wins"));
+        assert!(prepared.hooked_script.contains(POLYFILL_MARKER));
+
+        let temp_root = std::env::temp_dir().join(format!(
+            "sonata_cipher_cache_test_{}_{}",
+            std::process::id(),
+            now_epoch_secs()
+        ));
+        let paths = CorePaths::for_app_roots(temp_root.join("cfg"), temp_root.join("cache"));
+        let stale_prepared = PreparedPlayerJs {
+            player_hash: hash.clone(),
+            signature_timestamp: prepared.signature_timestamp,
+            hooked_script: "var location=new URL(\"https://www.youtube.com/\");globalThis._yt_solve=function(){};".to_string(),
+            cached_at_epoch_secs: now_epoch_secs(),
+        };
+        save_disk_cached_player_js(&paths, &stale_prepared);
+        assert!(
+            load_disk_cached_player_js(&paths).is_none(),
+            "legacy cache missing POLYFILL_MARKER must be invalidated"
+        );
+        save_disk_cached_player_js(&paths, &prepared);
+        assert_eq!(load_disk_cached_player_js(&paths), Some(prepared));
+        let _ = fs::remove_dir_all(&temp_root);
     }
 }

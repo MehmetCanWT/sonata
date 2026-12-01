@@ -4,7 +4,7 @@
 //! 2. **DES-ECB Stream Decryption**: Pure-Rust FIPS 46-3 DES-ECB decryptor with PKCS#5 padding validation (`38346591` key) and `320kbps` AAC URL selection.
 //! 3. **Strict Upgrade Matching**: Matches track title, artist overlap, and duration before upgrading non-lossless playback streams.
 
-use super::{ProviderSource, Track};
+use super::{read_response_text_limited, ProviderSource, Track};
 use crate::error::CoreError;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
@@ -20,6 +20,7 @@ const DES_KEY: &[u8; 8] = b"38346591";
 const MIN_USABLE_KBPS: u32 = 160;
 const MAX_DURATION_DIFF_SECS: u64 = 6;
 const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(6);
+const MAX_JIOSAAVN_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 pub const ID_PREFIX: &str = "jiosaavn:";
 
@@ -395,13 +396,7 @@ async fn http_get_with_timeout(
             format!("HTTP status {status}"),
         ));
     }
-    resp.text().await.map_err(|err| {
-        if err.is_timeout() {
-            CoreError::timeout(format!("JioSaavn body read timed out: {err}"))
-        } else {
-            CoreError::invalid_response("jiosaavn", format!("failed to read response body: {err}"))
-        }
-    })
+    read_response_text_limited(resp, MAX_JIOSAAVN_RESPONSE_BYTES, "jiosaavn").await
 }
 
 fn json_u64(val: Option<&Value>) -> Option<u64> {
@@ -496,28 +491,46 @@ pub fn clean_title_for_match(title: &str) -> String {
 
 /// Normalizes text to ASCII/Unicode lowercase alphanumeric tokens for loose matching.
 pub fn normalize_core(text: &str) -> String {
-    let mapped: String = text
-        .chars()
-        .flat_map(|ch| match ch {
-            'İ' | 'ı' | 'Í' | 'í' | 'Ì' | 'ì' | 'Î' | 'î' | 'Ï' | 'ï' => vec!['i'],
-            'Ş' | 'ş' => vec!['s'],
-            'Ğ' | 'ğ' => vec!['g'],
-            'Ü' | 'ü' | 'Ú' | 'ú' | 'Ù' | 'ù' | 'Û' | 'û' => vec!['u'],
-            'Ö' | 'ö' | 'Ó' | 'ó' | 'Ò' | 'ò' | 'Ô' | 'ô' | 'Õ' | 'õ' => vec!['o'],
-            'Ç' | 'ç' => vec!['c'],
-            'Á' | 'á' | 'À' | 'à' | 'Â' | 'â' | 'Ä' | 'ä' | 'Ã' | 'ã' => vec!['a'],
-            'É' | 'é' | 'È' | 'è' | 'Ê' | 'ê' | 'Ë' | 'ë' => vec!['e'],
-            'Ñ' | 'ñ' => vec!['n'],
-            other => other.to_lowercase().collect(),
-        })
-        .collect();
-    mapped
-        .chars()
-        .map(|ch| if ch.is_alphanumeric() { ch } else { ' ' })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut out = String::with_capacity(text.len());
+    let mut pending_space = false;
+
+    let mut push_token_char = |ch: char| {
+        if ch.is_alphanumeric() {
+            if pending_space {
+                out.push(' ');
+                pending_space = false;
+            }
+            out.push(ch);
+        } else if !out.is_empty() {
+            pending_space = true;
+        }
+    };
+
+    for ch in text.chars() {
+        match ch {
+            'İ' | 'ı' | 'Í' | 'í' | 'Ì' | 'ì' | 'Î' | 'î' | 'Ï' | 'ï' => {
+                push_token_char('i')
+            }
+            'Ş' | 'ş' => push_token_char('s'),
+            'Ğ' | 'ğ' => push_token_char('g'),
+            'Ü' | 'ü' | 'Ú' | 'ú' | 'Ù' | 'ù' | 'Û' | 'û' => push_token_char('u'),
+            'Ö' | 'ö' | 'Ó' | 'ó' | 'Ò' | 'ò' | 'Ô' | 'ô' | 'Õ' | 'õ' => {
+                push_token_char('o')
+            }
+            'Ç' | 'ç' => push_token_char('c'),
+            'Á' | 'á' | 'À' | 'à' | 'Â' | 'â' | 'Ä' | 'ä' | 'Ã' | 'ã' => {
+                push_token_char('a')
+            }
+            'É' | 'é' | 'È' | 'è' | 'Ê' | 'ê' | 'Ë' | 'ë' => push_token_char('e'),
+            'Ñ' | 'ñ' => push_token_char('n'),
+            other => {
+                for lc in other.to_lowercase() {
+                    push_token_char(lc);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Extracts the primary artist name from a comma/feature-delimited artist string.
@@ -594,7 +607,12 @@ pub fn decrypt_url(encrypted_base64: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    Some(trimmed.replacen("http://", "https://", 1))
+    let normalized = trimmed.replacen("http://", "https://", 1);
+    let parsed = reqwest::Url::parse(&normalized).ok()?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none_or(str::is_empty) {
+        return None;
+    }
+    Some(normalized)
 }
 
 // --- Pure-Rust FIPS 46-3 DES-ECB Decryption ---

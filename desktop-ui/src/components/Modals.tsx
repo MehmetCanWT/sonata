@@ -1,4 +1,14 @@
-import { useState } from "react";
+import {
+  ChevronDown,
+  ChevronUp,
+  GripVertical,
+  ImagePlus,
+  Music2,
+  X,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { ArtworkImage } from "@/components/ArtworkImage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,8 +34,9 @@ import {
   resolveDeviceDisplayName,
 } from "@/lib/audioPipeline";
 import { getStrings, type UiStrings } from "@/lib/i18n";
-import { useSonataStore } from "@/store/useSonataStore";
-import type { ServerKind, UiSnapshotDto } from "@/types/sonata";
+import { cn } from "@/lib/utils";
+import { type ActiveModal, useSonataStore } from "@/store/useSonataStore";
+import type { ServerKind } from "@/types/sonata";
 
 function PipelineStageRow({ label, value }: { label: string; value: string }) {
   return (
@@ -38,13 +49,18 @@ function PipelineStageRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-function AudioPipelineModalContent({
-  snapshot,
-  t,
-}: {
-  snapshot: UiSnapshotDto;
-  t: UiStrings;
-}) {
+function AudioPipelineModalContent({ t }: { t: UiStrings }) {
+  const snapshot = useSonataStore(
+    useShallow((s) => ({
+      audio_pipeline: s.snapshot.audio_pipeline,
+      audio_devices: s.snapshot.audio_devices,
+      config: s.snapshot.config,
+      skip_silence: s.snapshot.skip_silence,
+      video_mode: s.snapshot.video_mode,
+      playback_speed: s.snapshot.playback_speed,
+      bit_transparent_dsp: s.snapshot.bit_transparent_dsp,
+    })),
+  );
   const pipeline = snapshot.audio_pipeline;
   const isExclusiveActive = pipeline.audio_exclusive && pipeline.exclusive_supported;
   const activeDspStages = getActiveDspStages(
@@ -254,12 +270,41 @@ function AudioPipelineModalContent({
 }
 
 export function Modals() {
-  const snapshot = useSonataStore((s) => s.snapshot);
   const activeModal = useSonataStore((s) => s.activeModal);
+  if (!activeModal || activeModal.type === "commandPalette") return null;
+  return <ModalsDialog activeModal={activeModal} />;
+}
+
+function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }) {
+  const snapshot = useSonataStore(
+    useShallow((s) => ({
+      config: s.snapshot.config,
+      available_browsers: s.snapshot.available_browsers,
+      signing_in: s.snapshot.signing_in,
+      sign_in_error: s.snapshot.sign_in_error,
+      personal_playlists: s.snapshot.personal_playlists,
+      ytm_playlists: s.snapshot.ytm_playlists,
+      playlist_id: s.snapshot.playlist_id,
+      playlist_cover_url: s.snapshot.playlist_cover_url,
+      playlist_tracks: s.snapshot.playlist_tracks,
+      playlist_editable: s.snapshot.playlist_editable,
+      sleep_timer_remaining_secs: s.snapshot.sleep_timer_remaining_secs,
+    })),
+  );
   const setModal = useSonataStore((s) => s.setModal);
   const dispatch = useSonataStore((s) => s.dispatch);
 
   const [playlistName, setPlaylistName] = useState("");
+  const [playlistDescription, setPlaylistDescription] = useState("");
+  const [playlistPrivacy, setPlaylistPrivacy] = useState<"" | "PRIVATE" | "UNLISTED" | "PUBLIC">("");
+  const [coverBase64, setCoverBase64] = useState<string | null>(null);
+  const [coverMime, setCoverMime] = useState<string | null>(null);
+  const [coverPreviewUrl, setCoverPreviewUrl] = useState<string | null>(null);
+  const [coverError, setCoverError] = useState<string | null>(null);
+  const [coverDragActive, setCoverDragActive] = useState(false);
+  const [trackDragIndex, setTrackDragIndex] = useState<number | null>(null);
+  const [trackDropIndex, setTrackDropIndex] = useState<number | null>(null);
+  const coverInputRef = useRef<HTMLInputElement | null>(null);
   const [serverName, setServerName] = useState("");
   const [serverKind, setServerKind] = useState<ServerKind>("Jellyfin");
   const [serverUrl, setServerUrl] = useState("");
@@ -271,19 +316,114 @@ export function Modals() {
   const isHttpServerUrl =
     serverKind !== "Smb" && serverUrl.trim().toLowerCase().startsWith("http://");
 
-  if (!activeModal || activeModal.type === "commandPalette") return null;
+  useEffect(() => {
+    if (activeModal.type === "serverEditor") {
+      const p = activeModal.profile;
+      setServerName(p?.name ?? "");
+      setServerKind(p?.kind ?? "Jellyfin");
+      setServerUrl(p?.base_url ?? "");
+      setServerUser(p?.username ?? "");
+      setServerSecret("");
+      setAllowInsecureLanHttp(Boolean(p?.allow_insecure_lan_http));
+    } else if (activeModal.type === "editPlaylist") {
+      setPlaylistName(activeModal.currentTitle);
+      setPlaylistDescription("");
+      setPlaylistPrivacy("");
+      setCoverBase64(null);
+      setCoverMime(null);
+      setCoverPreviewUrl(null);
+      setCoverError(null);
+      setCoverDragActive(false);
+      setTrackDragIndex(null);
+      setTrackDropIndex(null);
+    } else if (activeModal.type === "createPlaylist") {
+      setPlaylistName("");
+      setPlaylistDescription("");
+      setPlaylistPrivacy("");
+      setCoverBase64(null);
+      setCoverMime(null);
+      setCoverPreviewUrl(null);
+      setCoverError(null);
+    }
+  }, [activeModal]);
+
+  const handleCoverFile = (file: File | null | undefined) => {
+    if (!file) return;
+    const rawType = file.type.toLowerCase();
+    const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+    const resolvedMime =
+      rawType === "image/png" || (rawType === "" && ext === "png")
+        ? "image/png"
+        : rawType === "image/webp" || (rawType === "" && ext === "webp")
+          ? "image/webp"
+          : rawType === "image/jpeg" ||
+              rawType === "image/jpg" ||
+              (rawType === "" && (ext === "jpg" || ext === "jpeg"))
+            ? "image/jpeg"
+            : null;
+    if (!resolvedMime) {
+      setCoverError(t.coverInvalidType);
+      return;
+    }
+    if (file.size <= 0 || file.size > 10 * 1024 * 1024) {
+      setCoverError(t.coverTooLarge);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const comma = result.indexOf(",");
+      if (!result || comma < 0) {
+        setCoverError(t.coverInvalidType);
+        return;
+      }
+      setCoverBase64(result.slice(comma + 1));
+      setCoverMime(resolvedMime);
+      setCoverPreviewUrl(result);
+      setCoverError(null);
+    };
+    reader.onerror = () => {
+      setCoverError(t.coverInvalidType);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const closeModal = () => {
+    setPlaylistName("");
+    setPlaylistDescription("");
+    setPlaylistPrivacy("");
+    setCoverBase64(null);
+    setCoverMime(null);
+    setCoverPreviewUrl(null);
+    setCoverError(null);
+    setCoverDragActive(false);
+    setTrackDragIndex(null);
+    setTrackDropIndex(null);
+    setServerName("");
+    setServerKind("Jellyfin");
+    setServerUrl("");
+    setServerUser("");
+    setServerSecret("");
+    setAllowInsecureLanHttp(false);
+    setModal(null);
+  };
 
   return (
     <Dialog
       open={true}
       onOpenChange={(open) => {
         if (!open) {
-          setPlaylistName("");
-          setModal(null);
+          closeModal();
         }
       }}
     >
-      <DialogContent className={activeModal.type === "audioPipeline" ? "max-w-xl" : undefined}>
+      <DialogContent
+        className={
+          activeModal.type === "audioPipeline" || activeModal.type === "editPlaylist"
+            ? "max-w-xl"
+            : undefined
+        }
+      >
         {activeModal.type === "login" && (
           <>
             <DialogHeader>
@@ -344,14 +484,398 @@ export function Modals() {
                 placeholder={t.playlistNamePlaceholder}
               />
               <div className="flex justify-end gap-2">
-                <Button type="button" variant="ghost" onClick={() => setModal(null)}>
+                <Button type="button" variant="ghost" onClick={closeModal}>
                   {t.cancel}
                 </Button>
-                <Button type="submit" variant="accent">
+                <Button type="submit" variant="accent" disabled={!playlistName.trim()}>
                   {t.create}
                 </Button>
               </div>
             </form>
+          </>
+        )}
+
+        {activeModal.type === "editPlaylist" && (() => {
+          const isPersonalEdit =
+            Boolean(activeModal.isPersonal) || activeModal.playlistId.startsWith("personal:");
+          const stripVl = (v: string | null | undefined) => (v ?? "").trim().replace(/^VL/, "");
+          const isOpenPlaylistMatch = Boolean(
+            snapshot.playlist_id &&
+              stripVl(snapshot.playlist_id) === stripVl(activeModal.playlistId),
+          );
+          const matchedYtmCover = snapshot.ytm_playlists.find(
+            (p) => stripVl(p.id) === stripVl(activeModal.playlistId),
+          )?.thumbnail_url;
+          const existingCoverUrl =
+            activeModal.currentCoverUrl ??
+            (isOpenPlaylistMatch ? snapshot.playlist_cover_url : null) ??
+            matchedYtmCover ??
+            null;
+          const editableTracks =
+            isOpenPlaylistMatch &&
+            (isPersonalEdit || snapshot.playlist_editable) &&
+            snapshot.playlist_tracks.length > 1
+              ? snapshot.playlist_tracks
+              : [];
+          const reorderCmdType = isPersonalEdit
+            ? "ReorderPersonalPlaylistTrack"
+            : "ReorderPlaylistTrack";
+
+          return (
+            <>
+              <DialogHeader>
+                <DialogTitle>{t.editPlaylist}</DialogTitle>
+                {!isPersonalEdit && (
+                  <DialogDescription>{t.playlistSyncsToYtmHint}</DialogDescription>
+                )}
+              </DialogHeader>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const name = playlistName.trim();
+                  if (!name) return;
+                  const trimmedDesc = playlistDescription.trim();
+                  void dispatch({
+                    type: "EditPlaylist",
+                    playlist_id: activeModal.playlistId,
+                    title: name,
+                    ...(!isPersonalEdit && trimmedDesc ? { description: trimmedDesc } : {}),
+                    ...(!isPersonalEdit && playlistPrivacy ? { privacy: playlistPrivacy } : {}),
+                    ...(!isPersonalEdit && coverBase64
+                      ? {
+                          cover_base64: coverBase64,
+                          ...(coverMime ? { cover_mime: coverMime } : {}),
+                        }
+                      : {}),
+                  });
+                  closeModal();
+                }}
+                className="space-y-4"
+              >
+                {!isPersonalEdit ? (
+                  <div className="flex flex-col sm:flex-row gap-4 items-start">
+                    <div className="flex flex-col items-center gap-2 shrink-0">
+                      <input
+                        ref={coverInputRef}
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        aria-label={t.playlistCoverLabel}
+                        className="sr-only"
+                        onChange={(e) => {
+                          handleCoverFile(e.target.files?.[0]);
+                          e.target.value = "";
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => coverInputRef.current?.click()}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setCoverDragActive(true);
+                        }}
+                        onDragLeave={() => setCoverDragActive(false)}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          setCoverDragActive(false);
+                          handleCoverFile(e.dataTransfer.files?.[0]);
+                        }}
+                        aria-label={coverPreviewUrl ? t.changeCoverImage : t.chooseCoverImage}
+                        className={cn(
+                          "group relative h-32 w-32 overflow-hidden rounded-xl border bg-[var(--bg-elevated)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]",
+                          coverDragActive
+                            ? "border-[var(--accent)] ring-2 ring-[var(--accent)]/40"
+                            : "border-[var(--border-hairline)] hover:border-[var(--ink-muted)]",
+                        )}
+                      >
+                        {coverPreviewUrl ? (
+                          <img
+                            src={coverPreviewUrl}
+                            alt={playlistName || activeModal.currentTitle}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : existingCoverUrl ? (
+                          <ArtworkImage
+                            src={existingCoverUrl}
+                            alt={playlistName || activeModal.currentTitle}
+                            rounded="rounded-none"
+                            className="h-full w-full"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-[var(--ink-muted)]">
+                            <Music2 className="h-8 w-8" />
+                          </div>
+                        )}
+                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-black/55 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 text-white">
+                          <ImagePlus className="h-5 w-5" />
+                          <span className="text-[11px] font-medium px-2 text-center">
+                            {coverPreviewUrl || existingCoverUrl
+                              ? t.changeCoverImage
+                              : t.chooseCoverImage}
+                          </span>
+                        </div>
+                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => coverInputRef.current?.click()}
+                        >
+                          <ImagePlus className="h-3.5 w-3.5" />
+                          {coverPreviewUrl || existingCoverUrl
+                            ? t.changeCoverImage
+                            : t.chooseCoverImage}
+                        </Button>
+                        {coverPreviewUrl && (
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            aria-label={t.clearCoverSelection}
+                            onClick={() => {
+                              setCoverBase64(null);
+                              setCoverMime(null);
+                              setCoverPreviewUrl(null);
+                              setCoverError(null);
+                            }}
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                      </div>
+                      <p className="max-w-[144px] text-center text-[11px] leading-tight text-[var(--ink-muted)]">
+                        {t.coverDropHint}
+                      </p>
+                      {coverError && (
+                        <p role="alert" className="max-w-[144px] text-center text-[11px] text-red-400">
+                          {coverError}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex-1 w-full space-y-3">
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="playlist-title-input"
+                          className="block text-xs font-medium text-[var(--ink-secondary)]"
+                        >
+                          {t.playlistTitleLabel}
+                        </label>
+                        <Input
+                          id="playlist-title-input"
+                          autoFocus
+                          value={playlistName}
+                          onChange={(e) => setPlaylistName(e.target.value)}
+                          placeholder={t.playlistNamePlaceholder}
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="playlist-description-input"
+                          className="block text-xs font-medium text-[var(--ink-secondary)]"
+                        >
+                          {t.playlistDescriptionLabel}
+                        </label>
+                        <textarea
+                          id="playlist-description-input"
+                          rows={2}
+                          value={playlistDescription}
+                          onChange={(e) => setPlaylistDescription(e.target.value)}
+                          placeholder={t.playlistDescriptionPlaceholder}
+                          className="w-full resize-none rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <span className="block text-xs font-medium text-[var(--ink-secondary)]">
+                          {t.playlistPrivacyLabel}
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(
+                            [
+                              { value: "", label: t.playlistPrivacyKeep },
+                              { value: "PRIVATE", label: t.playlistPrivacyPrivate },
+                              { value: "UNLISTED", label: t.playlistPrivacyUnlisted },
+                              { value: "PUBLIC", label: t.playlistPrivacyPublic },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.value || "keep"}
+                              type="button"
+                              onClick={() => setPlaylistPrivacy(opt.value)}
+                              className={cn(
+                                "rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                                playlistPrivacy === opt.value
+                                  ? "border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--ink-primary)]"
+                                  : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]",
+                              )}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <Input
+                    autoFocus
+                    value={playlistName}
+                    onChange={(e) => setPlaylistName(e.target.value)}
+                    placeholder={t.playlistNamePlaceholder}
+                  />
+                )}
+
+                {editableTracks.length > 0 && (
+                  <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-[var(--ink-secondary)]">
+                        {t.playlistTrackOrderLabel}
+                      </span>
+                      <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                        {editableTracks.length} {t.tracks}
+                      </span>
+                    </div>
+                    <div className="max-h-56 space-y-1 overflow-y-auto sonata-scroll pr-1">
+                      {editableTracks.map((track, idx) => (
+                        <div
+                          key={`${track.id}-${idx}`}
+                          draggable
+                          onDragStart={() => {
+                            setTrackDragIndex(idx);
+                            setTrackDropIndex(idx);
+                          }}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            setTrackDropIndex(idx);
+                          }}
+                          onDrop={() => {
+                            if (trackDragIndex !== null && trackDragIndex !== idx) {
+                              void dispatch({
+                                type: reorderCmdType,
+                                playlist_id: activeModal.playlistId,
+                                from_index: trackDragIndex,
+                                to_index: idx,
+                              });
+                            }
+                            setTrackDragIndex(null);
+                            setTrackDropIndex(null);
+                          }}
+                          onDragEnd={() => {
+                            setTrackDragIndex(null);
+                            setTrackDropIndex(null);
+                          }}
+                          className={cn(
+                            "flex items-center gap-2 rounded-lg border px-2 py-1.5 text-xs transition-colors",
+                            trackDropIndex === idx && trackDragIndex !== null && trackDragIndex !== idx
+                              ? "border-[var(--accent)] bg-[var(--accent)]/10"
+                              : "border-transparent bg-[var(--bg-elevated)]/70 hover:bg-[var(--bg-hover)]",
+                          )}
+                        >
+                          <span
+                            aria-label={t.dragToReorder}
+                            className="cursor-grab text-[var(--ink-muted)] shrink-0"
+                          >
+                            <GripVertical className="h-3.5 w-3.5" />
+                          </span>
+                          <ArtworkImage
+                            src={track.thumbnail_url}
+                            alt={track.title}
+                            rounded="rounded"
+                            className="h-7 w-7 shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-medium text-[var(--ink-primary)]">
+                              {track.title}
+                            </p>
+                            <p className="truncate text-[11px] text-[var(--ink-muted)]">
+                              {track.artist}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              className="h-6 w-6"
+                              disabled={idx === 0}
+                              aria-label={`${t.moveTrackUp} ${track.title}`}
+                              onClick={() =>
+                                void dispatch({
+                                  type: reorderCmdType,
+                                  playlist_id: activeModal.playlistId,
+                                  from_index: idx,
+                                  to_index: idx - 1,
+                                })
+                              }
+                            >
+                              <ChevronUp className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              className="h-6 w-6"
+                              disabled={idx + 1 >= editableTracks.length}
+                              aria-label={`${t.moveTrackDown} ${track.title}`}
+                              onClick={() =>
+                                void dispatch({
+                                  type: reorderCmdType,
+                                  playlist_id: activeModal.playlistId,
+                                  from_index: idx,
+                                  to_index: idx + 1,
+                                })
+                              }
+                            >
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <Button type="button" variant="ghost" onClick={closeModal}>
+                    {t.cancel}
+                  </Button>
+                  <Button type="submit" variant="accent" disabled={!playlistName.trim()}>
+                    {t.save}
+                  </Button>
+                </div>
+              </form>
+            </>
+          );
+        })()}
+
+        {activeModal.type === "deletePlaylist" && (
+          <>
+            <DialogHeader>
+              <DialogTitle>{t.deletePlaylistTitle}</DialogTitle>
+              <DialogDescription>
+                {t.deletePlaylistConfirm.replace("{title}", activeModal.title)}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="ghost" onClick={closeModal}>
+                {t.cancel}
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                onClick={() => {
+                  void dispatch({
+                    type: "DeletePersonalPlaylist",
+                    id: activeModal.playlistId,
+                  });
+                  setModal(null);
+                }}
+              >
+                {t.deletePlaylist}
+              </Button>
+            </div>
           </>
         )}
 
@@ -386,10 +910,7 @@ export function Modals() {
                 <Button
                   type="button"
                   variant="ghost"
-                  onClick={() => {
-                    setPlaylistName("");
-                    setModal(null);
-                  }}
+                  onClick={closeModal}
                 >
                   {t.cancel}
                 </Button>
@@ -426,9 +947,10 @@ export function Modals() {
                   <span className="text-[var(--ink-muted)]">{t.localTag}</span>
                 </button>
               ))}
-              {snapshot.ytm_playlists
-                .filter((p) => p.is_owned && p.id !== "VLLM")
-                .map((pl) => (
+              {!snapshot.config.personal_only_mode &&
+                snapshot.ytm_playlists
+                  .filter((p) => p.is_owned && p.id !== "VLLM" && p.id !== "LM")
+                  .map((pl) => (
                   <button
                     key={pl.id}
                     type="button"
@@ -491,19 +1013,35 @@ export function Modals() {
         {activeModal.type === "serverEditor" && (
           <>
             <DialogHeader>
-              <DialogTitle>{t.addMusicServerTitle}</DialogTitle>
+              <DialogTitle>
+                {activeModal.profile ? t.editMusicServerTitle : t.addMusicServerTitle}
+              </DialogTitle>
             </DialogHeader>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 if (!serverName.trim() || !serverUrl.trim()) return;
+                const trimmedUser = serverUser.trim();
+                const trimmedSecret = serverSecret.trim();
+                const isTokenOnly = !trimmedUser && Boolean(trimmedSecret);
+                const password =
+                  isTokenOnly && (serverKind === "Jellyfin" || serverKind === "WebDav")
+                    ? null
+                    : serverSecret || null;
+                const api_key = isTokenOnly && serverKind === "Jellyfin" ? trimmedSecret : null;
+                const bearer_token =
+                  isTokenOnly && serverKind === "WebDav" ? trimmedSecret : null;
+                const editingProfileId = activeModal.profile?.id;
                 void dispatch({
+                  ...(editingProfileId ? { id: editingProfileId } : {}),
                   type: "SaveServerProfile",
                   name: serverName.trim(),
                   kind: serverKind,
                   base_url: serverUrl.trim(),
-                  username: serverUser.trim() || null,
-                  password: serverSecret || null,
+                  username: trimmedUser || null,
+                  password,
+                  api_key,
+                  bearer_token,
                   allow_insecure_lan_http: isHttpServerUrl && allowInsecureLanHttp,
                 });
                 setServerName("");
@@ -562,10 +1100,14 @@ export function Modals() {
                 </div>
               )}
               <div className="flex justify-end gap-2 pt-1">
-                <Button type="button" variant="ghost" onClick={() => setModal(null)}>
+                <Button type="button" variant="ghost" onClick={closeModal}>
                   {t.cancel}
                 </Button>
-                <Button type="submit" variant="accent">
+                <Button
+                  type="submit"
+                  variant="accent"
+                  disabled={!serverName.trim() || !serverUrl.trim()}
+                >
                   {t.save}
                 </Button>
               </div>
@@ -573,9 +1115,7 @@ export function Modals() {
           </>
         )}
 
-        {activeModal.type === "audioPipeline" && (
-          <AudioPipelineModalContent snapshot={snapshot} t={t} />
-        )}
+        {activeModal.type === "audioPipeline" && <AudioPipelineModalContent t={t} />}
       </DialogContent>
     </Dialog>
   );

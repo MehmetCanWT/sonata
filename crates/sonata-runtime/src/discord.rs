@@ -250,25 +250,46 @@ pub struct DiscordTrackInfo {
     pub buttons: Vec<DiscordButton>,
 }
 
+fn is_personal_or_self_hosted_track(track: &Track) -> bool {
+    track.is_jiosaavn()
+        || track.is_local()
+        || track.is_self_hosted()
+        || sonata_core::playlists::is_personal_track_id(&track.id)
+        || track.id.trim().starts_with('/')
+        || track.id.trim().starts_with("file://")
+}
+
+fn is_valid_ytm_track_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 32
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 impl DiscordTrackInfo {
     /// Builds [`DiscordTrackInfo`] from a core provider [`Track`].
     pub fn from_track(track: &Track) -> Self {
-        let artwork_url = track
-            .thumbnail_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|url| !url.is_empty())
-            .map(upscale_artwork_url)
-            .or_else(|| {
-                if track.source == ProviderSource::YouTubeMusic
-                    && !track.is_jiosaavn()
-                    && !track.id.trim().is_empty()
-                {
-                    Some(format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", track.id))
-                } else {
-                    None
-                }
-            });
+        let personal = is_personal_or_self_hosted_track(track);
+        let artwork_url = if personal {
+            None
+        } else {
+            track
+                .thumbnail_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+                .map(upscale_artwork_url)
+                .and_then(|url| sanitize_http_url(&url, MAX_DISCORD_ASSET_KEY_CHARS))
+                .or_else(|| {
+                    let id = track.id.trim();
+                    if track.source == ProviderSource::YouTubeMusic && is_valid_ytm_track_id(id) {
+                        Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))
+                    } else {
+                        None
+                    }
+                })
+        };
 
         let listen_url = derive_listen_url(track);
         let buttons = vec![DiscordButton {
@@ -297,7 +318,7 @@ impl DiscordTrackInfo {
 }
 
 fn derive_listen_url(track: &Track) -> Option<String> {
-    if track.is_jiosaavn() {
+    if is_personal_or_self_hosted_track(track) {
         return None;
     }
     let id = track.id.trim();
@@ -305,7 +326,9 @@ fn derive_listen_url(track: &Track) -> Option<String> {
         return None;
     }
     match track.source {
-        ProviderSource::YouTubeMusic => Some(format!("https://music.youtube.com/watch?v={id}")),
+        ProviderSource::YouTubeMusic => {
+            is_valid_ytm_track_id(id).then(|| format!("https://music.youtube.com/watch?v={id}"))
+        }
         ProviderSource::Spotify => {
             let clean = id.strip_prefix("spotify:track:").unwrap_or(id);
             if clean.chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -530,10 +553,12 @@ pub fn compute_speed_scaled_timestamps(
 
 fn sanitize_http_url(url: &str, max_chars: usize) -> Option<String> {
     let trimmed = url.trim();
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+    if trimmed.chars().count() > max_chars {
         return None;
     }
-    if trimmed.chars().count() > max_chars {
+    if !sonata_core::motion::is_safe_public_https_url(trimmed)
+        || sonata_core::redaction::url_has_sensitive_auth(trimmed)
+    {
         return None;
     }
     Some(trimmed.to_string())
@@ -1707,5 +1732,47 @@ mod tests {
         assert_eq!(probe_count.load(Ordering::SeqCst), 1);
         assert_eq!(handle.status(), DiscordRpcStatus::Disconnected);
         handle.shutdown().await;
+    }
+
+    #[test]
+    fn from_track_suppresses_subsonic_signed_urls_and_local_paths() {
+        let sub_track = Track {
+            id: "subsonic:srv1:tr-1".to_string(),
+            title: "Test Track".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            duration_secs: Some(120),
+            thumbnail_url: Some(
+                "https://nav.example.com/rest/getCoverArt.view?u=alice&t=deadbeef&s=salt&id=tr-1"
+                    .to_string(),
+            ),
+            source: ProviderSource::YouTubeMusic,
+            audio_badge: None,
+            set_video_id: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        };
+        let sub_info = DiscordTrackInfo::from_track(&sub_track);
+        assert_eq!(sub_info.artwork_url, None);
+        assert_eq!(sub_info.listen_url, None);
+
+        let local_track = Track {
+            id: "local:/home/user/secret.flac".to_string(),
+            title: "Secret".to_string(),
+            artist: "Artist".to_string(),
+            album: "Album".to_string(),
+            duration_secs: Some(60),
+            thumbnail_url: None,
+            source: ProviderSource::YouTubeMusic,
+            audio_badge: None,
+            set_video_id: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        };
+        let local_info = DiscordTrackInfo::from_track(&local_track);
+        assert_eq!(local_info.artwork_url, None);
+        assert_eq!(local_info.listen_url, None);
     }
 }

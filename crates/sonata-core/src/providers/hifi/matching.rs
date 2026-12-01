@@ -36,19 +36,7 @@ pub fn pick_best_ytm_match<'a>(target: &Track, candidates: &'a [Track]) -> Optio
 }
 
 fn normalize_cmp(value: &str) -> String {
-    value
-        .chars()
-        .map(|character| {
-            if character.is_alphanumeric() {
-                character.to_ascii_lowercase()
-            } else {
-                ' '
-            }
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    crate::lyrics::norm_words(value)
 }
 
 pub fn audio_quality_badge(

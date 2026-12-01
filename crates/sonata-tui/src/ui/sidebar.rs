@@ -123,9 +123,12 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         .split(inner);
 
     let mut tab_spans = Vec::new();
+    let mut tab_x = chunks[0].x;
+    let tab_end = chunks[0].x + chunks[0].width;
     for (idx, src) in sources.iter().enumerate() {
         if idx > 0 {
             tab_spans.push(Span::styled(" ", Style::default().fg(app.theme.muted)));
+            tab_x = tab_x.saturating_add(1);
         }
         let label = match src {
             TuiLibrarySource::YouTube => s.youtube,
@@ -136,7 +139,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             TuiLibrarySource::WebDav => s.webdav,
         };
         let active = *src == app.active_source;
-        tab_spans.push(Span::styled(
+        let span = Span::styled(
             format!("[{label}]"),
             if active {
                 Style::default()
@@ -146,7 +149,21 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             } else {
                 Style::default().fg(app.theme.muted)
             },
-        ));
+        );
+        let w = span.width() as u16;
+        if tab_x < tab_end && chunks[0].height > 0 {
+            app.ui_rects.sidebar_source_tabs.push((
+                Rect {
+                    x: tab_x,
+                    y: chunks[0].y,
+                    width: w.min(tab_end.saturating_sub(tab_x)),
+                    height: 1,
+                },
+                *src,
+            ));
+        }
+        tab_x = tab_x.saturating_add(w);
+        tab_spans.push(span);
     }
     if tab_spans.is_empty() {
         tab_spans.push(Span::styled(

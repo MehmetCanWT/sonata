@@ -262,6 +262,22 @@ object SmartOfflineSyncCoordinator {
         }
     }
 
+    fun detachRuntime(
+        preferences: SonataPreferences? = null,
+        downloadManager: SonataDownloadManager? = null,
+        engine: SonataEngineGateway? = null,
+    ) {
+        if (preferences == null || attachedPreferences === preferences) {
+            attachedPreferences = null
+        }
+        if (downloadManager == null || attachedDownloadManager === downloadManager) {
+            attachedDownloadManager = null
+        }
+        if (engine == null || attachedEngine === engine) {
+            attachedEngine = null
+        }
+    }
+
     fun lastRunAtMs(context: Context): Long {
         val persisted = readLastRunAtMs(context.applicationContext)
         return maxOf(_status.value.lastRunAtMs, persisted)
@@ -278,79 +294,81 @@ object SmartOfflineSyncCoordinator {
         val appContext = context.applicationContext
         syncMutex.withLock {
             activeJob = currentCoroutineContext()[Job]
-            val prefsStore = appContext.getSharedPreferences(SONATA_PREFS_NAME, Context.MODE_PRIVATE)
-            val persistedLastRun = prefsStore.getLong(KEY_LAST_RUN_MS, _status.value.lastRunAtMs)
-
-            val preferences = attachedPreferences ?: SonataPreferences(appContext)
-            val downloadManager = attachedDownloadManager ?: SonataDownloadManager(appContext)
-            val engine = attachedEngine ?: NativeSonataEngineGateway(
-                SonataAndroidEngine(
-                    configDir = appContext.filesDir.absolutePath,
-                    cacheDir = appContext.cacheDir.absolutePath,
-                ),
-            )
-
-            val settings = preferences.ensureLoadedState()
-            val config = settings.toSmartSyncConfig()
-
-            if (!config.enabled) {
-                val stopped = SmartSyncStatus(
-                    isRunning = false,
-                    downloadedThisRun = 0,
-                    pendingTotal = 0,
-                    lastRunAtMs = persistedLastRun,
-                    lastStopReason = SmartSyncStopReason.DISABLED,
-                    lastError = null,
-                )
-                _status.value = stopped
-                activeJob = null
-                return@withLock stopped
-            }
-
-            if (!config.syncPinnedPlaylists && !config.syncLikedSongs) {
-                val stopped = SmartSyncStatus(
-                    isRunning = false,
-                    downloadedThisRun = 0,
-                    pendingTotal = 0,
-                    lastRunAtMs = persistedLastRun,
-                    lastStopReason = SmartSyncStopReason.NO_SOURCES,
-                    lastError = null,
-                )
-                _status.value = stopped
-                activeJob = null
-                return@withLock stopped
-            }
-
-            if (config.wifiOnly && downloadManager.isOnMeteredNetwork()) {
-                val stopped = SmartSyncStatus(
-                    isRunning = false,
-                    downloadedThisRun = 0,
-                    pendingTotal = 0,
-                    lastRunAtMs = persistedLastRun,
-                    lastStopReason = SmartSyncStopReason.METERED_NETWORK,
-                    lastError = null,
-                )
-                _status.value = stopped
-                activeJob = null
-                return@withLock stopped
-            }
-
-            _status.value = SmartSyncStatus(
-                isRunning = true,
-                downloadedThisRun = 0,
-                pendingTotal = 0,
-                lastRunAtMs = persistedLastRun,
-                lastStopReason = null,
-                lastError = null,
-            )
-
-            var downloadedThisRun = 0
-            var pendingTotal = 0
-            var stopReason: SmartSyncStopReason = SmartSyncStopReason.COMPLETED
-            var lastError: String? = null
-            var finalLastRunAtMs = persistedLastRun
-
+            var ownedDownloadManager: SonataDownloadManager? = null
+            var ownedRawEngine: SonataAndroidEngine? = null
             try {
+                val prefsStore = appContext.getSharedPreferences(SONATA_PREFS_NAME, Context.MODE_PRIVATE)
+                val persistedLastRun = prefsStore.getLong(KEY_LAST_RUN_MS, _status.value.lastRunAtMs)
+
+                val preferences = attachedPreferences ?: SonataPreferences(appContext)
+                val settings = preferences.ensureLoadedState()
+                val config = settings.toSmartSyncConfig()
+
+                if (!config.enabled) {
+                    val stopped = SmartSyncStatus(
+                        isRunning = false,
+                        downloadedThisRun = 0,
+                        pendingTotal = 0,
+                        lastRunAtMs = persistedLastRun,
+                        lastStopReason = SmartSyncStopReason.DISABLED,
+                        lastError = null,
+                    )
+                    _status.value = stopped
+                    return@withLock stopped
+                }
+
+                if (!config.syncPinnedPlaylists && !config.syncLikedSongs) {
+                    val stopped = SmartSyncStatus(
+                        isRunning = false,
+                        downloadedThisRun = 0,
+                        pendingTotal = 0,
+                        lastRunAtMs = persistedLastRun,
+                        lastStopReason = SmartSyncStopReason.NO_SOURCES,
+                        lastError = null,
+                    )
+                    _status.value = stopped
+                    return@withLock stopped
+                }
+
+                val downloadManager = attachedDownloadManager
+                    ?: SonataDownloadManager(appContext).also { ownedDownloadManager = it }
+
+                if (config.wifiOnly && downloadManager.isOnMeteredNetwork()) {
+                    val stopped = SmartSyncStatus(
+                        isRunning = false,
+                        downloadedThisRun = 0,
+                        pendingTotal = 0,
+                        lastRunAtMs = persistedLastRun,
+                        lastStopReason = SmartSyncStopReason.METERED_NETWORK,
+                        lastError = null,
+                    )
+                    _status.value = stopped
+                    return@withLock stopped
+                }
+
+                val engine = attachedEngine ?: NativeSonataEngineGateway(
+                    SonataAndroidEngine(
+                        configDir = appContext.filesDir.absolutePath,
+                        cacheDir = appContext.cacheDir.absolutePath,
+                    ).also { ownedRawEngine = it },
+                )
+
+                _status.value = SmartSyncStatus(
+                    isRunning = true,
+                    downloadedThisRun = 0,
+                    pendingTotal = 0,
+                    lastRunAtMs = persistedLastRun,
+                    lastStopReason = null,
+                    lastError = null,
+                )
+
+                var downloadedThisRun = 0
+                var pendingTotal = 0
+                var stopReason: SmartSyncStopReason = SmartSyncStopReason.COMPLETED
+                var lastError: String? = null
+                var finalLastRunAtMs = persistedLastRun
+
+                try {
                 // Ensure DownloadManager has loaded its persisted index before reading snapshots.
                 downloadManager.isDownloaded("")
 
@@ -409,6 +427,9 @@ object SmartOfflineSyncCoordinator {
                 }
 
                 val downloadedIds = downloadManager.downloads.value.mapTo(HashSet()) { it.videoId }
+                candidates.filter { it.track.id in downloadedIds }.forEach { candidate ->
+                    downloadManager.attachCollectionMembership(candidate.track.id, candidate.collectionId)
+                }
                 var currentBytes = downloadManager.totalBytes.value
                 val plan = SmartOfflineSyncPlanner.plan(
                     config = config,
@@ -487,6 +508,7 @@ object SmartOfflineSyncCoordinator {
                         }
 
                         if (result.isFailure &&
+                            result.exceptionOrNull() !is SonataDownloadManager.DownloadAlreadyInProgressException &&
                             !candidate.track.id.startsWith("jiosaavn:") &&
                             !candidate.track.id.startsWith("smb:") &&
                             !isSelfHostedId(candidate.track.id)
@@ -515,7 +537,7 @@ object SmartOfflineSyncCoordinator {
                             downloadedThisRun++
                             currentBytes = downloadManager.totalBytes.value
                             _status.update { it.copy(downloadedThisRun = downloadedThisRun) }
-                        } else {
+                        } else if (result.exceptionOrNull() !is SonataDownloadManager.DownloadAlreadyInProgressException) {
                             Log.w(
                                 TAG,
                                 "Smart sync track failed id=${candidate.track.id}: ${result.exceptionOrNull()?.message}",
@@ -528,37 +550,39 @@ object SmartOfflineSyncCoordinator {
                         prefsStore.edit().putLong(KEY_LAST_RUN_MS, finalLastRunAtMs).apply()
                     }
                 }
-            } catch (ce: CancellationException) {
-                stopReason = SmartSyncStopReason.CANCELLED
-                val cancelledStatus = SmartSyncStatus(
+                } catch (ce: CancellationException) {
+                    stopReason = SmartSyncStopReason.CANCELLED
+                    val cancelledStatus = SmartSyncStatus(
+                        isRunning = false,
+                        downloadedThisRun = downloadedThisRun,
+                        pendingTotal = pendingTotal,
+                        lastRunAtMs = finalLastRunAtMs,
+                        lastStopReason = stopReason,
+                        lastError = null,
+                    )
+                    _status.value = cancelledStatus
+                    throw ce
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Smart sync failed: ${t.message}")
+                    stopReason = SmartSyncStopReason.ERROR
+                    lastError = t.message
+                }
+
+                val finished = SmartSyncStatus(
                     isRunning = false,
                     downloadedThisRun = downloadedThisRun,
                     pendingTotal = pendingTotal,
                     lastRunAtMs = finalLastRunAtMs,
                     lastStopReason = stopReason,
-                    lastError = null,
+                    lastError = lastError,
                 )
-                _status.value = cancelledStatus
-                activeJob = null
-                throw ce
-            } catch (t: Throwable) {
-                Log.w(TAG, "Smart sync failed: ${t.message}")
-                stopReason = SmartSyncStopReason.ERROR
-                lastError = t.message
+                _status.value = finished
+                finished
             } finally {
                 activeJob = null
+                runCatching { ownedRawEngine?.close() }
+                ownedDownloadManager?.close()
             }
-
-            val finished = SmartSyncStatus(
-                isRunning = false,
-                downloadedThisRun = downloadedThisRun,
-                pendingTotal = pendingTotal,
-                lastRunAtMs = finalLastRunAtMs,
-                lastStopReason = stopReason,
-                lastError = lastError,
-            )
-            _status.value = finished
-            finished
         }
     }
 

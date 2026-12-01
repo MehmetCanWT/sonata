@@ -25,6 +25,9 @@ pub use translate::{
 use regex::Regex;
 use std::sync::OnceLock;
 
+/// Maximum lyrics payload size accepted by pure-Rust parsers (4 MiB).
+pub const MAX_LYRICS_INPUT_BYTES: usize = 4 * 1024 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LyricVoice {
     #[default]
@@ -420,15 +423,240 @@ pub fn has_advancing_timestamps(lines: &[LyricLine]) -> bool {
     max_ts > 0.0 && (lines.len() < 2 || distinct.len() >= 2)
 }
 
+/// Returns `true` for track-independent credit, section, watermark, or copyright lines.
+pub fn is_generic_credit_line(raw: &str) -> bool {
+    static RE_SECTION_LABEL: OnceLock<Regex> = OnceLock::new();
+    let trimmed = raw.trim().trim_start_matches('\u{FEFF}').trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    let re_section = RE_SECTION_LABEL.get_or_init(|| {
+        Regex::new(
+            r"(?i)^(?:\[(?:intro|outro|verse(?:\s*\d+)?|chorus(?:\s*\d+)?|pre-?chorus|post-?chorus|bridge|hook|interlude|instrumental|break|solo|refrain)\]|\((?:instrumental|interlude)\))$",
+        )
+        .unwrap()
+    });
+    if re_section.is_match(trimmed) {
+        return true;
+    }
+
+    let lower = trimmed.to_lowercase();
+    const WATERMARKS: &[&str] = &[
+        "qq音乐",
+        "酷狗音乐",
+        "网易云音乐",
+        "musixmatch",
+        "lyricfind",
+        "lrclib.net",
+        "lrc.red",
+        "megalobiz",
+        "syair.info",
+        "rentanadviser",
+        "此歌曲为没有填词的纯音乐",
+        "纯音乐，请欣赏",
+        "纯音乐,请欣赏",
+    ];
+    if WATERMARKS.iter().any(|wm| lower.contains(wm))
+        || lower == "pure music"
+        || lower.starts_with('©')
+        || lower.starts_with('℗')
+        || lower.starts_with("copyright ")
+        || lower.starts_with("all rights reserved")
+    {
+        return true;
+    }
+
+    if let Some(colon_pos) = trimmed.find([':', '：']) {
+        let key = trimmed[..colon_pos]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        const COLON_KEYS: &[&str] = &[
+            "artist",
+            "title",
+            "album",
+            "song",
+            "track",
+            "singer",
+            "vocal",
+            "vocals",
+            "lyricist",
+            "lyrics",
+            "composer",
+            "writer",
+            "author",
+            "producer",
+            "arranger",
+            "arrangement",
+            "mixing",
+            "mixed",
+            "mastering",
+            "mastered",
+            "recording",
+            "guitar",
+            "bass",
+            "drums",
+            "piano",
+            "keyboard",
+            "strings",
+            "backing vocals",
+            "credits",
+            "credit",
+            "source",
+            "uploader",
+            "lrc",
+            "sync",
+            "paroles",
+            "letra",
+            "söz",
+            "müzik",
+            "beste",
+            "düzenleme",
+            "aranje",
+            "yapımcı",
+            "prodüktör",
+            "vokal",
+            "op",
+            "sp",
+            "op/sp",
+            "ti",
+            "ar",
+            "al",
+            "by",
+        ];
+        if COLON_KEYS.contains(&key.as_str()) {
+            return true;
+        }
+    }
+
+    const CJK_CREDIT_PREFIXES: &[&str] = &[
+        "作词",
+        "作詞",
+        "作曲",
+        "编曲",
+        "編曲",
+        "词曲",
+        "詞曲",
+        "制作人",
+        "製作人",
+        "监制",
+        "監製",
+        "出品人",
+        "出品",
+        "发行",
+        "發行",
+        "演唱",
+        "原唱",
+        "翻唱",
+        "歌手",
+        "和声",
+        "和聲",
+        "混音工程",
+        "混音",
+        "母带工程",
+        "母带",
+        "母帶",
+        "录音",
+        "錄音",
+        "吉他",
+        "贝斯",
+        "鼓",
+        "键盘",
+        "鍵盤",
+        "弦乐",
+        "弦樂",
+        "统筹",
+        "統籌",
+        "企划",
+        "企劃",
+        "文案",
+        "封面",
+        "鸣谢",
+        "鳴謝",
+        "乐器",
+        "配唱",
+        "人声编辑",
+    ];
+    for prefix in CJK_CREDIT_PREFIXES {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            if rest.is_empty()
+                || rest.starts_with(':')
+                || rest.starts_with('：')
+                || rest.starts_with('/')
+                || rest.starts_with(char::is_whitespace)
+            {
+                return true;
+            }
+        }
+    }
+    for single in ["词", "詞", "曲"] {
+        if let Some(rest) = trimmed.strip_prefix(single) {
+            let r = rest.trim_start();
+            if r.starts_with(':') || r.starts_with('：') {
+                return true;
+            }
+        }
+    }
+
+    let normalized = norm_words(trimmed);
+    const PHRASE_PREFIXES: &[&str] = &[
+        "lyrics by",
+        "written by",
+        "produced by",
+        "composed by",
+        "music by",
+        "arranged by",
+        "mixed by",
+        "mastered by",
+        "recorded by",
+        "performed by",
+        "sung by",
+        "vocals by",
+        "synced by",
+        "synchronized by",
+        "lrc by",
+        "timing by",
+        "timed by",
+        "enhanced by",
+        "uploaded by",
+        "subtitles by",
+        "captions by",
+        "translated by",
+        "transcribed by",
+        "provided by",
+        "licensed by",
+        "courtesy of",
+        "paroles de",
+        "letra de",
+        "söz müzik",
+        "söz ve müzik",
+    ];
+    PHRASE_PREFIXES.iter().any(|phrase| {
+        normalized == *phrase
+            || normalized
+                .strip_prefix(phrase)
+                .is_some_and(|rest| rest.starts_with(' '))
+    })
+}
+
 /// Parses TTML XML, standard/Enhanced LRC (including `[offset:ms]`), or plain text lyrics.
+/// Returns `LyricsState::NotFound` if the input is empty or exceeds [`MAX_LYRICS_INPUT_BYTES`].
 pub fn parse_lyrics_auto(raw: &str) -> LyricsState {
+    if raw.len() > MAX_LYRICS_INPUT_BYTES {
+        return LyricsState::NotFound;
+    }
     let cleaned = raw.trim().trim_start_matches('\u{FEFF}').trim();
     if cleaned.is_empty() {
         return LyricsState::NotFound;
     }
     if cleaned.starts_with('<') && cleaned.contains("<tt") {
         if let Some(lines) = ttml::parse_ttml(cleaned) {
-            let split = split_inline_background_vocals(lines);
+            let split: Vec<LyricLine> = split_inline_background_vocals(lines)
+                .into_iter()
+                .filter(|line| !is_generic_credit_line(&line.text))
+                .collect();
             if has_advancing_timestamps(&split) {
                 return LyricsState::Synced(split);
             }
@@ -442,7 +670,10 @@ pub fn parse_lyrics_auto(raw: &str) -> LyricsState {
             }
         }
     }
-    let synced = parse_lrc(cleaned);
+    let synced: Vec<LyricLine> = parse_lrc(cleaned)
+        .into_iter()
+        .filter(|line| !is_generic_credit_line(&line.text))
+        .collect();
     if !synced.is_empty() {
         if has_advancing_timestamps(&synced) {
             return LyricsState::Synced(synced);
@@ -459,7 +690,7 @@ pub fn parse_lyrics_auto(raw: &str) -> LyricsState {
     let plain: Vec<String> = cleaned
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty())
+        .filter(|line| !line.is_empty() && !is_generic_credit_line(line))
         .map(str::to_string)
         .collect();
     if plain.is_empty() {
@@ -470,7 +701,11 @@ pub fn parse_lyrics_auto(raw: &str) -> LyricsState {
 }
 
 /// Parses standard LRC `[mm:ss.xx]` / `[mm:ss:xx]` and Enhanced A2 LRC `<mm:ss.xx>` content.
+/// Returns an empty vector if `raw` exceeds [`MAX_LYRICS_INPUT_BYTES`].
 pub fn parse_lrc(raw: &str) -> Vec<LyricLine> {
+    if raw.len() > MAX_LYRICS_INPUT_BYTES {
+        return Vec::new();
+    }
     static RE_LINE: OnceLock<Regex> = OnceLock::new();
     static RE_WORD_TAG: OnceLock<Regex> = OnceLock::new();
     static RE_OFFSET: OnceLock<Regex> = OnceLock::new();
@@ -1225,5 +1460,51 @@ mod tests {
         assert!((lines[0].words[1].start_secs - 11.25).abs() < 0.01);
         assert!((lines[1].words[0].start_secs - 70.5).abs() < 0.01);
         assert!((lines[1].words[1].start_secs - 71.25).abs() < 0.01);
+    }
+
+    #[test]
+    fn filters_generic_credits_and_watermarks_without_false_positives() {
+        assert!(is_generic_credit_line("作词 : Test Writer"));
+        assert!(is_generic_credit_line("作曲：Test Composer"));
+        assert!(is_generic_credit_line("编曲 : Test Arranger"));
+        assert!(is_generic_credit_line("制作人 : Test Producer"));
+        assert!(is_generic_credit_line("混音：Test Engineer"));
+        assert!(is_generic_credit_line("词：Test"));
+        assert!(is_generic_credit_line("曲：Test"));
+        assert!(is_generic_credit_line("Synced by testuser"));
+        assert!(is_generic_credit_line("LRC by testuser"));
+        assert!(is_generic_credit_line("Söz: Test Writer"));
+        assert!(is_generic_credit_line("Müzik: Test Composer"));
+        assert!(is_generic_credit_line("[Intro]"));
+        assert!(is_generic_credit_line("[Verse 1]"));
+        assert!(is_generic_credit_line("QQ音乐"));
+        assert!(is_generic_credit_line("© 2026 Test Label"));
+
+        assert!(!is_generic_credit_line("Artist of my heart"));
+        assert!(!is_generic_credit_line("Music makes me lose control"));
+        assert!(!is_generic_credit_line("Title wave in the night"));
+
+        let auto = parse_lyrics_auto(
+            "[00:00.50] 作词 : Test Writer\n[00:01.00] Synced by testuser\n[00:02.00] [Intro]\n[00:08.00] Artist of my heart\n[00:14.00] Music makes me lose control\n",
+        );
+        match auto {
+            LyricsState::Synced(lines) => {
+                assert_eq!(lines.len(), 2);
+                assert_eq!(lines[0].text, "Artist of my heart");
+                assert_eq!(lines[1].text, "Music makes me lose control");
+            }
+            other => panic!("expected Synced lines, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_lyrics_auto_and_parse_lrc_reject_oversized_inputs() {
+        let oversized = "a".repeat(MAX_LYRICS_INPUT_BYTES + 1);
+        assert!(matches!(
+            parse_lyrics_auto(&oversized),
+            LyricsState::NotFound
+        ));
+        assert!(parse_lrc(&oversized).is_empty());
+        assert!(ttml::parse_ttml(&oversized).is_none());
     }
 }

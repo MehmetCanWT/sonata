@@ -128,13 +128,20 @@ pub fn format_mixing_status_badge(
     };
     parts.push(kind_label);
     if let (Some(out_bpm), Some(in_bpm)) = (mixing.out_bpm, mixing.in_bpm) {
-        parts.push(format!(
-            "{}→{} BPM",
-            out_bpm.round() as u32,
-            in_bpm.round() as u32
-        ));
+        if out_bpm.is_finite() && in_bpm.is_finite() && out_bpm > 0.0 && in_bpm > 0.0 {
+            parts.push(format!(
+                "{}→{} BPM",
+                out_bpm.round() as u32,
+                in_bpm.round() as u32
+            ));
+        }
     }
-    let pct = (mixing.progress.clamp(0.0, 1.0) * 100.0).round() as u8;
+    let progress = if mixing.progress.is_finite() {
+        mixing.progress.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let pct = (progress * 100.0).round() as u8;
     parts.push(format!("{pct}%"));
     parts.join(" · ")
 }
@@ -307,6 +314,31 @@ pub fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     app.ui_rects.lyrics_box = inner;
     frame.render_widget(block, area);
 
+    if area.width >= 24 && area.height >= 2 {
+        let minus_rect = Rect {
+            x: area.x + area.width.saturating_sub(8),
+            y: area.y,
+            width: 3,
+            height: 1,
+        };
+        let plus_rect = Rect {
+            x: area.x + area.width.saturating_sub(4),
+            y: area.y,
+            width: 3,
+            height: 1,
+        };
+        frame.render_widget(
+            Paragraph::new("[-]").style(Style::default().fg(app.theme.muted)),
+            minus_rect,
+        );
+        frame.render_widget(
+            Paragraph::new("[+]").style(Style::default().fg(app.theme.muted)),
+            plus_rect,
+        );
+        app.ui_rects.ctrl_lyrics_offset_minus = minus_rect;
+        app.ui_rects.ctrl_lyrics_offset_plus = plus_rect;
+    }
+
     if inner.height == 0 || inner.width == 0 {
         return;
     }
@@ -392,77 +424,93 @@ pub fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 app.lyrics_changed_at = std::time::Instant::now();
             }
 
-            #[derive(Clone)]
-            enum TuiVisualRow {
-                Gap,
-                Primary {
-                    line_idx: usize,
-                    start: usize,
-                    end: usize,
-                },
-                Secondary {
-                    line_idx: usize,
-                    text: String,
-                },
-            }
-
-            // Build invariant flattened visual rows (word-wrapped cleanly with uniform spacing so
-            // rows never jump or reflow when a verse becomes active).
             let use_gaps = visible_rows >= 9;
-            let clean_texts: Vec<String> = lines
-                .iter()
-                .map(|item| {
-                    let clean = super::sanitize_tui_text(item.text.trim());
-                    if clean.is_empty() {
-                        "♪".to_string()
-                    } else {
-                        clean
-                    }
-                })
-                .collect();
-            let mut visual_rows: Vec<TuiVisualRow> = Vec::with_capacity(lines.len() * 3);
-            let mut focus_start_row = 0usize;
-            let mut focus_row_count = 1usize;
+            let lines_ptr = lines.as_ptr() as usize;
+            let lines_len = lines.len();
+            let cache_hit = app.lyrics_layout_cache.as_ref().is_some_and(|c| {
+                c.play_seq == app.play_seq
+                    && c.lyrics_rev == app.lyrics_cache_rev
+                    && c.inner_width == inner.width
+                    && c.use_gaps == use_gaps
+                    && c.lines_ptr == lines_ptr
+                    && c.lines_len == lines_len
+            });
+            if !cache_hit {
+                let clean_texts: Vec<String> = lines
+                    .iter()
+                    .map(|item| {
+                        let clean = super::sanitize_tui_text(item.text.trim());
+                        if clean.is_empty() {
+                            "♪".to_string()
+                        } else {
+                            clean
+                        }
+                    })
+                    .collect();
+                let mut visual_rows: Vec<crate::app::TuiVisualRow> =
+                    Vec::with_capacity(lines.len() * 3);
+                let mut focus_bounds: Vec<(usize, usize)> = Vec::with_capacity(lines.len());
 
-            for (i, item) in lines.iter().enumerate() {
-                let text = clean_texts[i].as_str();
-                let ranges = wrap_char_ranges(text, inner.width);
-                let line_row_start = visual_rows.len();
-                for (cs, ce) in ranges {
-                    visual_rows.push(TuiVisualRow::Primary {
-                        line_idx: i,
-                        start: cs,
-                        end: ce,
-                    });
-                }
-                if !item.text.trim().is_empty() {
-                    let (rom, tr) = secondary_lyric_slices(
-                        i,
-                        text,
-                        app.romanized_lyrics.as_deref(),
-                        app.translated_lyrics.as_deref(),
-                    );
-                    for sec in [rom, tr].into_iter().flatten() {
-                        let clean_sec = super::sanitize_tui_text(sec);
-                        for (cs, ce) in wrap_char_ranges(&clean_sec, inner.width) {
-                            let slice = char_slice_bounds(&clean_sec, cs, ce).to_string();
-                            if !slice.is_empty() {
-                                visual_rows.push(TuiVisualRow::Secondary {
-                                    line_idx: i,
-                                    text: slice,
-                                });
+                for (i, item) in lines.iter().enumerate() {
+                    let text = clean_texts[i].as_str();
+                    let ranges = wrap_char_ranges(text, inner.width);
+                    let line_row_start = visual_rows.len();
+                    for (cs, ce) in ranges {
+                        visual_rows.push(crate::app::TuiVisualRow::Primary {
+                            line_idx: i,
+                            start: cs,
+                            end: ce,
+                        });
+                    }
+                    if !item.text.trim().is_empty() {
+                        let (rom, tr) = secondary_lyric_slices(
+                            i,
+                            text,
+                            app.romanized_lyrics.as_deref(),
+                            app.translated_lyrics.as_deref(),
+                        );
+                        for sec in [rom, tr].into_iter().flatten() {
+                            let clean_sec = super::sanitize_tui_text(sec);
+                            for (cs, ce) in wrap_char_ranges(&clean_sec, inner.width) {
+                                let slice = char_slice_bounds(&clean_sec, cs, ce).to_string();
+                                if !slice.is_empty() {
+                                    visual_rows.push(crate::app::TuiVisualRow::Secondary {
+                                        line_idx: i,
+                                        text: slice,
+                                    });
+                                }
                             }
                         }
                     }
+                    let count = visual_rows.len().saturating_sub(line_row_start).max(1);
+                    focus_bounds.push((line_row_start, count));
+                    if use_gaps && i + 1 < lines.len() {
+                        visual_rows.push(crate::app::TuiVisualRow::Gap);
+                    }
                 }
-                if i == focus_idx {
-                    focus_start_row = line_row_start;
-                    focus_row_count = visual_rows.len().saturating_sub(line_row_start).max(1);
-                }
-                if use_gaps && i + 1 < lines.len() {
-                    visual_rows.push(TuiVisualRow::Gap);
-                }
+                app.lyrics_layout_cache = Some(crate::app::TuiLyricsLayoutCache {
+                    play_seq: app.play_seq,
+                    lyrics_rev: app.lyrics_cache_rev,
+                    inner_width: inner.width,
+                    use_gaps,
+                    lines_ptr,
+                    lines_len,
+                    clean_texts,
+                    visual_rows,
+                    focus_bounds,
+                });
             }
+            let cached_layout = app
+                .lyrics_layout_cache
+                .as_ref()
+                .expect("lyrics layout cache populated");
+            let clean_texts = &cached_layout.clean_texts;
+            let visual_rows = &cached_layout.visual_rows;
+            let (focus_start_row, focus_row_count) = cached_layout
+                .focus_bounds
+                .get(focus_idx)
+                .copied()
+                .unwrap_or((0, 1));
 
             // Critically damped spring glides the viewport smoothly into center ahead of the beat.
             let focus_center = focus_start_row as f32 + (focus_row_count as f32 - 1.0) * 0.5;
@@ -515,15 +563,26 @@ pub fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 }
                 let row_item = &visual_rows[doc_idx as usize];
                 let line_idx = match row_item {
-                    TuiVisualRow::Gap => {
+                    crate::app::TuiVisualRow::Gap => {
                         rendered.push(Line::raw(""));
                         continue;
                     }
-                    TuiVisualRow::Primary { line_idx, .. }
-                    | TuiVisualRow::Secondary { line_idx, .. } => *line_idx,
+                    crate::app::TuiVisualRow::Primary { line_idx, .. }
+                    | crate::app::TuiVisualRow::Secondary { line_idx, .. } => *line_idx,
                 };
 
                 let item = &lines[line_idx];
+                if inner.width > 0 {
+                    app.ui_rects.lyrics_rows.push((
+                        Rect {
+                            x: inner.x,
+                            y: inner.y + sy as u16,
+                            width: inner.width,
+                            height: 1,
+                        },
+                        item.time_secs,
+                    ));
+                }
                 let text = clean_texts[line_idx].as_str();
 
                 // Continuous floating-point screen coordinate drives liquid 60 FPS luminance flow.
@@ -542,8 +601,8 @@ pub fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 let is_active = active == Some(line_idx);
                 let is_active_bg = active_bg_indices.contains(&line_idx);
                 match row_item {
-                    TuiVisualRow::Gap => rendered.push(Line::raw("")),
-                    TuiVisualRow::Secondary { text: sec_text, .. } => {
+                    crate::app::TuiVisualRow::Gap => rendered.push(Line::raw("")),
+                    crate::app::TuiVisualRow::Secondary { text: sec_text, .. } => {
                         let base_fg = if is_active || is_active_bg {
                             blend_color(app.theme.lyrics_inactive, app.theme.lyrics_active, 0.45)
                         } else {
@@ -569,7 +628,7 @@ pub fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                         }
                         rendered.push(Line::from(Span::styled(sec_text.clone(), style)));
                     }
-                    TuiVisualRow::Primary {
+                    crate::app::TuiVisualRow::Primary {
                         start: row_c_start,
                         end: row_c_end,
                         ..
@@ -1461,5 +1520,21 @@ mod tests {
             .map(|x| term.backend().buffer()[(x, 13)].symbol())
             .collect();
         assert!(!idle_bottom.contains("Mixing"));
+
+        let nan_mixing = MixingState {
+            active: true,
+            kind: "beat_sync".to_string(),
+            outgoing_title: "Test A".to_string(),
+            incoming_title: "Test B".to_string(),
+            progress: f32::NAN,
+            duration_secs: 6.0,
+            out_bpm: Some(f64::NAN),
+            in_bpm: Some(128.0),
+            current_tempo_ratio: 1.0,
+            loop_bars: None,
+        };
+        let badge = super::format_mixing_status_badge(AppLanguage::En, &nan_mixing);
+        assert!(!badge.contains("BPM"));
+        assert!(badge.ends_with("0%"));
     }
 }

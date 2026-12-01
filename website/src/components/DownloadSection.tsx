@@ -89,8 +89,10 @@ export function DownloadSection({ t, release }: DownloadSectionProps) {
   const obtainiumRepo = "https://github.com/MehmetCanWT/sonata";
   const obtainiumFilter = "Sonata-.*-arm64\\.apk$";
 
-  const rustBuildCmd =
-    "cargo build --release --locked -p sonata-tui -p sonata-desktop";
+  const rustBuildCmd = [
+    "npm --prefix desktop-ui ci && npm --prefix desktop-ui run build",
+    "cargo build --release --locked -p sonata-tui -p sonata-desktop",
+  ].join("\n");
   const androidBuildCmd = [
     "rustup target add aarch64-linux-android",
     "cargo ndk -t arm64-v8a -P 31 -o android/app/src/main/jniLibs build -p sonata-android --release --locked",
@@ -205,25 +207,25 @@ export function DownloadSection({ t, release }: DownloadSectionProps) {
                     <Button variant="default" asChild>
                       <a href={release.assets.linuxAppImage}>
                         <Download data-icon="inline-start" />
-                        AppImage (x86_64)
+                        {t.download.linux.appImageLabel}
                       </a>
                     </Button>
                     <Button variant="outline" asChild>
                       <a href={release.assets.linuxDeb}>
                         <Download data-icon="inline-start" />
-                        Debian / Ubuntu (.deb)
+                        {t.download.linux.debLabel}
                       </a>
                     </Button>
                     <Button variant="outline" asChild>
                       <a href={release.assets.linuxRpm}>
                         <Download data-icon="inline-start" />
-                        Fedora / RPM (.rpm)
+                        {t.download.linux.rpmLabel}
                       </a>
                     </Button>
                     <Button variant="outline" asChild>
                       <a href={release.assets.linuxTarGz}>
                         <Download data-icon="inline-start" />
-                        Archive (.tar.gz)
+                        {t.download.linux.tarballLabel}
                       </a>
                     </Button>
                   </div>

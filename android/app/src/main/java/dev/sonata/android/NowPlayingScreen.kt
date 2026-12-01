@@ -3,118 +3,58 @@
  */
 package dev.sonata.android
 
-import android.Manifest
 import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.os.Bundle
 import android.view.WindowManager
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.animateScrollBy
-import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.CornerBasedShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import dev.sonata.android.ui.i18n.LocalSonataStrings
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import coil3.network.okhttp.OkHttpNetworkFetcherFactory
-import okhttp3.Dispatcher
-import okhttp3.OkHttpClient
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -122,154 +62,54 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathFillType
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.ContentDrawScope
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.path
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.media3.common.Player
-import coil3.ImageLoader
-import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
-import coil3.disk.DiskCache
-import coil3.disk.directory
-import coil3.memory.MemoryCache
-import coil3.request.allowHardware
 import coil3.request.crossfade
-import coil3.size.Precision
-import dev.sonata.android.backdrop.backdrops.LayerBackdrop
 import dev.sonata.android.backdrop.backdrops.layerBackdrop
 import dev.sonata.android.backdrop.backdrops.rememberLayerBackdrop
-import dev.sonata.android.floatingtabbar.FloatingTabBar
-import dev.sonata.android.floatingtabbar.FloatingTabBarDefaults
-import dev.sonata.android.floatingtabbar.FloatingTabBarInlineBehavior
-import dev.sonata.android.floatingtabbar.FloatingTabBarScrollConnection
-import dev.sonata.android.floatingtabbar.rememberFloatingTabBarScrollConnection
-import dev.sonata.android.ui.ArtistCollageArt
-import dev.sonata.android.ui.BAR_GUTTER
-import dev.sonata.android.ui.BottomFadeScrim
 import dev.sonata.android.ui.CARD_ART_PX
 import dev.sonata.android.ui.CircleGlyph
-import dev.sonata.android.ui.DynamicMoonLogo
-import dev.sonata.android.ui.FLOATING_BAR_MAX_WIDTH
 import dev.sonata.android.ui.FullArtworkBlurBackdrop
-import dev.sonata.android.ui.HEADER_ART_PX
 import dev.sonata.android.ui.HERO_FADE_FRACTION
 import dev.sonata.android.ui.HERO_FADE_STOPS
-import dev.sonata.android.ui.LYRIC_SYNC_LEAD_MS
-import dev.sonata.android.ui.LosslessLabel
-import dev.sonata.android.ui.LyricsSkeleton
 import dev.sonata.android.ui.MarqueeText
 import dev.sonata.android.ui.MeshGradientBackground
-import dev.sonata.android.ui.MeshPalette
-import dev.sonata.android.ui.MoodGenreSleeve
-import dev.sonata.android.ui.MoodTile
-import dev.sonata.android.ui.PAGE_GUTTER
 import dev.sonata.android.ui.PLAYER_ART_PX
-import dev.sonata.android.ui.PillSegmentedControl
 import dev.sonata.android.ui.ROW_ART_PX
-import dev.sonata.android.ui.ReleaseArt
-import dev.sonata.android.ui.ReplayCreditCard
-import dev.sonata.android.ui.SHELF_CARD_WIDTH
-import dev.sonata.android.ui.SearchField
 import dev.sonata.android.ui.SonataIcons
+import dev.sonata.android.viewmodel.LyricsUiState
+import dev.sonata.android.viewmodel.PlaybackUiState
+import dev.sonata.android.viewmodel.VideoModeUiState
 import dev.sonata.android.ui.sonataThemeAccent
-import dev.sonata.android.ui.SonataShimmerHost
-import dev.sonata.android.ui.SonataTheme
-import dev.sonata.android.ui.theme.LunariaColors
-import dev.sonata.android.ui.theme.LocalLunariaColors
-import dev.sonata.android.ui.theme.drawThemeAtmosphericBackdrop
-import dev.sonata.android.ui.SweptKaraokeLyricText
-import dev.sonata.android.ui.SystemBarIcons
-import dev.sonata.android.ui.ThinSlider
-import dev.sonata.android.ui.TopFadeBlur
-import dev.sonata.android.ui.TopPickMood
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.artworkMemoryCacheKey
-import dev.sonata.android.ui.detailSkeleton
-import dev.sonata.android.ui.feedSkeleton
-import dev.sonata.android.ui.recentlyPlayedSkeleton
 import dev.sonata.android.ui.rememberArtworkPalette
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberSafeTopInset
 import dev.sonata.android.ui.rememberSmoothLyricClock
 import dev.sonata.android.ui.toMeshPalette
-import dev.sonata.android.ui.topPicksSkeleton
 import dev.sonata.android.data.ActiveDownload
-import dev.sonata.android.data.AudioPipelineInfo
 import dev.sonata.android.data.CanvasMedia
-import dev.sonata.android.data.CanvasResolver
-import dev.sonata.android.data.DesignTheme
-import dev.sonata.android.data.DownloadedTrackRecord
 import dev.sonata.android.data.PlayerBackdropMode
 import dev.sonata.android.data.SonataSettingsState
-import dev.sonata.android.data.SonataThumbnailInterceptor
-import dev.sonata.android.data.ThemeMode
 import dev.sonata.android.playback.mapMusicToVideoMs
 import dev.sonata.android.playback.mapVideoToMusicMs
-import dev.sonata.android.ui.components.AddToPlaylistSheet
-import dev.sonata.android.ui.components.HeldContextMenu
-import dev.sonata.android.ui.components.HeldContextTarget
-import dev.sonata.android.ui.components.ScrollActivityTracker
-import dev.sonata.android.ui.components.SonataArtistCircleCard
-import dev.sonata.android.ui.components.SonataDiscoveryStationArt
-import dev.sonata.android.ui.components.SonataEditorialCard
-import dev.sonata.android.ui.components.SonataLastPlayedSquareCard
-import dev.sonata.android.ui.components.SonataPersonalStationArt
-import dev.sonata.android.ui.components.SonataSplitHeroHeader
-import dev.sonata.android.ui.components.TrackOptionsMenu
-import dev.sonata.android.ui.components.UserMenuSheet
-import dev.sonata.android.ui.lyrics.EnhancedLyricsPanel
-import dev.sonata.android.ui.player.AudioControlsSheet
-import dev.sonata.android.ui.player.AudioPipelineModal
 import dev.sonata.android.ui.player.BakedArtworkMeshBackdrop
 import dev.sonata.android.ui.player.CanvasVideoSurface
 import dev.sonata.android.ui.player.CurrentLyricStrip
@@ -280,30 +120,8 @@ import dev.sonata.android.ui.player.NowPlayingQueuePanel
 import dev.sonata.android.ui.player.NowPlayingScrubberAndTransportBlock
 import dev.sonata.android.ui.player.NowPlayingTopHandleAndModeBar
 import dev.sonata.android.ui.player.NowPlayingUpdateDialog
-import dev.sonata.android.ui.player.SleepTimerSheet
-import dev.sonata.android.ui.screens.ArtistReleaseItem
-import dev.sonata.android.ui.screens.ArtistScreen
-import dev.sonata.android.ui.screens.ArtistScreenData
-import dev.sonata.android.ui.screens.ArtistSimilarItem
-import dev.sonata.android.ui.screens.ArtistTrackItem
-import dev.sonata.android.ui.screens.DownloadsManagerSheet
-import dev.sonata.android.ui.screens.RadioMixesScreen
-import dev.sonata.android.ui.screens.SonataSettingsScreen
-import dev.sonata.android.ui.theme.SonataRadioWavesIcon
-import dev.sonata.android.ui.theme.SonataTabIconSize
-import dev.sonata.android.ui.trackColumnWidth
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
-import uniffi.sonata_android.AndroidAccountProfile
-import uniffi.sonata_android.AndroidArtistPage
-import uniffi.sonata_android.AndroidHomeCard
-import uniffi.sonata_android.AndroidHomeCardKind
-import uniffi.sonata_android.AndroidHomeShelf
-import uniffi.sonata_android.AndroidLyricLine
-import uniffi.sonata_android.AndroidPlaylist
 import uniffi.sonata_android.AndroidTrack
 import uniffi.sonata_android.AndroidUpdateInfo
-import java.io.File
 import kotlin.math.roundToInt
 
 
@@ -339,7 +157,10 @@ internal val LocalNowPlayingExtras = androidx.compose.runtime.compositionLocalOf
 @Composable
 internal fun NowPlayingScreen(
     track: AndroidTrack,
-    state: SonataUiState,
+    playbackState: PlaybackUiState,
+    lyricsState: LyricsUiState,
+    videoState: VideoModeUiState,
+    isLiked: Boolean,
     settings: SonataSettingsState,
     currentCanvas: CanvasMedia?,
     audioPipelineSummary: String?,
@@ -441,8 +262,7 @@ internal fun NowPlayingScreen(
         BackHandler { showPlayerOptions = false }
     }
 
-    val panelOpen = state.showLyrics || showQueue
-    val isLiked = track.id in state.likedTrackIds
+    val panelOpen = lyricsState.showLyrics || showQueue
     val palette = rememberArtworkPalette(
         artworkUrl = track.thumbnailUrl,
         dark = true,
@@ -452,22 +272,22 @@ internal fun NowPlayingScreen(
     // Reads PlaybackClockState strictly inside withFrameNanos / snapshotFlow -> 0 recompositions here.
     val smoothClockMs = rememberSmoothLyricClock(
         clock = clock,
-        isPlaying = state.isPlaying,
-        isBuffering = state.isBuffering,
+        isPlaying = playbackState.isPlaying,
+        isBuffering = playbackState.isBuffering,
         fpsLimit = settings.fpsLimit,
         trackKey = track.id,
         playbackSpeed = settings.playbackSpeed,
     )
     val effectiveLyricClockMs = remember(
         smoothClockMs,
-        state.videoModeEnabled,
-        state.musicVideoCandidate,
+        videoState.videoModeEnabled,
+        videoState.musicVideoCandidate,
     ) {
         derivedStateOf {
-            if (state.videoModeEnabled) {
+            if (videoState.videoModeEnabled) {
                 mapVideoToMusicMs(
                     videoMs = smoothClockMs.value,
-                    segments = state.musicVideoCandidate?.syncSegments.orEmpty(),
+                    segments = videoState.musicVideoCandidate?.syncSegments.orEmpty(),
                 )
             } else {
                 smoothClockMs.value
@@ -475,10 +295,10 @@ internal fun NowPlayingScreen(
         }
     }
     val lyricSeekTo: (Long) -> Unit = { musicPosMs ->
-        val mappedPosMs = if (state.videoModeEnabled) {
+        val mappedPosMs = if (videoState.videoModeEnabled) {
             mapMusicToVideoMs(
                 musicMs = musicPosMs,
-                segments = state.musicVideoCandidate?.syncSegments.orEmpty(),
+                segments = videoState.musicVideoCandidate?.syncSegments.orEmpty(),
             )
         } else {
             musicPosMs
@@ -498,24 +318,24 @@ internal fun NowPlayingScreen(
     val isLandscapePlayer = screenWidth > screenHeight && screenWidth >= 560.dp
     val compactLandscape = isLandscapePlayer && screenHeight < 440.dp
     // Portrait viewports use full-bleed hero artwork unless user switches to framed cover art or video mode.
-    val playerFillsWindow = !isLandscapePlayer && settings.fullScreenCoverArt && !state.videoModeEnabled
+    val playerFillsWindow = !isLandscapePlayer && settings.fullScreenCoverArt && !videoState.videoModeEnabled
     val showPortraitHero = playerFillsWindow && !panelOpen
 
     val playerView = androidx.compose.ui.platform.LocalView.current
-    DisposableEffect(settings.hideStatusBarInPlayer, state.videoModeEnabled, playerView) {
+    DisposableEffect(settings.hideStatusBarInPlayer, videoState.videoModeEnabled, playerView) {
         val window = (playerView.context as? android.app.Activity)?.window
         val insetsController = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, playerView) }
         if (settings.hideStatusBarInPlayer) {
             insetsController?.hide(androidx.core.view.WindowInsetsCompat.Type.statusBars())
         }
-        if (state.videoModeEnabled) {
+        if (videoState.videoModeEnabled) {
             window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         onDispose {
             if (settings.hideStatusBarInPlayer) {
                 insetsController?.show(androidx.core.view.WindowInsetsCompat.Type.statusBars())
             }
-            if (state.videoModeEnabled) {
+            if (videoState.videoModeEnabled) {
                 window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
         }
@@ -568,7 +388,7 @@ internal fun NowPlayingScreen(
     val coverScale by animateFloatAsState(
         targetValue = when {
             scrubbing -> 0.94f
-            state.isPlaying -> 1.0f
+            playbackState.isPlaying -> 1.0f
             else -> 0.88f
         },
         animationSpec = tween(
@@ -584,8 +404,8 @@ internal fun NowPlayingScreen(
         modifier = Modifier
             .fillMaxSize()
             .offset { IntOffset(0, dragOffsetY.roundToInt().coerceAtLeast(0)) }
-            .pointerInput(onDismiss, state.videoFullscreen) {
-                if (state.videoFullscreen) return@pointerInput
+            .pointerInput(onDismiss, videoState.videoFullscreen) {
+                if (videoState.videoFullscreen) return@pointerInput
                 detectVerticalDragGestures(
                     onVerticalDrag = { change, amount ->
                         change.consume()
@@ -632,7 +452,7 @@ internal fun NowPlayingScreen(
             } else {
                 MeshGradientBackground(
                     palette = palette.toMeshPalette(),
-                    paused = !state.isPlaying || !settings.animatedArtwork || settings.reduceAnimation,
+                    paused = !playbackState.isPlaying || !settings.animatedArtwork || settings.reduceAnimation,
                     trackKey = track.id,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -696,12 +516,12 @@ internal fun NowPlayingScreen(
                 }
                 if (settings.animatedArtwork &&
                     currentCanvas != null &&
-                    !state.videoModeEnabled &&
-                    !state.videoLoading
+                    !videoState.videoModeEnabled &&
+                    !videoState.videoLoading
                 ) {
                     CanvasVideoSurface(
                         media = currentCanvas,
-                        isVisible = showPortraitHero && state.isPlaying,
+                        isVisible = showPortraitHero && playbackState.isPlaying,
                         preferPortrait = true,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -745,9 +565,9 @@ internal fun NowPlayingScreen(
         ) {
             NowPlayingTopHandleAndModeBar(
                 topHandleStripHeight = topHandleStripHeight,
-                showModePill = state.musicVideoCandidate != null || state.videoModeEnabled,
-                videoModeEnabled = state.videoModeEnabled,
-                videoLoading = state.videoLoading,
+                showModePill = videoState.musicVideoCandidate != null || videoState.videoModeEnabled,
+                videoModeEnabled = videoState.videoModeEnabled,
+                videoLoading = videoState.videoLoading,
                 connectDeviceName = connectDeviceName,
                 onOpenConnectDevices = onOpenConnectDevices,
                 onDismiss = onDismiss,
@@ -775,7 +595,9 @@ internal fun NowPlayingScreen(
             if (isLandscapePlayer) {
                 NowPlayingLandscapeLayout(
                     track = track,
-                    state = state,
+                    playbackState = playbackState,
+                    lyricsState = lyricsState,
+                    videoState = videoState,
                     clock = clock,
                     showQueue = showQueue,
                     isLiked = isLiked,
@@ -796,15 +618,15 @@ internal fun NowPlayingScreen(
                     onToggleQueue = {
                         val openingQueue = !showQueue
                         showQueue = openingQueue
-                        if (openingQueue && state.showLyrics) onToggleLyrics()
+                        if (openingQueue && lyricsState.showLyrics) onToggleLyrics()
                     },
                     onClosePanels = {
                         if (showQueue) showQueue = false
-                        if (state.showLyrics) onToggleLyrics()
+                        if (lyricsState.showLyrics) onToggleLyrics()
                     },
                     onOpenLyrics = {
                         showQueue = false
-                        if (!state.showLyrics) onToggleLyrics()
+                        if (!lyricsState.showLyrics) onToggleLyrics()
                     },
                     onToggleStar = onToggleStar,
                     onTogglePlayPause = onTogglePlayPause,
@@ -820,7 +642,9 @@ internal fun NowPlayingScreen(
             } else {
                 NowPlayingPortraitLayout(
                     track = track,
-                    state = state,
+                    playbackState = playbackState,
+                    lyricsState = lyricsState,
+                    videoState = videoState,
                     clock = clock,
                     showQueue = showQueue,
                     panelOpen = panelOpen,
@@ -847,15 +671,15 @@ internal fun NowPlayingScreen(
                     onToggleQueue = {
                         val openingQueue = !showQueue
                         showQueue = openingQueue
-                        if (openingQueue && state.showLyrics) onToggleLyrics()
+                        if (openingQueue && lyricsState.showLyrics) onToggleLyrics()
                     },
                     onClosePanels = {
                         if (showQueue) showQueue = false
-                        if (state.showLyrics) onToggleLyrics()
+                        if (lyricsState.showLyrics) onToggleLyrics()
                     },
                     onOpenLyrics = {
                         showQueue = false
-                        if (!state.showLyrics) onToggleLyrics()
+                        if (!lyricsState.showLyrics) onToggleLyrics()
                     },
                     onToggleStar = onToggleStar,
                     onTogglePlayPause = onTogglePlayPause,
@@ -874,7 +698,8 @@ internal fun NowPlayingScreen(
 
         NowPlayingOverlays(
             track = track,
-            state = state,
+            playbackState = playbackState,
+            videoState = videoState,
             settings = settings,
             clock = clock,
             isLiked = isLiked,
@@ -1008,7 +833,9 @@ internal fun MixingStatusPill(
 @Composable
 internal fun NowPlayingLandscapeLayout(
     track: AndroidTrack,
-    state: SonataUiState,
+    playbackState: PlaybackUiState,
+    lyricsState: LyricsUiState,
+    videoState: VideoModeUiState,
     clock: PlaybackClockState,
     showQueue: Boolean,
     isLiked: Boolean,
@@ -1040,7 +867,7 @@ internal fun NowPlayingLandscapeLayout(
     val density = LocalDensity.current
     val activePane = when {
         showQueue -> 2
-        state.showLyrics -> 1
+        lyricsState.showLyrics -> 1
         else -> 0
     }
     val colPadding = if (compactLandscape) 20.dp else 30.dp
@@ -1079,12 +906,12 @@ internal fun NowPlayingLandscapeLayout(
                     minOf(screenWidth * 0.40f, screenHeight * 0.66f).coerceIn(200.dp, 360.dp)
                 }
                 val extras = LocalNowPlayingExtras.current
-                if (state.videoModeEnabled && !state.videoFullscreen) {
+                if (videoState.videoModeEnabled && !videoState.videoFullscreen) {
                     dev.sonata.android.ui.player.InlineMusicVideoStage(
-                        artworkUrl = state.musicVideoCandidate?.thumbnailUrl ?: track.thumbnailUrl,
-                        qualityLabel = state.activeVideoQualityLabel,
-                        isBuffering = state.isBuffering,
-                        videoLoading = state.videoLoading,
+                        artworkUrl = videoState.musicVideoCandidate?.thumbnailUrl ?: track.thumbnailUrl,
+                        qualityLabel = videoState.activeVideoQualityLabel,
+                        isBuffering = playbackState.isBuffering,
+                        videoLoading = videoState.videoLoading,
                         onOpenQualityPicker = extras.onOpenVideoQualityPicker,
                         onEnterFullscreen = extras.onEnterVideoFullscreen,
                         modifier = Modifier
@@ -1131,12 +958,12 @@ internal fun NowPlayingLandscapeLayout(
                     }
                     if (extras.settings.animatedArtwork &&
                         extras.currentCanvas != null &&
-                        !state.videoModeEnabled &&
-                        !state.videoLoading
+                        !videoState.videoModeEnabled &&
+                        !videoState.videoLoading
                     ) {
                         CanvasVideoSurface(
                             media = extras.currentCanvas,
-                            isVisible = state.isPlaying,
+                            isVisible = playbackState.isPlaying,
                             preferPortrait = false,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -1154,7 +981,8 @@ internal fun NowPlayingLandscapeLayout(
                 if (activePane != 0) {
                     Spacer(Modifier.height(8.dp))
                     NowPlayingScrubberAndTransportBlock(
-                        state = state,
+                        playbackState = playbackState,
+                        showLyrics = lyricsState.showLyrics,
                         clock = clock,
                         showQueue = showQueue,
                         includeActions = false,
@@ -1176,7 +1004,9 @@ internal fun NowPlayingLandscapeLayout(
                     Spacer(Modifier.height(if (compactLandscape) 8.dp else 14.dp))
                 }
                 NowPlayingActionRowBlock(
-                    state = state,
+                    showLyrics = lyricsState.showLyrics,
+                    shuffleEnabled = playbackState.shuffleEnabled,
+                    repeatMode = playbackState.repeatMode,
                     showQueue = showQueue,
                     compact = activePane != 0 || compactLandscape,
                     onToggleLyrics = onToggleLyrics,
@@ -1201,17 +1031,17 @@ internal fun NowPlayingLandscapeLayout(
         ) { pane ->
             when (pane) {
                 1 -> NowPlayingLyricsPanel(
-                    lyrics = state.lyrics,
-                    lyricsLoading = state.lyricsLoading,
+                    lyrics = lyricsState.lyrics,
+                    lyricsLoading = lyricsState.lyricsLoading,
                     clockMs = smoothClockMs,
                     clock = clock,
                     onSeekTo = onSeekTo,
                 )
 
                 2 -> NowPlayingQueuePanel(
-                    queue = state.queue,
-                    queueIndex = state.queueIndex,
-                    isPlaying = state.isPlaying,
+                    queue = playbackState.queue,
+                    queueIndex = playbackState.queueIndex,
+                    isPlaying = playbackState.isPlaying,
                     onSelectIndex = onJumpToQueueIndex,
                 )
 
@@ -1237,7 +1067,7 @@ internal fun NowPlayingLandscapeLayout(
                                         fontWeight = FontWeight.Bold,
                                     ),
                                     color = Color.White,
-                                    enabled = state.isPlaying,
+                                    enabled = playbackState.isPlaying,
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
@@ -1271,16 +1101,17 @@ internal fun NowPlayingLandscapeLayout(
 
                         CurrentLyricStrip(
                             trackId = track.id,
-                            lyrics = state.lyrics,
-                            lyricsLoading = state.lyricsLoading,
-                            lyricsUnavailable = state.lyricsUnavailable,
+                            lyrics = lyricsState.lyrics,
+                            lyricsLoading = lyricsState.lyricsLoading,
+                            lyricsUnavailable = lyricsState.lyricsUnavailable,
                             clockMs = smoothClockMs,
                             clock = clock,
                             onClick = onOpenLyrics,
                         )
 
                         NowPlayingScrubberAndTransportBlock(
-                            state = state,
+                            playbackState = playbackState,
+                            showLyrics = lyricsState.showLyrics,
                             clock = clock,
                             showQueue = showQueue,
                             includeActions = false,
@@ -1306,7 +1137,9 @@ internal fun NowPlayingLandscapeLayout(
 @Composable
 internal fun NowPlayingPortraitLayout(
     track: AndroidTrack,
-    state: SonataUiState,
+    playbackState: PlaybackUiState,
+    lyricsState: LyricsUiState,
+    videoState: VideoModeUiState,
     clock: PlaybackClockState,
     showQueue: Boolean,
     panelOpen: Boolean,
@@ -1410,7 +1243,7 @@ internal fun NowPlayingPortraitLayout(
                                         fontWeight = FontWeight.Bold,
                                     ),
                                     color = Color.White,
-                                    enabled = state.isPlaying,
+                                    enabled = playbackState.isPlaying,
                                 )
                                 Text(
                                     text = track.artist,
@@ -1444,15 +1277,15 @@ internal fun NowPlayingPortraitLayout(
                         ) {
                             if (showQueue) {
                                 NowPlayingQueuePanel(
-                                    queue = state.queue,
-                                    queueIndex = state.queueIndex,
-                                    isPlaying = state.isPlaying,
+                                    queue = playbackState.queue,
+                                    queueIndex = playbackState.queueIndex,
+                                    isPlaying = playbackState.isPlaying,
                                     onSelectIndex = onJumpToQueueIndex,
                                 )
                             } else {
                                 NowPlayingLyricsPanel(
-                                    lyrics = state.lyrics,
-                                    lyricsLoading = state.lyricsLoading,
+                                    lyrics = lyricsState.lyrics,
+                                    lyricsLoading = lyricsState.lyricsLoading,
                                     clockMs = smoothClockMs,
                                     clock = clock,
                                     onSeekTo = onSeekTo,
@@ -1474,12 +1307,12 @@ internal fun NowPlayingPortraitLayout(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 val portraitExtras = LocalNowPlayingExtras.current
-                                if (state.videoModeEnabled && !state.videoFullscreen) {
+                                if (videoState.videoModeEnabled && !videoState.videoFullscreen) {
                                     dev.sonata.android.ui.player.InlineMusicVideoStage(
-                                        artworkUrl = state.musicVideoCandidate?.thumbnailUrl ?: track.thumbnailUrl,
-                                        qualityLabel = state.activeVideoQualityLabel,
-                                        isBuffering = state.isBuffering,
-                                        videoLoading = state.videoLoading,
+                                        artworkUrl = videoState.musicVideoCandidate?.thumbnailUrl ?: track.thumbnailUrl,
+                                        qualityLabel = videoState.activeVideoQualityLabel,
+                                        isBuffering = playbackState.isBuffering,
+                                        videoLoading = videoState.videoLoading,
                                         onOpenQualityPicker = portraitExtras.onOpenVideoQualityPicker,
                                         onEnterFullscreen = portraitExtras.onEnterVideoFullscreen,
                                         modifier = Modifier
@@ -1523,13 +1356,13 @@ internal fun NowPlayingPortraitLayout(
                                     }
                                     if (portraitExtras.settings.animatedArtwork &&
                                         portraitExtras.currentCanvas != null &&
-                                        !state.videoModeEnabled &&
-                                        !state.videoLoading &&
+                                        !videoState.videoModeEnabled &&
+                                        !videoState.videoLoading &&
                                         !panelOpen
                                     ) {
                                         CanvasVideoSurface(
                                             media = portraitExtras.currentCanvas,
-                                            isVisible = state.isPlaying,
+                                            isVisible = playbackState.isPlaying,
                                             preferPortrait = false,
                                             modifier = Modifier.fillMaxSize(),
                                         )
@@ -1553,7 +1386,7 @@ internal fun NowPlayingPortraitLayout(
                                         fontWeight = FontWeight.Bold,
                                     ),
                                     color = Color.White,
-                                    enabled = state.isPlaying,
+                                    enabled = playbackState.isPlaying,
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
@@ -1590,9 +1423,9 @@ internal fun NowPlayingPortraitLayout(
         if (!panelOpen) {
             CurrentLyricStrip(
                 trackId = track.id,
-                lyrics = state.lyrics,
-                lyricsLoading = state.lyricsLoading,
-                lyricsUnavailable = state.lyricsUnavailable,
+                lyrics = lyricsState.lyrics,
+                lyricsLoading = lyricsState.lyricsLoading,
+                lyricsUnavailable = lyricsState.lyricsUnavailable,
                 clockMs = smoothClockMs,
                 clock = clock,
                 onClick = onOpenLyrics,
@@ -1602,7 +1435,8 @@ internal fun NowPlayingPortraitLayout(
         }
 
         NowPlayingScrubberAndTransportBlock(
-            state = state,
+            playbackState = playbackState,
+            showLyrics = lyricsState.showLyrics,
             clock = clock,
             showQueue = showQueue,
             includeActions = true,

@@ -316,6 +316,7 @@ export interface DesktopConfigDto {
   video_quality: string;
   scrobble_servers_to_ytm: boolean;
   personal_only_mode: boolean;
+  auto_download_liked: boolean;
   local_music_enabled: boolean;
   local_music_dirs: string[];
   gapless_enabled: boolean;
@@ -348,6 +349,7 @@ export interface DesktopSettingsDto {
     subtitle: string;
     thumbnail_url?: string | null;
     is_album: boolean;
+    is_artist?: boolean;
   }>;
 }
 
@@ -424,6 +426,8 @@ export interface UiSnapshotDto {
   sleep_timer_remaining_secs?: number | null;
   video_mode: boolean;
   video_loading: boolean;
+  has_music_video_candidate?: boolean;
+  available_video_qualities?: string[];
   lyrics: LyricsState;
   lyrics_offset_ms?: number;
   translated_lyrics?: string[] | null;
@@ -437,6 +441,7 @@ export interface UiSnapshotDto {
   checking_updates: boolean;
   downloaded_tracks: DownloadedTrack[];
   downloaded_collections: DownloadedCollection[];
+  synced_collection_ids: string[];
   downloaded_track_ids: string[];
   downloading_track_ids: string[];
   downloads_total_bytes: number;
@@ -447,11 +452,14 @@ export interface UiSnapshotDto {
   server_speed_tests: Record<string, ServerSpeedTestReport>;
   server_speed_testing: string[];
   active_server_id?: string | null;
+  server_libraries?: Array<{ id: string; name: string; kind: string }>;
   server_artists: HomeCard[];
   server_albums: HomeCard[];
   server_playlists: Playlist[];
   server_tracks: Track[];
+  server_current_folder?: string | null;
   server_loading: boolean;
+  server_test_result?: { Ok?: string; Err?: string } | null;
   local_tracks: Track[];
   local_scanning: boolean;
   personal_playlists: PersonalPlaylist[];
@@ -487,6 +495,177 @@ export interface MixingStateDto {
 
 export type DesktopSnapshotDto = UiSnapshotDto;
 
+export interface SnapshotRevisionsDto {
+  config: number;
+  status: number;
+  auth: number;
+  playlists: number;
+  home: number;
+  explore: number;
+  radio: number;
+  history: number;
+  search: number;
+  detail: number;
+  liked: number;
+  queue: number;
+  playback: number;
+  audio: number;
+  lyrics: number;
+  downloads: number;
+  servers: number;
+  local: number;
+  stats: number;
+  connect: number;
+}
+
+export interface UiSnapshotDeltaDto {
+  snapshot_revision: number;
+  revisions: SnapshotRevisionsDto;
+  config?: UiConfigDto;
+  status?: Pick<
+    UiSnapshotDto,
+    | "active_nav"
+    | "status_line"
+    | "spotify_notice"
+    | "update_info"
+    | "checking_updates"
+    | "discord_status"
+  >;
+  auth?: Pick<
+    UiSnapshotDto,
+    | "available_browsers"
+    | "signed_in_browser"
+    | "user_profile"
+    | "user_avatar_path"
+    | "signing_in"
+    | "sign_in_error"
+  >;
+  playlists?: Pick<
+    UiSnapshotDto,
+    | "ytm_playlists"
+    | "library_albums"
+    | "library_artists"
+    | "library_extras_loading"
+    | "personal_playlists"
+  >;
+  home?: Pick<
+    UiSnapshotDto,
+    "home_chips" | "active_home_chip" | "home_shelves" | "home_loading" | "home_error"
+  >;
+  explore?: Pick<
+    UiSnapshotDto,
+    | "explore_shelves"
+    | "mood_tiles"
+    | "explore_loading"
+    | "mood_page_title"
+    | "mood_page_shelves"
+    | "mood_page_loading"
+    | "shelf_detail"
+  >;
+  radio?: Pick<UiSnapshotDto, "radio_shelves" | "radio_loading">;
+  history?: Pick<
+    UiSnapshotDto,
+    "history_tracks" | "history_loading" | "last_played_tracks" | "recent_searches"
+  >;
+  search?: Pick<
+    UiSnapshotDto,
+    "search_suggestions" | "search_query" | "search_results" | "search_rich" | "search_loading"
+  >;
+  detail?: Pick<
+    UiSnapshotDto,
+    | "playlist_id"
+    | "playlist_heading"
+    | "playlist_subtitle"
+    | "playlist_cover_url"
+    | "playlist_editable"
+    | "playlist_tracks"
+    | "playlist_loading"
+    | "album_detail"
+    | "album_loading"
+    | "album_error"
+    | "artist_page"
+    | "artist_banner_url"
+    | "artist_loading"
+    | "artist_error"
+  >;
+  liked?: Pick<UiSnapshotDto, "liked_track_ids">;
+  queue?: Pick<UiSnapshotDto, "queue">;
+  playback?: Pick<
+    UiSnapshotDto,
+    | "current_index"
+    | "paused"
+    | "muted"
+    | "position_secs"
+    | "duration_secs"
+    | "volume"
+    | "shuffle"
+    | "repeat"
+    | "autoplay"
+    | "stream_badge"
+    | "upgrading_quality"
+    | "loading_track"
+    | "playback_speed"
+    | "skip_silence"
+    | "bit_transparent_dsp"
+    | "sleep_timer_remaining_secs"
+    | "video_mode"
+    | "video_loading"
+    | "has_music_video_candidate"
+    | "available_video_qualities"
+    | "art_path"
+    | "ambient_rgb"
+    | "has_motion_cover"
+    | "motion_cover_path"
+    | "mixing_state"
+  >;
+  audio?: Pick<UiSnapshotDto, "audio_devices" | "audio_pipeline">;
+  lyrics?: Pick<
+    UiSnapshotDto,
+    "lyrics" | "lyrics_offset_ms" | "translated_lyrics" | "romanized_lyrics"
+  >;
+  downloads?: Pick<
+    UiSnapshotDto,
+    | "downloaded_tracks"
+    | "downloaded_collections"
+    | "synced_collection_ids"
+    | "downloaded_track_ids"
+    | "downloading_track_ids"
+    | "downloads_total_bytes"
+  >;
+  servers?: Pick<
+    UiSnapshotDto,
+    | "server_profiles"
+    | "server_statuses"
+    | "server_health"
+    | "server_speed_tests"
+    | "server_speed_testing"
+    | "active_server_id"
+    | "server_libraries"
+    | "server_artists"
+    | "server_albums"
+    | "server_playlists"
+    | "server_tracks"
+    | "server_current_folder"
+    | "server_loading"
+    | "server_test_result"
+  >;
+  local?: Pick<UiSnapshotDto, "local_tracks" | "local_scanning">;
+  stats?: Pick<UiSnapshotDto, "scrobble_status" | "stats_window" | "stats_summary" | "stats_loading">;
+  connect?: Pick<
+    UiSnapshotDto,
+    | "connect_running"
+    | "connect_http_port"
+    | "connect_pin"
+    | "connect_paired_devices"
+    | "connect_pending_pair"
+    | "connect_error"
+    | "automix_models_ready"
+    | "automix_models_downloading"
+    | "automix_models_total_bytes"
+    | "automix_models_error"
+  >;
+}
+
 export interface ProgressTickDto {
   position_secs: number;
   duration_secs: number;
@@ -497,6 +676,7 @@ export interface ProgressTickDto {
 
 export type BackendStreamEvent =
   | { type: "Snapshot"; data: UiSnapshotDto }
+  | { type: "SnapshotDelta"; data: UiSnapshotDeltaDto }
   | { type: "Progress"; data: ProgressTickDto };
 
 export type BackendCmdDto =
@@ -556,6 +736,7 @@ export type BackendCmdDto =
   | { type: "ToggleHiFi" }
   | { type: "ToggleJioSaavn" }
   | { type: "TogglePersonalOnlyMode" }
+  | { type: "SetAutoDownloadLiked"; enabled: boolean }
   | { type: "ToggleLocalMusicEnabled" }
   | { type: "AddLocalMusicDir"; path: string }
   | { type: "RemoveLocalMusicDir"; path: string }
@@ -589,13 +770,43 @@ export type BackendCmdDto =
   | { type: "DeduplicatePersonalPlaylist"; id: string }
   | { type: "ExportPlaylist"; name: string; tracks: Track[]; format: "m3u8" | "json" }
   | { type: "DeletePersonalPlaylist"; id: string }
-  | { type: "EditPlaylist"; playlist_id: string; title?: string | null }
+  | {
+      type: "EditPlaylist";
+      playlist_id: string;
+      title?: string | null;
+      description?: string | null;
+      privacy?: "PRIVATE" | "UNLISTED" | "PUBLIC" | null;
+      cover_path?: string | null;
+      cover_base64?: string | null;
+      cover_mime?: string | null;
+    }
+  | {
+      type: "ReorderPlaylistTrack";
+      playlist_id: string;
+      from_index: number;
+      to_index: number;
+    }
+  | {
+      type: "ReorderPersonalPlaylistTrack";
+      playlist_id: string;
+      from_index: number;
+      to_index: number;
+    }
   | { type: "AddTrackToPlaylist"; track: Track; playlist_id: string; playlist_name: string }
   | { type: "AddTrackToPersonalPlaylist"; track: Track; playlist_id: string }
   | { type: "RemoveTrackFromPlaylist"; index: number }
   | { type: "CheckForUpdates" }
   | { type: "DownloadTrack"; track: Track; collection_id?: string | null; collection_title?: string | null }
+  | {
+      type: "DownloadCollection";
+      collection_id: string;
+      title: string;
+      source: ProviderSource;
+      artwork_url?: string | null;
+      tracks: Track[];
+    }
   | { type: "RemoveDownloadedTrack"; track_id: string }
+  | { type: "RemoveDownloadedCollection"; collection_id: string }
   | { type: "StepDownloadsLimit"; up: boolean }
   | { type: "ClearAllDownloads" }
   | { type: "ToggleDiscordRpc" }

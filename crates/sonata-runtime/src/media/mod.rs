@@ -19,6 +19,7 @@ use sonata_core::paths::CorePaths;
 use std::io::Write as _;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use sonata_core::media::{
     art_cache_path_in, build_now_playing_json, extract_apple_motion_video_url, format_mm_ss,
@@ -123,31 +124,126 @@ pub fn path_to_file_url(path: &Path) -> Option<String> {
     reqwest::Url::from_file_path(abs).ok().map(String::from)
 }
 
-fn write_atomic_pretty_json<T: serde::Serialize>(path: PathBuf, payload: &T) {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let tmp = path.with_extension("json.tmp");
-    if let Ok(bytes) = serde_json::to_vec_pretty(payload) {
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
+static EXPORT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static NOW_PLAYING_SEQ: AtomicU64 = AtomicU64::new(0);
+static LYRICS_EXPORT_SEQ: AtomicU64 = AtomicU64::new(0);
+static EXPORT_WRITE_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+
+fn export_write_lock() -> std::sync::MutexGuard<'static, ()> {
+    EXPORT_WRITE_LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+fn write_atomic_pretty_json_ordered<T: serde::Serialize>(
+    path: PathBuf,
+    payload: &T,
+    seq_counter: Option<(&AtomicU64, u64)>,
+) {
+    let _guard = export_write_lock();
+    if let Some((counter, seq)) = seq_counter {
+        if seq < counter.load(Ordering::Acquire) {
+            return;
         }
+    }
+    if let Some(parent) = path.parent() {
+        let _ = ensure_private_dir(parent);
+    }
+    let base_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("export.json");
+    let seq = EXPORT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!("{base_name}.{}.{seq}.tmp", std::process::id()));
+    let Ok(bytes) = serde_json::to_vec_pretty(payload) else {
+        return;
+    };
+    let Ok(mut file) = create_private_file(&tmp) else {
+        return;
+    };
+    if file.write_all(&bytes).is_ok() && file.flush().is_ok() {
+        drop(file);
+        if std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    } else {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
 pub fn write_now_playing_json(payload: &serde_json::Value) {
-    write_atomic_pretty_json(now_playing_path(), payload);
+    let seq = NOW_PLAYING_SEQ
+        .fetch_add(1, Ordering::AcqRel)
+        .saturating_add(1);
+    write_atomic_pretty_json_ordered(now_playing_path(), payload, Some((&NOW_PLAYING_SEQ, seq)));
 }
 
 pub fn write_now_playing(payload: &NowPlayingExport) {
-    write_atomic_pretty_json(now_playing_path(), payload);
+    let seq = NOW_PLAYING_SEQ
+        .fetch_add(1, Ordering::AcqRel)
+        .saturating_add(1);
+    write_atomic_pretty_json_ordered(now_playing_path(), payload, Some((&NOW_PLAYING_SEQ, seq)));
+}
+
+pub fn write_now_playing_bg(payload: NowPlayingExport) {
+    let seq = NOW_PLAYING_SEQ
+        .fetch_add(1, Ordering::AcqRel)
+        .saturating_add(1);
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn_blocking(move || {
+            write_atomic_pretty_json_ordered(
+                now_playing_path(),
+                &payload,
+                Some((&NOW_PLAYING_SEQ, seq)),
+            )
+        });
+    } else {
+        write_atomic_pretty_json_ordered(
+            now_playing_path(),
+            &payload,
+            Some((&NOW_PLAYING_SEQ, seq)),
+        );
+    }
 }
 
 pub fn write_lyrics_export(payload: &LyricsExport) {
-    write_atomic_pretty_json(lyrics_export_path(), payload);
+    let seq = LYRICS_EXPORT_SEQ
+        .fetch_add(1, Ordering::AcqRel)
+        .saturating_add(1);
+    write_atomic_pretty_json_ordered(
+        lyrics_export_path(),
+        payload,
+        Some((&LYRICS_EXPORT_SEQ, seq)),
+    );
+}
+
+pub fn write_lyrics_export_bg(payload: LyricsExport) {
+    let seq = LYRICS_EXPORT_SEQ
+        .fetch_add(1, Ordering::AcqRel)
+        .saturating_add(1);
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn_blocking(move || {
+            write_atomic_pretty_json_ordered(
+                lyrics_export_path(),
+                &payload,
+                Some((&LYRICS_EXPORT_SEQ, seq)),
+            )
+        });
+    } else {
+        write_atomic_pretty_json_ordered(
+            lyrics_export_path(),
+            &payload,
+            Some((&LYRICS_EXPORT_SEQ, seq)),
+        );
+    }
 }
 
 pub fn clear_now_playing() {
+    let _guard = export_write_lock();
+    let _ = NOW_PLAYING_SEQ.fetch_add(1, Ordering::AcqRel);
+    let _ = LYRICS_EXPORT_SEQ.fetch_add(1, Ordering::AcqRel);
     let _ = std::fs::remove_file(now_playing_path());
     let _ = std::fs::remove_file(lyrics_export_path());
 }
@@ -265,6 +361,31 @@ pub fn trim_black_bars(img: DynamicImage) -> DynamicImage {
     img.crop_imm(x0, y0, cw, ch)
 }
 
+fn write_private_atomic_bytes(path: &Path, bytes: &[u8]) -> bool {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    let temp_path = path.with_extension(format!("{}.{unique}.{seq}.tmp", std::process::id()));
+    let wrote = create_private_file(&temp_path)
+        .and_then(|mut f| {
+            f.write_all(bytes)?;
+            f.sync_all()
+        })
+        .is_ok();
+    if wrote {
+        if std::fs::rename(&temp_path, path).is_ok() {
+            return true;
+        }
+        let _ = std::fs::remove_file(&temp_path);
+    } else {
+        let _ = std::fs::remove_file(&temp_path);
+    }
+    false
+}
+
 /// Checks an already-cached non-square PNG on disk and atomically trims baked black pillarbox or
 /// letterbox bars if present. Returns `true` when the file was updated.
 pub async fn repair_cached_art_if_bars(path: PathBuf) -> bool {
@@ -307,18 +428,7 @@ pub async fn repair_cached_art_if_bars(path: PathBuf) -> bool {
         {
             return false;
         }
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or_default();
-        let temp_path = path.with_extension(format!("{}.{}.tmp", std::process::id(), unique));
-        if std::fs::write(&temp_path, &png_bytes).is_ok() {
-            if std::fs::rename(&temp_path, &path).is_ok() {
-                return true;
-            }
-            let _ = std::fs::remove_file(&temp_path);
-        }
-        false
+        write_private_atomic_bytes(&path, &png_bytes)
     })
     .await
     .unwrap_or(false)
@@ -370,26 +480,8 @@ pub async fn decode_and_cache_art_bytes(
             if let Some(parent) = cache_path.parent() {
                 let _ = ensure_private_dir(parent);
             }
-            let unique = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|duration| duration.as_nanos())
-                .unwrap_or_default();
-            let temp_path =
-                cache_path.with_extension(format!("{}.{}.tmp", std::process::id(), unique));
-            let wrote = create_private_file(&temp_path)
-                .and_then(|mut f| {
-                    f.write_all(&png_bytes)?;
-                    f.sync_all()
-                })
-                .is_ok();
-            if wrote {
-                if std::fs::rename(&temp_path, &cache_path).is_ok() {
-                    prune_media_cache_in(&paths_for_prune, cache_limit_bytes);
-                } else {
-                    let _ = std::fs::remove_file(&temp_path);
-                }
-            } else {
-                let _ = std::fs::remove_file(&temp_path);
+            if write_private_atomic_bytes(&cache_path, &png_bytes) {
+                prune_media_cache_in(&paths_for_prune, cache_limit_bytes);
             }
         }
         Some((scaled, png_bytes, cache_path))
@@ -668,5 +760,38 @@ mod tests {
                 .expect("windows absolute path converts to file URL");
             assert_eq!(url, "file:///C:/Users/Test%20User/cover%20%231.jpg");
         }
+    }
+
+    #[test]
+    fn ordered_atomic_json_write_skips_stale_sequence() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "sonata-export-order-{}-{}",
+            std::process::id(),
+            unique
+        ));
+        let path = root.join("now_playing.json");
+        let counter = AtomicU64::new(0);
+        let seq1 = counter.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+        let seq2 = counter.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+
+        write_atomic_pretty_json_ordered(
+            path.clone(),
+            &serde_json::json!({ "seq": 2 }),
+            Some((&counter, seq2)),
+        );
+        write_atomic_pretty_json_ordered(
+            path.clone(),
+            &serde_json::json!({ "seq": 1 }),
+            Some((&counter, seq1)),
+        );
+
+        let raw = std::fs::read_to_string(&path).expect("exported json");
+        let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
+        assert_eq!(parsed["seq"], 2);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

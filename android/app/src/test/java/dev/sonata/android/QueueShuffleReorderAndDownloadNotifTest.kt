@@ -6,6 +6,7 @@ import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.playback.PlaybackEligibility
 import dev.sonata.android.playback.PlaybackQueueShuffler
+import dev.sonata.android.viewmodel.PlaybackUiState
 import dev.sonata.android.viewmodel.applyCustomTrackOrder
 import dev.sonata.android.viewmodel.canonicalArtistSubscriptionKey
 import dev.sonata.android.viewmodel.filterDislikedFromShelves
@@ -228,7 +229,7 @@ class QueueShuffleReorderAndDownloadNotifTest {
     @Test
     fun uiStateHasNextIsLinearEvenWhenShuffleIsEnabled() {
         val tracks = (1..3).map(::testTrack)
-        val atEnd = SonataUiState(
+        val atEnd = PlaybackUiState(
             queue = tracks,
             queueIndex = 2,
             activeTrack = tracks[2],

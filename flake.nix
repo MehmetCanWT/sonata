@@ -1,5 +1,5 @@
 {
-  description = "Sonata: High-fidelity native Wayland desktop & terminal music player for YouTube Music, Spotify & JioSaavn";
+  description = "Sonata: High-fidelity cross-platform Tauri v2 desktop & terminal music player for YouTube Music, Spotify & JioSaavn";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -12,13 +12,15 @@
         pkgs = nixpkgs.legacyPackages.${system};
         runtimeTools = with pkgs; [ mpv ffmpeg yt-dlp nodejs xdg-utils ];
         desktopLibs = with pkgs; [
-          wayland
-          vulkan-loader
-          libglvnd
-          libxkbcommon
-          xorg.libxcb
-          fontconfig
-          alsa-lib
+          webkitgtk_4_1
+          gtk3
+          glib
+          cairo
+          pango
+          gdk-pixbuf
+          libsoup_3
+          librsvg
+          libayatana-appindicator
           dbus
           openssl
           sqlite
@@ -34,7 +36,7 @@
         packages = {
           sonata = pkgs.rustPlatform.buildRustPackage {
             pname = "sonata";
-            version = "1.1.1";
+            version = "1.1.2";
             src = ./.;
             cargoLock.lockFile = ./Cargo.lock;
             cargoBuildFlags = [ "-p" "sonata-tui" ];
@@ -50,12 +52,14 @@
 
           sonata-desktop = pkgs.rustPlatform.buildRustPackage {
             pname = "sonata-desktop";
-            version = "1.1.1";
+            version = "1.1.2";
             src = ./.;
             cargoLock.lockFile = ./Cargo.lock;
             cargoBuildFlags = [ "-p" "sonata-desktop" ];
             doCheck = false;
-            nativeBuildInputs = with pkgs; [ pkg-config makeWrapper ];
+            # Note: `desktop-ui/dist` is gitignored; for pure offline Nix builds either
+            # prebuild `desktop-ui/dist` in the flake source or wire `buildNpmPackage` with `npmDepsHash`.
+            nativeBuildInputs = with pkgs; [ pkg-config makeWrapper nodejs_22 ];
             buildInputs = desktopLibs;
             postInstall = ''
               install -Dm644 assets/sonata-desktop.desktop $out/share/applications/sonata-desktop.desktop
@@ -71,7 +75,7 @@
         };
 
         devShells.default = pkgs.mkShell {
-          nativeBuildInputs = with pkgs; [ cargo rustc rustfmt clippy pkg-config ];
+          nativeBuildInputs = with pkgs; [ cargo rustc rustfmt clippy pkg-config nodejs_22 ];
           buildInputs = desktopLibs ++ runtimeTools;
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath desktopLibs;
         };

@@ -23,14 +23,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -40,7 +37,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,7 +65,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -93,7 +88,6 @@ import dev.sonata.android.backdrop.backdrops.LayerBackdrop
 import dev.sonata.android.backdrop.backdrops.layerBackdrop
 import dev.sonata.android.backdrop.backdrops.rememberLayerBackdrop
 import dev.sonata.android.isGlassSupported
-import dev.sonata.android.liquidGlass
 import dev.sonata.android.sonataThemeGlassButton
 import dev.sonata.android.ui.CARD_ART_PX
 import dev.sonata.android.ui.HEADER_ART_PX
@@ -109,7 +103,6 @@ import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberLayoutBoundsHolder
 import dev.sonata.android.ui.rememberSafeTopInset
 import dev.sonata.android.ui.theme.LocalLunariaColors
-import dev.sonata.android.ui.theme.LunariaColors
 import dev.sonata.android.ui.theme.sonataGlassSurface
 import kotlinx.coroutines.flow.distinctUntilChanged
 import uniffi.sonata_android.AndroidTrack

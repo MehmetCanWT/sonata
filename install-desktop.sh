@@ -6,6 +6,7 @@ install_root="${HOME}/.local"
 tmp_dir=""
 ytdlp_tmp_dir=""
 
+# >>> BEGIN GENERATED: scripts/install-common.sh (do not edit; run ./scripts/sync_install_scripts.sh)
 validate_repo_url() {
     case "${repo_url}" in
         https://*)
@@ -82,53 +83,6 @@ install_standalone_ytdlp() {
     ytdlp_tmp_dir=""
 }
 
-install_system_deps() {
-    if [ -e /etc/NIXOS ] || command -v nix >/dev/null 2>&1; then
-        if command -v nix >/dev/null 2>&1; then
-            echo "Nix/NixOS detected. Installing Sonata Desktop flake or dev dependencies..."
-            if nix --extra-experimental-features "nix-command flakes" profile install "github:MehmetCanWT/sonata#sonata-desktop"; then
-                echo "Installed sonata-desktop via Nix Flakes."
-                exit 0
-            fi
-            echo "Nix profile install failed; falling back to system package manager..." >&2
-        fi
-    fi
-
-    if command -v pacman >/dev/null 2>&1; then
-        run_as_root pacman -S --needed --noconfirm \
-            base-devel pkgconf openssl sqlite ca-certificates curl ffmpeg git mpv nodejs yt-dlp \
-            wayland vulkan-icd-loader libxkbcommon libxkbcommon-x11 libxcb fontconfig alsa-lib dbus
-    elif command -v apt-get >/dev/null 2>&1; then
-        run_as_root apt-get update
-        run_as_root apt-get install -y \
-            build-essential pkg-config ca-certificates curl ffmpeg git mpv nodejs python3 \
-            libwayland-dev libvulkan-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
-            libfontconfig1-dev libasound2-dev libdbus-1-dev libssl-dev libsqlite3-dev
-        if ! run_as_root apt-get install -y yt-dlp; then
-            echo "apt-get yt-dlp unavailable; installing standalone yt-dlp binary..." >&2
-            install_standalone_ytdlp
-        fi
-    elif command -v dnf >/dev/null 2>&1; then
-        if ! run_as_root dnf install -y \
-            gcc gcc-c++ make pkgconf-pkg-config ca-certificates curl ffmpeg-free git mpv nodejs yt-dlp \
-            wayland-devel vulkan-loader-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel \
-            fontconfig-devel alsa-lib-devel dbus-devel openssl-devel sqlite-devel; then
-            run_as_root dnf install -y \
-                gcc gcc-c++ make pkgconf-pkg-config ca-certificates curl ffmpeg git mpv nodejs yt-dlp \
-                wayland-devel vulkan-loader-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel \
-                fontconfig-devel alsa-lib-devel dbus-devel openssl-devel sqlite-devel
-        fi
-    elif command -v zypper >/dev/null 2>&1; then
-        run_as_root zypper --non-interactive install -y \
-            gcc gcc-c++ make pkg-config ca-certificates curl ffmpeg git mpv nodejs yt-dlp \
-            wayland-devel vulkan-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel \
-            fontconfig-devel alsa-devel dbus-1-devel libopenssl-devel sqlite3-devel
-    else
-        echo "Unsupported package manager. Install mpv, yt-dlp, ffmpeg, nodejs, Wayland/Vulkan/XKB/ALSA/D-Bus dev libraries, git, curl, and a C compiler first." >&2
-        exit 1
-    fi
-}
-
 verify_runtime_tools() {
     export PATH="${install_root}/bin:${HOME}/.cargo/bin:${PATH}"
 
@@ -137,7 +91,10 @@ verify_runtime_tools() {
         install_standalone_ytdlp
     fi
 
-    for tool in mpv ffmpeg yt-dlp; do
+    if [ "$#" -eq 0 ]; then
+        set -- mpv ffmpeg yt-dlp
+    fi
+    for tool in "$@"; do
         if ! command -v "${tool}" >/dev/null 2>&1; then
             echo "Required runtime tool '${tool}' is missing after dependency installation." >&2
             exit 1
@@ -176,6 +133,62 @@ ensure_rust() {
     fi
 }
 
+ensure_profile_path() {
+    profile_file="${HOME}/.profile"
+    path_line='export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"'
+    if ! grep -Fqx "${path_line}" "${profile_file}" 2>/dev/null; then
+        printf '\n%s\n' "${path_line}" >> "${profile_file}"
+    fi
+}
+# <<< END GENERATED: scripts/install-common.sh
+
+install_system_deps() {
+    if [ -e /etc/NIXOS ] || command -v nix >/dev/null 2>&1; then
+        if command -v nix >/dev/null 2>&1; then
+            echo "Nix/NixOS detected. Installing Sonata Desktop flake or dev dependencies..."
+            if nix --extra-experimental-features "nix-command flakes" profile install "github:MehmetCanWT/sonata#sonata-desktop"; then
+                echo "Installed sonata-desktop via Nix Flakes."
+                exit 0
+            fi
+            echo "Nix profile install failed; falling back to system package manager..." >&2
+        fi
+    fi
+
+    if command -v pacman >/dev/null 2>&1; then
+        run_as_root pacman -S --needed --noconfirm \
+            base-devel pkgconf openssl sqlite ca-certificates curl ffmpeg git mpv nodejs npm yt-dlp \
+            webkit2gtk-4.1 gtk3 libayatana-appindicator librsvg dbus
+    elif command -v apt-get >/dev/null 2>&1; then
+        run_as_root apt-get update
+        run_as_root apt-get install -y \
+            build-essential pkg-config ca-certificates curl ffmpeg git mpv nodejs npm python3 \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libdbus-1-dev libssl-dev libsqlite3-dev
+        if ! run_as_root apt-get install -y yt-dlp; then
+            echo "apt-get yt-dlp unavailable; installing standalone yt-dlp binary..." >&2
+            install_standalone_ytdlp
+        fi
+    elif command -v dnf >/dev/null 2>&1; then
+        if ! run_as_root dnf install -y \
+            gcc gcc-c++ make pkgconf-pkg-config ca-certificates curl ffmpeg-free git mpv nodejs npm yt-dlp \
+            webkit2gtk4.1-devel gtk3-devel libappindicator-gtk3-devel librsvg2-devel \
+            dbus-devel openssl-devel sqlite-devel; then
+            run_as_root dnf install -y \
+                gcc gcc-c++ make pkgconf-pkg-config ca-certificates curl ffmpeg git mpv nodejs npm yt-dlp \
+                webkit2gtk4.1-devel gtk3-devel libappindicator-gtk3-devel librsvg2-devel \
+                dbus-devel openssl-devel sqlite-devel
+        fi
+    elif command -v zypper >/dev/null 2>&1; then
+        run_as_root zypper --non-interactive install -y \
+            gcc gcc-c++ make pkg-config ca-certificates curl ffmpeg git mpv nodejs npm yt-dlp \
+            'pkgconfig(webkit2gtk-4.1)' 'pkgconfig(gtk+-3.0)' 'pkgconfig(ayatana-appindicator3-0.1)' \
+            'pkgconfig(librsvg-2.0)' dbus-1-devel libopenssl-devel sqlite3-devel
+    else
+        echo "Unsupported package manager. Install mpv, yt-dlp, ffmpeg, nodejs, npm, WebKitGTK 4.1, GTK3, libayatana-appindicator, librsvg, D-Bus dev libraries, git, curl, and a C compiler first." >&2
+        exit 1
+    fi
+}
+
 install_sonata_desktop() {
     export PATH="${install_root}/bin:${HOME}/.cargo/bin:${PATH}"
     jobs="$(calc_build_jobs)"
@@ -185,6 +198,8 @@ install_sonata_desktop() {
     git clone --depth=1 "${repo_url}" "${tmp_dir}/sonata"
     (
         cd "${tmp_dir}/sonata"
+        npm --prefix desktop-ui ci
+        npm --prefix desktop-ui run build
         cargo build --locked --release -j "${jobs}" -p sonata-desktop
     )
 
@@ -200,17 +215,9 @@ install_sonata_desktop() {
     fi
 }
 
-ensure_profile_path() {
-    profile_file="${HOME}/.profile"
-    path_line='export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"'
-    if ! grep -Fqx "${path_line}" "${profile_file}" 2>/dev/null; then
-        printf '\n%s\n' "${path_line}" >> "${profile_file}"
-    fi
-}
-
 validate_repo_url
 install_system_deps
-verify_runtime_tools
+verify_runtime_tools mpv ffmpeg yt-dlp npm
 ensure_rust
 install_sonata_desktop
 ensure_profile_path

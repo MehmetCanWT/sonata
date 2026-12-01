@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -11,10 +12,13 @@ import android.os.StatFs
 import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.compose.runtime.Immutable
+import dev.sonata.android.ui.i18n.SonataStrings
+import dev.sonata.android.ui.i18n.resolveAppSonataStrings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,6 +40,12 @@ import java.net.URL
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+
+enum class DownloadNetworkState {
+    AVAILABLE,
+    WAITING_FOR_WIFI,
+    WAITING_FOR_NETWORK,
+}
 
 @Immutable
 data class DownloadedTrackInput(
@@ -70,6 +80,8 @@ data class DownloadedTrackRecord(
     val downloadedAtMs: Long,
     val codec: String?,
     val collectionId: String? = null,
+    val manualDownload: Boolean = false,
+    val syncedCollectionIds: Set<String> = emptySet(),
     val localVideoUri: String? = null,
     val localVideoAudioUri: String? = null,
     val videoQualityLabel: String? = null,
@@ -112,6 +124,19 @@ class SonataDownloadManager(private val context: Context) {
     @Volatile
     private var recordsLoaded = false
     private val cancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
+    private val activeDownloadKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    private fun currentStrings(): SonataStrings = resolveAppSonataStrings(appContext)
+
+    internal fun tryAcquireDownloadSlot(slotKey: String): Boolean = activeDownloadKeys.add(slotKey)
+
+    internal fun releaseDownloadSlot(slotKey: String) {
+        activeDownloadKeys.remove(slotKey)
+    }
+
+    fun close() {
+        ioScope.cancel()
+    }
 
     private val _downloads = MutableStateFlow<List<DownloadedTrackRecord>>(emptyList())
     val downloads: StateFlow<List<DownloadedTrackRecord>> = _downloads.asStateFlow()
@@ -121,6 +146,9 @@ class SonataDownloadManager(private val context: Context) {
 
     private val _totalBytes = MutableStateFlow(0L)
     val totalBytes: StateFlow<Long> = _totalBytes.asStateFlow()
+
+    private val _syncedCollectionIds = MutableStateFlow<Set<String>>(emptySet())
+    val syncedCollectionIds: StateFlow<Set<String>> = _syncedCollectionIds.asStateFlow()
 
     init {
         ioScope.launch {
@@ -140,16 +168,36 @@ class SonataDownloadManager(private val context: Context) {
         val loaded = loadPersistedRecords()
         _downloads.value = loaded
         _totalBytes.value = loaded.sumOf { it.totalSizeBytes }
+        _syncedCollectionIds.value = loadPersistedSyncedCollectionsLocked(loaded)
         recordsLoaded = true
     }
 
     /** Indicates a download was blocked because Wi-Fi only mode is enabled on a metered network. */
     class WifiOnlyNetworkException : IOException("Wi-Fi only downloads enabled")
 
+    /** Indicates a download for the same track slot is already running concurrently. */
+    class DownloadAlreadyInProgressException(videoId: String) :
+        IllegalStateException("Download already in progress for $videoId")
+
     fun isOnMeteredNetwork(): Boolean {
         val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return false
         return runCatching { cm.isActiveNetworkMetered }.getOrDefault(false)
+    }
+
+    fun evaluateNetworkState(wifiOnly: Boolean): DownloadNetworkState {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return DownloadNetworkState.AVAILABLE
+        val activeNetwork = cm.activeNetwork ?: return DownloadNetworkState.WAITING_FOR_NETWORK
+        val caps = cm.getNetworkCapabilities(activeNetwork)
+            ?: return DownloadNetworkState.WAITING_FOR_NETWORK
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+            return DownloadNetworkState.WAITING_FOR_NETWORK
+        }
+        if (wifiOnly && (cm.isActiveNetworkMetered || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))) {
+            return DownloadNetworkState.WAITING_FOR_WIFI
+        }
+        return DownloadNetworkState.AVAILABLE
     }
 
     fun isDownloaded(videoId: String): Boolean = localUriFor(videoId) != null
@@ -186,7 +234,8 @@ class SonataDownloadManager(private val context: Context) {
     }
 
     fun cancelDownload(videoId: String) {
-        cancelFlags[videoId]?.set(true)
+        cancelFlags["audio:$videoId"]?.set(true)
+        cancelFlags["video:$videoId"]?.set(true)
         _activeDownloads.update { it - videoId }
     }
 
@@ -205,6 +254,199 @@ class SonataDownloadManager(private val context: Context) {
         removed.localVideoAudioUri?.let(::deleteBackedMedia)
     }
 
+    fun markManualDownload(videoId: String): Boolean {
+        if (videoId.isBlank()) return false
+        synchronized(indexLock) {
+            ensureLoadedLocked()
+            val current = _downloads.value
+            val existing = current.firstOrNull { it.videoId == videoId } ?: return false
+            if (existing.manualDownload) return true
+            val updated = current.map { rec ->
+                if (rec.videoId == videoId) rec.copy(manualDownload = true) else rec
+            }
+            persistAndPublishLocked(updated)
+            return true
+        }
+    }
+
+    fun attachCollectionMembership(videoId: String, collectionId: String): Boolean {
+        val normCol = normalizeCollectionOwnershipId(collectionId)
+        if (videoId.isBlank() || normCol.isEmpty()) return false
+        synchronized(indexLock) {
+            ensureLoadedLocked()
+            val current = _downloads.value
+            val existing = current.firstOrNull { it.videoId == videoId } ?: return false
+            val normalizedExisting = existing.syncedCollectionIds
+                .map(::normalizeCollectionOwnershipId)
+                .filter { it.isNotEmpty() }
+                .toSet()
+            val normalizedPrimary = existing.collectionId
+                ?.let(::normalizeCollectionOwnershipId)
+                ?.takeIf { it.isNotEmpty() }
+            if (normCol in normalizedExisting &&
+                normalizedPrimary != null &&
+                normalizedExisting == existing.syncedCollectionIds &&
+                normalizedPrimary == existing.collectionId
+            ) {
+                return true
+            }
+            val nextCollections = normalizedExisting + normCol
+            val nextPrimary = normalizedPrimary ?: normCol
+            val updated = current.map { rec ->
+                if (rec.videoId == videoId) {
+                    rec.copy(
+                        collectionId = nextPrimary,
+                        syncedCollectionIds = nextCollections,
+                    )
+                } else {
+                    rec
+                }
+            }
+            persistAndPublishLocked(updated)
+            return true
+        }
+    }
+
+    /**
+     * Detaches [collectionId] from [videoId] and deletes its offline files only if neither
+     * [DownloadedTrackRecord.manualDownload] is true nor any other synced collection still references it.
+     */
+    fun detachCollectionAndPruneIfOrphaned(videoId: String, collectionId: String): Boolean {
+        val normCol = normalizeCollectionOwnershipId(collectionId)
+        if (videoId.isBlank() || normCol.isEmpty()) return false
+        var prunedRecord: DownloadedTrackRecord? = null
+        synchronized(indexLock) {
+            ensureLoadedLocked()
+            val current = _downloads.value
+            val existing = current.firstOrNull { it.videoId == videoId } ?: return false
+            val remainingCollections = existing.syncedCollectionIds
+                .map(::normalizeCollectionOwnershipId)
+                .filterNot { it == normCol }
+                .toSet()
+            val hadLegacyMatch = existing.collectionId?.let(::normalizeCollectionOwnershipId) == normCol
+            if (remainingCollections == existing.syncedCollectionIds && !hadLegacyMatch) {
+                return false
+            }
+            if (!existing.manualDownload && remainingCollections.isEmpty()) {
+                cancelDownload(videoId)
+                prunedRecord = existing
+                persistAndPublishLocked(current.filterNot { it.videoId == videoId })
+            } else {
+                val nextPrimary = remainingCollections.firstOrNull()
+                val updated = current.map { rec ->
+                    if (rec.videoId == videoId) {
+                        rec.copy(
+                            collectionId = nextPrimary,
+                            syncedCollectionIds = remainingCollections,
+                        )
+                    } else {
+                        rec
+                    }
+                }
+                persistAndPublishLocked(updated)
+            }
+        }
+        val removed = prunedRecord ?: return false
+        deleteBackedMedia(removed.localUri)
+        removed.localVideoUri?.let(::deleteBackedMedia)
+        removed.localVideoAudioUri?.let(::deleteBackedMedia)
+        return true
+    }
+
+    fun isCollectionSynced(collectionId: String): Boolean {
+        val normCol = normalizeCollectionOwnershipId(collectionId)
+        if (normCol.isEmpty()) return false
+        ensureLoaded()
+        return normCol in _syncedCollectionIds.value
+    }
+
+    fun markCollectionSynced(collectionId: String) {
+        val normCol = normalizeCollectionOwnershipId(collectionId)
+        if (normCol.isEmpty()) return
+        synchronized(indexLock) {
+            ensureLoadedLocked()
+            val next = _syncedCollectionIds.value + normCol
+            if (next != _syncedCollectionIds.value) {
+                persistSyncedCollectionsLocked(next)
+            }
+        }
+    }
+
+    fun unmarkCollectionSynced(collectionId: String) {
+        val normCol = normalizeCollectionOwnershipId(collectionId)
+        if (normCol.isEmpty()) return
+        synchronized(indexLock) {
+            ensureLoadedLocked()
+            val next = _syncedCollectionIds.value - normCol
+            if (next != _syncedCollectionIds.value) {
+                persistSyncedCollectionsLocked(next)
+            }
+        }
+    }
+
+    /**
+     * Detaches [collectionId] from every downloaded track and deletes local files/records for
+     * tracks that have neither [DownloadedTrackRecord.manualDownload] nor another synced collection.
+     */
+    fun detachAllTracksFromCollectionAndPruneOrphans(collectionId: String): Int {
+        val normCol = normalizeCollectionOwnershipId(collectionId)
+        if (normCol.isEmpty()) return 0
+        val prunedRecords = ArrayList<DownloadedTrackRecord>()
+        synchronized(indexLock) {
+            ensureLoadedLocked()
+            val current = _downloads.value
+            val remaining = ArrayList<DownloadedTrackRecord>(current.size)
+            var changed = false
+            for (rec in current) {
+                val normalizedOwned = rec.syncedCollectionIds
+                    .map(::normalizeCollectionOwnershipId)
+                    .filter { it.isNotEmpty() }
+                    .toSet()
+                val hadLegacyMatch = rec.collectionId?.let(::normalizeCollectionOwnershipId) == normCol
+                if (normCol !in normalizedOwned && !hadLegacyMatch) {
+                    remaining.add(rec)
+                    continue
+                }
+                changed = true
+                val nextOwned = normalizedOwned - normCol
+                if (!rec.manualDownload && nextOwned.isEmpty()) {
+                    cancelDownload(rec.videoId)
+                    prunedRecords.add(rec)
+                } else {
+                    remaining.add(
+                        rec.copy(
+                            collectionId = nextOwned.firstOrNull(),
+                            syncedCollectionIds = nextOwned,
+                        ),
+                    )
+                }
+            }
+            if (changed) {
+                persistAndPublishLocked(remaining)
+            }
+        }
+        prunedRecords.forEach { removed ->
+            deleteBackedMedia(removed.localUri)
+            removed.localVideoUri?.let(::deleteBackedMedia)
+            removed.localVideoAudioUri?.let(::deleteBackedMedia)
+        }
+        return prunedRecords.size
+    }
+
+    fun getTrackIdsSyncedByCollection(collectionId: String): Set<String> {
+        val normCol = normalizeCollectionOwnershipId(collectionId)
+        if (normCol.isEmpty()) return emptySet()
+        synchronized(indexLock) {
+            ensureLoadedLocked()
+            return _downloads.value
+                .filter { rec ->
+                    normCol in rec.syncedCollectionIds.map(::normalizeCollectionOwnershipId) ||
+                        rec.collectionId?.let(::normalizeCollectionOwnershipId) == normCol
+                }
+                .mapTo(LinkedHashSet()) { it.videoId }
+        }
+    }
+
     fun clearAllDownloads() {
         cancelFlags.values.forEach { it.set(true) }
         cancelFlags.clear()
@@ -213,6 +455,7 @@ class SonataDownloadManager(private val context: Context) {
             ensureLoadedLocked()
             val snapshot = _downloads.value
             persistAndPublishLocked(emptyList())
+            persistSyncedCollectionsLocked(emptySet())
             snapshot
         }
         previous.forEach {
@@ -242,46 +485,50 @@ class SonataDownloadManager(private val context: Context) {
         if (wifiOnly && !isLocalFile && isOnMeteredNetwork()) {
             return@withContext Result.failure(WifiOnlyNetworkException())
         }
-        val resolvedCoverUrl = resolveCoverUrl(track.videoId, track.coverUrl)
-        val effectiveTrack = if (resolvedCoverUrl == track.coverUrl) {
-            track
-        } else {
-            track.copy(coverUrl = resolvedCoverUrl)
+        val slotKey = "audio:${track.videoId}"
+        if (!tryAcquireDownloadSlot(slotKey)) {
+            return@withContext Result.failure(DownloadAlreadyInProgressException(track.videoId))
         }
         val cancelFlag = AtomicBoolean(false)
-        cancelFlags[effectiveTrack.videoId] = cancelFlag
-
-        var lastEmittedProgress = -1f
-        var lastEmitAtMs = 0L
-        var lastStatus = ""
-
-        fun publishProgress(progress: Float, status: String) {
-            val clamped = progress.coerceIn(0f, 1f)
-            val now = SystemClock.elapsedRealtime()
-            val isEdge = clamped <= 0f || clamped >= 1f || status != lastStatus
-            val deltaOk = kotlin.math.abs(clamped - lastEmittedProgress) >= PROGRESS_MIN_DELTA ||
-                (now - lastEmitAtMs) >= PROGRESS_MIN_INTERVAL_MS
-            if (!isEdge && !deltaOk) return
-            lastEmittedProgress = clamped
-            lastEmitAtMs = now
-            lastStatus = status
-            _activeDownloads.update { current ->
-                current + (
-                    effectiveTrack.videoId to ActiveDownload(
-                        videoId = effectiveTrack.videoId,
-                        title = effectiveTrack.title,
-                        artist = effectiveTrack.artist,
-                        coverUrl = effectiveTrack.coverUrl,
-                        progress = clamped,
-                        status = status,
-                    )
-                )
-            }
-        }
-
-        publishProgress(0f, "Starting")
-
         try {
+            val resolvedCoverUrl = resolveCoverUrl(track.videoId, track.coverUrl)
+            val effectiveTrack = if (resolvedCoverUrl == track.coverUrl) {
+                track
+            } else {
+                track.copy(coverUrl = resolvedCoverUrl)
+            }
+            cancelFlags[slotKey] = cancelFlag
+
+            var lastEmittedProgress = -1f
+            var lastEmitAtMs = 0L
+            var lastStatus = ""
+
+            fun publishProgress(progress: Float, status: String) {
+                val clamped = progress.coerceIn(0f, 1f)
+                val now = SystemClock.elapsedRealtime()
+                val isEdge = clamped <= 0f || clamped >= 1f || status != lastStatus
+                val deltaOk = kotlin.math.abs(clamped - lastEmittedProgress) >= PROGRESS_MIN_DELTA ||
+                    (now - lastEmitAtMs) >= PROGRESS_MIN_INTERVAL_MS
+                if (!isEdge && !deltaOk) return
+                lastEmittedProgress = clamped
+                lastEmitAtMs = now
+                lastStatus = status
+                _activeDownloads.update { current ->
+                    current + (
+                        effectiveTrack.videoId to ActiveDownload(
+                            videoId = effectiveTrack.videoId,
+                            title = effectiveTrack.title,
+                            artist = effectiveTrack.artist,
+                            coverUrl = effectiveTrack.coverUrl,
+                            progress = clamped,
+                            status = status,
+                        )
+                    )
+                }
+            }
+
+            publishProgress(0f, currentStrings().downloadStageStarting)
+
             val parsedUri = Uri.parse(streamUrl)
             val mimeType = inferMimeType(parsedUri, effectiveTrack.codec)
             val extension = extensionForMime(mimeType)
@@ -301,6 +548,7 @@ class SonataDownloadManager(private val context: Context) {
                     extension = extension,
                     knownTotal = totalLength,
                     collectionId = collectionId,
+                    wifiOnly = wifiOnly,
                     headers = headers,
                     cancelFlag = cancelFlag,
                     onProgress = ::publishProgress,
@@ -313,29 +561,35 @@ class SonataDownloadManager(private val context: Context) {
                     extension = extension,
                     knownTotal = totalLength,
                     collectionId = collectionId,
+                    wifiOnly = wifiOnly,
                     headers = headers,
                     cancelFlag = cancelFlag,
                     onProgress = ::publishProgress,
                 )
             }
 
-            synchronized(indexLock) {
+            var supersededAudioUri: String? = null
+            val mergedRecord = synchronized(indexLock) {
                 val existing = _downloads.value.firstOrNull { it.videoId == effectiveTrack.videoId }
                 if (existing != null && existing.localUri != resultRecord.localUri) {
-                    deleteBackedMedia(existing.localUri)
+                    supersededAudioUri = existing.localUri
                 }
-                val updated = listOf(resultRecord) + _downloads.value.filterNot { it.videoId == effectiveTrack.videoId }
+                val merged = mergeDownloadedTrackRecord(existing, resultRecord)
+                val updated = listOf(merged) + _downloads.value.filterNot { it.videoId == effectiveTrack.videoId }
                 persistAndPublishLocked(updated)
+                merged
             }
+            supersededAudioUri?.let(::deleteBackedMedia)
 
-            Result.success(resultRecord)
+            Result.success(mergedRecord)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
             Result.failure(t)
         } finally {
-            cancelFlags.remove(effectiveTrack.videoId)
-            _activeDownloads.update { it - effectiveTrack.videoId }
+            cancelFlags.remove(slotKey)
+            releaseDownloadSlot(slotKey)
+            _activeDownloads.update { it - track.videoId }
         }
     }
 
@@ -353,72 +607,80 @@ class SonataDownloadManager(private val context: Context) {
         if (wifiOnly && isOnMeteredNetwork()) {
             return@withContext Result.failure(WifiOnlyNetworkException())
         }
-        val cancelFlag = AtomicBoolean(false)
-        cancelFlags[track.videoId] = cancelFlag
-
-        var lastEmittedProgress = -1f
-        var lastEmitAtMs = 0L
-        var lastStatus = ""
-
-        fun publishProgress(progress: Float, status: String) {
-            val clamped = progress.coerceIn(0f, 1f)
-            val now = SystemClock.elapsedRealtime()
-            val isEdge = clamped <= 0f || clamped >= 1f || status != lastStatus
-            val deltaOk = kotlin.math.abs(clamped - lastEmittedProgress) >= PROGRESS_MIN_DELTA ||
-                (now - lastEmitAtMs) >= PROGRESS_MIN_INTERVAL_MS
-            if (!isEdge && !deltaOk) return
-            lastEmittedProgress = clamped
-            lastEmitAtMs = now
-            lastStatus = status
-            _activeDownloads.update { current ->
-                current + (
-                    track.videoId to ActiveDownload(
-                        videoId = track.videoId,
-                        title = track.title,
-                        artist = track.artist,
-                        coverUrl = resolveCoverUrl(track.videoId, track.coverUrl),
-                        progress = clamped,
-                        status = status,
-                    )
-                )
-            }
+        val slotKey = "video:${track.videoId}"
+        if (!tryAcquireDownloadSlot(slotKey)) {
+            return@withContext Result.failure(DownloadAlreadyInProgressException(track.videoId))
         }
-
-        val dir = privateVideoDownloadsDir()
-        val safeId = sanitizeId(track.videoId)
-        val parsedVideoUri = Uri.parse(videoUrl)
-        val videoMime = inferVideoMimeType(parsedVideoUri, videoMimeHint)
-        val videoExt = extensionForVideoMime(videoMime)
-        val finalVideoFile = File(dir, "${safeId}_video.$videoExt")
-        val partVideoFile = File(dir, "${safeId}_video.$videoExt.part")
-
+        val cancelFlag = AtomicBoolean(false)
+        var partVideoFile: File? = null
+        var finalVideoFile: File? = null
         var finalVideoAudioFile: File? = null
         var partVideoAudioFile: File? = null
-
-        publishProgress(0f, "Downloading video")
-
         try {
-            if (partVideoFile.exists()) partVideoFile.delete()
+            cancelFlags[slotKey] = cancelFlag
+
+            var lastEmittedProgress = -1f
+            var lastEmitAtMs = 0L
+            var lastStatus = ""
+
+            fun publishProgress(progress: Float, status: String) {
+                val clamped = progress.coerceIn(0f, 1f)
+                val now = SystemClock.elapsedRealtime()
+                val isEdge = clamped <= 0f || clamped >= 1f || status != lastStatus
+                val deltaOk = kotlin.math.abs(clamped - lastEmittedProgress) >= PROGRESS_MIN_DELTA ||
+                    (now - lastEmitAtMs) >= PROGRESS_MIN_INTERVAL_MS
+                if (!isEdge && !deltaOk) return
+                lastEmittedProgress = clamped
+                lastEmitAtMs = now
+                lastStatus = status
+                _activeDownloads.update { current ->
+                    current + (
+                        track.videoId to ActiveDownload(
+                            videoId = track.videoId,
+                            title = track.title,
+                            artist = track.artist,
+                            coverUrl = resolveCoverUrl(track.videoId, track.coverUrl),
+                            progress = clamped,
+                            status = status,
+                        )
+                    )
+                }
+            }
+
+            val dir = privateVideoDownloadsDir()
+            val safeId = sanitizeId(track.videoId)
+            val parsedVideoUri = Uri.parse(videoUrl)
+            val videoMime = inferVideoMimeType(parsedVideoUri, videoMimeHint)
+            val videoExt = extensionForVideoMime(videoMime)
+            val targetVideoFile = File(dir, "${safeId}_video.$videoExt")
+            val tempVideoFile = File(dir, "${safeId}_video.$videoExt.part")
+            finalVideoFile = targetVideoFile
+            partVideoFile = tempVideoFile
+
+            publishProgress(0f, currentStrings().downloadStageDownloadingVideo)
+
+            if (tempVideoFile.exists()) tempVideoFile.delete()
             val videoTotal = parsedVideoUri.getQueryParameter("clen")?.toLongOrNull()
                 ?: probeContentLength(videoUrl, parsedVideoUri)
-            val videoWritten = BufferedOutputStream(FileOutputStream(partVideoFile), IO_BUFFER_BYTES).use { out ->
+            val videoWritten = BufferedOutputStream(FileOutputStream(tempVideoFile), IO_BUFFER_BYTES).use { out ->
                 streamIntoOutput(
                     streamUrl = videoUrl,
                     parsedUri = parsedVideoUri,
                     knownTotal = videoTotal,
                     output = out,
+                    wifiOnly = wifiOnly,
                     cancelFlag = cancelFlag,
                     onProgress = { p, _ ->
                         val scaled = if (!audioUrl.isNullOrBlank()) p * 0.85f else p
-                        publishProgress(scaled, "Downloading video")
+                        publishProgress(scaled, currentStrings().downloadStageDownloadingVideo)
                     },
                 )
             }
             if (videoWritten <= 0L) throw IOException("Downloaded video file is empty")
-            if (finalVideoFile.exists()) finalVideoFile.delete()
-            if (!partVideoFile.renameTo(finalVideoFile)) {
-                partVideoFile.copyTo(finalVideoFile, overwrite = true)
-                partVideoFile.delete()
+            if (targetVideoFile.exists()) targetVideoFile.delete()
+            if (!tempVideoFile.renameTo(targetVideoFile)) {
+                tempVideoFile.copyTo(targetVideoFile, overwrite = true)
+                tempVideoFile.delete()
             }
 
             var audioWritten = 0L
@@ -440,9 +702,10 @@ class SonataDownloadManager(private val context: Context) {
                         parsedUri = parsedAudioUri,
                         knownTotal = audioTotal,
                         output = out,
+                        wifiOnly = wifiOnly,
                         cancelFlag = cancelFlag,
                         onProgress = { p, _ ->
-                            publishProgress(0.85f + p * 0.15f, "Downloading video")
+                            publishProgress(0.85f + p * 0.15f, currentStrings().downloadStageDownloadingVideo)
                         },
                     )
                 }
@@ -455,8 +718,8 @@ class SonataDownloadManager(private val context: Context) {
                 localAudioUriString = Uri.fromFile(targetAudioFile).toString()
             }
 
-            val localVideoUriString = Uri.fromFile(finalVideoFile).toString()
-            val totalVideoBytes = (finalVideoFile.length().takeIf { it > 0L } ?: videoWritten) +
+            val localVideoUriString = Uri.fromFile(targetVideoFile).toString()
+            val totalVideoBytes = (targetVideoFile.length().takeIf { it > 0L } ?: videoWritten) +
                 (finalVideoAudioFile?.length()?.takeIf { it > 0L } ?: audioWritten)
 
             var supersededVideoUri: String? = null
@@ -496,19 +759,20 @@ class SonataDownloadManager(private val context: Context) {
                 ),
             )
         } catch (ce: CancellationException) {
-            runCatching { partVideoFile.delete() }
-            runCatching { finalVideoFile.delete() }
+            runCatching { partVideoFile?.delete() }
+            runCatching { finalVideoFile?.delete() }
             runCatching { partVideoAudioFile?.delete() }
             runCatching { finalVideoAudioFile?.delete() }
             throw ce
         } catch (t: Throwable) {
-            runCatching { partVideoFile.delete() }
-            runCatching { finalVideoFile.delete() }
+            runCatching { partVideoFile?.delete() }
+            runCatching { finalVideoFile?.delete() }
             runCatching { partVideoAudioFile?.delete() }
             runCatching { finalVideoAudioFile?.delete() }
             Result.failure(t)
         } finally {
-            cancelFlags.remove(track.videoId)
+            cancelFlags.remove(slotKey)
+            releaseDownloadSlot(slotKey)
             _activeDownloads.update { it - track.videoId }
         }
     }
@@ -520,6 +784,7 @@ class SonataDownloadManager(private val context: Context) {
         extension: String,
         knownTotal: Long?,
         collectionId: String?,
+        wifiOnly: Boolean = false,
         headers: Map<String, String> = emptyMap(),
         cancelFlag: AtomicBoolean,
         onProgress: (Float, String) -> Unit,
@@ -537,6 +802,7 @@ class SonataDownloadManager(private val context: Context) {
                     parsedUri = parsedUri,
                     knownTotal = knownTotal,
                     output = out,
+                    wifiOnly = wifiOnly,
                     headers = headers,
                     cancelFlag = cancelFlag,
                     onProgress = onProgress,
@@ -548,6 +814,7 @@ class SonataDownloadManager(private val context: Context) {
                 partFile.copyTo(finalFile, overwrite = true)
                 partFile.delete()
             }
+            val normalizedCollection = collectionId?.takeIf { it.isNotBlank() }?.let(::normalizeCollectionOwnershipId)
             return DownloadedTrackRecord(
                 videoId = track.videoId,
                 title = track.title,
@@ -559,7 +826,9 @@ class SonataDownloadManager(private val context: Context) {
                 fileSizeBytes = finalFile.length().takeIf { it > 0L } ?: written,
                 downloadedAtMs = System.currentTimeMillis(),
                 codec = track.codec ?: extension.uppercase(Locale.ROOT),
-                collectionId = collectionId,
+                collectionId = normalizedCollection,
+                manualDownload = normalizedCollection == null,
+                syncedCollectionIds = normalizedCollection?.let { setOf(it) } ?: emptySet(),
             )
         } catch (t: Throwable) {
             if (partFile.exists()) partFile.delete()
@@ -575,6 +844,7 @@ class SonataDownloadManager(private val context: Context) {
         extension: String,
         knownTotal: Long?,
         collectionId: String?,
+        wifiOnly: Boolean = false,
         headers: Map<String, String> = emptyMap(),
         cancelFlag: AtomicBoolean,
         onProgress: (Float, String) -> Unit,
@@ -606,6 +876,7 @@ class SonataDownloadManager(private val context: Context) {
                         parsedUri = parsedUri,
                         knownTotal = knownTotal,
                         output = out,
+                        wifiOnly = wifiOnly,
                         headers = headers,
                         cancelFlag = cancelFlag,
                         onProgress = onProgress,
@@ -622,6 +893,7 @@ class SonataDownloadManager(private val context: Context) {
                 resolver.update(itemUri, finalizeValues, null, null)
             }
 
+            val normalizedCollection = collectionId?.takeIf { it.isNotBlank() }?.let(::normalizeCollectionOwnershipId)
             return DownloadedTrackRecord(
                 videoId = track.videoId,
                 title = track.title,
@@ -633,7 +905,9 @@ class SonataDownloadManager(private val context: Context) {
                 fileSizeBytes = written,
                 downloadedAtMs = System.currentTimeMillis(),
                 codec = track.codec ?: extension.uppercase(Locale.ROOT),
-                collectionId = collectionId,
+                collectionId = normalizedCollection,
+                manualDownload = normalizedCollection == null,
+                syncedCollectionIds = normalizedCollection?.let { setOf(it) } ?: emptySet(),
             )
         } catch (t: Throwable) {
             runCatching { resolver.delete(itemUri, null, null) }
@@ -646,6 +920,7 @@ class SonataDownloadManager(private val context: Context) {
         parsedUri: Uri,
         knownTotal: Long?,
         output: OutputStream,
+        wifiOnly: Boolean = false,
         headers: Map<String, String> = emptyMap(),
         cancelFlag: AtomicBoolean,
         onProgress: (Float, String) -> Unit,
@@ -668,7 +943,7 @@ class SonataDownloadManager(private val context: Context) {
                     output.write(buffer, 0, read)
                     written += read
                     val fraction = if (total != null) written.toFloat() / total.toFloat() else 0f
-                    onProgress(fraction, "Downloading")
+                    onProgress(fraction, currentStrings().downloadStageDownloading)
                 }
                 if (total != null && written < total) {
                     throw IOException("Incomplete SMB read: $written of $total bytes")
@@ -689,7 +964,7 @@ class SonataDownloadManager(private val context: Context) {
                     if (read <= 0) break
                     output.write(buffer, 0, read)
                     written += read
-                    onProgress(written.toFloat() / total.toFloat(), "Saving")
+                    onProgress(written.toFloat() / total.toFloat(), currentStrings().downloadStageSaving)
                 }
             }
             output.flush()
@@ -711,6 +986,7 @@ class SonataDownloadManager(private val context: Context) {
                 knownTotal = knownTotal,
                 chunkSize = chunkSize,
                 output = output,
+                wifiOnly = wifiOnly,
                 headers = headers,
                 buffer = buffer,
                 cancelFlag = cancelFlag,
@@ -727,6 +1003,7 @@ class SonataDownloadManager(private val context: Context) {
             }
             val total = conn.contentLengthLong.takeIf { it > 0L } ?: knownTotal
             var written = 0L
+            var bytesSinceWifiCheck = 0L
             conn.inputStream.use { input ->
                 while (true) {
                     checkCancelled(cancelFlag)
@@ -734,12 +1011,22 @@ class SonataDownloadManager(private val context: Context) {
                     if (read <= 0) break
                     output.write(buffer, 0, read)
                     written += read
+                    bytesSinceWifiCheck += read
+                    if (wifiOnly && bytesSinceWifiCheck >= 262_144L) {
+                        bytesSinceWifiCheck = 0L
+                        if (isOnMeteredNetwork()) {
+                            throw WifiOnlyNetworkException()
+                        }
+                    }
+                    if (written > MAX_DOWNLOAD_AUDIO_BYTES) {
+                        throw IOException("Download exceeds maximum allowed size ($MAX_DOWNLOAD_AUDIO_BYTES bytes)")
+                    }
                     val fraction = if (total != null && total > 0L) {
                         written.toFloat() / total.toFloat()
                     } else {
                         0f
                     }
-                    onProgress(fraction, "Downloading")
+                    onProgress(fraction, currentStrings().downloadStageDownloading)
                 }
             }
             output.flush()
@@ -755,6 +1042,7 @@ class SonataDownloadManager(private val context: Context) {
         knownTotal: Long,
         chunkSize: Long,
         output: OutputStream,
+        wifiOnly: Boolean = false,
         headers: Map<String, String>,
         buffer: ByteArray = ByteArray(IO_BUFFER_BYTES),
         cancelFlag: AtomicBoolean,
@@ -763,9 +1051,12 @@ class SonataDownloadManager(private val context: Context) {
         var position = 0L
         while (position < knownTotal) {
             checkCancelled(cancelFlag)
+            if (wifiOnly && isOnMeteredNetwork()) {
+                throw WifiOnlyNetworkException()
+            }
             val endInclusive = minOf(knownTotal - 1L, position + chunkSize - 1L)
             var attempt = 0
-            while (true) {
+            while (position <= endInclusive) {
                 checkCancelled(cancelFlag)
                 val conn = openConnection(
                     streamUrl = streamUrl,
@@ -775,8 +1066,30 @@ class SonataDownloadManager(private val context: Context) {
                 )
                 try {
                     val code = conn.responseCode
+                    if (position > 0L && code != 206) {
+                        throw IOException(
+                            "Expected HTTP 206 Partial Content for range $position-$endInclusive, got HTTP $code",
+                        )
+                    }
                     if (code !in 200..299) {
                         throw IOException("HTTP $code while fetching range $position-$endInclusive")
+                    }
+                    if (code == 206) {
+                        val contentRange = conn.getHeaderField("Content-Range")?.trim()
+                        if (!contentRange.isNullOrEmpty() &&
+                            contentRange.startsWith("bytes ", ignoreCase = true)
+                        ) {
+                            val rangeStart = contentRange
+                                .substringAfter(' ')
+                                .substringBefore('-')
+                                .trim()
+                                .toLongOrNull()
+                            if (rangeStart != null && rangeStart != position) {
+                                throw IOException(
+                                    "Unexpected Content-Range start $rangeStart (expected $position) for range $position-$endInclusive",
+                                )
+                            }
+                        }
                     }
                     var bytesInChunk = 0L
                     conn.inputStream.use { input ->
@@ -787,7 +1100,10 @@ class SonataDownloadManager(private val context: Context) {
                             output.write(buffer, 0, read)
                             bytesInChunk += read
                             position += read
-                            onProgress(position.toFloat() / knownTotal.toFloat(), "Downloading")
+                            if (position > MAX_DOWNLOAD_AUDIO_BYTES) {
+                                throw IOException("Download exceeds maximum allowed size ($MAX_DOWNLOAD_AUDIO_BYTES bytes)")
+                            }
+                            onProgress(position.toFloat() / knownTotal.toFloat(), currentStrings().downloadStageDownloading)
                         }
                     }
                     if (bytesInChunk <= 0L) {
@@ -807,6 +1123,39 @@ class SonataDownloadManager(private val context: Context) {
         }
         output.flush()
         return position
+    }
+
+    internal fun mergeDownloadedTrackRecord(
+        existing: DownloadedTrackRecord?,
+        incoming: DownloadedTrackRecord,
+    ): DownloadedTrackRecord {
+        if (existing == null) {
+            return incoming
+        }
+        val mergedManual = existing.manualDownload || incoming.manualDownload
+        val mergedCollections = (existing.syncedCollectionIds + incoming.syncedCollectionIds)
+            .map(::normalizeCollectionOwnershipId)
+            .filter { it.isNotEmpty() }
+            .toSet()
+        val mergedCollectionId = incoming.collectionId?.let(::normalizeCollectionOwnershipId)
+            ?: existing.collectionId?.let(::normalizeCollectionOwnershipId)
+            ?: mergedCollections.firstOrNull()
+        val withOwnership = incoming.copy(
+            collectionId = mergedCollectionId,
+            manualDownload = mergedManual,
+            syncedCollectionIds = mergedCollections,
+        )
+        if (existing.localVideoUri.isNullOrBlank()) {
+            return withOwnership
+        }
+        return withOwnership.copy(
+            localVideoUri = existing.localVideoUri,
+            localVideoAudioUri = existing.localVideoAudioUri,
+            videoQualityLabel = existing.videoQualityLabel,
+            videoQualityHeight = existing.videoQualityHeight,
+            videoFileSizeBytes = existing.videoFileSizeBytes,
+            videoSyncSegments = existing.videoSyncSegments,
+        )
     }
 
     private suspend fun checkCancelled(cancelFlag: AtomicBoolean) {
@@ -845,23 +1194,65 @@ class SonataDownloadManager(private val context: Context) {
         rangeHeader: String?,
         extraHeaders: Map<String, String> = emptyMap(),
     ): HttpURLConnection {
-        val conn = (URL(streamUrl).openConnection() as HttpURLConnection).apply {
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            instanceFollowRedirects = true
-            requestMethod = "GET"
-        }
-        val headers = parsedUri?.let(::headersForUri) ?: mapOf("User-Agent" to DEFAULT_MOBILE_UA)
-        headers.forEach { (key, value) -> conn.setRequestProperty(key, value) }
-        extraHeaders.forEach { (key, value) ->
-            if (key.isNotBlank() && value.isNotBlank()) {
-                conn.setRequestProperty(key, value)
+        val initialUrl = URL(streamUrl)
+        var currentUrl = initialUrl
+        var currentUri = parsedUri
+        var currentExtraHeaders = extraHeaders
+        var redirects = 0
+        while (true) {
+            val scheme = currentUrl.protocol.lowercase(Locale.ROOT)
+            if (scheme != "http" && scheme != "https") {
+                throw IOException("Unsupported stream protocol: $scheme")
             }
+            val conn = (currentUrl.openConnection() as HttpURLConnection).apply {
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                instanceFollowRedirects = false
+                requestMethod = "GET"
+            }
+            val baseHeaders = currentUri?.let(::headersForUri) ?: mapOf("User-Agent" to DEFAULT_MOBILE_UA)
+            baseHeaders.forEach { (key, value) -> conn.setRequestProperty(key, value) }
+            currentExtraHeaders.forEach { (key, value) ->
+                if (key.isNotBlank() && value.isNotBlank()) {
+                    conn.setRequestProperty(key, value)
+                }
+            }
+            if (rangeHeader != null) {
+                conn.setRequestProperty("Range", rangeHeader)
+            }
+            val code = runCatching { conn.responseCode }.getOrElse { err ->
+                conn.disconnect()
+                throw err
+            }
+            if (code in 300..399) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (location.isNullOrBlank() || redirects >= MAX_REDIRECT_HOPS) {
+                    throw IOException("Too many or invalid redirects while downloading ($code)")
+                }
+                val nextUrl = URL(currentUrl, location)
+                val nextScheme = nextUrl.protocol.lowercase(Locale.ROOT)
+                if (nextScheme != "http" && nextScheme != "https") {
+                    throw IOException("Unsupported redirect protocol: $nextScheme")
+                }
+                if (currentUrl.protocol.equals("https", ignoreCase = true) &&
+                    nextScheme == "http" &&
+                    hasSensitiveAuthHeaders(currentExtraHeaders)
+                ) {
+                    throw IOException("Refusing HTTPS to HTTP downgrade redirect with credentials")
+                }
+                currentExtraHeaders = stripSensitiveHeadersOnCrossOriginRedirect(
+                    initialUrl = initialUrl,
+                    targetUrl = nextUrl,
+                    headers = currentExtraHeaders,
+                )
+                currentUrl = nextUrl
+                currentUri = Uri.parse(nextUrl.toString())
+                redirects++
+                continue
+            }
+            return conn
         }
-        if (rangeHeader != null) {
-            conn.setRequestProperty("Range", rangeHeader)
-        }
-        return conn
     }
 
     private fun headersForUri(uri: Uri): Map<String, String> {
@@ -918,12 +1309,23 @@ class SonataDownloadManager(private val context: Context) {
     }
 
     private fun deleteBackedMedia(uriString: String) {
-        val uri = Uri.parse(uriString)
         runCatching {
+            val trimmed = uriString.trim()
+            if (trimmed.startsWith("/")) {
+                File(trimmed).delete()
+                return
+            }
+            if (trimmed.startsWith("file://", ignoreCase = true)) {
+                val path = runCatching { java.net.URI(trimmed).path }.getOrNull()
+                    ?: trimmed.removePrefix("file://")
+                File(path).delete()
+                return
+            }
+            val uri = Uri.parse(trimmed) ?: return
             when (uri.scheme) {
                 "file" -> uri.path?.let { File(it).delete() }
                 "content" -> appContext.contentResolver.delete(uri, null, null)
-                else -> File(uriString).delete()
+                else -> File(trimmed).delete()
             }
         }
     }
@@ -1012,6 +1414,10 @@ class SonataDownloadManager(private val context: Context) {
                     put("downloadedAtMs", rec.downloadedAtMs)
                     if (rec.codec != null) put("codec", rec.codec)
                     if (rec.collectionId != null) put("collectionId", rec.collectionId)
+                    put("manualDownload", rec.manualDownload)
+                    if (rec.syncedCollectionIds.isNotEmpty()) {
+                        put("syncedCollectionIds", JSONArray(rec.syncedCollectionIds.sorted()))
+                    }
                     if (rec.localVideoUri != null) put("localVideoUri", rec.localVideoUri)
                     if (rec.localVideoAudioUri != null) put("localVideoAudioUri", rec.localVideoAudioUri)
                     if (rec.videoQualityLabel != null) put("videoQualityLabel", rec.videoQualityLabel)
@@ -1041,6 +1447,36 @@ class SonataDownloadManager(private val context: Context) {
         _totalBytes.value = records.sumOf { it.totalSizeBytes }
     }
 
+    private fun persistSyncedCollectionsLocked(ids: Set<String>) {
+        val normalized = ids.map(::normalizeCollectionOwnershipId).filter { it.isNotEmpty() }.toSortedSet()
+        val array = JSONArray()
+        normalized.forEach { array.put(it) }
+        prefs.edit().putString(KEY_SYNCED_COLLECTIONS_JSON, array.toString()).apply()
+        _syncedCollectionIds.value = normalized
+    }
+
+    private fun loadPersistedSyncedCollectionsLocked(records: List<DownloadedTrackRecord>): Set<String> {
+        val raw = prefs.getString(KEY_SYNCED_COLLECTIONS_JSON, null)
+        if (raw == null) {
+            val seeded = records.flatMapTo(LinkedHashSet()) { rec ->
+                rec.syncedCollectionIds.map(::normalizeCollectionOwnershipId).filter { it.isNotEmpty() }
+            }
+            if (seeded.isNotEmpty()) {
+                persistSyncedCollectionsLocked(seeded)
+            }
+            return seeded
+        }
+        return runCatching {
+            val array = JSONArray(raw)
+            buildSet {
+                for (i in 0 until array.length()) {
+                    val norm = array.optString(i).takeIf { it.isNotBlank() }?.let(::normalizeCollectionOwnershipId)
+                    if (!norm.isNullOrEmpty()) add(norm)
+                }
+            }
+        }.getOrDefault(emptySet())
+    }
+
     private fun loadPersistedRecords(): List<DownloadedTrackRecord> {
         val raw = prefs.getString(KEY_RECORDS_JSON, null) ?: return emptyList()
         return runCatching {
@@ -1066,11 +1502,33 @@ class SonataDownloadManager(private val context: Context) {
                             }
                         }
                     }.orEmpty()
+                    val fallbackStrings = currentStrings()
+                    val legacyCollectionId = obj.optString("collectionId")
+                        .takeIf { it.isNotBlank() }
+                        ?.let(::normalizeCollectionOwnershipId)
+                    val parsedManualDownload = if (obj.has("manualDownload")) {
+                        obj.optBoolean("manualDownload", false)
+                    } else {
+                        legacyCollectionId == null
+                    }
+                    val parsedSyncedCollections = if (obj.has("syncedCollectionIds")) {
+                        obj.optJSONArray("syncedCollectionIds")?.let { arr ->
+                            buildSet {
+                                for (j in 0 until arr.length()) {
+                                    val cid = arr.optString(j).takeIf { it.isNotBlank() }
+                                        ?.let(::normalizeCollectionOwnershipId)
+                                    if (!cid.isNullOrEmpty()) add(cid)
+                                }
+                            }
+                        } ?: emptySet()
+                    } else {
+                        legacyCollectionId?.let { setOf(it) } ?: emptySet()
+                    }
                     add(
                         DownloadedTrackRecord(
                             videoId = videoId,
-                            title = obj.optString("title", "Unknown Track"),
-                            artist = obj.optString("artist", "Unknown Artist"),
+                            title = obj.optString("title").ifBlank { fallbackStrings.unknownTrack },
+                            artist = obj.optString("artist").ifBlank { fallbackStrings.unknownArtist },
                             album = obj.optString("album").takeIf { it.isNotBlank() },
                             durationSecs = obj.optLong("durationSecs", 0L),
                             coverUrl = resolveCoverUrl(
@@ -1081,7 +1539,9 @@ class SonataDownloadManager(private val context: Context) {
                             fileSizeBytes = obj.optLong("fileSizeBytes", 0L),
                             downloadedAtMs = obj.optLong("downloadedAtMs", 0L),
                             codec = obj.optString("codec").takeIf { it.isNotBlank() },
-                            collectionId = obj.optString("collectionId").takeIf { it.isNotBlank() },
+                            collectionId = legacyCollectionId ?: parsedSyncedCollections.firstOrNull(),
+                            manualDownload = parsedManualDownload,
+                            syncedCollectionIds = parsedSyncedCollections,
                             localVideoUri = obj.optString("localVideoUri").takeIf { it.isNotBlank() },
                             localVideoAudioUri = obj.optString("localVideoAudioUri").takeIf { it.isNotBlank() },
                             videoQualityLabel = obj.optString("videoQualityLabel").takeIf { it.isNotBlank() },
@@ -1181,6 +1641,27 @@ class SonataDownloadManager(private val context: Context) {
     }
 
     companion object {
+        const val LIKED_MUSIC_COLLECTION_ID = "VLLM"
+
+        internal fun normalizeCollectionOwnershipId(collectionId: String): String {
+            val trimmed = collectionId.trim()
+            if (trimmed.isEmpty()) return ""
+            if (trimmed.equals("LM", ignoreCase = true) ||
+                trimmed.equals(LIKED_MUSIC_COLLECTION_ID, ignoreCase = true)
+            ) {
+                return LIKED_MUSIC_COLLECTION_ID
+            }
+            if (trimmed.startsWith("VL") && trimmed.length > 2 && !trimmed.contains(' ')) {
+                val stripped = trimmed.substring(2)
+                return if (stripped.equals("LM", ignoreCase = true)) {
+                    LIKED_MUSIC_COLLECTION_ID
+                } else {
+                    stripped
+                }
+            }
+            return trimmed
+        }
+
         internal fun isCanonicalFileWithinAllowedRoots(
             candidate: File,
             allowedRoots: List<File>,
@@ -1200,11 +1681,45 @@ class SonataDownloadManager(private val context: Context) {
 
         private const val PREFS_NAME = "sonata_downloads"
         private const val KEY_RECORDS_JSON = "downloaded_records_v1"
+        private const val KEY_SYNCED_COLLECTIONS_JSON = "synced_collections_v1"
         private const val EXPORT_FOLDER = "Sonata"
         private const val CHUNK_BYTES = 1024L * 1024L
         private const val NARROW_CHUNK_BYTES = 512L * 1024L
         private const val PROGRESS_MIN_DELTA = 0.02f
         private const val PROGRESS_MIN_INTERVAL_MS = 120L
+        private const val MAX_REDIRECT_HOPS = 5
+        private const val MAX_DOWNLOAD_AUDIO_BYTES = 512L * 1024L * 1024L
+
+        private val SENSITIVE_HEADER_NAMES = setOf(
+            "authorization",
+            "cookie",
+            "x-emby-token",
+            "x-mediabrowser-token",
+        )
+
+        internal fun isSameOriginUrl(a: URL, b: URL): Boolean {
+            if (!a.protocol.equals(b.protocol, ignoreCase = true)) return false
+            if (!a.host.equals(b.host, ignoreCase = true)) return false
+            val portA = if (a.port != -1) a.port else a.defaultPort
+            val portB = if (b.port != -1) b.port else b.defaultPort
+            return portA == portB
+        }
+
+        internal fun hasSensitiveAuthHeaders(headers: Map<String, String>): Boolean =
+            headers.keys.any { it.lowercase(Locale.ROOT) in SENSITIVE_HEADER_NAMES }
+
+        internal fun stripSensitiveHeadersOnCrossOriginRedirect(
+            initialUrl: URL,
+            targetUrl: URL,
+            headers: Map<String, String>,
+        ): Map<String, String> {
+            if (headers.isEmpty() || isSameOriginUrl(initialUrl, targetUrl)) {
+                return headers
+            }
+            return headers.filterKeys { key ->
+                key.lowercase(Locale.ROOT) !in SENSITIVE_HEADER_NAMES
+            }
+        }
         private const val IO_BUFFER_BYTES = 64 * 1024
         private const val CONNECT_TIMEOUT_MS = 8_000
         private const val READ_TIMEOUT_MS = 15_000

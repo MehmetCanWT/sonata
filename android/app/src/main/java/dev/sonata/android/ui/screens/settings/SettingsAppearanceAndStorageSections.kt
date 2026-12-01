@@ -28,7 +28,6 @@ import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.EcosystemStrings
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import uniffi.sonata_android.AndroidStatsSummary
-import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable

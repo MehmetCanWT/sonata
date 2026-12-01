@@ -114,13 +114,17 @@ export function App() {
   useEffect(() => {
     let cleanup: (() => void) | undefined;
     let active = true;
-    void init().then((fn) => {
-      if (active) {
-        cleanup = fn;
-      } else {
-        fn();
-      }
-    });
+    void init()
+      .then((fn) => {
+        if (active) {
+          cleanup = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch((err) => {
+        console.error("store init failed", err);
+      });
     return () => {
       active = false;
       cleanup?.();
@@ -129,12 +133,16 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const inInput =
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable);
+      const target = e.target instanceof Element ? e.target : null;
+      const isEditable = e.target instanceof HTMLElement && e.target.isContentEditable;
+      const inInput = Boolean(
+        isEditable ||
+          (target &&
+            (target.tagName === "INPUT" ||
+              target.tagName === "TEXTAREA" ||
+              target.tagName === "SELECT" ||
+              target.closest('[role="combobox"], [role="listbox"], [role="menu"]'))),
+      );
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -156,27 +164,35 @@ export function App() {
       }
       if (inInput) return;
 
-      if (e.code === "Space") {
+      const hasModifier = e.ctrlKey || e.metaKey || e.altKey;
+      const inInteractive = Boolean(
+        target?.closest(
+          'button, a[href], [role="button"], [role="switch"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="slider"]',
+        ),
+      );
+      const inSlider = Boolean(target?.closest('[role="slider"]'));
+
+      if (e.code === "Space" && !hasModifier && !inInteractive) {
         e.preventDefault();
         void dispatch({ type: "TogglePause" });
-      } else if (e.key === "ArrowRight" && e.shiftKey) {
+      } else if (e.key === "ArrowRight" && e.shiftKey && !hasModifier && !inSlider) {
         e.preventDefault();
         void dispatch({ type: "NextTrack" });
-      } else if (e.key === "ArrowLeft" && e.shiftKey) {
+      } else if (e.key === "ArrowLeft" && e.shiftKey && !hasModifier && !inSlider) {
         e.preventDefault();
         void dispatch({ type: "PrevTrack" });
-      } else if (e.key === "ArrowRight") {
+      } else if (e.key === "ArrowRight" && !hasModifier && !inSlider) {
         void dispatch({ type: "SeekRelative", secs: 5 });
-      } else if (e.key === "ArrowLeft") {
+      } else if (e.key === "ArrowLeft" && !hasModifier && !inSlider) {
         void dispatch({ type: "SeekRelative", secs: -5 });
-      } else if (e.key.toLowerCase() === "m" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      } else if (e.key.toLowerCase() === "m" && e.shiftKey && !hasModifier) {
         e.preventDefault();
         void toggleMiniMode();
-      } else if (e.key.toLowerCase() === "m" && !e.shiftKey) {
+      } else if (e.key.toLowerCase() === "m" && !e.shiftKey && !hasModifier) {
         void dispatch({ type: "ToggleMute" });
-      } else if (e.key.toLowerCase() === "q") {
+      } else if (e.key.toLowerCase() === "q" && !hasModifier) {
         toggleQueue();
-      } else if (e.key.toLowerCase() === "l") {
+      } else if (e.key.toLowerCase() === "l" && !hasModifier) {
         setImmersiveOpen(!useSonataStore.getState().immersiveOpen);
       }
     };
@@ -200,12 +216,67 @@ export function App() {
   const isHeroView =
     activeNavKind === "Artist" || activeNavKind === "Album" || activeNavKind === "Playlist";
 
+  const connectPairDialog = pendingPair ? (
+    <Dialog
+      open={true}
+      onOpenChange={(open) => {
+        if (!open) {
+          void dispatch({ type: "RejectConnectPair", request_id: pendingPair.request_id });
+        }
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{t.connectPairRequestTitle}</DialogTitle>
+          <DialogDescription>
+            <span className="font-semibold text-[var(--ink-primary)]">
+              {pendingPair.device_name}
+            </span>{" "}
+            {t.connectPairRequestDesc}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="mb-5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs text-[var(--ink-secondary)]">
+          <div className="font-medium text-[var(--ink-primary)]">
+            {pendingPair.device_name}
+          </div>
+          <div className="mt-0.5 font-mono text-[11px] text-[var(--ink-muted)]">
+            {pendingPair.device_id}
+          </div>
+        </div>
+        <div className="flex justify-end gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() =>
+              void dispatch({ type: "RejectConnectPair", request_id: pendingPair.request_id })
+            }
+          >
+            {t.reject}
+          </Button>
+          <Button
+            type="button"
+            variant="accent"
+            onClick={() =>
+              void dispatch({
+                type: "ApproveConnectPair",
+                request_id: pendingPair.request_id,
+              })
+            }
+          >
+            {t.approve}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  ) : null;
+
   if (miniMode) {
     return (
       <TooltipProvider delayDuration={350}>
         <MiniPlayerView />
         <Modals />
         <CommandPalette />
+        {connectPairDialog}
       </TooltipProvider>
     );
   }
@@ -271,59 +342,7 @@ export function App() {
         {immersiveOpen && <ImmersiveLyricsView />}
         <Modals />
         <CommandPalette />
-        {pendingPair && (
-          <Dialog
-            open={true}
-            onOpenChange={(open) => {
-              if (!open) {
-                void dispatch({ type: "RejectConnectPair", request_id: pendingPair.request_id });
-              }
-            }}
-          >
-            <DialogContent>
-              <DialogHeader>
-                <DialogTitle>{t.connectPairRequestTitle}</DialogTitle>
-                <DialogDescription>
-                  <span className="font-semibold text-[var(--ink-primary)]">
-                    {pendingPair.device_name}
-                  </span>{" "}
-                  {t.connectPairRequestDesc}
-                </DialogDescription>
-              </DialogHeader>
-              <div className="mb-5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs text-[var(--ink-secondary)]">
-                <div className="font-medium text-[var(--ink-primary)]">
-                  {pendingPair.device_name}
-                </div>
-                <div className="mt-0.5 font-mono text-[11px] text-[var(--ink-muted)]">
-                  {pendingPair.device_id}
-                </div>
-              </div>
-              <div className="flex justify-end gap-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() =>
-                    void dispatch({ type: "RejectConnectPair", request_id: pendingPair.request_id })
-                  }
-                >
-                  {t.reject}
-                </Button>
-                <Button
-                  type="button"
-                  variant="accent"
-                  onClick={() =>
-                    void dispatch({
-                      type: "ApproveConnectPair",
-                      request_id: pendingPair.request_id,
-                    })
-                  }
-                >
-                  {t.approve}
-                </Button>
-              </div>
-            </DialogContent>
-          </Dialog>
-        )}
+        {connectPairDialog}
       </div>
     </TooltipProvider>
   );

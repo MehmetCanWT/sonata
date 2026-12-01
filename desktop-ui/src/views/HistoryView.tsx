@@ -1,4 +1,5 @@
 import { RefreshCw } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { TrackRow } from "@/components/TrackRow";
 import { Button } from "@/components/ui/button";
 import { getStrings } from "@/lib/i18n";
@@ -6,14 +7,21 @@ import { cn } from "@/lib/utils";
 import { useSonataStore } from "@/store/useSonataStore";
 
 export function HistoryView() {
-  const snapshot = useSonataStore((s) => s.snapshot);
+  const { language, historyTracks, lastPlayedTracks, historyLoading } = useSonataStore(
+    useShallow((s) => ({
+      language: s.snapshot.config.language,
+      historyTracks: s.snapshot.history_tracks,
+      lastPlayedTracks: s.snapshot.last_played_tracks,
+      historyLoading: s.snapshot.history_loading,
+    })),
+  );
   const dispatch = useSonataStore((s) => s.dispatch);
-  const t = getStrings(snapshot.config.language);
+  const t = getStrings(language);
 
   const combined =
-    snapshot.history_tracks.length > 0
-      ? snapshot.history_tracks
-      : snapshot.last_played_tracks;
+    historyTracks.length > 0
+      ? historyTracks
+      : lastPlayedTracks;
 
   return (
     <div className="sonata-scroll h-full overflow-y-auto px-5 @md:px-8 pt-5 pb-36 flex flex-col gap-6">
@@ -24,7 +32,7 @@ export function HistoryView() {
           variant="ghost"
           onClick={() => void dispatch({ type: "RefreshHistory" })}
         >
-          <RefreshCw className={cn("h-3.5 w-3.5", snapshot.history_loading && "animate-spin")} />
+          <RefreshCw className={cn("h-3.5 w-3.5", historyLoading && "animate-spin")} />
           {t.refresh}
         </Button>
       </div>

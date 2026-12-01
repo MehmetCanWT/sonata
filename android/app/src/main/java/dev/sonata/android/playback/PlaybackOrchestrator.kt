@@ -435,20 +435,33 @@ class PlaybackOrchestrationController(
                 }
                 val explicitMatch = explicitDeferred?.await()?.takeIf { it.id != track.id }
                 if (explicitMatch != null) {
+                    baseDeferred.cancel()
+                    if (!isActive || !generationCounter.isCurrent(generation)) {
+                        return@coroutineScope Triple(
+                            track,
+                            updatedQueue,
+                            Result.failure<AndroidResolvedStream>(IllegalStateException("Stale generation")),
+                        )
+                    }
                     val upgradedQueue = updatedQueue.toMutableList().apply {
                         if (updatedIndex in indices) set(updatedIndex, explicitMatch)
                     }
-                    if (isActive && generationCounter.isCurrent(generation)) {
-                        _state.update {
-                            if (it.generation == generation) {
-                                it.copy(activeTrack = explicitMatch, queue = upgradedQueue)
-                            } else {
-                                it
-                            }
+                    _state.update {
+                        if (it.generation == generation) {
+                            it.copy(activeTrack = explicitMatch, queue = upgradedQueue)
+                        } else {
+                            it
                         }
                     }
                     val explicitRes = runSuspendCatching { gateway.resolveStream(explicitMatch) }
                     Triple(explicitMatch, upgradedQueue, explicitRes)
+                } else if (!isActive || !generationCounter.isCurrent(generation)) {
+                    baseDeferred.cancel()
+                    Triple(
+                        track,
+                        updatedQueue,
+                        Result.failure<AndroidResolvedStream>(IllegalStateException("Stale generation")),
+                    )
                 } else {
                     Triple(track, updatedQueue, baseDeferred.await())
                 }

@@ -1,10 +1,10 @@
-//! Lyrics lookup orchestration for Sonata, centered on word-synced TTML/KRC/YRC and LRCLIB.
+//! Lyrics lookup orchestration for Sonata, centered on word-synced TTML/Unison/KRC/YRC and LRCLIB.
 //!
 //! 1. **Lookup Chain**: `fetch_lyrics` checks SQLite enrichment and on-disk `.lrc`/`.txt` caches,
 //!    upgrading legacy line-only `.lrc` entries once when word-level or dual-voice lyrics exist.
-//! 2. **Concurrent Queries**: queries TTML (`lyrics-api.binimum.org`) and LRCLIB concurrently,
-//!    preferring word-timed or dual-voice (`Lead`/`Counter`) sheets, then falling back to KuGou
-//!    KRC and NetEase YRC before line-only or plain lyrics.
+//! 2. **Concurrent Queries**: queries `lrc.red`, Unison (`unison.betterlyrics.org`), BetterLyrics,
+//!    LyricsPlus, binimum TTML, LRCLIB, KuGou KRC, NetEase YRC, and QQ Music concurrently,
+//!    preferring word-timed or dual-voice (`Lead`/`Counter`) sheets before line-only or plain lyrics.
 //! 3. **Candidate Selection**: `pick_best_lrclib_result` accepts only results whose artist and title
 //!    match the track, preferring synced lyrics.
 //! 4. **Quality Filtering**: credit and metadata lines are stripped from lyrics, and unusable results
@@ -31,6 +31,7 @@ use std::time::Duration;
 type LrclibParsed = (Option<Vec<LyricLine>>, Option<Vec<String>>);
 
 const MAX_SESSION_CHECKED_ENTRIES: usize = 4096;
+const MAX_LRCLIB_JSON_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Default)]
 struct SessionCheckedCache {
@@ -98,10 +99,12 @@ async fn mark_word_upgrade_checked(cache_key: &str, check_path: &Path, cache_lim
         guard.insert(cache_key.to_string());
     }
     if cache_limit_bytes > 0 {
-        if let Some(parent) = check_path.parent() {
-            let _ = tokio::fs::create_dir_all(parent).await;
-        }
-        let _ = tokio::fs::write(check_path, now_secs().to_string()).await;
+        let check_path = check_path.to_path_buf();
+        let stamp = now_secs().to_string();
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::auth::write_private_file(&check_path, stamp.as_bytes())
+        })
+        .await;
     }
 }
 
@@ -206,10 +209,11 @@ pub async fn fetch_lyrics(
         }
     }
 
-    // Query all synced providers concurrently: Apple TTML sources first (lrc.red, BetterLyrics,
-    // LyricsPlus, binimum), followed by LRCLIB, KuGou, NetEase, and QQ Music.
+    // Query all synced providers concurrently: Apple TTML & Unison sources first (lrc.red, Unison,
+    // BetterLyrics, LyricsPlus, binimum), followed by LRCLIB, KuGou, NetEase, and QQ Music.
     let (
         lrcred_raw,
+        unison_raw,
         better_raw,
         lyricsplus_raw,
         ttml_raw,
@@ -218,7 +222,21 @@ pub async fn fetch_lyrics(
         netease_raw,
         qq_raw,
     ) = tokio::join!(
-        providers::fetch_lrcred_synced(http, &clean_title, artist, track.duration_secs),
+        providers::fetch_lrcred_synced(
+            http,
+            &clean_title,
+            artist,
+            &track.album,
+            track.duration_secs
+        ),
+        providers::fetch_unison_synced(
+            http,
+            is_ytm.then_some(track.id.as_str()),
+            &clean_title,
+            artist,
+            &track.album,
+            track.duration_secs
+        ),
         providers::fetch_betterlyrics_synced(
             http,
             &clean_title,
@@ -247,6 +265,7 @@ pub async fn fetch_lyrics(
     );
 
     let lrcred_synced = lrcred_raw.and_then(|lines| usable_synced_lyrics(lines, track));
+    let unison_synced = unison_raw.and_then(|lines| usable_synced_lyrics(lines, track));
     let better_synced = better_raw.and_then(|lines| usable_synced_lyrics(lines, track));
     let lyricsplus_synced = lyricsplus_raw.and_then(|lines| usable_synced_lyrics(lines, track));
     let ttml_synced = ttml_raw.and_then(|lines| usable_synced_lyrics(lines, track));
@@ -261,12 +280,16 @@ pub async fn fetch_lyrics(
     let netease_synced = netease_raw.and_then(|lines| usable_synced_lyrics(lines, track));
     let qq_synced = qq_raw.and_then(|lines| usable_synced_lyrics(lines, track));
 
-    // Strict priority win only for metadata+duration-verified Apple/TTML sources (`lrc.red` ISRC
-    // and binimum TTML); BetterLyrics and LyricsPlus compete via `score_synced_lyrics` so an
-    // unverified fuzzy match cannot override exact-duration LRCLIB/KuGou/NetEase timings.
-    for lines in [lrcred_synced.as_ref(), ttml_synced.as_ref()]
-        .into_iter()
-        .flatten()
+    // Strict priority win only for metadata+duration/videoId-verified rich sources (`lrc.red` ISRC,
+    // Unison community sync, and binimum TTML); BetterLyrics and LyricsPlus compete via
+    // `score_synced_lyrics` so an unverified fuzzy match cannot override exact-duration timings.
+    for lines in [
+        lrcred_synced.as_ref(),
+        unison_synced.as_ref(),
+        ttml_synced.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
     {
         if has_rich_timing(lines) {
             if track.duration_secs.is_some() || lines.len() >= 8 {
@@ -280,6 +303,7 @@ pub async fn fetch_lyrics(
     let mut candidates: Vec<(i64, Vec<LyricLine>)> = Vec::new();
     for (bonus, maybe_lines) in [
         (100i64, lrcred_synced),
+        (92i64, unison_synced),
         (85i64, ttml_synced),
         (75i64, lrc_synced),
         (68i64, lyricsplus_synced),
@@ -352,8 +376,11 @@ pub async fn fetch_lyrics(
         mark_word_upgrade_checked(&cache_key, &check_path, cache_limit_bytes).await;
         if from_genius {
             save_text(&txt_path, &lines.join("\n"), paths, cache_limit_bytes).await;
+            persist_lyrics(cache_db, track, None, Some(&lines), "FOUND").await;
         }
         return LyricsState::Plain(lines);
+    } else {
+        persist_lyrics(cache_db, track, None, None, "NOT_FOUND").await;
     }
 
     LyricsState::NotFound
@@ -409,10 +436,7 @@ async fn query_lrclib(
     if !artist.is_empty() && !clean_title.is_empty() {
         let mut req = http
             .get("https://lrclib.net/api/get")
-            .header(
-                "User-Agent",
-                "Sonata/0.1 (https://github.com/MehmetCanWT/sonata)",
-            )
+            .header("User-Agent", crate::SONATA_REPO_USER_AGENT)
             .query(&[("artist_name", artist), ("track_name", clean_title)])
             .timeout(Duration::from_secs(4));
         if !track.album.is_empty() {
@@ -423,7 +447,13 @@ async fn query_lrclib(
         }
         if let Ok(resp) = req.send().await {
             if resp.status().is_success() {
-                if let Ok(val) = resp.json::<Value>().await {
+                if let Ok(val) = crate::providers::read_response_json_limited::<Value>(
+                    resp,
+                    MAX_LRCLIB_JSON_BYTES,
+                    "lrclib",
+                )
+                .await
+                {
                     let dur_ok = match (
                         track.duration_secs,
                         val.get("duration")
@@ -459,20 +489,18 @@ async fn query_lrclib(
     };
     let search_parsed = match http
         .get("https://lrclib.net/api/search")
-        .header(
-            "User-Agent",
-            "Sonata/0.1 (https://github.com/MehmetCanWT/sonata)",
-        )
+        .header("User-Agent", crate::SONATA_REPO_USER_AGENT)
         .query(&[("q", q.as_str())])
         .timeout(Duration::from_secs(4))
         .send()
         .await
     {
-        Ok(resp) if resp.status().is_success() => {
-            resp.json::<Vec<Value>>().await.ok().and_then(|arr| {
-                pick_best_lrclib_result(&arr, clean_title, artist, track.duration_secs)
-            })
-        }
+        Ok(resp) if resp.status().is_success() => crate::providers::read_response_json_limited::<
+            Vec<Value>,
+        >(resp, MAX_LRCLIB_JSON_BYTES, "lrclib")
+        .await
+        .ok()
+        .and_then(|arr| pick_best_lrclib_result(&arr, clean_title, artist, track.duration_secs)),
         _ => None,
     };
 
@@ -640,9 +668,19 @@ fn is_truncated_for_duration(lines: &[LyricLine], duration_secs: Option<u64>) ->
 }
 
 fn usable_synced_lyrics(lines: Vec<LyricLine>, track: &Track) -> Option<Vec<LyricLine>> {
+    let total = lines.len();
     let filtered: Vec<_> = lines
         .into_iter()
-        .filter(|line| !is_metadata_line(&line.text, track))
+        .enumerate()
+        .filter(|(idx, line)| {
+            if crate::lyrics::is_generic_credit_line(&line.text) {
+                return false;
+            }
+            let in_header = *idx < 6 && line.time_secs <= 20.0;
+            let in_outro = total >= 8 && *idx + 2 >= total;
+            !((in_header || in_outro) && is_track_title_artist_header(&line.text, track))
+        })
+        .map(|(_, line)| line)
         .collect();
     let split = crate::lyrics::split_inline_background_vocals(filtered);
     (split.len() >= 2
@@ -656,63 +694,90 @@ fn usable_plain_lyrics(
     lines: impl IntoIterator<Item = String>,
     track: &Track,
 ) -> Option<Vec<String>> {
-    let lines: Vec<_> = lines
+    let raw: Vec<String> = lines
         .into_iter()
         .map(|line| line.trim().to_string())
-        .filter(|line| !line.is_empty() && !is_metadata_line(line, track))
+        .filter(|line| !line.is_empty() && !crate::lyrics::is_generic_credit_line(line))
+        .collect();
+    let total = raw.len();
+    let lines: Vec<String> = raw
+        .into_iter()
+        .enumerate()
+        .filter(|(idx, line)| {
+            let in_header_or_outro = *idx < 6 || *idx + 2 >= total;
+            !(in_header_or_outro && is_track_title_artist_header(line, track))
+        })
+        .map(|(_, line)| line)
         .collect();
     (lines.len() >= 2).then_some(lines)
 }
 
-fn is_metadata_line(line: &str, track: &Track) -> bool {
+fn is_track_title_artist_header(line: &str, track: &Track) -> bool {
     let normalized = normalize_lyric_text(line);
     if normalized.is_empty() {
         return true;
     }
     let title = normalize_lyric_text(&sanitize_title(&track.title));
+    let raw_title = normalize_lyric_text(&track.title);
     let artist = normalize_lyric_text(&track.artist);
-    if normalized == title || normalized == artist {
+    let clean_artist = normalize_lyric_text(&sanitize_artist(&track.artist));
+    if (!title.is_empty() && normalized == title)
+        || (!raw_title.is_empty() && normalized == raw_title)
+        || (!artist.is_empty() && normalized == artist)
+        || (!clean_artist.is_empty() && normalized == clean_artist)
+    {
         return true;
     }
-    [
-        "lyrics by",
-        "written by",
-        "produced by",
-        "composed by",
-        "music by",
-        "artist",
-        "title",
-        "album",
-        "paroles",
-        "letra",
-    ]
-    .iter()
-    .any(|prefix| normalized.starts_with(prefix))
+
+    let core_title = {
+        let c = crate::lyrics::title_core(&track.title);
+        if c.is_empty() {
+            crate::lyrics::norm_words(&sanitize_title(&track.title))
+        } else {
+            c
+        }
+    };
+    let core_words: Vec<&str> = core_title.split_whitespace().collect();
+    let artists: Vec<String> = crate::lyrics::artist_names_set(&track.artist)
+        .into_iter()
+        .filter(|a| !a.is_empty() && a != "unknown artist")
+        .collect();
+    if core_words.is_empty() || artists.is_empty() {
+        return false;
+    }
+
+    let line_norm = crate::lyrics::norm_words(line);
+    let line_words: Vec<&str> = line_norm.split_whitespace().collect();
+    if !core_words.iter().all(|w| line_words.contains(w)) {
+        return false;
+    }
+
+    let mut max_matched_artist_words = 0usize;
+    for a in &artists {
+        let aw: Vec<&str> = a.split_whitespace().collect();
+        if !aw.is_empty() && aw.iter().all(|w| line_words.contains(w)) {
+            max_matched_artist_words = max_matched_artist_words.max(aw.len());
+        }
+    }
+    if max_matched_artist_words == 0 {
+        return false;
+    }
+
+    line_words.len() <= core_words.len() + max_matched_artist_words + 4
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn is_metadata_line(line: &str, track: &Track) -> bool {
+    crate::lyrics::is_generic_credit_line(line) || is_track_title_artist_header(line, track)
 }
 
 fn normalize_lyric_text(value: &str) -> String {
-    value
-        .to_lowercase()
-        .chars()
-        .map(|character| {
-            if character.is_alphanumeric() {
-                character
-            } else {
-                ' '
-            }
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    crate::lyrics::norm_words(value)
 }
 
 async fn save_lrc(path: &Path, lines: &[LyricLine], paths: &CorePaths, cache_limit_bytes: u64) {
     if cache_limit_bytes == 0 {
         return;
-    }
-    if let Some(parent) = path.parent() {
-        let _ = tokio::fs::create_dir_all(parent).await;
     }
     let body = format!("{}\n", format_lrc(lines));
     save_text(path, &body, paths, cache_limit_bytes).await;
@@ -722,20 +787,13 @@ async fn save_text(path: &Path, text: &str, paths: &CorePaths, cache_limit_bytes
     if cache_limit_bytes == 0 {
         return;
     }
-    if let Some(parent) = path.parent() {
-        let _ = tokio::fs::create_dir_all(parent).await;
-    }
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    let temp_path = path.with_extension(format!("{}.{}.tmp", std::process::id(), unique));
-    if tokio::fs::write(&temp_path, text).await.is_ok() {
-        if tokio::fs::rename(&temp_path, path).await.is_ok() {
-            prune_media_cache_async(paths.clone(), cache_limit_bytes).await;
-        } else {
-            let _ = tokio::fs::remove_file(temp_path).await;
-        }
+    let path_owned = path.to_path_buf();
+    let bytes = text.as_bytes().to_vec();
+    let written =
+        tokio::task::spawn_blocking(move || crate::auth::write_private_file(&path_owned, &bytes))
+            .await;
+    if matches!(written, Ok(Ok(()))) {
+        prune_media_cache_async(paths.clone(), cache_limit_bytes).await;
     }
 }
 
@@ -984,5 +1042,90 @@ mod tests {
         let resolved_fresh =
             select_non_ytm_plain_fallback(Some(usable_genius.clone()), Some(cached), &track);
         assert_eq!(resolved_fresh, Some((usable_genius, true)));
+    }
+
+    #[test]
+    fn strips_leading_artist_title_headers_and_cjk_credits_but_keeps_mid_song_chorus() {
+        let track = Track {
+            id: "test-track-header-1".into(),
+            title: "Test Song".into(),
+            artist: "Test Artist".into(),
+            album: String::new(),
+            duration_secs: Some(180),
+            thumbnail_url: None,
+            source: ProviderSource::YouTubeMusic,
+            audio_badge: None,
+            set_video_id: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        };
+
+        assert!(is_metadata_line("Test Artist - Test Song", &track));
+        assert!(is_metadata_line("Test Song - Test Artist", &track));
+        assert!(is_metadata_line("作词 : Test Writer", &track));
+        assert!(!is_metadata_line("Artist of my heart", &track));
+
+        let synced = parse_lrc(
+            "[00:00.50] Test Artist - Test Song\n\
+             [00:02.00] 作词 : Test Writer\n\
+             [00:04.00] Synced by testuser\n\
+             [00:12.00] First real verse line\n\
+             [01:05.00] Test Song\n\
+             [01:25.00] Second real verse line\n\
+             [02:10.00] Final chorus line\n",
+        );
+        let cleaned = usable_synced_lyrics(synced, &track).expect("usable synced lyrics");
+        let texts: Vec<&str> = cleaned.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec![
+                "First real verse line",
+                "Test Song",
+                "Second real verse line",
+                "Final chorus line",
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn save_text_creates_private_file_and_parent_directory() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "sonata-lrclib-priv-{}-{}",
+            std::process::id(),
+            unique
+        ));
+        let paths = CorePaths::new(root.clone(), root.clone());
+        let target = root.join("lyrics").join("test-track.lrc");
+
+        save_text(
+            &target,
+            "[00:01.00] Private test lyric\n",
+            &paths,
+            1024 * 1024,
+        )
+        .await;
+
+        let dir_mode = std::fs::metadata(target.parent().unwrap())
+            .expect("parent dir metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        let file_mode = std::fs::metadata(&target)
+            .expect("lyrics file metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

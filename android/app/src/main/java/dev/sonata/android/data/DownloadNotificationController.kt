@@ -1,6 +1,7 @@
 package dev.sonata.android.data
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -58,6 +59,12 @@ class DownloadBatchTracker {
         state
     }
 
+    fun syncRemainingTotal(remainingCount: Int): DownloadBatchProgress = synchronized(lock) {
+        if (remainingCount <= 0 || state.isActive) return@synchronized state
+        state = DownloadBatchProgress(totalCount = remainingCount, completedCount = 0, failedCount = 0)
+        state
+    }
+
     fun markCompleted(): DownloadBatchProgress = synchronized(lock) {
         if (state.totalCount <= 0 || state.remainingCount <= 0) return@synchronized state
         state = state.copy(
@@ -106,10 +113,34 @@ class DownloadNotificationController(
     @Volatile
     private var channelCreated = false
 
+    @Volatile
+    private var pauseState: DownloadNetworkState = DownloadNetworkState.AVAILABLE
+
     fun onBatchEnqueued(count: Int) {
         if (count <= 0) return
         val progress = tracker.enqueue(count)
         publish(progress)
+    }
+
+    fun syncRemainingTotal(remainingCount: Int) {
+        if (remainingCount <= 0) return
+        val progress = tracker.syncRemainingTotal(remainingCount)
+        publish(progress)
+    }
+
+    fun onPausedForNetwork(state: DownloadNetworkState) {
+        pauseState = state
+        publish(tracker.snapshot())
+    }
+
+    fun onResumedFromNetwork() {
+        if (pauseState != DownloadNetworkState.AVAILABLE) {
+            pauseState = DownloadNetworkState.AVAILABLE
+            val snapshot = tracker.snapshot()
+            if (snapshot.isActive) {
+                publish(snapshot)
+            }
+        }
     }
 
     fun onTrackCompleted() {
@@ -129,10 +160,20 @@ class DownloadNotificationController(
     }
 
     fun onAllCancelled() {
+        pauseState = DownloadNetworkState.AVAILABLE
         tracker.reset()
         runCatching {
             NotificationManagerCompat.from(appContext).cancel(NOTIFICATION_ID)
         }
+    }
+
+    fun buildForegroundNotification(
+        overridePauseState: DownloadNetworkState = pauseState,
+    ): Notification {
+        val strings = stringsProvider()
+        ensureChannel(strings)
+        val progress = tracker.snapshot()
+        return buildOngoingNotification(strings, progress, overridePauseState)
     }
 
     private fun canPostNotifications(): Boolean {
@@ -179,36 +220,66 @@ class DownloadNotificationController(
         )
     }
 
-    private fun publish(progress: DownloadBatchProgress) {
-        if (!canPostNotifications()) return
-        val strings = stringsProvider()
-        ensureChannel(strings)
-        val manager = NotificationManagerCompat.from(appContext)
-        when {
-            progress.isActive -> {
-                val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
-                    .setSmallIcon(R.drawable.ic_sonata_moon)
-                    .setContentTitle(strings.downloadNotifTitle(progress.totalCount))
-                    .setContentText(
+    private fun buildOngoingNotification(
+        strings: SonataStrings,
+        progress: DownloadBatchProgress,
+        currentPauseState: DownloadNetworkState,
+    ): Notification {
+        val title = if (progress.totalCount > 0) {
+            strings.downloadNotifTitle(progress.totalCount)
+        } else {
+            strings.downloadNotifChannelName
+        }
+        val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_sonata_moon)
+            .setContentTitle(title)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setUsesChronometer(false)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setContentIntent(createContentIntent())
+
+        when (currentPauseState) {
+            DownloadNetworkState.WAITING_FOR_WIFI -> {
+                builder.setContentText(strings.downloadNotifWaitingWifi)
+                builder.setProgress(0, 0, true)
+            }
+            DownloadNetworkState.WAITING_FOR_NETWORK -> {
+                builder.setContentText(strings.downloadNotifWaitingNetwork)
+                builder.setProgress(0, 0, true)
+            }
+            DownloadNetworkState.AVAILABLE -> {
+                if (progress.totalCount > 0) {
+                    builder.setContentText(
                         strings.downloadNotifProgress(
                             progress.completedCount,
                             progress.totalCount,
                             progress.remainingCount,
                         ),
                     )
-                    .setProgress(
+                    builder.setProgress(
                         progress.totalCount.coerceAtLeast(1),
                         progress.completedCount.coerceIn(0, progress.totalCount),
                         false,
                     )
-                    .setOngoing(true)
-                    .setOnlyAlertOnce(true)
-                    .setSilent(true)
-                    .setShowWhen(false)
-                    .setUsesChronometer(false)
-                    .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-                    .setContentIntent(createContentIntent())
-                    .build()
+                } else {
+                    builder.setProgress(0, 0, true)
+                }
+            }
+        }
+        return builder.build()
+    }
+
+    private fun publish(progress: DownloadBatchProgress) {
+        if (!canPostNotifications()) return
+        val strings = stringsProvider()
+        ensureChannel(strings)
+        val manager = NotificationManagerCompat.from(appContext)
+        when {
+            progress.isActive || pauseState != DownloadNetworkState.AVAILABLE -> {
+                val notification = buildOngoingNotification(strings, progress, pauseState)
                 runCatching { manager.notify(NOTIFICATION_ID, notification) }
             }
             progress.isFinished && progress.completedCount > 0 -> {

@@ -205,6 +205,18 @@ html.light {
   display: none;
 }
 
+.lyric-verse-row {
+  transition:
+    transform 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 260ms ease,
+    filter 300ms ease,
+    background-color 180ms ease;
+}
+
+.lyric-verse-blurred:hover {
+  filter: blur(0px) !important;
+}
+
 html[data-reduce-motion="true"] *,
 html[data-reduce-motion="true"] *::before,
 html[data-reduce-motion="true"] *::after {

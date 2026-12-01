@@ -6,7 +6,7 @@
 //!    `tokio::task::spawn_blocking` without holding locks across `.await` points.
 
 use super::*;
-use crate::cache::{is_stream_url_fresh, prune_media_cache_in};
+use crate::cache::prune_media_cache_in;
 use crate::paths::CorePaths;
 use std::io::Read;
 use tokio::io::AsyncWriteExt;
@@ -14,6 +14,7 @@ use tokio::io::AsyncWriteExt;
 pub(super) const MAX_MEM_CACHE_ENTRIES: usize = 256;
 const MEM_CACHE_TTL: Duration = Duration::from_secs(20 * 60);
 const MAX_AUDIO_DOWNLOAD_BYTES: usize = 80 * 1024 * 1024;
+static PART_FILE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 struct TempAudioPart {
     path: std::path::PathBuf,
@@ -33,7 +34,14 @@ impl TempAudioPart {
 impl Drop for TempAudioPart {
     fn drop(&mut self) {
         if !self.keep {
-            let _ = std::fs::remove_file(&self.path);
+            let path = std::mem::take(&mut self.path);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || {
+                    let _ = std::fs::remove_file(&path);
+                });
+            } else {
+                let _ = std::fs::remove_file(&path);
+            }
         }
     }
 }
@@ -103,7 +111,7 @@ pub(super) fn cached_audio_stream(paths: &CorePaths, track_id: &str) -> Option<R
         .unwrap_or_else(|| "YTM".to_string());
     // Filesystems commonly mount with noatime. The badge is a small sidecar
     // whose modification time is the explicit LRU access marker.
-    let _ = std::fs::write(&badge_path, &badge);
+    let _ = crate::auth::write_private_file_atomic(&badge_path, badge.as_bytes());
     Some(ResolvedStream {
         url: audio_path.to_string_lossy().into_owned(),
         badge,
@@ -163,23 +171,25 @@ impl StreamResolver {
     }
 
     pub(super) async fn get_cached_fresh(&self, key: &str) -> Option<ResolvedStream> {
-        {
+        let mem_candidate = {
             let cache = self.cache.lock().await;
-            if let Some((inserted_at, stream)) = cache.get(key) {
-                if inserted_at.elapsed() < MEM_CACHE_TTL
-                    && is_stream_url_fresh(&stream.url)
-                    && !stream.url.to_ascii_lowercase().contains("googlevideo.com")
-                {
-                    tracing::debug!(
-                        "[sonata:resolver] cache-hit=memory key={key} source={}",
-                        if stream.url.starts_with("http") {
-                            "remote"
-                        } else {
-                            "local"
-                        }
-                    );
-                    return Some(stream.clone());
-                }
+            cache.get(key).and_then(|(inserted_at, stream)| {
+                (inserted_at.elapsed() < MEM_CACHE_TTL
+                    && !stream.url.to_ascii_lowercase().contains("googlevideo.com"))
+                .then(|| stream.clone())
+            })
+        };
+        if let Some(stream) = mem_candidate {
+            if crate::cache::is_stream_url_fresh_async(&stream.url).await {
+                tracing::debug!(
+                    "[sonata:resolver] cache-hit=memory key={key} source={}",
+                    if stream.url.starts_with("http") {
+                        "remote"
+                    } else {
+                        "local"
+                    }
+                );
+                return Some(stream);
             }
         }
         if let Some(database) = self.cache_db.clone() {
@@ -189,8 +199,8 @@ impl StreamResolver {
                 .ok()
                 .flatten();
             if let Some((url, badge)) = disk_entry {
-                if is_stream_url_fresh(&url)
-                    && !url.to_ascii_lowercase().contains("googlevideo.com")
+                if !url.to_ascii_lowercase().contains("googlevideo.com")
+                    && crate::cache::is_stream_url_fresh_async(&url).await
                 {
                     let stream = ResolvedStream {
                         url,
@@ -285,12 +295,19 @@ impl StreamResolver {
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
         let process_id = std::process::id();
-        let part_path = audio_path.with_extension(format!("{process_id}.{unique}.part"));
+        let seq = PART_FILE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let part_path = audio_path.with_extension(format!("{process_id}.{unique}.{seq}.part"));
         let mut temporary = TempAudioPart::new(part_path.clone());
-        tokio::fs::create_dir_all(self.paths.audio_cache_dir())
+        let audio_cache_dir = self.paths.audio_cache_dir();
+        tokio::task::spawn_blocking(move || crate::auth::ensure_private_dir(&audio_cache_dir))
             .await
+            .ok()?
             .ok()?;
-        let mut file = tokio::fs::File::create(&part_path).await.ok()?;
+        let mut opts = tokio::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut file = opts.open(&part_path).await.ok()?;
         let mut bytes_written = 0_usize;
         let mut header = [0_u8; 12];
         let mut header_len = 0_usize;
@@ -353,8 +370,14 @@ impl StreamResolver {
             return None;
         }
         drop(file);
+        let badge_path_owned = badge_path.clone();
+        let badge_bytes = clean_badge.as_bytes().to_vec();
+        let badge_written = tokio::task::spawn_blocking(move || {
+            crate::auth::write_private_file(&badge_path_owned, &badge_bytes)
+        })
+        .await;
         if tokio::fs::rename(&part_path, &audio_path).await.is_err()
-            || tokio::fs::write(&badge_path, &clean_badge).await.is_err()
+            || !matches!(badge_written, Ok(Ok(())))
         {
             let _ = tokio::fs::remove_file(&audio_path).await;
             let _ = tokio::fs::remove_file(&badge_path).await;
@@ -457,6 +480,75 @@ mod tests {
         assert!(!resolver.cache.lock().await.contains_key("jio:test-track-2"));
         assert!(cache_db.get_stream("jio:test-track-2").is_none());
         assert!(resolver.cache.lock().await.contains_key("yt:other-track"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn get_cached_fresh_checks_local_existence_async_without_blocking_mutex() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "sonata_hifi_local_async_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let existing_file = root.join("cached.flac");
+        std::fs::write(&existing_file, b"fLaC").unwrap();
+        let missing_file = root.join("missing.flac");
+
+        let paths = CorePaths::for_app_roots(&root, &root);
+        let http = crate::providers::build_http_client();
+        let cookies = ExtractedCookies::default();
+        let ytm = YtMusicClient::new(http.clone(), cookies.clone());
+        let resolver = StreamResolver::with_profile(
+            http,
+            ytm,
+            cookies,
+            None,
+            paths,
+            ResolverProfile {
+                fast_start: FastStartMode::BoundedRange,
+                upgrade_delivery: UpgradeDelivery::ReturnRemoteStream,
+                fallback: StreamFallbackMode::InnerTubeOnly,
+                bootstrap_timeout: Duration::from_secs(2),
+                jiosaavn_enabled: true,
+                cache_limit_bytes: 64 * 1024 * 1024,
+            },
+        );
+
+        resolver
+            .put_cached(
+                "jio:jiosaavn:test-track-1".to_string(),
+                ResolvedStream {
+                    url: existing_file.to_string_lossy().into_owned(),
+                    badge: "320".to_string(),
+                    headers: Vec::new(),
+                },
+            )
+            .await;
+        resolver
+            .put_cached(
+                "jio:jiosaavn:missing-track".to_string(),
+                ResolvedStream {
+                    url: missing_file.to_string_lossy().into_owned(),
+                    badge: "320".to_string(),
+                    headers: Vec::new(),
+                },
+            )
+            .await;
+
+        assert!(resolver
+            .get_cached_fresh("jio:jiosaavn:test-track-1")
+            .await
+            .is_some());
+        assert!(resolver
+            .get_cached_fresh("jio:jiosaavn:missing-track")
+            .await
+            .is_none());
 
         let _ = std::fs::remove_dir_all(&root);
     }

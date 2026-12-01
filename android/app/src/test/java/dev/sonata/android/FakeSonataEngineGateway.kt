@@ -1060,12 +1060,12 @@ class FakeSonataEngineGateway : SonataEngineGateway {
     var saveTrackAnalysisHandler: suspend (AndroidTrackAnalysis) -> Unit = { analysis ->
         fakeTrackAnalyses[analysis.trackId] = analysis
     }
-    var computeBeatThisMelHandler: suspend (List<Float>) -> AndroidBeatThisMel = { pcm ->
+    var computeBeatThisMelHandler: suspend (ByteArray) -> AndroidBeatThisMel = { pcm ->
         val frames = if (pcm.isEmpty()) 0u else 10u
         AndroidBeatThisMel(
             frames = frames,
             nMels = 128u,
-            data = List(frames.toInt() * 128) { 0f },
+            data = ByteArray(frames.toInt() * 128 * 4),
         )
     }
     var decodeBeatThisActivationsHandler: suspend (List<Float>, List<Float>) -> AndroidDecodedBeats = { _, _ ->
@@ -1075,18 +1075,18 @@ class FakeSonataEngineGateway : SonataEngineGateway {
             downbeatsSecs = (0..4).map { it * 2.0 },
         )
     }
-    var computeUmxhqStftMagHandler: suspend (List<Float>) -> AndroidUmxhqStft = { pcm ->
+    var computeUmxhqStftMagHandler: suspend (ByteArray) -> AndroidUmxhqStft = { pcm ->
         val frames = if (pcm.isEmpty()) 0u else 10u
         AndroidUmxhqStft(
             frames = frames,
             channels = 2u,
             freqBins = 2049u,
-            data = List(frames.toInt() * 2 * 2049) { 0f },
+            data = ByteArray(frames.toInt() * 2 * 2049 * 4),
         )
     }
-    var computeVocalActivityEnvelopeHandler: suspend (List<Float>, List<Float>, UInt, UInt, UInt, Double) -> List<Float> =
+    var computeVocalActivityEnvelopeHandler: suspend (ByteArray, ByteArray, UInt, UInt, UInt, Double) -> List<Float> =
         { _, _, frames, _, _, _ -> List(frames.toInt().coerceAtLeast(1)) { 0.1f } }
-    var computeIntroOutroAndRmsHandler: suspend (List<Float>, List<Float>, Double) -> AndroidIntroOutroAndRms =
+    var computeIntroOutroAndRmsHandler: suspend (ByteArray, List<Float>, Double) -> AndroidIntroOutroAndRms =
         { _, _, dur ->
             AndroidIntroOutroAndRms(
                 introEndSecs = if (dur >= 8.0) 4.0 else null,
@@ -1194,27 +1194,27 @@ class FakeSonataEngineGateway : SonataEngineGateway {
     override suspend fun saveTrackAnalysis(analysis: AndroidTrackAnalysis) =
         saveTrackAnalysisHandler(analysis)
 
-    override suspend fun computeBeatThisMel(monoPcm22050: List<Float>): AndroidBeatThisMel =
-        computeBeatThisMelHandler(monoPcm22050)
+    override suspend fun computeBeatThisMel(monoPcm22050Le: ByteArray): AndroidBeatThisMel =
+        computeBeatThisMelHandler(monoPcm22050Le)
 
     override suspend fun decodeBeatThisActivations(
         beatLogits: List<Float>,
         downbeatLogits: List<Float>,
     ): AndroidDecodedBeats = decodeBeatThisActivationsHandler(beatLogits, downbeatLogits)
 
-    override suspend fun computeUmxhqStftMag(stereoPcm44100: List<Float>): AndroidUmxhqStft =
-        computeUmxhqStftMagHandler(stereoPcm44100)
+    override suspend fun computeUmxhqStftMag(stereoPcm44100Le: ByteArray): AndroidUmxhqStft =
+        computeUmxhqStftMagHandler(stereoPcm44100Le)
 
     override suspend fun computeVocalActivityEnvelope(
-        mixMag: List<Float>,
-        vocalsMag: List<Float>,
+        mixMagLe: ByteArray,
+        vocalsMagLe: ByteArray,
         frames: UInt,
         channels: UInt,
         freqBins: UInt,
         hopSecs: Double,
     ): List<Float> = computeVocalActivityEnvelopeHandler(
-        mixMag,
-        vocalsMag,
+        mixMagLe,
+        vocalsMagLe,
         frames,
         channels,
         freqBins,
@@ -1222,11 +1222,11 @@ class FakeSonataEngineGateway : SonataEngineGateway {
     )
 
     override suspend fun computeIntroOutroAndRms(
-        monoPcm22050: List<Float>,
+        monoPcm22050Le: ByteArray,
         vocalActivity: List<Float>,
         durationSecs: Double,
     ): AndroidIntroOutroAndRms = computeIntroOutroAndRmsHandler(
-        monoPcm22050,
+        monoPcm22050Le,
         vocalActivity,
         durationSecs,
     )

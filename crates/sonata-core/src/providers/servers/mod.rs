@@ -14,7 +14,7 @@ pub mod smb;
 pub mod subsonic;
 pub mod webdav;
 
-use crate::auth::{create_private_file, ensure_private_dir};
+use crate::auth::{ensure_private_dir, write_private_file_atomic};
 use crate::error::CoreError;
 use crate::paths::CorePaths;
 use crate::providers::ytmusic::{AlbumDetail, HomeCard};
@@ -23,11 +23,9 @@ use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs;
-use std::io::Write as _;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const JELLYFIN_ID_PREFIX: &str = "jellyfin:";
@@ -38,7 +36,6 @@ pub const SMB_ID_PREFIX: &str = "smb:";
 const CONFIG_SCHEMA_VERSION: u32 = 1;
 const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(12);
 const SPEED_TEST_MAX_BYTES: usize = 1024 * 1024;
-static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Supported self-hosted music server protocols.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -192,10 +189,16 @@ impl ServerProfile {
     }
 }
 
-/// Returns `true` when `ip` is a loopback, RFC1918/ULA private, or link-local address.
+fn is_cloud_imds_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    v4.octets() == [169, 254, 169, 254]
+}
+
+/// Returns `true` when `ip` is a loopback, RFC1918/ULA private, or non-IMDS link-local address.
 pub fn is_private_lan_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V4(v4) => {
+            !is_cloud_imds_ipv4(v4) && (v4.is_loopback() || v4.is_private() || v4.is_link_local())
+        }
         IpAddr::V6(v6) => {
             if v6.is_loopback() {
                 return true;
@@ -205,9 +208,10 @@ pub fn is_private_lan_ip(ip: IpAddr) -> bool {
             let is_link_local = (seg0 & 0xffc0) == 0xfe80;
             is_ula
                 || is_link_local
-                || v6
-                    .to_ipv4_mapped()
-                    .is_some_and(|v4| v4.is_loopback() || v4.is_private() || v4.is_link_local())
+                || v6.to_ipv4_mapped().is_some_and(|v4| {
+                    !is_cloud_imds_ipv4(v4)
+                        && (v4.is_loopback() || v4.is_private() || v4.is_link_local())
+                })
         }
     }
 }
@@ -426,33 +430,16 @@ pub fn save_server_profiles_to_path(
         version: CONFIG_SCHEMA_VERSION,
         servers: profiles.to_vec(),
     };
-    let json = serde_json::to_string_pretty(&payload)
+    let mut json = serde_json::to_string_pretty(&payload)
         .map_err(|err| CoreError::internal(format!("failed to serialize servers config: {err}")))?;
+    json.push('\n');
 
-    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("servers.json");
-    let tmp_path = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
-
-    let write_res = (|| -> std::io::Result<()> {
-        let mut file = create_private_file(&tmp_path)?;
-        file.write_all(json.as_bytes())?;
-        file.write_all(b"\n")?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&tmp_path, path)?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(CoreError::io(format!(
+    write_private_file_atomic(path, json.as_bytes()).map_err(|err| {
+        CoreError::io(format!(
             "failed to persist servers config {}: {err}",
             path.display()
-        )));
-    }
+        ))
+    })?;
     Ok(())
 }
 
@@ -502,7 +489,7 @@ pub fn parse_server_item_id(encoded: &str) -> Option<ServerItemRef> {
 }
 
 /// Direct playback URL and HTTP headers resolved for a self-hosted track.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerStream {
     pub url: String,
     pub headers: Vec<(String, String)>,
@@ -510,6 +497,20 @@ pub struct ServerStream {
     pub bitrate_kbps: Option<u32>,
     pub codec: Option<String>,
     pub audio_badge: Option<String>,
+}
+
+impl fmt::Debug for ServerStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let header_names: Vec<&str> = self.headers.iter().map(|(k, _)| k.as_str()).collect();
+        f.debug_struct("ServerStream")
+            .field("url", &crate::redaction::stream_url(&self.url))
+            .field("header_names", &header_names)
+            .field("mime_type", &self.mime_type)
+            .field("bitrate_kbps", &self.bitrate_kbps)
+            .field("codec", &self.codec)
+            .field("audio_badge", &self.audio_badge)
+            .finish()
+    }
 }
 
 /// Music library or folder collection advertised by a self-hosted server.
@@ -604,6 +605,30 @@ pub(crate) fn default_http_timeout() -> Duration {
     DEFAULT_HTTP_TIMEOUT
 }
 
+#[derive(Debug, Default)]
+struct LanValidatedResolver;
+
+impl reqwest::dns::Resolve for LanValidatedResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|err| -> Box<dyn std::error::Error + Send + Sync> { Box::new(err) })?
+                .collect();
+            if addrs.is_empty() || addrs.iter().any(|addr| !is_private_lan_ip(addr.ip())) {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "LAN HTTP host resolved to non-private or empty addresses",
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let iter: reqwest::dns::Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
 /// Shared HTTP client for authenticated self-hosted server requests with redirects disabled so
 /// auth headers (`X-Emby-Token`, `Authorization`) and Subsonic query tokens never leak on 30x redirects.
 pub(crate) fn no_redirect_http_client() -> &'static Client {
@@ -622,19 +647,44 @@ pub(crate) fn no_redirect_http_client() -> &'static Client {
     })
 }
 
+/// Shared no-redirect HTTP client pinned to private LAN IPs at connect time (prevents DNS rebinding TOCTOU).
+pub(crate) fn lan_only_no_redirect_http_client() -> &'static Client {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(LanValidatedResolver))
+            .timeout(DEFAULT_HTTP_TIMEOUT)
+            .connect_timeout(Duration::from_secs(6))
+            .pool_max_idle_per_host(8)
+            .pool_idle_timeout(Duration::from_secs(60))
+            .tcp_keepalive(Duration::from_secs(30))
+            .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+            .build()
+            .expect("failed to build LAN-only no-redirect HTTP client")
+    })
+}
+
+/// Selects [`lan_only_no_redirect_http_client`] for cleartext `http://` targets to prevent DNS
+/// rebinding TOCTOU attacks, and [`no_redirect_http_client`] for `https://`.
+pub(crate) fn safe_no_redirect_client_for(url_or_base: &str) -> &'static Client {
+    let trimmed = url_or_base.trim();
+    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+        lan_only_no_redirect_http_client()
+    } else {
+        no_redirect_http_client()
+    }
+}
+
 /// Unified async facade over Jellyfin, Subsonic, WebDAV, and SMB self-hosted servers.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct ServerClient {
-    http: Client,
     cache_dir: Option<PathBuf>,
 }
 
 impl ServerClient {
-    pub fn new(http: Client) -> Self {
-        Self {
-            http,
-            cache_dir: None,
-        }
+    pub fn new() -> Self {
+        Self { cache_dir: None }
     }
 
     pub fn with_cache_dir(mut self, cache_dir: PathBuf) -> Self {
@@ -645,12 +695,12 @@ impl ServerClient {
     pub async fn ping(&self, profile: &ServerProfile) -> Result<String, CoreError> {
         validate_server_transport(profile).await?;
         match profile.kind {
-            ServerKind::Jellyfin => jellyfin::ping(&self.http, profile).await,
-            ServerKind::Subsonic => subsonic::ping(&self.http, profile).await,
+            ServerKind::Jellyfin => jellyfin::ping(profile).await,
+            ServerKind::Subsonic => subsonic::ping(profile).await,
             ServerKind::WebDav => {
-                let listing = webdav::browse_folder(&self.http, profile, None).await?;
+                let listing = webdav::browse_folder(profile, None).await?;
                 Ok(format!(
-                    "WebDAV OK ({} folders, {} tracks)",
+                    "webdav_ok:{}:{}",
                     listing.folders.len(),
                     listing.tracks.len()
                 ))
@@ -717,7 +767,7 @@ impl ServerClient {
                     latency_ms,
                     download_mbps: None,
                     bytes_tested: 0,
-                    sample_note: format!("SMB benchmark task failed: {err}"),
+                    sample_note: format!("speed_test_smb_task_failed:{err}"),
                 },
             };
         }
@@ -730,8 +780,7 @@ impl ServerClient {
                     latency_ms,
                     download_mbps: None,
                     bytes_tested: 0,
-                    sample_note: "Server reachable; no sample track available for throughput test"
-                        .to_string(),
+                    sample_note: "speed_test_no_sample".to_string(),
                 };
             }
             Err(err) => {
@@ -740,7 +789,7 @@ impl ServerClient {
                     latency_ms,
                     download_mbps: None,
                     bytes_tested: 0,
-                    sample_note: format!("Server reachable; failed to locate sample track: {err}"),
+                    sample_note: format!("speed_test_locate_failed:{err}"),
                 };
             }
         };
@@ -753,7 +802,7 @@ impl ServerClient {
                     latency_ms,
                     download_mbps: None,
                     bytes_tested: 0,
-                    sample_note: format!("Server reachable; stream build failed: {err}"),
+                    sample_note: format!("speed_test_stream_failed:{err}"),
                 };
             }
         };
@@ -764,29 +813,25 @@ impl ServerClient {
                 latency_ms,
                 download_mbps: compute_download_mbps(bytes_tested, elapsed),
                 bytes_tested,
-                sample_note: format!(
-                    "Downloaded {bytes_tested} bytes from \"{}\" in {}ms",
-                    sample_track.title,
-                    elapsed.as_millis()
-                ),
+                sample_note: format!("speed_test_ok:{bytes_tested}:{}", elapsed.as_millis()),
             },
             Err(err) => ServerSpeedTestReport {
                 alive: true,
                 latency_ms,
                 download_mbps: None,
                 bytes_tested: 0,
-                sample_note: format!("Server reachable; sample download failed: {err}"),
+                sample_note: format!("speed_test_download_failed:{err}"),
             },
         }
     }
 
     async fn find_sample_track(&self, profile: &ServerProfile) -> Result<Option<Track>, CoreError> {
         if profile.kind == ServerKind::WebDav {
-            let listing = webdav::browse_folder(&self.http, profile, None).await?;
+            let listing = webdav::browse_folder(profile, None).await?;
             if let Some(first) = listing.tracks.into_iter().next() {
                 return Ok(Some(first));
             }
-            let crawled = webdav::crawl_audio(&self.http, profile, None, Some(2), Some(1)).await?;
+            let crawled = webdav::crawl_audio(profile, None, Some(2), Some(1)).await?;
             return Ok(crawled.into_iter().next());
         }
 
@@ -818,7 +863,7 @@ impl ServerClient {
         &self,
         stream: &ServerStream,
     ) -> Result<(u64, Duration), CoreError> {
-        let mut req = no_redirect_http_client()
+        let mut req = safe_no_redirect_client_for(&stream.url)
             .get(&stream.url)
             .timeout(default_http_timeout())
             .header(
@@ -864,10 +909,10 @@ impl ServerClient {
     ) -> Result<Vec<ServerLibrary>, CoreError> {
         validate_server_transport(profile).await?;
         match profile.kind {
-            ServerKind::Jellyfin => jellyfin::get_music_libraries(&self.http, profile).await,
-            ServerKind::Subsonic => subsonic::get_music_folders(&self.http, profile).await,
+            ServerKind::Jellyfin => jellyfin::get_music_libraries(profile).await,
+            ServerKind::Subsonic => subsonic::get_music_folders(profile).await,
             ServerKind::WebDav => {
-                let listing = webdav::browse_folder(&self.http, profile, None).await?;
+                let listing = webdav::browse_folder(profile, None).await?;
                 Ok(listing
                     .folders
                     .into_iter()
@@ -893,16 +938,16 @@ impl ServerClient {
         library_id: Option<&str>,
     ) -> Result<Vec<HomeCard>, CoreError> {
         validate_server_transport(profile).await?;
+        let raw_lib = library_id.map(|id| unwrap_item_id(profile.kind, id));
         match profile.kind {
-            ServerKind::Jellyfin => jellyfin::get_artists(&self.http, profile, library_id).await,
-            ServerKind::Subsonic => subsonic::get_artists(&self.http, profile, library_id).await,
+            ServerKind::Jellyfin => jellyfin::get_artists(profile, raw_lib).await,
+            ServerKind::Subsonic => subsonic::get_artists(profile, raw_lib).await,
             ServerKind::WebDav => {
-                let lib = library_id.map(|id| unwrap_item_id(ServerKind::WebDav, id));
-                webdav::list_artists(&self.http, profile, lib, self.cache_dir.as_deref()).await
+                webdav::list_artists(profile, raw_lib, self.cache_dir.as_deref()).await
             }
             ServerKind::Smb => {
                 let prof = profile.clone();
-                let lib = library_id.map(|id| unwrap_item_id(ServerKind::Smb, id).to_string());
+                let lib = raw_lib.map(str::to_string);
                 tokio::task::spawn_blocking(move || smb::list_artists(&prof, lib.as_deref()))
                     .await
                     .map_err(|err| CoreError::internal(format!("SMB task panicked: {err}")))?
@@ -917,26 +962,24 @@ impl ServerClient {
         artist_id: Option<&str>,
     ) -> Result<Vec<HomeCard>, CoreError> {
         validate_server_transport(profile).await?;
+        let raw_lib = library_id.map(|id| unwrap_item_id(profile.kind, id));
+        let raw_artist = artist_id.map(|id| unwrap_item_id(profile.kind, id));
         match profile.kind {
-            ServerKind::Jellyfin => {
-                jellyfin::get_albums(&self.http, profile, library_id, artist_id).await
-            }
+            ServerKind::Jellyfin => jellyfin::get_albums(profile, raw_lib, raw_artist).await,
             ServerKind::Subsonic => {
-                if let Some(aid) = artist_id {
-                    subsonic::get_artist_albums(&self.http, profile, aid).await
+                if let Some(aid) = raw_artist {
+                    subsonic::get_artist_albums(profile, aid).await
                 } else {
-                    subsonic::get_album_list(&self.http, profile, "alphabeticalByName", 100).await
+                    subsonic::get_album_list(profile, "alphabeticalByName", 100).await
                 }
             }
             ServerKind::WebDav => {
-                let lib = library_id.map(|id| unwrap_item_id(ServerKind::WebDav, id));
-                let art = artist_id.map(|id| unwrap_item_id(ServerKind::WebDav, id));
-                webdav::list_albums(&self.http, profile, lib, art, self.cache_dir.as_deref()).await
+                webdav::list_albums(profile, raw_lib, raw_artist, self.cache_dir.as_deref()).await
             }
             ServerKind::Smb => {
                 let prof = profile.clone();
-                let lib = library_id.map(|id| unwrap_item_id(ServerKind::Smb, id).to_string());
-                let art = artist_id.map(|id| unwrap_item_id(ServerKind::Smb, id).to_string());
+                let lib = raw_lib.map(str::to_string);
+                let art = raw_artist.map(str::to_string);
                 tokio::task::spawn_blocking(move || {
                     smb::list_albums(&prof, lib.as_deref(), art.as_deref())
                 })
@@ -954,11 +997,10 @@ impl ServerClient {
         validate_server_transport(profile).await?;
         let raw_id = unwrap_item_id(profile.kind, album_id);
         match profile.kind {
-            ServerKind::Jellyfin => jellyfin::get_album_detail(&self.http, profile, raw_id).await,
-            ServerKind::Subsonic => subsonic::get_album(&self.http, profile, raw_id).await,
+            ServerKind::Jellyfin => jellyfin::get_album_detail(profile, raw_id).await,
+            ServerKind::Subsonic => subsonic::get_album(profile, raw_id).await,
             ServerKind::WebDav => {
-                webdav::get_album_detail(&self.http, profile, raw_id, self.cache_dir.as_deref())
-                    .await
+                webdav::get_album_detail(profile, raw_id, self.cache_dir.as_deref()).await
             }
             ServerKind::Smb => {
                 let prof = profile.clone();
@@ -976,8 +1018,8 @@ impl ServerClient {
     ) -> Result<Vec<Playlist>, CoreError> {
         validate_server_transport(profile).await?;
         match profile.kind {
-            ServerKind::Jellyfin => jellyfin::get_playlists(&self.http, profile).await,
-            ServerKind::Subsonic => subsonic::get_playlists(&self.http, profile).await,
+            ServerKind::Jellyfin => jellyfin::get_playlists(profile).await,
+            ServerKind::Subsonic => subsonic::get_playlists(profile).await,
             ServerKind::WebDav => Ok(Vec::new()),
             ServerKind::Smb => {
                 let prof = profile.clone();
@@ -996,12 +1038,10 @@ impl ServerClient {
         validate_server_transport(profile).await?;
         let raw_id = unwrap_item_id(profile.kind, playlist_id);
         match profile.kind {
-            ServerKind::Jellyfin => {
-                jellyfin::get_playlist_tracks(&self.http, profile, raw_id).await
-            }
-            ServerKind::Subsonic => subsonic::get_playlist(&self.http, profile, raw_id).await,
+            ServerKind::Jellyfin => jellyfin::get_playlist_tracks(profile, raw_id).await,
+            ServerKind::Subsonic => subsonic::get_playlist(profile, raw_id).await,
             ServerKind::WebDav => {
-                let listing = webdav::browse_folder(&self.http, profile, Some(raw_id)).await?;
+                let listing = webdav::browse_folder(profile, Some(raw_id)).await?;
                 Ok(listing.tracks)
             }
             ServerKind::Smb => {
@@ -1022,9 +1062,9 @@ impl ServerClient {
     ) -> Result<ServerSearchResult, CoreError> {
         validate_server_transport(profile).await?;
         match profile.kind {
-            ServerKind::Jellyfin => jellyfin::search(&self.http, profile, query, limit).await,
-            ServerKind::Subsonic => subsonic::search3(&self.http, profile, query, limit).await,
-            ServerKind::WebDav => webdav::search(&self.http, profile, query, limit).await,
+            ServerKind::Jellyfin => jellyfin::search(profile, query, limit).await,
+            ServerKind::Subsonic => subsonic::search3(profile, query, limit).await,
+            ServerKind::WebDav => webdav::search(profile, query, limit).await,
             ServerKind::Smb => {
                 let prof = profile.clone();
                 let q = query.to_string();
@@ -1082,7 +1122,7 @@ impl ServerClient {
             ));
         }
 
-        let mut req = no_redirect_http_client()
+        let mut req = safe_no_redirect_client_for(target_url.as_str())
             .get(target_url)
             .timeout(default_http_timeout());
         match profile.kind {
@@ -1312,7 +1352,7 @@ mod tests {
             }
         });
 
-        let client = ServerClient::new(crate::providers::build_http_client());
+        let client = ServerClient::new();
         let dav_profile = ServerProfile::new(
             "dav-loop",
             "Loopback DAV",
@@ -1361,7 +1401,7 @@ mod tests {
         );
         smb_profile.local_mount_path = Some(root.clone());
 
-        let client = ServerClient::new(crate::providers::build_http_client());
+        let client = ServerClient::new();
         let health = client.probe_server_health(&smb_profile).await;
         assert!(health.alive, "health={health:?}");
 
@@ -1543,7 +1583,7 @@ mod tests {
             }
         });
 
-        let client = ServerClient::new(crate::providers::build_http_client());
+        let client = ServerClient::new();
         let mut profile = ServerProfile::new(
             "jf-art",
             "LAN JF",
@@ -1574,6 +1614,117 @@ mod tests {
             .fetch_artwork_bytes(&profile, &format!("http://{addr}/huge.png"), 512)
             .await
             .is_err());
+
+        server.abort();
+    }
+
+    #[test]
+    fn imds_link_local_address_is_rejected_by_private_lan_check() {
+        assert!(!is_private_lan_ip("169.254.169.254".parse().unwrap()));
+        assert!(!is_private_lan_ip(
+            "::ffff:169.254.169.254".parse().unwrap()
+        ));
+        assert!(is_private_lan_ip("192.168.1.10".parse().unwrap()));
+        assert!(is_private_lan_ip("127.0.0.1".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn list_artists_and_albums_unwrap_jellyfin_and_subsonic_item_ids() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let seen_paths = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_paths_srv = std::sync::Arc::clone(&seen_paths);
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let seen = std::sync::Arc::clone(&seen_paths_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let path = first_line
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("")
+                        .to_string();
+                    seen.lock().unwrap().push(path.clone());
+
+                    let body = if path.starts_with("/rest/getArtists") {
+                        r#"{"subsonic-response":{"status":"ok","artists":{"index":[]}}}"#
+                    } else if path.starts_with("/rest/getArtist") {
+                        r#"{"subsonic-response":{"status":"ok","artist":{"id":"art-9","name":"Test Artist","album":[]}}}"#
+                    } else {
+                        r#"{"Items":[]}"#
+                    };
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(body.as_bytes()).await;
+                });
+            }
+        });
+
+        let client = ServerClient::new();
+
+        let mut jf =
+            ServerProfile::new("jf-1", "JF", ServerKind::Jellyfin, format!("http://{addr}"));
+        jf.access_token = Some("test-jf-token".to_string());
+        jf.allow_insecure_lan_http = true;
+        let jf_lib = encode_server_item_id(ServerKind::Jellyfin, "jf-1", "lib-42");
+        let jf_art = encode_server_item_id(ServerKind::Jellyfin, "jf-1", "art-7");
+        client
+            .list_artists(&jf, Some(&jf_lib))
+            .await
+            .expect("jellyfin list_artists");
+        client
+            .list_albums(&jf, Some(&jf_lib), Some(&jf_art))
+            .await
+            .expect("jellyfin list_albums");
+
+        let mut sub = ServerProfile::new(
+            "sub-1",
+            "Sub",
+            ServerKind::Subsonic,
+            format!("http://{addr}"),
+        );
+        sub.username = Some("alice".to_string());
+        sub.password = Some("test-pass".to_string());
+        sub.allow_insecure_lan_http = true;
+        let sub_lib = encode_server_item_id(ServerKind::Subsonic, "sub-1", "folder-3");
+        let sub_art = encode_server_item_id(ServerKind::Subsonic, "sub-1", "art-9");
+        client
+            .list_artists(&sub, Some(&sub_lib))
+            .await
+            .expect("subsonic list_artists");
+        client
+            .list_albums(&sub, Some(&sub_lib), Some(&sub_art))
+            .await
+            .expect("subsonic list_albums");
+
+        let paths = seen_paths.lock().unwrap().clone();
+        assert!(paths
+            .iter()
+            .any(|p| p.contains("ParentId=lib-42") && !p.contains("jellyfin%3A")));
+        assert!(paths.iter().any(|p| {
+            p.contains("ParentId=lib-42")
+                && p.contains("AlbumArtistIds=art-7")
+                && !p.contains("jellyfin%3A")
+        }));
+        assert!(paths
+            .iter()
+            .any(|p| p.contains("musicFolderId=folder-3") && !p.contains("subsonic%3A")));
+        assert!(paths.iter().any(|p| p.contains("/rest/getArtist.view")
+            && p.contains("&id=art-9")
+            && !p.contains("subsonic%3A")));
 
         server.abort();
     }

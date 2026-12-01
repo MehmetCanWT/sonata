@@ -1,4 +1,5 @@
 import { ChevronRight, Play, RefreshCw } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { ArtworkImage } from "@/components/ArtworkImage";
 import { HorizontalScroller } from "@/components/HorizontalScroller";
 import { MediaCard } from "@/components/MediaCard";
@@ -8,11 +9,29 @@ import { cn } from "@/lib/utils";
 import { useSonataStore } from "@/store/useSonataStore";
 
 export function HomeView() {
-  const snapshot = useSonataStore((s) => s.snapshot);
+  const {
+    language,
+    personalOnlyMode,
+    homeShelves,
+    homeLoading,
+    homeChips,
+    activeHomeChip,
+    homeError,
+  } = useSonataStore(
+    useShallow((s) => ({
+      language: s.snapshot.config.language,
+      personalOnlyMode: s.snapshot.config.personal_only_mode,
+      homeShelves: s.snapshot.home_shelves,
+      homeLoading: s.snapshot.home_loading,
+      homeChips: s.snapshot.home_chips,
+      activeHomeChip: s.snapshot.active_home_chip,
+      homeError: s.snapshot.home_error,
+    })),
+  );
   const dispatch = useSonataStore((s) => s.dispatch);
-  const t = getStrings(snapshot.config.language);
+  const t = getStrings(language);
 
-  if (snapshot.config.personal_only_mode) {
+  if (personalOnlyMode) {
     return (
       <div className="sonata-scroll h-full overflow-y-auto px-5 @md:px-8 pt-5 pb-32 flex flex-col gap-6">
         <div className="flex shrink-0 items-center justify-between">
@@ -25,7 +44,7 @@ export function HomeView() {
     );
   }
 
-  const visibleShelves = snapshot.home_shelves.filter(
+  const visibleShelves = homeShelves.filter(
     (shelf) => !(shelf.cards.length > 0 && shelf.cards.every((c) => c.kind === "Mood")),
   );
 
@@ -38,19 +57,19 @@ export function HomeView() {
           variant="ghost"
           onClick={() => void dispatch({ type: "RefreshHome" })}
         >
-          <RefreshCw className={cn("h-3.5 w-3.5", snapshot.home_loading && "animate-spin")} />
+          <RefreshCw className={cn("h-3.5 w-3.5", homeLoading && "animate-spin")} />
           {t.refresh}
         </Button>
       </div>
 
       {/* Mood chips strip — zero scrollbar */}
-      {snapshot.home_chips.length > 0 && (
+      {homeChips.length > 0 && (
         <HorizontalScroller
           scrollStep={280}
           contentClassName="gap-2 py-0.5"
         >
-          {snapshot.home_chips.map((chip) => {
-            const active = snapshot.active_home_chip?.params === chip.params;
+          {homeChips.map((chip) => {
+            const active = activeHomeChip?.params === chip.params;
             return (
               <button
                 key={chip.params}
@@ -75,13 +94,13 @@ export function HomeView() {
         </HorizontalScroller>
       )}
 
-      {snapshot.home_error && (
+      {homeError && (
         <div className="shrink-0 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
-          {snapshot.home_error}
+          {homeError}
         </div>
       )}
 
-      {snapshot.home_loading && visibleShelves.length === 0 ? (
+      {homeLoading && visibleShelves.length === 0 ? (
         <div className="py-12 text-sm text-[var(--ink-muted)]">{t.loadingHomeShelves}</div>
       ) : (
         visibleShelves.map((shelf) => (

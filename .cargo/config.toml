@@ -1,6 +1,3 @@
-[build]
-jobs = 10
-
 [alias]
 check-tui = "check --package sonata-tui --message-format=short"
 build-tui = "build --package sonata-tui"

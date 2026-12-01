@@ -379,4 +379,25 @@ class SonataThemeAndPreferencesTest {
         assertTrue(dev.sonata.android.viewmodel.isDismissedHistoryTrack(sameKeyDifferentId, pairs, ids, keys))
         assertFalse(dev.sonata.android.viewmodel.isDismissedHistoryTrack(keptTrack, pairs, ids, keys))
     }
+
+    @Test
+    fun shuffledPlaylistIdsPreserveCaseSensitivityAndSlashesAcrossBackupAndPrefs() {
+        val ids = linkedSetOf(
+            "VLPLaBcDeF123",
+            "VLPLabcdef123",
+            "webdav:srv-1:/Music//Mix",
+        )
+        val encoded = SonataPreferences.encodeExactStringSet(ids)
+        val decoded = SonataPreferences.parseExactStringSet(encoded)
+        assertEquals(ids, decoded)
+
+        val backup = SonataPreferences.formatBackupJson(
+            current = SonataSettingsState(shuffledPlaylistIds = ids),
+            offsets = emptyMap(),
+            exportedAtMs = 1_700_000_000_000L,
+        )
+        val parsed = SonataPreferences.parseBackupJson(backup)
+        assertTrue(parsed != null)
+        assertEquals(ids, parsed!!.first.shuffledPlaylistIds)
+    }
 }

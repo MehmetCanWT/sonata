@@ -42,6 +42,7 @@ object ApkUpdater {
 
     private const val RELEASE_PATH_PREFIX = "/MehmetCanWT/sonata/releases/download/"
     private const val MAX_SHA256SUMS_BYTES = 64 * 1024
+    private const val MAX_APK_BYTES = 256L * 1024L * 1024L
     private val ALLOWED_CDN_HOSTS = setOf(
         "objects.githubusercontent.com",
         "release-assets.githubusercontent.com",
@@ -74,12 +75,18 @@ object ApkUpdater {
 
         val resolvedExpectedSha256 = expectedSha256?.trim()?.takeIf { it.isNotEmpty() }
             ?: fetchExpectedSha256FromRelease(initialUrl)
+        require(!resolvedExpectedSha256.isNullOrBlank()) {
+            "Missing release SHA-256 checksum; refusing unverified APK install"
+        }
 
         var connection: HttpURLConnection? = null
         try {
             connection = openValidatedConnection(urlString, acceptHeader = "application/octet-stream, */*")
             val conn = requireNotNull(connection)
             val totalBytes = conn.contentLengthLong.takeIf { it > 0L } ?: -1L
+            require(totalBytes <= MAX_APK_BYTES) {
+                "APK archive exceeds maximum allowed size ($totalBytes bytes)"
+            }
             var downloaded = 0L
             var lastEmitMs = 0L
             val sha256 = MessageDigest.getInstance("SHA-256")
@@ -95,6 +102,9 @@ object ApkUpdater {
                         output.write(buffer, 0, read)
                         sha256.update(buffer, 0, read)
                         downloaded += read
+                        require(downloaded <= MAX_APK_BYTES) {
+                            "APK download exceeded maximum allowed size ($MAX_APK_BYTES bytes)"
+                        }
                         val now = System.currentTimeMillis()
                         if (now - lastEmitMs >= 100L) {
                             lastEmitMs = now
@@ -129,14 +139,12 @@ object ApkUpdater {
             ) {
                 "Downloaded file is not a valid APK archive"
             }
-            if (resolvedExpectedSha256 != null) {
-                val actualHex = bytesToHex(sha256.digest())
-                require(verifySha256Match(actualHex, resolvedExpectedSha256)) {
-                    "Downloaded APK SHA-256 checksum mismatch"
-                }
+            val actualHex = bytesToHex(sha256.digest())
+            require(verifySha256Match(actualHex, resolvedExpectedSha256)) {
+                "Downloaded APK SHA-256 checksum mismatch"
             }
             require(verifyApkSignatureMatchesInstalled(context, tempFile)) {
-                "Downloaded APK signing certificate does not match installed app"
+                "Downloaded APK signing certificate or version check failed"
             }
             if (!tempFile.renameTo(finalFile)) {
                 tempFile.copyTo(finalFile, overwrite = true)
@@ -156,14 +164,30 @@ object ApkUpdater {
      * Launches Android's system PackageInstaller for [apkFile], or opens the app's
      * "Install unknown apps" permission screen if not yet allowed.
      */
-    fun launchInstall(context: Context, apkFile: File): ApkInstallLaunchResult {
-        if (!apkFile.isFile || apkFile.length() <= 100_000L) {
+    suspend fun verifyAndLaunchInstall(context: Context, apkFile: File): ApkInstallLaunchResult {
+        val (exists, eligible) = withContext(Dispatchers.IO) {
+            if (!apkFile.isFile || apkFile.length() <= 100_000L) {
+                false to false
+            } else {
+                val ok = verifyApkSignatureMatchesInstalled(context, apkFile)
+                if (!ok) {
+                    runCatching { apkFile.delete() }
+                }
+                true to ok
+            }
+        }
+        if (!exists) {
             return ApkInstallLaunchResult.FILE_MISSING
         }
-        if (!verifyApkSignatureMatchesInstalled(context, apkFile)) {
-            runCatching { apkFile.delete() }
+        if (!eligible) {
             return ApkInstallLaunchResult.SIGNATURE_MISMATCH
         }
+        return withContext(Dispatchers.Main) {
+            launchVerifiedInstallIntent(context, apkFile)
+        }
+    }
+
+    private fun launchVerifiedInstallIntent(context: Context, apkFile: File): ApkInstallLaunchResult {
         if (!context.packageManager.canRequestPackageInstalls()) {
             val permIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
                 data = Uri.parse("package:${context.packageName}")
@@ -183,6 +207,17 @@ object ApkUpdater {
         }
         context.startActivity(installIntent)
         return ApkInstallLaunchResult.LAUNCHED
+    }
+
+    fun launchInstall(context: Context, apkFile: File): ApkInstallLaunchResult {
+        if (!apkFile.isFile || apkFile.length() <= 100_000L) {
+            return ApkInstallLaunchResult.FILE_MISSING
+        }
+        if (!verifyApkSignatureMatchesInstalled(context, apkFile)) {
+            runCatching { apkFile.delete() }
+            return ApkInstallLaunchResult.SIGNATURE_MISMATCH
+        }
+        return launchVerifiedInstallIntent(context, apkFile)
     }
 
     fun formatBytes(bytes: Long): String {
@@ -254,12 +289,37 @@ object ApkUpdater {
         archiveDigests: Set<String>,
     ): Boolean = installedDigests.isNotEmpty() && installedDigests == archiveDigests
 
+    internal fun isVersionUpgrade(archiveVersionCode: Long, installedVersionCode: Long): Boolean =
+        archiveVersionCode > installedVersionCode
+
+    internal fun compareSemver(candidate: String, current: String): Int {
+        fun parseParts(raw: String): List<Int> {
+            val clean = raw.trim().removePrefix("v").removePrefix("V")
+                .substringBefore('-')
+                .substringBefore('+')
+            if (clean.isEmpty()) return emptyList()
+            return clean.split('.').map { it.toIntOrNull() ?: 0 }
+        }
+        val a = parseParts(candidate)
+        val b = parseParts(current)
+        val len = maxOf(a.size, b.size)
+        for (i in 0 until len) {
+            val av = a.getOrElse(i) { 0 }
+            val bv = b.getOrElse(i) { 0 }
+            if (av != bv) return av.compareTo(bv)
+        }
+        return 0
+    }
+
     internal fun verifyApkSignatureMatchesInstalled(context: Context, apkFile: File): Boolean {
         return runCatching {
             val pm = context.packageManager
             val installedInfo = getInstalledPackageInfoWithSigners(pm, context.packageName) ?: return false
             val archiveInfo = getArchivePackageInfoWithSigners(pm, apkFile.absolutePath) ?: return false
             if (archiveInfo.packageName != context.packageName) return false
+            if (!isVersionUpgrade(archiveInfo.longVersionCode, installedInfo.longVersionCode)) {
+                return false
+            }
             val installedDigests = extractSignerDigests(installedInfo.signingInfo)
             val archiveDigests = extractSignerDigests(archiveInfo.signingInfo)
             signerDigestsMatch(installedDigests, archiveDigests)

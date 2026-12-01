@@ -20,13 +20,17 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { ArtworkImage } from "@/components/ArtworkImage";
 import { Slider } from "@/components/ui/slider";
 import { getLanguageLabel, getStrings } from "@/i18n";
 import { windowToggleFullscreen } from "@/lib/ipc";
+import { createLeadingTrailingThrottle } from "@/lib/timing";
 import {
   buildKaraokeTokens,
+  computeInstrumentalDotState,
+  computeTokenLiftPx,
   computeTokenProgress,
   isBackgroundLine,
   isCounterSpeaker,
@@ -40,7 +44,7 @@ import {
   sanitizeAccentRgb,
   sanitizeAmbientBgRgb,
 } from "@/lib/utils";
-import { useInterpolatedPosition, useSonataStore } from "@/store/useSonataStore";
+import { isTrackLikedInStore, useInterpolatedPosition, useSonataStore } from "@/store/useSonataStore";
 import {
   LYRIC_OFFSET_STEP_MS,
   MAX_LYRIC_OFFSET_MS,
@@ -151,21 +155,28 @@ function GlowingKaraokeVerse({
         }
 
         if (p >= 1) {
+          const settledLiftPx = reduceMotion ? 0 : computeTokenLiftPx(p);
           return (
             <span
               key={`${tok.startMs}-${wi}`}
               className="inline-block text-white"
-              style={{
-                textShadow: reduceMotion ? undefined : "0 0 14px rgba(255,255,255,0.22)",
-              }}
+              style={
+                reduceMotion
+                  ? undefined
+                  : {
+                      transform: `translate3d(0, ${settledLiftPx}px, 0)`,
+                      textShadow: "0 0 14px rgba(255,255,255,0.22)",
+                    }
+              }
             >
               {tok.text}
             </span>
           );
         }
 
-        const lead = Math.max(0, pct - 4).toFixed(1);
-        const trail = Math.min(100, pct + 14).toFixed(1);
+        const lead = Math.max(0, pct - 10).toFixed(1);
+        const trail = Math.min(100, pct + 18).toFixed(1);
+        const liftPx = reduceMotion ? 0 : computeTokenLiftPx(p);
         return (
           <span
             key={`${tok.startMs}-${wi}`}
@@ -176,8 +187,11 @@ function GlowingKaraokeVerse({
               backgroundClip: "text",
               color: "transparent",
               WebkitTextFillColor: "transparent",
-              filter: `drop-shadow(0 0 10px rgba(255,255,255,${glowStrength.toFixed(2)}))`,
-              transform: "translateY(-0.5px)",
+              textShadow: reduceMotion
+                ? undefined
+                : `0 0 18px rgba(255,255,255,${(glowStrength * 0.65).toFixed(2)}), 0 0 6px rgba(255,255,255,${(glowStrength * 0.4).toFixed(2)})`,
+              transform: reduceMotion ? undefined : `translate3d(0, ${liftPx}px, 0)`,
+              willChange: reduceMotion ? undefined : "transform",
             }}
           >
             {tok.text}
@@ -188,54 +202,266 @@ function GlowingKaraokeVerse({
   );
 }
 
-export function ImmersiveLyricsView() {
-  const snapshot = useSonataStore((s) => s.snapshot);
-  const tab = useSonataStore((s) => s.immersiveTab);
-  const setTab = useSonataStore((s) => s.setImmersiveTab);
-  const setImmersiveOpen = useSonataStore((s) => s.setImmersiveOpen);
-  const setModal = useSonataStore((s) => s.setModal);
-  const dispatch = useSonataStore((s) => s.dispatch);
-  const setVolumeOptimistic = useSonataStore((s) => s.setVolumeOptimistic);
+function InstrumentalBreakDots({
+  posMs,
+  startMs,
+  endMs,
+  reduceMotion,
+}: {
+  posMs: number;
+  startMs: number;
+  endMs: number;
+  reduceMotion: boolean;
+}) {
+  const levels = computeInstrumentalDotState(posMs, startMs, endMs);
+  const activeBreak = posMs >= startMs && posMs < endMs;
 
-  const posSecs = useInterpolatedPosition();
-  const rawLyricsOffsetMs = snapshot.lyrics_offset_ms ?? 0;
-  const lyricsOffsetMs = Math.max(
-    MIN_LYRIC_OFFSET_MS,
-    Math.min(MAX_LYRIC_OFFSET_MS, Math.round(rawLyricsOffsetMs)),
+  return (
+    <div aria-hidden="true" className="flex items-center gap-2.5 px-3 py-2.5">
+      {levels.map((level, idx) => {
+        const opacity = activeBreak ? 0.22 + 0.72 * level : 0.16;
+        const scale = activeBreak && !reduceMotion ? 0.78 + 0.36 * level : 0.75;
+        return (
+          <span
+            key={idx}
+            className="inline-block h-2.5 w-2.5 rounded-full bg-white transition-opacity duration-200"
+            style={{
+              opacity,
+              transform: `scale(${scale.toFixed(3)})`,
+              boxShadow:
+                activeBreak && level > 0.35 && !reduceMotion
+                  ? `0 0 10px rgba(255,255,255,${(0.45 * level).toFixed(2)})`
+                  : undefined,
+            }}
+          />
+        );
+      })}
+    </div>
   );
+}
+
+function LiveGlowingKaraokeVerse({
+  line,
+  nextLineStartMs,
+  lyricsOffsetMs,
+  isCounter,
+  isBg,
+  reduceMotion,
+}: {
+  line: TimedLine;
+  nextLineStartMs?: number;
+  lyricsOffsetMs: number;
+  isCounter: boolean;
+  isBg: boolean;
+  reduceMotion: boolean;
+}) {
+  const posSecs = useInterpolatedPosition({ enabled: true });
+  const posMs = Math.round(Math.max(0, posSecs - lyricsOffsetMs / 1000) * 1000);
+  return (
+    <GlowingKaraokeVerse
+      line={line}
+      nextLineStartMs={nextLineStartMs}
+      posMs={posMs}
+      isCounter={isCounter}
+      isBg={isBg}
+      reduceMotion={reduceMotion}
+    />
+  );
+}
+
+function LiveInstrumentalBreakDots({
+  startMs,
+  endMs,
+  lyricsOffsetMs,
+  reduceMotion,
+  isActive,
+}: {
+  startMs: number;
+  endMs: number;
+  lyricsOffsetMs: number;
+  reduceMotion: boolean;
+  isActive: boolean;
+}) {
+  const posSecs = useInterpolatedPosition({ enabled: isActive });
+  const posMs = isActive ? Math.round(Math.max(0, posSecs - lyricsOffsetMs / 1000) * 1000) : 0;
+  return (
+    <InstrumentalBreakDots
+      posMs={posMs}
+      startMs={startMs}
+      endMs={endMs}
+      reduceMotion={reduceMotion}
+    />
+  );
+}
+
+const MemoLyricVerseRow = memo(function MemoLyricVerseRow({
+  line,
+  nextLineStartMs,
+  lyricsOffsetMs,
+  isScrollAnchor,
+  isActive,
+  isPast,
+  isNextUp,
+  blurPx,
+  isCounter,
+  isBg,
+  hasDuets,
+  autoFollow,
+  reduceMotion,
+  translated,
+  romanized,
+  activeLineRef,
+  onSelectLine,
+}: {
+  line: TimedLine;
+  nextLineStartMs?: number;
+  lyricsOffsetMs: number;
+  isScrollAnchor: boolean;
+  isActive: boolean;
+  isPast: boolean;
+  isNextUp: boolean;
+  blurPx: string;
+  isCounter: boolean;
+  isBg: boolean;
+  hasDuets: boolean;
+  autoFollow: boolean;
+  reduceMotion: boolean;
+  translated?: string;
+  romanized?: string;
+  activeLineRef: React.RefObject<HTMLButtonElement | null>;
+  onSelectLine: (startMs: number) => void;
+}) {
+  return (
+    <button
+      ref={isScrollAnchor ? activeLineRef : undefined}
+      type="button"
+      onClick={() => onSelectLine(line.start_ms)}
+      style={{
+        transformOrigin: isCounter ? "right center" : "left center",
+        ...(reduceMotion
+          ? {}
+          : {
+              transform: isActive
+                ? "translate3d(0, -1.5px, 0) scale(1)"
+                : "translate3d(0, 0, 0) scale(0.975)",
+              filter: isActive ? "blur(0px)" : blurPx,
+            }),
+      }}
+      className={cn(
+        "lyric-verse-row block w-full rounded-xl px-3 py-1.5 hover:bg-white/5",
+        !isActive && !reduceMotion && autoFollow && "lyric-verse-blurred",
+        isBg && "-mt-3",
+        isCounter ? "text-right" : "text-left",
+        hasDuets && (isCounter ? "pl-8 sm:pl-14" : "pr-8 sm:pr-14"),
+      )}
+    >
+      {isActive ? (
+        <LiveGlowingKaraokeVerse
+          line={line}
+          nextLineStartMs={nextLineStartMs}
+          lyricsOffsetMs={lyricsOffsetMs}
+          isCounter={isCounter}
+          isBg={isBg}
+          reduceMotion={reduceMotion}
+        />
+      ) : (
+        <p
+          className={cn(
+            isBg
+              ? "text-lg xl:text-[22px] font-semibold leading-[1.34] tracking-tight transition-colors"
+              : "text-2xl xl:text-[31px] font-bold leading-[1.34] tracking-tight transition-colors",
+            (isCounter || isBg) && "italic",
+            isPast ? "text-white/24" : isNextUp ? "text-white/44" : "text-white/20",
+          )}
+        >
+          {line.text}
+        </p>
+      )}
+      {romanized && <p className="mt-1 text-sm text-white/45">{romanized}</p>}
+      {translated && <p className="mt-0.5 text-base font-medium text-white/62">{translated}</p>}
+    </button>
+  );
+});
+
+function ImmersiveScrubBar({
+  durSecs,
+  ariaLabel,
+  onSeek,
+}: {
+  durSecs: number;
+  ariaLabel: string;
+  onSeek: (secs: number) => void;
+}) {
+  const posSecs = useInterpolatedPosition({ intervalMs: 250 });
+  const remainingSecs = Math.max(0, durSecs - posSecs);
+  const throttledSeek = useMemo(
+    () => createLeadingTrailingThrottle((secs: number) => onSeek(secs), 60),
+    [onSeek],
+  );
+  useEffect(() => () => throttledSeek.cancel(), [throttledSeek]);
+
+  return (
+    <div className="mt-1 flex w-full flex-col gap-1.5">
+      <Slider
+        aria-label={ariaLabel}
+        value={[durSecs > 0 ? Math.min(posSecs, durSecs) : 0]}
+        max={durSecs > 0 ? durSecs : 100}
+        step={0.5}
+        onValueChange={([val]) => {
+          if (durSecs > 0) {
+            throttledSeek.call(val);
+          }
+        }}
+        onValueCommit={([val]) => {
+          if (durSecs > 0) {
+            throttledSeek.flush(val);
+          }
+        }}
+        trackClassName="h-[4px] group-hover:h-[6px] bg-white/15"
+        rangeClassName="bg-white/90"
+      />
+      <div className="flex items-center justify-between text-[11px] font-medium text-white/50 tabular-nums">
+        <span>{formatDuration(posSecs)}</span>
+        <span>{formatRemainingDuration(remainingSecs)}</span>
+      </div>
+    </div>
+  );
+}
+
+function ImmersiveSyncedLyricsPanel({
+  lines,
+  lyricsOffsetMs,
+  translatedLyrics,
+  romanizedLyrics,
+  reduceMotion,
+  trackId,
+  syncLyricsLabel,
+  onSeek,
+}: {
+  lines: TimedLine[];
+  lyricsOffsetMs: number;
+  translatedLyrics?: string[] | null;
+  romanizedLyrics?: string[] | null;
+  reduceMotion: boolean;
+  trackId?: string;
+  syncLyricsLabel: string;
+  onSeek: (secs: number) => void;
+}) {
+  const posSecs = useInterpolatedPosition({ enabled: true, intervalMs: 100 });
   const effectiveLyricsSecs = Math.max(0, posSecs - lyricsOffsetMs / 1000);
   const effectiveLyricsMs = Math.round(effectiveLyricsSecs * 1000);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const touchStartYRef = useRef<number | null>(null);
-  const osFullscreenRef = useRef(false);
 
-  const t = getStrings(snapshot.config.language);
-  const targetLangLabel = getLanguageLabel(snapshot.config.language);
-  const formattedOffset = formatLyricsOffset(lyricsOffsetMs, t.lyricsOffsetSecondsUnit);
-  const syncedLyricsActive = tab === "lyrics" && snapshot.lyrics.kind === "Synced";
-  const currentTrack =
-    snapshot.current_index != null ? snapshot.queue[snapshot.current_index] : undefined;
-  const durSecs = Math.max(snapshot.duration_secs || currentTrack?.duration_secs || 0, 0);
-  const remainingSecs = Math.max(0, durSecs - posSecs);
-  const liked = currentTrack
-    ? snapshot.liked_track_ids.includes(currentTrack.id)
-    : false;
-
-  const [ar, ag, ab] = sanitizeAmbientBgRgb(snapshot.ambient_rgb);
-  const [br, bg, bb] = sanitizeAccentRgb(snapshot.ambient_rgb);
-  const reduceMotion = snapshot.config.reduce_motion;
-
-  const lines = useMemo(
-    () => (snapshot.lyrics.kind === "Synced" ? snapshot.lyrics.lines : []),
-    [snapshot.lyrics],
-  );
   const displayRows = useMemo(() => buildDisplayRows(lines), [lines]);
   const hasDuets = useMemo(() => lines.some(isCounterSpeaker), [lines]);
   const activeIdx = useMemo(
     () => resolveActiveLineIndex(lines, effectiveLyricsMs),
     [lines, effectiveLyricsMs],
   );
+  const activeIdxRef = useRef(activeIdx);
+  activeIdxRef.current = activeIdx;
 
   const [autoFollow, setAutoFollow] = useState(true);
 
@@ -251,21 +477,30 @@ export function ImmersiveLyricsView() {
     [reduceMotion],
   );
 
+  const handleSelectLine = useCallback(
+    (lineStartMs: number) => {
+      setAutoFollow(true);
+      const seekTargetSecs = Math.max(0, lineStartMs / 1000 + lyricsOffsetMs / 1000);
+      onSeek(seekTargetSecs);
+    },
+    [lyricsOffsetMs, onSeek],
+  );
+
   useEffect(() => {
     setAutoFollow(true);
-  }, [currentTrack?.id, tab]);
+  }, [trackId]);
 
   useEffect(() => {
-    if (tab === "lyrics" && autoFollow && activeIdx >= 0) {
+    if (autoFollow && activeIdx >= 0) {
       scrollToActiveLine(false);
     }
-  }, [activeIdx, autoFollow, scrollToActiveLine, tab]);
+  }, [activeIdx, autoFollow, scrollToActiveLine]);
 
   useEffect(() => {
-    if (tab !== "lyrics" || !autoFollow || activeIdx < 0) return;
+    if (!autoFollow) return;
     const scroller = scrollerRef.current;
     const recenter = () => {
-      if (activeIdx >= 0) {
+      if (activeIdxRef.current >= 0) {
         scrollToActiveLine(true);
       }
     };
@@ -279,25 +514,226 @@ export function ImmersiveLyricsView() {
       ro?.disconnect();
       window.removeEventListener("resize", recenter);
     };
-  }, [activeIdx, autoFollow, scrollToActiveLine, tab]);
+  }, [autoFollow, scrollToActiveLine]);
+
+  return (
+    <div className="relative flex-1 min-h-0 h-full">
+      {!autoFollow && (
+        <div className="pointer-events-none absolute inset-x-0 top-10 z-20 flex justify-center">
+          <button
+            type="button"
+            onClick={() => {
+              setAutoFollow(true);
+              scrollToActiveLine(false);
+            }}
+            className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-white/15 bg-black/70 px-3.5 py-1.5 text-xs font-semibold text-white/90 shadow-lg backdrop-blur-md hover:bg-white/15 hover:text-white transition-colors"
+          >
+            <LocateFixed className="size-3.5" />
+            <span>{syncLyricsLabel}</span>
+          </button>
+        </div>
+      )}
+
+      <div
+        ref={scrollerRef}
+        onWheel={(e) => {
+          if (Math.abs(e.deltaY) >= 4) {
+            setAutoFollow(false);
+          }
+        }}
+        onTouchStart={(e) => {
+          touchStartYRef.current = e.touches[0]?.clientY ?? null;
+        }}
+        onTouchMove={(e) => {
+          if (touchStartYRef.current === null) {
+            return;
+          }
+          const y = e.touches[0]?.clientY;
+          if (typeof y === "number" && Math.abs(y - touchStartYRef.current) >= 12) {
+            setAutoFollow(false);
+          }
+        }}
+        onTouchEnd={() => {
+          touchStartYRef.current = null;
+        }}
+        onTouchCancel={() => {
+          touchStartYRef.current = null;
+        }}
+        className="no-scrollbar h-full overflow-y-auto px-2 sm:px-6"
+        style={{
+          maskImage:
+            "linear-gradient(180deg, transparent 0%, black 14%, black 84%, transparent 100%)",
+          WebkitMaskImage:
+            "linear-gradient(180deg, transparent 0%, black 14%, black 84%, transparent 100%)",
+        }}
+      >
+        <div className="py-[28vh] flex flex-col gap-6">
+          {displayRows.map((row, rIdx) => {
+            if (row.kind === "instrumental") {
+              const isBreakActive =
+                effectiveLyricsMs >= row.startMs && effectiveLyricsMs < row.endMs;
+              return (
+                <LiveInstrumentalBreakDots
+                  key={`inst-${rIdx}`}
+                  startMs={row.startMs}
+                  endMs={row.endMs}
+                  lyricsOffsetMs={lyricsOffsetMs}
+                  reduceMotion={reduceMotion}
+                  isActive={isBreakActive}
+                />
+              );
+            }
+
+            const { index, line, nextLineStartMs } = row;
+            const isCounter = isCounterSpeaker(line);
+            const isBg = isBackgroundLine(line);
+            const isScrollAnchor = index === activeIdx;
+            const isActive = isLyricLineActive(
+              lines,
+              index,
+              activeIdx,
+              effectiveLyricsMs,
+            );
+            const isPast = !isActive && activeIdx >= 0 && index < activeIdx;
+            const dist = activeIdx >= 0 ? Math.abs(index - activeIdx) : 0;
+            const blurPx =
+              !reduceMotion && !isActive && autoFollow
+                ? dist <= 1
+                  ? "blur(0.5px)"
+                  : dist === 2
+                    ? "blur(1.2px)"
+                    : "blur(2px)"
+                : "blur(0px)";
+            const translated = translatedLyrics?.[index];
+            const romanized = romanizedLyrics?.[index];
+
+            return (
+              <MemoLyricVerseRow
+                key={`${line.start_ms}-${index}`}
+                line={line}
+                nextLineStartMs={nextLineStartMs}
+                lyricsOffsetMs={lyricsOffsetMs}
+                isScrollAnchor={isScrollAnchor}
+                isActive={isActive}
+                isPast={isPast}
+                isNextUp={index === activeIdx + 1}
+                blurPx={blurPx}
+                isCounter={isCounter}
+                isBg={isBg}
+                hasDuets={hasDuets}
+                autoFollow={autoFollow}
+                reduceMotion={reduceMotion}
+                translated={translated}
+                romanized={romanized}
+                activeLineRef={activeLineRef}
+                onSelectLine={handleSelectLine}
+              />
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ImmersiveLyricsView() {
+  const {
+    language,
+    reduceMotion,
+    motionCovers,
+    lyricsRomanize,
+    lyricsTranslate,
+    lyricsOffsetMsRaw,
+    lyrics,
+    translatedLyrics,
+    romanizedLyrics,
+    currentIndex,
+    queue,
+    durationSecs,
+    ambientRgb,
+    artPath,
+    motionCoverPath,
+    paused,
+    shuffle,
+    repeat,
+    muted,
+    volume,
+  } = useSonataStore(
+    useShallow((s) => ({
+      language: s.snapshot.config.language,
+      reduceMotion: s.snapshot.config.reduce_motion,
+      motionCovers: s.snapshot.config.motion_covers,
+      lyricsRomanize: s.snapshot.config.lyrics_romanize,
+      lyricsTranslate: s.snapshot.config.lyrics_translate,
+      lyricsOffsetMsRaw: s.snapshot.lyrics_offset_ms,
+      lyrics: s.snapshot.lyrics,
+      translatedLyrics: s.snapshot.translated_lyrics,
+      romanizedLyrics: s.snapshot.romanized_lyrics,
+      currentIndex: s.snapshot.current_index,
+      queue: s.snapshot.queue,
+      durationSecs: s.snapshot.duration_secs,
+      ambientRgb: s.snapshot.ambient_rgb,
+      artPath: s.snapshot.art_path,
+      motionCoverPath: s.snapshot.motion_cover_path,
+      paused: s.snapshot.paused,
+      shuffle: s.snapshot.shuffle,
+      repeat: s.snapshot.repeat,
+      muted: s.snapshot.muted,
+      volume: s.snapshot.volume,
+    })),
+  );
+  const tab = useSonataStore((s) => s.immersiveTab);
+  const setTab = useSonataStore((s) => s.setImmersiveTab);
+  const setImmersiveOpen = useSonataStore((s) => s.setImmersiveOpen);
+  const setModal = useSonataStore((s) => s.setModal);
+  const dispatch = useSonataStore((s) => s.dispatch);
+  const setVolumeOptimistic = useSonataStore((s) => s.setVolumeOptimistic);
+
+  const rawLyricsOffsetMs = lyricsOffsetMsRaw ?? 0;
+  const lyricsOffsetMs = Math.max(
+    MIN_LYRIC_OFFSET_MS,
+    Math.min(MAX_LYRIC_OFFSET_MS, Math.round(rawLyricsOffsetMs)),
+  );
+  const osFullscreenRef = useRef(false);
+
+  const t = getStrings(language);
+  const targetLangLabel = getLanguageLabel(language);
+  const formattedOffset = formatLyricsOffset(lyricsOffsetMs, t.lyricsOffsetSecondsUnit);
+  const syncedLyricsActive = tab === "lyrics" && lyrics.kind === "Synced";
+  const currentTrack = currentIndex != null ? queue[currentIndex] : undefined;
+  const durSecs = Math.max(durationSecs || currentTrack?.duration_secs || 0, 0);
+  const liked = useSonataStore((s) =>
+    currentTrack ? isTrackLikedInStore(s, currentTrack.id) : false,
+  );
+
+  const [ar, ag, ab] = sanitizeAmbientBgRgb(ambientRgb);
+  const [br, bg, bb] = sanitizeAccentRgb(ambientRgb);
+
+  const lines = useMemo(
+    () => (lyrics.kind === "Synced" ? lyrics.lines : []),
+    [lyrics],
+  );
 
   const closeFullscreen = async () => {
     if (osFullscreenRef.current) {
       osFullscreenRef.current = false;
-      await windowToggleFullscreen().catch(() => {});
+      await windowToggleFullscreen(false).catch(() => {});
     }
     setImmersiveOpen(false);
   };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !useSonataStore.getState().activeModal) {
+      const st = useSonataStore.getState();
+      if (e.key === "Escape" && !st.activeModal && !st.snapshot.connect_pending_pair) {
         void closeFullscreen();
       } else if (e.key === "F11") {
         e.preventDefault();
-        void windowToggleFullscreen().then((next) => {
-          osFullscreenRef.current = next;
-        });
+        void windowToggleFullscreen()
+          .then((next) => {
+            osFullscreenRef.current = next;
+          })
+          .catch(() => {});
       }
     };
     window.addEventListener("keydown", onKey);
@@ -309,9 +745,11 @@ export function ImmersiveLyricsView() {
   return (
     <div
       onDoubleClick={() => {
-        void windowToggleFullscreen().then((next) => {
-          osFullscreenRef.current = next;
-        });
+        void windowToggleFullscreen()
+          .then((next) => {
+            osFullscreenRef.current = next;
+          })
+          .catch(() => {});
       }}
       className="fixed inset-0 z-40 flex flex-col overflow-hidden bg-[#0c0a0e] select-none"
     >
@@ -409,13 +847,13 @@ export function ImmersiveLyricsView() {
           )}
         >
           <ArtworkImage
-            src={snapshot.art_path || currentTrack?.thumbnail_url}
+            src={artPath || currentTrack?.thumbnail_url}
             motionSrc={
-              snapshot.config.motion_covers && !snapshot.config.reduce_motion
-                ? snapshot.motion_cover_path
+              motionCovers && !reduceMotion
+                ? motionCoverPath
                 : null
             }
-            motionPaused={snapshot.paused}
+            motionPaused={paused}
             alt={currentTrack?.title || "Sonata"}
             className={cn(
               "shrink-0 shadow-[0_20px_48px_rgba(0,0,0,0.56)] border border-white/10",
@@ -459,25 +897,13 @@ export function ImmersiveLyricsView() {
             )}
 
             {/* Scrub bar + timestamps */}
-            <div className="mt-1 flex w-full flex-col gap-1.5">
-              <Slider
-                aria-label={t.fullscreenPosition}
-                value={[durSecs > 0 ? Math.min(posSecs, durSecs) : 0]}
-                max={durSecs > 0 ? durSecs : 100}
-                step={0.5}
-                onValueChange={([val]) => {
-                  if (durSecs > 0) {
-                    void dispatch({ type: "SeekAbsolute", secs: val });
-                  }
-                }}
-                trackClassName="h-[4px] group-hover:h-[6px] bg-white/15"
-                rangeClassName="bg-white/90"
-              />
-              <div className="flex items-center justify-between text-[11px] font-medium text-white/50 tabular-nums">
-                <span>{formatDuration(posSecs)}</span>
-                <span>{formatRemainingDuration(remainingSecs)}</span>
-              </div>
-            </div>
+            <ImmersiveScrubBar
+              durSecs={durSecs}
+              ariaLabel={t.fullscreenPosition}
+              onSeek={(val) => {
+                void dispatch({ type: "SeekAbsolute", secs: val });
+              }}
+            />
 
             {/* Clean transport controls */}
             <div className="flex items-center justify-center gap-3">
@@ -487,7 +913,7 @@ export function ImmersiveLyricsView() {
                 aria-label={t.shuffle}
                 className={cn(
                   "flex size-9 items-center justify-center rounded-full transition-colors hover:bg-white/10",
-                  snapshot.shuffle ? "text-[var(--accent)]" : "text-white/65 hover:text-white",
+                  shuffle ? "text-[var(--accent)]" : "text-white/65 hover:text-white",
                 )}
               >
                 <Shuffle className="size-4" />
@@ -505,12 +931,12 @@ export function ImmersiveLyricsView() {
 
               <button
                 type="button"
-                disabled={!currentTrack && snapshot.queue.length === 0}
+                disabled={!currentTrack && queue.length === 0}
                 onClick={() => void dispatch({ type: "TogglePause" })}
-                aria-label={snapshot.paused ? t.play : t.pause}
+                aria-label={paused ? t.play : t.pause}
                 className="matte-btn flex size-12 items-center justify-center rounded-full bg-white text-[#111114] shadow-lg disabled:opacity-40"
               >
-                {snapshot.paused ? (
+                {paused ? (
                   <Play className="size-5 fill-current translate-x-[0.5px]" />
                 ) : (
                   <Pause className="size-5 fill-current" />
@@ -533,12 +959,12 @@ export function ImmersiveLyricsView() {
                 aria-label={t.cycleRepeat}
                 className={cn(
                   "flex size-9 items-center justify-center rounded-full transition-colors hover:bg-white/10",
-                  snapshot.repeat !== "Off"
+                  repeat !== "Off"
                     ? "text-[var(--accent)]"
                     : "text-white/65 hover:text-white",
                 )}
               >
-                {snapshot.repeat === "One" ? (
+                {repeat === "One" ? (
                   <Repeat1 className="size-4" />
                 ) : (
                   <Repeat className="size-4" />
@@ -568,9 +994,9 @@ export function ImmersiveLyricsView() {
                 aria-label={t.toggleMute}
                 className="text-white/60 hover:text-white transition-colors"
               >
-                {snapshot.muted || snapshot.volume === 0 ? (
+                {muted || volume === 0 ? (
                   <VolumeX className="size-3.5" />
-                ) : snapshot.volume < 45 ? (
+                ) : volume < 45 ? (
                   <Volume1 className="size-3.5" />
                 ) : (
                   <Volume2 className="size-3.5" />
@@ -578,7 +1004,7 @@ export function ImmersiveLyricsView() {
               </button>
               <Slider
                 aria-label={t.fullscreenVolume}
-                value={[snapshot.muted ? 0 : snapshot.volume]}
+                value={[muted ? 0 : volume]}
                 max={100}
                 step={1}
                 onValueChange={([v]) => setVolumeOptimistic(v)}
@@ -594,183 +1020,67 @@ export function ImmersiveLyricsView() {
         {showSidePanel && (
           <div className="flex-1 min-w-0 min-h-0 h-full w-full flex flex-col">
             {tab === "lyrics" ? (
-              <div className="relative flex-1 min-h-0 h-full">
-                {snapshot.lyrics.kind === "Synced" && !autoFollow && (
-                  <div className="pointer-events-none absolute inset-x-0 top-10 z-20 flex justify-center">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAutoFollow(true);
-                        scrollToActiveLine(false);
-                      }}
-                      className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-white/15 bg-black/70 px-3.5 py-1.5 text-xs font-semibold text-white/90 shadow-lg backdrop-blur-md hover:bg-white/15 hover:text-white transition-colors"
-                    >
-                      <LocateFixed className="size-3.5" />
-                      <span>{t.syncLyrics}</span>
-                    </button>
-                  </div>
-                )}
-
-                <div
-                  ref={scrollerRef}
-                  onWheel={(e) => {
-                    if (snapshot.lyrics.kind === "Synced" && Math.abs(e.deltaY) >= 4) {
-                      setAutoFollow(false);
-                    }
+              lyrics.kind === "Synced" ? (
+                <ImmersiveSyncedLyricsPanel
+                  lines={lines}
+                  lyricsOffsetMs={lyricsOffsetMs}
+                  translatedLyrics={translatedLyrics}
+                  romanizedLyrics={romanizedLyrics}
+                  reduceMotion={reduceMotion}
+                  trackId={currentTrack?.id}
+                  syncLyricsLabel={t.syncLyrics}
+                  onSeek={(secs) => {
+                    void dispatch({ type: "SeekAbsolute", secs });
                   }}
-                  onTouchStart={(e) => {
-                    touchStartYRef.current = e.touches[0]?.clientY ?? null;
-                  }}
-                  onTouchMove={(e) => {
-                    if (snapshot.lyrics.kind !== "Synced" || touchStartYRef.current === null) {
-                      return;
-                    }
-                    const y = e.touches[0]?.clientY;
-                    if (typeof y === "number" && Math.abs(y - touchStartYRef.current) >= 12) {
-                      setAutoFollow(false);
-                    }
-                  }}
-                  onTouchEnd={() => {
-                    touchStartYRef.current = null;
-                  }}
-                  onTouchCancel={() => {
-                    touchStartYRef.current = null;
-                  }}
-                  className="no-scrollbar h-full overflow-y-auto px-2 sm:px-6"
-                  style={{
-                    maskImage:
-                      "linear-gradient(180deg, transparent 0%, black 14%, black 84%, transparent 100%)",
-                    WebkitMaskImage:
-                      "linear-gradient(180deg, transparent 0%, black 14%, black 84%, transparent 100%)",
-                  }}
-                >
-                  {snapshot.lyrics.kind === "Loading" ? (
-                    <div className="flex h-full items-center justify-center text-lg text-white/55">
-                      {t.loadingLyrics}
-                    </div>
-                  ) : snapshot.lyrics.kind === "Synced" ? (
-                    <div className="py-[28vh] flex flex-col gap-6">
-                      {displayRows.map((row, rIdx) => {
-                        if (row.kind === "instrumental") {
-                          const activeBreak =
-                            effectiveLyricsMs >= row.startMs && effectiveLyricsMs < row.endMs;
+                />
+              ) : (
+                <div className="relative flex-1 min-h-0 h-full">
+                  <div
+                    className="no-scrollbar h-full overflow-y-auto px-2 sm:px-6"
+                    style={{
+                      maskImage:
+                        "linear-gradient(180deg, transparent 0%, black 14%, black 84%, transparent 100%)",
+                      WebkitMaskImage:
+                        "linear-gradient(180deg, transparent 0%, black 14%, black 84%, transparent 100%)",
+                    }}
+                  >
+                    {lyrics.kind === "Loading" ? (
+                      <div className="flex h-full items-center justify-center text-lg text-white/55">
+                        {t.loadingLyrics}
+                      </div>
+                    ) : lyrics.kind === "Plain" ? (
+                      <div className="space-y-4 py-12">
+                        {lyrics.text.split("\n").map((line, idx) => {
+                          const translated = translatedLyrics?.[idx];
+                          const romanized = romanizedLyrics?.[idx];
+                          if (!line.trim()) {
+                            return <div key={`plain-spacer-${idx}`} className="h-3" />;
+                          }
                           return (
-                            <div
-                              key={`inst-${rIdx}`}
-                              className={cn(
-                                "flex items-center gap-2 py-2 text-lg tracking-[0.35em] transition-opacity",
-                                activeBreak ? "text-white/75" : "text-white/20",
+                            <div key={`plain-${idx}`} className="space-y-0.5">
+                              <p className="font-sans text-2xl font-semibold leading-relaxed text-white/85">
+                                {line}
+                              </p>
+                              {romanized && (
+                                <p className="text-sm text-white/45">{romanized}</p>
                               )}
-                            >
-                              <span>• • •</span>
+                              {translated && (
+                                <p className="text-base font-medium text-white/62">
+                                  {translated}
+                                </p>
+                              )}
                             </div>
                           );
-                        }
-
-                        const { index, line, nextLineStartMs } = row;
-                        const isCounter = isCounterSpeaker(line);
-                        const isBg = isBackgroundLine(line);
-                        const isScrollAnchor = index === activeIdx;
-                        const isActive = isLyricLineActive(
-                          lines,
-                          index,
-                          activeIdx,
-                          effectiveLyricsMs,
-                        );
-                        const isPast = !isActive && activeIdx >= 0 && index < activeIdx;
-                        const translated = snapshot.translated_lyrics?.[index];
-                        const romanized = snapshot.romanized_lyrics?.[index];
-
-                        return (
-                          <button
-                            key={`${line.start_ms}-${index}`}
-                            ref={isScrollAnchor ? activeLineRef : undefined}
-                            type="button"
-                            onClick={() => {
-                              setAutoFollow(true);
-                              const seekTargetSecs = Math.max(
-                                0,
-                                line.start_ms / 1000 + lyricsOffsetMs / 1000,
-                              );
-                              void dispatch({ type: "SeekAbsolute", secs: seekTargetSecs });
-                            }}
-                            className={cn(
-                              "block w-full rounded-xl px-3 py-1.5 transition-all duration-200 hover:bg-white/5",
-                              isBg && "-mt-3",
-                              isCounter ? "text-right" : "text-left",
-                              hasDuets && (isCounter ? "pl-8 sm:pl-14" : "pr-8 sm:pr-14"),
-                            )}
-                          >
-                            {isActive ? (
-                              <GlowingKaraokeVerse
-                                line={line}
-                                nextLineStartMs={nextLineStartMs}
-                                posMs={effectiveLyricsMs}
-                                isCounter={isCounter}
-                                isBg={isBg}
-                                reduceMotion={reduceMotion}
-                              />
-                            ) : (
-                              <p
-                                className={cn(
-                                  isBg
-                                    ? "text-lg xl:text-[22px] font-semibold leading-[1.34] tracking-tight transition-colors"
-                                    : "text-2xl xl:text-[31px] font-bold leading-[1.34] tracking-tight transition-colors",
-                                  (isCounter || isBg) && "italic",
-                                  isPast
-                                    ? "text-white/24"
-                                    : index === activeIdx + 1
-                                      ? "text-white/44"
-                                      : "text-white/20",
-                                )}
-                              >
-                                {line.text}
-                              </p>
-                            )}
-                            {romanized && (
-                              <p className="mt-1 text-sm text-white/45">{romanized}</p>
-                            )}
-                            {translated && (
-                              <p className="mt-0.5 text-base font-medium text-white/62">
-                                {translated}
-                              </p>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : snapshot.lyrics.kind === "Plain" ? (
-                    <div className="space-y-4 py-12">
-                      {snapshot.lyrics.text.split("\n").map((line, idx) => {
-                        const translated = snapshot.translated_lyrics?.[idx];
-                        const romanized = snapshot.romanized_lyrics?.[idx];
-                        if (!line.trim()) {
-                          return <div key={`plain-spacer-${idx}`} className="h-3" />;
-                        }
-                        return (
-                          <div key={`plain-${idx}`} className="space-y-0.5">
-                            <p className="font-sans text-2xl font-semibold leading-relaxed text-white/85">
-                              {line}
-                            </p>
-                            {romanized && (
-                              <p className="text-sm text-white/45">{romanized}</p>
-                            )}
-                            {translated && (
-                              <p className="text-base font-medium text-white/62">
-                                {translated}
-                              </p>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="flex h-full items-center justify-center text-lg text-white/45">
-                      {t.noLyrics}
-                    </div>
-                  )}
+                        })}
+                      </div>
+                    ) : (
+                      <div className="flex h-full items-center justify-center text-lg text-white/45">
+                        {t.noLyrics}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )
             ) : (
               <div
                 className="no-scrollbar h-full overflow-y-auto px-2 sm:px-4 py-6"
@@ -784,12 +1094,12 @@ export function ImmersiveLyricsView() {
                 <div className="mb-3 text-xs font-semibold uppercase tracking-wider text-white/55">
                   {t.playingNext}
                 </div>
-                {snapshot.queue.length === 0 ? (
+                {queue.length === 0 ? (
                   <p className="py-10 text-sm text-white/45">{t.emptyQueue}</p>
                 ) : (
                   <div className="flex flex-col gap-1">
-                    {snapshot.queue.map((track, qIdx) => {
-                      const isCur = qIdx === snapshot.current_index;
+                    {queue.map((track, qIdx) => {
+                      const isCur = qIdx === currentIndex;
                       return (
                         <button
                           key={`${track.id}-${qIdx}`}
@@ -906,10 +1216,10 @@ export function ImmersiveLyricsView() {
             onClick={() => void dispatch({ type: "ToggleLyricsRomanize" })}
             title={t.romanize}
             aria-label={t.romanize}
-            aria-pressed={snapshot.config.lyrics_romanize}
+            aria-pressed={lyricsRomanize}
             className={cn(
               "flex size-8 items-center justify-center rounded-lg transition-colors",
-              snapshot.config.lyrics_romanize
+              lyricsRomanize
                 ? "bg-white/18 text-white"
                 : "text-white/55 hover:bg-white/10 hover:text-white",
             )}
@@ -921,10 +1231,10 @@ export function ImmersiveLyricsView() {
             onClick={() => void dispatch({ type: "ToggleLyricsTranslate" })}
             title={`${t.translate} (${targetLangLabel})`}
             aria-label={`${t.translate} (${targetLangLabel})`}
-            aria-pressed={snapshot.config.lyrics_translate}
+            aria-pressed={lyricsTranslate}
             className={cn(
               "flex size-8 items-center justify-center rounded-lg transition-colors",
-              snapshot.config.lyrics_translate
+              lyricsTranslate
                 ? "bg-white/18 text-white"
                 : "text-white/55 hover:bg-white/10 hover:text-white",
             )}

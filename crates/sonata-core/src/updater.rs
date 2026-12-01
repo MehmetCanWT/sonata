@@ -64,7 +64,9 @@ pub async fn check_for_updates_for(
     }
 
     let response = response.error_for_status()?;
-    let payload: Value = response.json().await?;
+    let bytes =
+        crate::providers::read_response_bytes_limited(response, 2 * 1024 * 1024, "updater").await?;
+    let payload: Value = serde_json::from_slice(&bytes)?;
     Ok(parse_releases_for_target(
         &payload,
         target,
@@ -80,7 +82,7 @@ fn up_to_date_result(current_version: &str) -> UpdateCheckResult {
         release_url: GITHUB_RELEASES_PAGE.to_string(),
         apk_download_url: None,
         appimage_download_url: None,
-        release_notes: "Up to date (no newer release published).".to_string(),
+        release_notes: String::new(),
     }
 }
 

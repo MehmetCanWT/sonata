@@ -93,7 +93,7 @@ export function EngineSection({ t }: EngineSectionProps) {
                     fontSize="11.5"
                     fontWeight="500"
                   >
-                    sonata-desktop · sonata-tui
+                    {t.engine.diagramSvg.desktopTui}
                   </text>
 
                   <rect
@@ -114,7 +114,7 @@ export function EngineSection({ t }: EngineSectionProps) {
                     fontSize="11.5"
                     fontWeight="500"
                   >
-                    android/ (Compose + Media3)
+                    {t.engine.diagramSvg.androidApp}
                   </text>
 
                   <rect
@@ -135,7 +135,7 @@ export function EngineSection({ t }: EngineSectionProps) {
                     fontSize="11.5"
                     fontWeight="500"
                   >
-                    sonata-runtime
+                    {t.engine.diagramSvg.runtime}
                   </text>
 
                   <rect
@@ -156,7 +156,7 @@ export function EngineSection({ t }: EngineSectionProps) {
                     fontSize="11.5"
                     fontWeight="500"
                   >
-                    sonata-android (UniFFI)
+                    {t.engine.diagramSvg.androidFfi}
                   </text>
 
                   <rect
@@ -177,7 +177,7 @@ export function EngineSection({ t }: EngineSectionProps) {
                     fontSize="13"
                     fontWeight="600"
                   >
-                    sonata-core
+                    {t.engine.diagramSvg.core}
                   </text>
                   <text
                     x="210"
@@ -186,7 +186,7 @@ export function EngineSection({ t }: EngineSectionProps) {
                     fill="var(--muted-foreground)"
                     fontSize="10.5"
                   >
-                    Providers · SQLite WAL · Lyrics · Cipher · Player
+                    {t.engine.coreStackSummary}
                   </text>
                 </svg>
               </div>

@@ -19,7 +19,85 @@ const VISIONOS_USER_AGENT: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const TVHTML5_USER_AGENT: &str =
     "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1";
+const IOS_USER_AGENT: &str =
+    "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)";
 const FAST_START_RANGE_END: u64 = 1024 * 1024 - 1;
+const MAX_INNERTUBE_JSON_BYTES: usize = 8 * 1024 * 1024;
+const MAX_SW_JS_DATA_BYTES: usize = 512 * 1024;
+
+fn build_tvhtml5_player_body(
+    video_id: &str,
+    signature_timestamp: u64,
+    visitor_data: Option<&str>,
+) -> Value {
+    let mut client_obj = serde_json::Map::new();
+    client_obj.insert("clientName".to_string(), json!("TVHTML5"));
+    client_obj.insert("clientVersion".to_string(), json!("5.20260707"));
+    client_obj.insert("deviceMake".to_string(), json!("Samsung"));
+    client_obj.insert("deviceModel".to_string(), json!("UKS9800"));
+    client_obj.insert("userAgent".to_string(), json!(TVHTML5_USER_AGENT));
+    client_obj.insert("osName".to_string(), json!("Tizen"));
+    client_obj.insert("osVersion".to_string(), json!("2.4.0"));
+    client_obj.insert("hl".to_string(), json!("en"));
+    client_obj.insert("gl".to_string(), json!("US"));
+    if let Some(visitor) = visitor_data {
+        client_obj.insert("visitorData".to_string(), json!(visitor));
+    }
+    json!({
+        "context": { "client": Value::Object(client_obj) },
+        "videoId": video_id,
+        "playbackContext": {
+            "contentPlaybackContext": {
+                "signatureTimestamp": signature_timestamp,
+                "html5Preference": "HTML5_PREF_WANTS"
+            }
+        },
+        "contentCheckOk": true,
+        "racyCheckOk": true
+    })
+}
+
+fn build_visionos_player_body(video_id: &str, visitor_data: Option<&str>) -> Value {
+    let mut client = serde_json::Map::new();
+    client.insert("clientName".to_string(), json!("VISIONOS"));
+    client.insert("clientVersion".to_string(), json!("1.02"));
+    client.insert("deviceMake".to_string(), json!("Apple"));
+    client.insert("deviceModel".to_string(), json!("RealityDevice17,1"));
+    client.insert("osName".to_string(), json!("visionOS"));
+    client.insert("osVersion".to_string(), json!("26.5.23O471"));
+    client.insert("userAgent".to_string(), json!(VISIONOS_USER_AGENT));
+    client.insert("hl".to_string(), json!("en"));
+    client.insert("gl".to_string(), json!("US"));
+    if let Some(visitor) = visitor_data {
+        client.insert("visitorData".to_string(), json!(visitor));
+    }
+    json!({
+        "context": { "client": Value::Object(client) },
+        "videoId": video_id,
+        "contentCheckOk": true,
+        "racyCheckOk": true
+    })
+}
+
+fn build_ios_player_body(video_id: &str) -> Value {
+    json!({
+        "context": {
+            "client": {
+                "clientName": "IOS",
+                "clientVersion": "20.10.4",
+                "deviceMake": "Apple",
+                "deviceModel": "iPhone16,2",
+                "osName": "iPhone",
+                "osVersion": "18.3.2.22D82",
+                "hl": "en",
+                "gl": "US"
+            }
+        },
+        "videoId": video_id,
+        "contentCheckOk": true,
+        "racyCheckOk": true
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoQualityStream {
@@ -273,54 +351,66 @@ impl StreamResolver {
         if !response.status().is_success() {
             return None;
         }
-        let body = response.text().await.ok()?;
+        let body = crate::providers::read_response_text_limited(
+            response,
+            MAX_SW_JS_DATA_BYTES,
+            "innertube",
+        )
+        .await
+        .ok()?;
         let visitor = extract_visitor_data_from_sw_js(&body)?;
         *self.visitor_data.write().await = Some(visitor.clone());
         Some(visitor)
     }
 
-    async fn post_innertube_visionos(
+    async fn send_tvhtml5_player(
         &self,
         video_id: &str,
-        source: ProviderSource,
-        prefer_fast_start: bool,
-    ) -> Option<ResolvedStream> {
-        let visitor_data = self.ensure_visitor_data().await;
-        self.send_innertube_visionos(video_id, source, prefer_fast_start, visitor_data.as_deref())
-            .await
-            .map(|(_, _, stream)| stream)
+        signature_timestamp: u64,
+        visitor_data: Option<&str>,
+        cookie_header: &str,
+        auth_header: &str,
+        timeout: Duration,
+    ) -> Option<Value> {
+        let body = build_tvhtml5_player_body(video_id, signature_timestamp, visitor_data);
+        let mut req = self
+            .http
+            .post(PLAYER_API)
+            .header("User-Agent", TVHTML5_USER_AGENT)
+            .header("Content-Type", "application/json")
+            .header("X-YouTube-Client-Name", "7")
+            .header("X-YouTube-Client-Version", "5.20260707")
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/")
+            .header("X-Origin", "https://www.youtube.com")
+            .header("X-Goog-AuthUser", "0")
+            .header("Cookie", cookie_header)
+            .header("Authorization", auth_header)
+            .json(&body)
+            .timeout(timeout);
+        if let Some(visitor) = visitor_data {
+            req = req.header("X-Goog-Visitor-Id", visitor);
+        }
+        let response = req.send().await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        crate::providers::read_response_json_limited(
+            response,
+            MAX_INNERTUBE_JSON_BYTES,
+            "innertube",
+        )
+        .await
+        .ok()
     }
 
-    async fn send_innertube_visionos(
+    async fn send_visionos_player(
         &self,
         video_id: &str,
-        source: ProviderSource,
-        prefer_fast_start: bool,
         visitor_data: Option<&str>,
-    ) -> Option<(u8, u64, ResolvedStream)> {
-        let mut client = serde_json::Map::new();
-        client.insert("clientName".to_string(), json!("VISIONOS"));
-        client.insert("clientVersion".to_string(), json!("1.02"));
-        client.insert("deviceMake".to_string(), json!("Apple"));
-        client.insert("deviceModel".to_string(), json!("RealityDevice17,1"));
-        client.insert("osName".to_string(), json!("visionOS"));
-        client.insert("osVersion".to_string(), json!("26.5.23O471"));
-        client.insert("userAgent".to_string(), json!(VISIONOS_USER_AGENT));
-        client.insert("hl".to_string(), json!("en"));
-        client.insert("gl".to_string(), json!("US"));
-        if let Some(visitor) = visitor_data {
-            client.insert("visitorData".to_string(), json!(visitor));
-        }
-
-        let body = json!({
-            "context": {
-                "client": Value::Object(client)
-            },
-            "videoId": video_id,
-            "contentCheckOk": true,
-            "racyCheckOk": true
-        });
-
+        timeout: Duration,
+    ) -> Option<Value> {
+        let body = build_visionos_player_body(video_id, visitor_data);
         let mut req = self
             .http
             .post(PLAYER_API)
@@ -329,21 +419,71 @@ impl StreamResolver {
             .header("X-YouTube-Client-Name", "101")
             .header("X-YouTube-Client-Version", "1.02")
             .json(&body)
-            .timeout(Duration::from_millis(3200));
+            .timeout(timeout);
         if let Some(visitor) = visitor_data {
             req = req.header("X-Goog-Visitor-Id", visitor);
         }
-
         let response = req.send().await.ok()?;
         if !response.status().is_success() {
             return None;
         }
-        let payload: Value = response.json().await.ok()?;
+        crate::providers::read_response_json_limited(
+            response,
+            MAX_INNERTUBE_JSON_BYTES,
+            "innertube",
+        )
+        .await
+        .ok()
+    }
+
+    async fn send_ios_player(&self, video_id: &str, timeout: Duration) -> Option<Value> {
+        let body = build_ios_player_body(video_id);
+        let response = self
+            .http
+            .post(PLAYER_API)
+            .header("User-Agent", IOS_USER_AGENT)
+            .header("Content-Type", "application/json")
+            .json(&body)
+            .timeout(timeout)
+            .send()
+            .await
+            .ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        crate::providers::read_response_json_limited(
+            response,
+            MAX_INNERTUBE_JSON_BYTES,
+            "innertube",
+        )
+        .await
+        .ok()
+    }
+
+    async fn post_innertube_visionos(
+        &self,
+        video_id: &str,
+        prefer_fast_start: bool,
+    ) -> Option<ResolvedStream> {
+        let visitor_data = self.ensure_visitor_data().await;
+        self.send_innertube_visionos(video_id, prefer_fast_start, visitor_data.as_deref())
+            .await
+            .map(|(_, _, stream)| stream)
+    }
+
+    async fn send_innertube_visionos(
+        &self,
+        video_id: &str,
+        prefer_fast_start: bool,
+        visitor_data: Option<&str>,
+    ) -> Option<(u8, u64, ResolvedStream)> {
+        let payload = self
+            .send_visionos_player(video_id, visitor_data, Duration::from_millis(3200))
+            .await?;
         let effective_fast_start = prefer_fast_start && self.profile().uses_bounded_fast_start();
         let (priority, average_bps, mut stream) =
             parse_innertube_audio_candidate(&payload, effective_fast_start)?;
         apply_innertube_stream_headers(&mut stream, VISIONOS_USER_AGENT, None);
-        let _ = source;
         Some((priority, average_bps, stream))
     }
 
@@ -374,50 +514,26 @@ impl StreamResolver {
     pub async fn resolve_youtube_bootstrap(
         &self,
         video_id: &str,
-        source: ProviderSource,
+        _source: ProviderSource,
     ) -> Option<ResolvedStream> {
         if self.cookies.has_ytm_auth() {
-            if let Some(stream) = self
-                .post_innertube_tv_authenticated(video_id, source, false)
-                .await
-            {
+            if let Some(stream) = self.post_innertube_tv_authenticated(video_id, false).await {
                 return Some(stream);
             }
         }
 
-        if let Some(stream) = self.post_innertube_visionos(video_id, source, true).await {
+        if let Some(stream) = self.post_innertube_visionos(video_id, true).await {
             return Some(stream);
         }
 
         if self.cookies.has_ytm_auth() {
-            if let Some(stream) = self.post_innertube_authenticated(video_id, source).await {
+            if let Some(stream) = self.post_innertube_authenticated(video_id).await {
                 return Some(stream);
             }
         }
 
-        let ios_body = json!({
-            "context": {
-                "client": {
-                    "clientName": "IOS",
-                    "clientVersion": "20.10.4",
-                    "deviceMake": "Apple",
-                    "deviceModel": "iPhone16,2",
-                    "osName": "iPhone",
-                    "osVersion": "18.3.2.22D82",
-                    "hl": "en",
-                    "gl": "US"
-                }
-            },
-            "videoId": video_id,
-            "contentCheckOk": true,
-            "racyCheckOk": true
-        });
-        self.post_innertube_player(
-            &ios_body,
-            "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
-            source,
-        )
-        .await
+        let ios_body = build_ios_player_body(video_id);
+        self.post_innertube_player(&ios_body, IOS_USER_AGENT).await
     }
 
     pub async fn resolve_youtube_best_innertube(
@@ -437,54 +553,24 @@ impl StreamResolver {
         };
 
         if use_cookies && self.cookies.has_ytm_auth() {
-            if let Some(tv_stream) = self
-                .post_innertube_tv_authenticated(&video_id, track.source, false)
-                .await
-            {
+            if let Some(tv_stream) = self.post_innertube_tv_authenticated(&video_id, false).await {
                 return Some(tv_stream);
             }
         }
 
-        if let Some(stream) = self
-            .post_innertube_visionos(&video_id, track.source, false)
-            .await
-        {
+        if let Some(stream) = self.post_innertube_visionos(&video_id, false).await {
             return Some(stream);
         }
 
         if use_cookies && self.cookies.has_ytm_auth() {
-            if let Some(web_stream) = self
-                .post_innertube_authenticated(&video_id, track.source)
-                .await
-            {
+            if let Some(web_stream) = self.post_innertube_authenticated(&video_id).await {
                 return Some(web_stream);
             }
         }
 
-        let ios_body = json!({
-            "context": {
-                "client": {
-                    "clientName": "IOS",
-                    "clientVersion": "20.10.4",
-                    "deviceMake": "Apple",
-                    "deviceModel": "iPhone16,2",
-                    "osName": "iPhone",
-                    "osVersion": "18.3.2.22D82",
-                    "hl": "en",
-                    "gl": "US"
-                }
-            },
-            "videoId": video_id,
-            "contentCheckOk": true,
-            "racyCheckOk": true
-        });
+        let ios_body = build_ios_player_body(&video_id);
         if let Some(ios_stream) = self
-            .post_innertube_best(
-                &ios_body,
-                "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
-                track.source,
-                false,
-            )
+            .post_innertube_best(&ios_body, IOS_USER_AGENT, false)
             .await
         {
             return Some(ios_stream);
@@ -496,7 +582,6 @@ impl StreamResolver {
     async fn post_innertube_tv_authenticated(
         &self,
         video_id: &str,
-        source: ProviderSource,
         prefer_fast_start: bool,
     ) -> Option<ResolvedStream> {
         let cookie_header = self.cookies.ytm_cookie_header()?;
@@ -504,67 +589,23 @@ impl StreamResolver {
             .cookies
             .ytm_sapisidhash_for_origin("https://www.youtube.com")?;
         let visitor_data = self.ensure_visitor_data().await;
-        let prepared = self.ensure_prepared_player_js().await?;
+        let prepared = self.ensure_prepared_player_js_for(Some(video_id)).await?;
 
-        let mut client_obj = serde_json::Map::new();
-        client_obj.insert("clientName".to_string(), json!("TVHTML5"));
-        client_obj.insert("clientVersion".to_string(), json!("5.20260707"));
-        client_obj.insert("deviceMake".to_string(), json!("Samsung"));
-        client_obj.insert("deviceModel".to_string(), json!("UKS9800"));
-        client_obj.insert("userAgent".to_string(), json!(TVHTML5_USER_AGENT));
-        client_obj.insert("osName".to_string(), json!("Tizen"));
-        client_obj.insert("osVersion".to_string(), json!("2.4.0"));
-        client_obj.insert("hl".to_string(), json!("en"));
-        client_obj.insert("gl".to_string(), json!("US"));
-        if let Some(ref visitor) = visitor_data {
-            client_obj.insert("visitorData".to_string(), json!(visitor));
-        }
-
-        let body = json!({
-            "context": {
-                "client": Value::Object(client_obj)
-            },
-            "videoId": video_id,
-            "playbackContext": {
-                "contentPlaybackContext": {
-                    "signatureTimestamp": prepared.signature_timestamp,
-                    "html5Preference": "HTML5_PREF_WANTS"
-                }
-            },
-            "contentCheckOk": true,
-            "racyCheckOk": true
-        });
-
-        let mut req = self
-            .http
-            .post(PLAYER_API)
-            .header("User-Agent", TVHTML5_USER_AGENT)
-            .header("Content-Type", "application/json")
-            .header("X-YouTube-Client-Name", "7")
-            .header("X-YouTube-Client-Version", "5.20260707")
-            .header("Origin", "https://www.youtube.com")
-            .header("Referer", "https://www.youtube.com/")
-            .header("X-Origin", "https://www.youtube.com")
-            .header("X-Goog-AuthUser", "0")
-            .header("Cookie", cookie_header)
-            .header("Authorization", auth_header)
-            .json(&body)
-            .timeout(Duration::from_millis(4500));
-        if let Some(ref visitor) = visitor_data {
-            req = req.header("X-Goog-Visitor-Id", visitor);
-        }
-        let response = req.send().await.ok()?;
-
-        if !response.status().is_success() {
-            return None;
-        }
-        let payload: Value = response.json().await.ok()?;
+        let payload = self
+            .send_tvhtml5_player(
+                video_id,
+                prepared.signature_timestamp,
+                visitor_data.as_deref(),
+                &cookie_header,
+                &auth_header,
+                Duration::from_millis(4500),
+            )
+            .await?;
         let effective_fast_start = prefer_fast_start && self.profile().uses_bounded_fast_start();
         let (_, _, mut stream) = self
             .parse_innertube_ciphered_audio_candidate(&payload, &prepared, effective_fast_start)
             .await?;
 
-        let _ = source;
         apply_innertube_stream_headers(
             &mut stream,
             TVHTML5_USER_AGENT,
@@ -725,12 +766,8 @@ impl StreamResolver {
         None
     }
 
-    async fn post_innertube_authenticated(
-        &self,
-        video_id: &str,
-        source: ProviderSource,
-    ) -> Option<ResolvedStream> {
-        let prepared = self.ensure_prepared_player_js().await;
+    async fn post_innertube_authenticated(&self, video_id: &str) -> Option<ResolvedStream> {
+        let prepared = self.ensure_prepared_player_js_for(Some(video_id)).await;
         let visitor_data = self.ensure_visitor_data().await;
         let mut client_obj = serde_json::Map::new();
         client_obj.insert("clientName".to_string(), json!("WEB_REMIX"));
@@ -784,7 +821,13 @@ impl StreamResolver {
         if !response.status().is_success() {
             return None;
         }
-        let payload: Value = response.json().await.ok()?;
+        let payload: Value = crate::providers::read_response_json_limited(
+            response,
+            MAX_INNERTUBE_JSON_BYTES,
+            "innertube",
+        )
+        .await
+        .ok()?;
         let mut stream = if let Some(ref p) = prepared {
             self.parse_innertube_ciphered_audio_candidate(&payload, p, false)
                 .await
@@ -793,7 +836,6 @@ impl StreamResolver {
         } else {
             parse_innertube_best_audio(&payload)?
         };
-        let _ = source;
         apply_innertube_stream_headers(&mut stream, ua, Some("https://music.youtube.com"));
         Some(stream)
     }
@@ -802,7 +844,6 @@ impl StreamResolver {
         &self,
         body: &Value,
         user_agent: &str,
-        source: ProviderSource,
         with_cookies: bool,
     ) -> Option<ResolvedStream> {
         let endpoint = if with_cookies {
@@ -833,9 +874,14 @@ impl StreamResolver {
         if !response.status().is_success() {
             return None;
         }
-        let payload: Value = response.json().await.ok()?;
+        let payload: Value = crate::providers::read_response_json_limited(
+            response,
+            MAX_INNERTUBE_JSON_BYTES,
+            "innertube",
+        )
+        .await
+        .ok()?;
         let mut stream = parse_innertube_best_audio(&payload)?;
-        let _ = source;
         apply_innertube_stream_headers(
             &mut stream,
             user_agent,
@@ -848,7 +894,6 @@ impl StreamResolver {
         &self,
         body: &Value,
         user_agent: &str,
-        source: ProviderSource,
     ) -> Option<ResolvedStream> {
         let response = self
             .http
@@ -863,13 +908,18 @@ impl StreamResolver {
         if !response.status().is_success() {
             return None;
         }
-        let payload: Value = response.json().await.ok()?;
+        let payload: Value = crate::providers::read_response_json_limited(
+            response,
+            MAX_INNERTUBE_JSON_BYTES,
+            "innertube",
+        )
+        .await
+        .ok()?;
         let mut stream = if self.profile().uses_bounded_fast_start() {
             parse_innertube_fast_audio(&payload)?
         } else {
             parse_innertube_best_audio(&payload)?
         };
-        let _ = source;
         apply_innertube_stream_headers(&mut stream, user_agent, None);
         Some(stream)
     }
@@ -1043,172 +1093,74 @@ impl StreamResolver {
                 self.cookies.ytm_cookie_header(),
                 self.cookies
                     .ytm_sapisidhash_for_origin("https://www.youtube.com"),
-                self.ensure_prepared_player_js().await,
+                self.ensure_prepared_player_js_for(Some(clean_id)).await,
             ) {
                 let visitor_data = self.ensure_visitor_data().await;
-                let mut client_obj = serde_json::Map::new();
-                client_obj.insert("clientName".to_string(), json!("TVHTML5"));
-                client_obj.insert("clientVersion".to_string(), json!("5.20260707"));
-                client_obj.insert("deviceMake".to_string(), json!("Samsung"));
-                client_obj.insert("deviceModel".to_string(), json!("UKS9800"));
-                client_obj.insert("userAgent".to_string(), json!(TVHTML5_USER_AGENT));
-                client_obj.insert("osName".to_string(), json!("Tizen"));
-                client_obj.insert("osVersion".to_string(), json!("2.4.0"));
-                client_obj.insert("hl".to_string(), json!("en"));
-                client_obj.insert("gl".to_string(), json!("US"));
-                if let Some(ref visitor) = visitor_data {
-                    client_obj.insert("visitorData".to_string(), json!(visitor));
-                }
-                let body = json!({
-                    "context": { "client": Value::Object(client_obj) },
-                    "videoId": clean_id,
-                    "playbackContext": {
-                        "contentPlaybackContext": {
-                            "signatureTimestamp": prepared.signature_timestamp,
-                            "html5Preference": "HTML5_PREF_WANTS"
-                        }
-                    },
-                    "contentCheckOk": true,
-                    "racyCheckOk": true
-                });
-                let mut req = self
-                    .http
-                    .post(PLAYER_API)
-                    .header("User-Agent", TVHTML5_USER_AGENT)
-                    .header("Content-Type", "application/json")
-                    .header("X-YouTube-Client-Name", "7")
-                    .header("X-YouTube-Client-Version", "5.20260707")
-                    .header("Origin", "https://www.youtube.com")
-                    .header("Referer", "https://www.youtube.com/")
-                    .header("X-Origin", "https://www.youtube.com")
-                    .header("X-Goog-AuthUser", "0")
-                    .header("Cookie", cookie_header)
-                    .header("Authorization", auth_header)
-                    .json(&body)
-                    .timeout(Duration::from_millis(5000));
-                if let Some(ref visitor) = visitor_data {
-                    req = req.header("X-Goog-Visitor-Id", visitor);
-                }
-                if let Ok(resp) = req.send().await {
-                    if resp.status().is_success() {
-                        if let Ok(payload) = resp.json::<Value>().await {
-                            let headers = vec![
-                                ("User-Agent".to_string(), TVHTML5_USER_AGENT.to_string()),
-                                ("Origin".to_string(), "https://www.youtube.com".to_string()),
-                                (
-                                    "Referer".to_string(),
-                                    "https://www.youtube.com/".to_string(),
-                                ),
-                            ];
-                            if let Some(resolved) = self
-                                .parse_innertube_video_payload(
-                                    clean_id,
-                                    &payload,
-                                    Some(&prepared),
-                                    headers,
-                                )
-                                .await
-                            {
-                                return Ok(resolved);
-                            }
-                        }
+                if let Some(payload) = self
+                    .send_tvhtml5_player(
+                        clean_id,
+                        prepared.signature_timestamp,
+                        visitor_data.as_deref(),
+                        &cookie_header,
+                        &auth_header,
+                        Duration::from_millis(5000),
+                    )
+                    .await
+                {
+                    let headers = vec![
+                        ("User-Agent".to_string(), TVHTML5_USER_AGENT.to_string()),
+                        ("Origin".to_string(), "https://www.youtube.com".to_string()),
+                        (
+                            "Referer".to_string(),
+                            "https://www.youtube.com/".to_string(),
+                        ),
+                    ];
+                    if let Some(resolved) = self
+                        .parse_innertube_video_payload(clean_id, &payload, Some(&prepared), headers)
+                        .await
+                    {
+                        return Ok(resolved);
                     }
                 }
             }
         }
 
         let visitor_data = self.ensure_visitor_data().await;
-        let mut visionos_client = serde_json::Map::new();
-        visionos_client.insert("clientName".to_string(), json!("VISIONOS"));
-        visionos_client.insert("clientVersion".to_string(), json!("1.02"));
-        visionos_client.insert("deviceMake".to_string(), json!("Apple"));
-        visionos_client.insert("deviceModel".to_string(), json!("RealityDevice17,1"));
-        visionos_client.insert("osName".to_string(), json!("visionOS"));
-        visionos_client.insert("osVersion".to_string(), json!("26.5.23O471"));
-        visionos_client.insert("userAgent".to_string(), json!(VISIONOS_USER_AGENT));
-        visionos_client.insert("hl".to_string(), json!("en"));
-        visionos_client.insert("gl".to_string(), json!("US"));
-        if let Some(ref v) = visitor_data {
-            visionos_client.insert("visitorData".to_string(), json!(v));
-        }
-        let visionos_body = json!({
-            "context": { "client": Value::Object(visionos_client) },
-            "videoId": clean_id,
-            "contentCheckOk": true,
-            "racyCheckOk": true
-        });
-        let mut v_req = self
-            .http
-            .post(PLAYER_API)
-            .header("User-Agent", VISIONOS_USER_AGENT)
-            .header("Content-Type", "application/json")
-            .header("X-YouTube-Client-Name", "101")
-            .header("X-YouTube-Client-Version", "1.02")
-            .json(&visionos_body)
-            .timeout(Duration::from_millis(4000));
-        if let Some(ref v) = visitor_data {
-            v_req = v_req.header("X-Goog-Visitor-Id", v);
-        }
-        if let Ok(resp) = v_req.send().await {
-            if resp.status().is_success() {
-                if let Ok(payload) = resp.json::<Value>().await {
-                    if let Some(resolved) = self
-                        .parse_innertube_video_payload(
-                            clean_id,
-                            &payload,
-                            None,
-                            vec![("User-Agent".to_string(), VISIONOS_USER_AGENT.to_string())],
-                        )
-                        .await
-                    {
-                        return Ok(resolved);
-                    }
-                }
+        if let Some(payload) = self
+            .send_visionos_player(
+                clean_id,
+                visitor_data.as_deref(),
+                Duration::from_millis(4000),
+            )
+            .await
+        {
+            if let Some(resolved) = self
+                .parse_innertube_video_payload(
+                    clean_id,
+                    &payload,
+                    None,
+                    vec![("User-Agent".to_string(), VISIONOS_USER_AGENT.to_string())],
+                )
+                .await
+            {
+                return Ok(resolved);
             }
         }
 
-        let ios_ua = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)";
-        let ios_body = json!({
-            "context": {
-                "client": {
-                    "clientName": "IOS",
-                    "clientVersion": "20.10.4",
-                    "deviceMake": "Apple",
-                    "deviceModel": "iPhone16,2",
-                    "osName": "iPhone",
-                    "osVersion": "18.3.2.22D82",
-                    "hl": "en",
-                    "gl": "US"
-                }
-            },
-            "videoId": clean_id,
-            "contentCheckOk": true,
-            "racyCheckOk": true
-        });
-        if let Ok(resp) = self
-            .http
-            .post(PLAYER_API)
-            .header("User-Agent", ios_ua)
-            .header("Content-Type", "application/json")
-            .json(&ios_body)
-            .timeout(Duration::from_millis(4000))
-            .send()
+        if let Some(payload) = self
+            .send_ios_player(clean_id, Duration::from_millis(4000))
             .await
         {
-            if resp.status().is_success() {
-                if let Ok(payload) = resp.json::<Value>().await {
-                    if let Some(resolved) = self
-                        .parse_innertube_video_payload(
-                            clean_id,
-                            &payload,
-                            None,
-                            vec![("User-Agent".to_string(), ios_ua.to_string())],
-                        )
-                        .await
-                    {
-                        return Ok(resolved);
-                    }
-                }
+            if let Some(resolved) = self
+                .parse_innertube_video_payload(
+                    clean_id,
+                    &payload,
+                    None,
+                    vec![("User-Agent".to_string(), IOS_USER_AGENT.to_string())],
+                )
+                .await
+            {
+                return Ok(resolved);
             }
         }
 

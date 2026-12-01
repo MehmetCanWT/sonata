@@ -10,7 +10,7 @@
 //!    `CorePaths::lyrics_cache_dir()` using `0o700` directories and atomic `0o600` files
 //!    keyed by track ID, mode, and target language.
 
-use crate::auth::{create_private_file, ensure_private_dir};
+use crate::auth::{ensure_private_dir, write_private_file_atomic};
 use crate::error::CoreError;
 use crate::lyrics::LyricsState;
 use crate::paths::CorePaths;
@@ -20,9 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha1::{Digest, Sha1};
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -36,9 +34,10 @@ pub const MAX_BATCH_CHARS: usize = 3_200;
 pub const MAX_CONCURRENT_BATCHES: usize = 2;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-const TRANSLATE_USER_AGENT: &str = "Sonata/1.0";
+const TRANSLATE_USER_AGENT: &str = crate::SONATA_USER_AGENT;
+const MAX_TRANSLATE_RESPONSE_BYTES: usize = 1024 * 1024;
+const MAX_TRANSLATE_CACHE_FILES: usize = 512;
 const CACHE_SCHEMA_VERSION: u32 = 1;
-static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// High-level script classification discovered in a lyric line or track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -592,10 +591,12 @@ async fn request_batch(
         ));
     }
 
-    let body = resp
-        .text()
-        .await
-        .map_err(|err| CoreError::from_reqwest("translate", &err))?;
+    let body = crate::providers::read_response_text_limited(
+        resp,
+        MAX_TRANSLATE_RESPONSE_BYTES,
+        "translate",
+    )
+    .await?;
 
     parse_translate_response(&body, batch.slots.len(), romanize)
 }
@@ -771,34 +772,44 @@ pub fn save_cached_lyrics_lines(
     let json = serde_json::to_string(&payload)
         .map_err(|err| CoreError::cache(format!("failed to serialize lyrics cache: {err}")))?;
 
-    write_private_atomic(parent, &path, json.as_bytes())
-}
-
-fn write_private_atomic(parent: &Path, path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
-    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("tr_cache.json");
-    let tmp_path = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
-
-    let write_res = (|| -> std::io::Result<()> {
-        let mut file = create_private_file(&tmp_path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&tmp_path, path)?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(CoreError::io(format!(
+    write_private_file_atomic(&path, json.as_bytes()).map_err(|err| {
+        CoreError::io(format!(
             "failed to write lyrics cache {}: {err}",
             path.display()
-        )));
-    }
+        ))
+    })?;
+    prune_translate_cache_dir(parent);
     Ok(())
+}
+
+fn prune_translate_cache_dir(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name_str = name.to_str()?;
+            if !name_str.starts_with("tr_") || !name_str.ends_with(".json") {
+                return None;
+            }
+            let meta = entry.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            Some((modified, entry.path()))
+        })
+        .collect();
+    if files.len() <= MAX_TRANSLATE_CACHE_FILES {
+        return;
+    }
+    files.sort_by_key(|(modified, _)| *modified);
+    let excess = files.len() - MAX_TRANSLATE_CACHE_FILES;
+    for (_, old_path) in files.into_iter().take(excess) {
+        let _ = fs::remove_file(old_path);
+    }
 }
 
 async fn load_cached_lines_async(
@@ -1667,16 +1678,18 @@ fn transliterate_greek_at(
 mod tests {
     use super::*;
     use crate::lyrics::LyricLine;
-    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpListener;
+
+    static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
     fn temp_core_paths(label: &str) -> (PathBuf, CorePaths) {
         let unique = format!(
             "sonata_translate_test_{label}_{}_{}",
             std::process::id(),
-            TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+            TEMP_FILE_SEQ.fetch_add(1, AtomicOrdering::Relaxed)
         );
         let root = std::env::temp_dir().join(unique);
         let paths = CorePaths::for_app_roots(root.join("cfg"), root.join("cache"));

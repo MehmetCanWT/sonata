@@ -9,19 +9,19 @@
 
 use super::{
     default_http_timeout, encode_server_item_id, format_audio_badge, map_http_status,
-    no_redirect_http_client, validate_server_transport, validate_server_transport_sync, ServerKind,
-    ServerLibrary, ServerProfile, ServerSearchResult, ServerStream,
+    safe_no_redirect_client_for, validate_server_transport, validate_server_transport_sync,
+    ServerKind, ServerLibrary, ServerProfile, ServerSearchResult, ServerStream,
 };
 use crate::error::CoreError;
 use crate::providers::ytmusic::{AlbumDetail, HomeCard, HomeCardKind};
-use crate::providers::{Playlist, ProviderSource, Track};
-use reqwest::Client;
+use crate::providers::{read_response_text_limited, Playlist, ProviderSource, Track};
 use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SUBSONIC_API_VERSION: &str = "1.16.1";
 const SUBSONIC_CLIENT_NAME: &str = "Sonata";
+const MAX_SUBSONIC_JSON_BYTES: usize = 16 * 1024 * 1024;
 static SALT_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 const MD5_SHIFTS: [u32; 64] = [
@@ -105,8 +105,12 @@ pub fn compute_subsonic_token(password: &str, salt: &str) -> String {
     md5_hex(combined.as_bytes())
 }
 
-/// Generates a unique per-request random-looking salt string.
+/// Generates a cryptographic random per-request salt string.
 pub fn generate_salt() -> String {
+    let mut random = [0u8; 9];
+    if getrandom::fill(&mut random).is_ok() {
+        return random.iter().map(|b| format!("{b:02x}")).collect();
+    }
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -160,7 +164,6 @@ pub fn build_auth_url(
 }
 
 async fn call_subsonic(
-    _http: &Client,
     profile: &ServerProfile,
     endpoint: &str,
     extra_params: &[(&str, &str)],
@@ -168,17 +171,14 @@ async fn call_subsonic(
     validate_server_transport(profile).await?;
     let salt = generate_salt();
     let url = build_auth_url(profile, endpoint, &salt, extra_params)?;
-    let resp = no_redirect_http_client()
+    let resp = safe_no_redirect_client_for(&url)
         .get(&url)
         .timeout(default_http_timeout())
         .send()
         .await
         .map_err(|err| CoreError::from_reqwest("subsonic", &err))?;
     let status = resp.status();
-    let body = resp
-        .text()
-        .await
-        .map_err(|err| CoreError::from_reqwest("subsonic", &err))?;
+    let body = read_response_text_limited(resp, MAX_SUBSONIC_JSON_BYTES, "subsonic").await?;
     if !status.is_success() {
         return Err(map_http_status("subsonic", status, &body));
     }
@@ -213,8 +213,8 @@ pub fn unwrap_subsonic_response(body: &str) -> Result<Value, CoreError> {
 }
 
 /// Verifies server connectivity and credentials using `ping.view`.
-pub async fn ping(http: &Client, profile: &ServerProfile) -> Result<String, CoreError> {
-    let inner = call_subsonic(http, profile, "ping.view", &[]).await?;
+pub async fn ping(profile: &ServerProfile) -> Result<String, CoreError> {
+    let inner = call_subsonic(profile, "ping.view", &[]).await?;
     let version = inner
         .get("serverVersion")
         .or_else(|| inner.get("version"))
@@ -228,17 +228,13 @@ pub async fn ping(http: &Client, profile: &ServerProfile) -> Result<String, Core
 }
 
 /// Fetches configured music folders using `getMusicFolders.view`.
-pub async fn get_music_folders(
-    http: &Client,
-    profile: &ServerProfile,
-) -> Result<Vec<ServerLibrary>, CoreError> {
-    let inner = call_subsonic(http, profile, "getMusicFolders.view", &[]).await?;
+pub async fn get_music_folders(profile: &ServerProfile) -> Result<Vec<ServerLibrary>, CoreError> {
+    let inner = call_subsonic(profile, "getMusicFolders.view", &[]).await?;
     parse_music_folders_json(&inner)
 }
 
 /// Fetches indexed artists using `getArtists.view` (optionally scoped to `musicFolderId`).
 pub async fn get_artists(
-    http: &Client,
     profile: &ServerProfile,
     music_folder_id: Option<&str>,
 ) -> Result<Vec<HomeCard>, CoreError> {
@@ -247,30 +243,27 @@ pub async fn get_artists(
         .filter(|s| !s.is_empty())
         .map(|fid| vec![("musicFolderId", fid)])
         .unwrap_or_default();
-    let inner = call_subsonic(http, profile, "getArtists.view", &params).await?;
+    let inner = call_subsonic(profile, "getArtists.view", &params).await?;
     parse_artists_json(profile, &inner)
 }
 
 /// Fetches albums for a specific artist via `getArtist.view`.
 pub async fn get_artist_albums(
-    http: &Client,
     profile: &ServerProfile,
     artist_id: &str,
 ) -> Result<Vec<HomeCard>, CoreError> {
-    let inner = call_subsonic(http, profile, "getArtist.view", &[("id", artist_id)]).await?;
+    let inner = call_subsonic(profile, "getArtist.view", &[("id", artist_id)]).await?;
     parse_artist_albums_json(profile, &inner)
 }
 
 /// Fetches albums via `getAlbumList2.view`.
 pub async fn get_album_list(
-    http: &Client,
     profile: &ServerProfile,
     list_type: &str,
     size: usize,
 ) -> Result<Vec<HomeCard>, CoreError> {
     let size_str = size.to_string();
     let inner = call_subsonic(
-        http,
         profile,
         "getAlbumList2.view",
         &[("type", list_type), ("size", &size_str)],
@@ -280,37 +273,28 @@ pub async fn get_album_list(
 }
 
 /// Fetches album details and tracks via `getAlbum.view`.
-pub async fn get_album(
-    http: &Client,
-    profile: &ServerProfile,
-    album_id: &str,
-) -> Result<AlbumDetail, CoreError> {
-    let inner = call_subsonic(http, profile, "getAlbum.view", &[("id", album_id)]).await?;
+pub async fn get_album(profile: &ServerProfile, album_id: &str) -> Result<AlbumDetail, CoreError> {
+    let inner = call_subsonic(profile, "getAlbum.view", &[("id", album_id)]).await?;
     parse_album_json(profile, &inner)
 }
 
 /// Fetches user playlists via `getPlaylists.view`.
-pub async fn get_playlists(
-    http: &Client,
-    profile: &ServerProfile,
-) -> Result<Vec<Playlist>, CoreError> {
-    let inner = call_subsonic(http, profile, "getPlaylists.view", &[]).await?;
+pub async fn get_playlists(profile: &ServerProfile) -> Result<Vec<Playlist>, CoreError> {
+    let inner = call_subsonic(profile, "getPlaylists.view", &[]).await?;
     parse_playlists_json(profile, &inner)
 }
 
 /// Fetches playlist tracks via `getPlaylist.view`.
 pub async fn get_playlist(
-    http: &Client,
     profile: &ServerProfile,
     playlist_id: &str,
 ) -> Result<Vec<Track>, CoreError> {
-    let inner = call_subsonic(http, profile, "getPlaylist.view", &[("id", playlist_id)]).await?;
+    let inner = call_subsonic(profile, "getPlaylist.view", &[("id", playlist_id)]).await?;
     parse_playlist_tracks_json(profile, &inner)
 }
 
 /// Searches artists, albums, and songs via `search3.view`.
 pub async fn search3(
-    http: &Client,
     profile: &ServerProfile,
     query: &str,
     limit: usize,
@@ -321,7 +305,6 @@ pub async fn search3(
     }
     let count = limit.to_string();
     let inner = call_subsonic(
-        http,
         profile,
         "search3.view",
         &[
@@ -914,10 +897,9 @@ mod tests {
         profile.username = Some("alice".to_string());
         profile.password = Some("sesame".to_string());
 
-        let http = crate::providers::build_http_client();
-        assert!(ping(&http, &profile).await.is_err());
+        assert!(ping(&profile).await.is_err());
         profile.allow_insecure_lan_http = true;
-        let err = ping(&http, &profile)
+        let err = ping(&profile)
             .await
             .expect_err("302 redirect must not be followed");
         assert!(err.to_string().contains("302"));
@@ -925,5 +907,13 @@ mod tests {
 
         redirect_task.abort();
         trap_task.abort();
+    }
+
+    #[test]
+    fn generate_salt_returns_distinct_non_empty_hex() {
+        let s1 = generate_salt();
+        let s2 = generate_salt();
+        assert!(s1.len() >= 12);
+        assert_ne!(s1, s2);
     }
 }

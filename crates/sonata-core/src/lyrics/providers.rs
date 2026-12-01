@@ -1,8 +1,10 @@
-//! External lyrics provider adapters for Sonata (lrc.red, BetterLyrics, LyricsPlus, TTML, KuGou KRC/LRC, NetEase YRC/LRC, and Genius).
+//! External lyrics provider adapters for Sonata (lrc.red, Unison, BetterLyrics, LyricsPlus, TTML, KuGou KRC/LRC, NetEase YRC/LRC, and Genius).
 //!
-//! 1. **Apple TTML Catalogues**: `fetch_lrcred_synced` (`lrc.red` by ISRC with strict version/duration
-//!    matching), `fetch_betterlyrics_synced` (`lyrics-api.boidu.dev`), `fetch_lyricsplus_synced`
-//!    (LyricsPlus v2 syllable-timed mirrors), and `fetch_ttml_synced` (`lyrics-api.binimum.org`).
+//! 1. **Apple TTML & Community Catalogues**: `fetch_lrcred_synced` (`lrc.red` `/match.json` +
+//!    `/search.json` by ISRC with strict version/duration matching), `fetch_unison_synced`
+//!    (`unison.betterlyrics.org` community-curated TTML/Enhanced LRC), `fetch_betterlyrics_synced`
+//!    (`lyrics-api.boidu.dev`), `fetch_lyricsplus_synced` (LyricsPlus v2 syllable-timed mirrors),
+//!    and `fetch_ttml_synced` (`lyrics-api.binimum.org`).
 //! 2. **KuGou KRC & LRC**: `fetch_kugou_synced` tries XOR+zlib encrypted `fmt=krc` word-timed lyrics
 //!    first and falls back to plain `fmt=lrc`.
 //! 3. **NetEase & QQ Music**: `fetch_netease_synced` queries `api/song/lyric/v1` for word-timed
@@ -26,8 +28,40 @@ use std::time::Duration;
 
 const KRC_CIPHER: [u8; 16] = *b"@Gaw^2tGQ61-\xce\xd2ni";
 const MAX_KRC_BYTES: u64 = 2 * 1024 * 1024;
-const SONATA_LYRICS_UA: &str = "Sonata/0.1.0 (lyrics lookup)";
+const SONATA_LYRICS_UA: &str = concat!("Sonata/", env!("CARGO_PKG_VERSION"), " (lyrics lookup)");
 const LRCRED_DURATION_TOLERANCE_SECS: f64 = 3.5;
+const MAX_TTML_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_LYRICS_JSON_BYTES: usize = 2 * 1024 * 1024;
+const MAX_GENIUS_SEARCH_BYTES: usize = 1024 * 1024;
+const MAX_GENIUS_HTML_BYTES: usize = 2 * 1024 * 1024;
+
+/// Validates that a URL is a safe public HTTPS target (no embedded credentials, no private/local hosts)
+/// and rejects literal IP addresses for third-party TTML lyrics fetches.
+fn is_safe_ttml_url(raw: &str) -> bool {
+    if !crate::motion::is_safe_public_https_url(raw) {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    bare.parse::<std::net::IpAddr>().is_err()
+}
+
+fn safe_ttml_client() -> &'static Client {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(6))
+            .connect_timeout(Duration::from_secs(4))
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    })
+}
 
 #[derive(Deserialize)]
 struct LrcRedSearchResponse {
@@ -55,44 +89,18 @@ fn valid_lrcred_url(isrc: &str) -> Option<String> {
         .then(|| format!("https://lrc.red/s/{norm}.ttml"))
 }
 
-/// Fetches per-word / dual-voice Apple Music TTML lyrics directly from `lrc.red` by ISRC,
-/// enforcing exact core title, identical recording-version words, shared credited artist,
-/// and tight fractional duration tolerance (`<= 3.5s`).
-pub async fn fetch_lrcred_synced(
-    http: &Client,
-    title: &str,
+fn pick_lrcred_url_from_hits(
+    hits: Vec<LrcRedHit>,
+    clean_title: &str,
     artist: &str,
     duration_secs: Option<u64>,
-) -> Option<Vec<LyricLine>> {
-    let clean_title = title.trim();
-    if clean_title.is_empty() {
-        return None;
-    }
-    let query = if artist.trim().is_empty() || artist.eq_ignore_ascii_case("unknown artist") {
-        clean_title.to_string()
-    } else {
-        format!("{clean_title} {}", artist.trim())
-    };
-    let resp = http
-        .get("https://lrc.red/search.json")
-        .query(&[("q", query.as_str())])
-        .header("User-Agent", SONATA_LYRICS_UA)
-        .timeout(Duration::from_millis(3800))
-        .send()
-        .await
-        .ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    let payload: LrcRedSearchResponse = resp.json().await.ok()?;
+) -> Option<String> {
     let wanted_core = title_core(clean_title);
     let wanted_version = title_version_words(clean_title);
     let wanted_artists = artist_names_set(artist);
     let target_dur = duration_secs.filter(|&d| d > 0).map(|d| d as f64);
 
-    let best = payload
-        .hits
-        .into_iter()
+    hits.into_iter()
         .filter_map(|hit| {
             let url = valid_lrcred_url(hit.isrc.as_deref()?)?;
             let cand_title = hit.title.as_deref()?;
@@ -120,10 +128,108 @@ pub async fn fetch_lrcred_synced(
             };
             Some((dist, url))
         })
-        .min_by(|(a, _), (b, _)| a.total_cmp(b))?;
+        .min_by(|(a, _), (b, _)| a.total_cmp(b))
+        .map(|(_, url)| url)
+}
 
-    let ttml_resp = http
-        .get(&best.1)
+fn parse_lrcred_match_payload(val: Value) -> Vec<LrcRedHit> {
+    if val.get("hits").is_some() {
+        if let Ok(resp) = serde_json::from_value::<LrcRedSearchResponse>(val) {
+            return resp.hits;
+        }
+        return Vec::new();
+    }
+    if val.is_array() {
+        return serde_json::from_value::<Vec<LrcRedHit>>(val).unwrap_or_default();
+    }
+    serde_json::from_value::<LrcRedHit>(val)
+        .ok()
+        .filter(|h| h.isrc.is_some())
+        .into_iter()
+        .collect()
+}
+
+/// Fetches per-word / dual-voice Apple Music TTML lyrics directly from `lrc.red` by ISRC,
+/// trying `/match.json` first and falling back to `/search.json`, while enforcing exact core title,
+/// identical recording-version words, shared credited artist, and tight duration tolerance (`<= 3.5s`).
+pub async fn fetch_lrcred_synced(
+    http: &Client,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_secs: Option<u64>,
+) -> Option<Vec<LyricLine>> {
+    let clean_title = title.trim();
+    if clean_title.is_empty() {
+        return None;
+    }
+
+    let mut matched_url: Option<String> = None;
+    let clean_artist = artist.trim();
+    if !clean_artist.is_empty() && !clean_artist.eq_ignore_ascii_case("unknown artist") {
+        let dur_str = duration_secs.filter(|&d| d > 0).map(|d| d.to_string());
+        let mut params = vec![("track", clean_title), ("artist", clean_artist)];
+        if !album.trim().is_empty() {
+            params.push(("album", album.trim()));
+        }
+        if let Some(d) = dur_str.as_deref() {
+            params.push(("duration", d));
+        }
+        if let Ok(resp) = http
+            .get("https://lrc.red/match.json")
+            .query(&params)
+            .header("User-Agent", SONATA_LYRICS_UA)
+            .timeout(Duration::from_millis(3200))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(val) = crate::providers::read_response_json_limited::<Value>(
+                    resp,
+                    MAX_LYRICS_JSON_BYTES,
+                    "lrc.red",
+                )
+                .await
+                {
+                    let hits = parse_lrcred_match_payload(val);
+                    matched_url =
+                        pick_lrcred_url_from_hits(hits, clean_title, artist, duration_secs);
+                }
+            }
+        }
+    }
+
+    if matched_url.is_none() {
+        let query =
+            if clean_artist.is_empty() || clean_artist.eq_ignore_ascii_case("unknown artist") {
+                clean_title.to_string()
+            } else {
+                format!("{clean_title} {clean_artist}")
+            };
+        let resp = http
+            .get("https://lrc.red/search.json")
+            .query(&[("q", query.as_str())])
+            .header("User-Agent", SONATA_LYRICS_UA)
+            .timeout(Duration::from_millis(3800))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let payload: LrcRedSearchResponse =
+            crate::providers::read_response_json_limited(resp, MAX_LYRICS_JSON_BYTES, "lrc.red")
+                .await
+                .ok()?;
+        matched_url = pick_lrcred_url_from_hits(payload.hits, clean_title, artist, duration_secs);
+    }
+
+    let best_url = matched_url?;
+    if !is_safe_ttml_url(&best_url) {
+        return None;
+    }
+    let ttml_resp = safe_ttml_client()
+        .get(&best_url)
         .header("User-Agent", SONATA_LYRICS_UA)
         .timeout(Duration::from_millis(3800))
         .send()
@@ -132,8 +238,157 @@ pub async fn fetch_lrcred_synced(
     if !ttml_resp.status().is_success() {
         return None;
     }
-    let xml = ttml_resp.text().await.ok()?;
+    let xml =
+        crate::providers::read_response_text_limited(ttml_resp, MAX_TTML_RESPONSE_BYTES, "lyrics")
+            .await
+            .ok()?;
     ttml::parse_ttml(&xml).filter(|lines| !lines.is_empty())
+}
+
+#[derive(Deserialize)]
+struct UnisonEnvelope {
+    #[serde(default)]
+    success: bool,
+    #[serde(default)]
+    data: Option<UnisonPayload>,
+}
+
+#[derive(Deserialize)]
+struct UnisonPayload {
+    #[serde(rename = "videoId", default)]
+    video_id: Option<String>,
+    #[serde(default)]
+    song: Option<String>,
+    #[serde(default)]
+    artist: Option<String>,
+    #[serde(default)]
+    lyrics: Option<String>,
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(rename = "syncType", default)]
+    sync_type: Option<String>,
+}
+
+fn parse_unison_payload(
+    env: UnisonEnvelope,
+    wanted_video_id: Option<&str>,
+    title: &str,
+    artist: &str,
+    duration_secs: Option<u64>,
+) -> Option<Vec<LyricLine>> {
+    if !env.success {
+        return None;
+    }
+    let data = env.data?;
+    let raw = data.lyrics?.trim().to_string();
+    if raw.is_empty() {
+        return None;
+    }
+    let format = data
+        .format
+        .as_deref()
+        .unwrap_or("lrc")
+        .trim()
+        .to_ascii_lowercase();
+    let sync_type = data
+        .sync_type
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(format.as_str(), "plain" | "static" | "unsynced")
+        || matches!(sync_type.as_str(), "plain" | "static" | "unsynced")
+    {
+        return None;
+    }
+
+    let exact_vid_match = wanted_video_id
+        .filter(|v| !v.trim().is_empty())
+        .is_some_and(|vid| data.video_id.as_deref() == Some(vid));
+    if !exact_vid_match {
+        let cand_song = data.song.as_deref().unwrap_or_default().trim();
+        let cand_artist = data.artist.as_deref().unwrap_or_default().trim();
+        if (!cand_song.is_empty() || !cand_artist.is_empty())
+            && !lyrics_candidate_matches(
+                title,
+                artist,
+                duration_secs,
+                if cand_song.is_empty() {
+                    title
+                } else {
+                    cand_song
+                },
+                if cand_artist.is_empty() {
+                    artist
+                } else {
+                    cand_artist
+                },
+                None,
+            )
+        {
+            return None;
+        }
+    }
+
+    let lines = match format.as_str() {
+        "ttml" => ttml::parse_ttml(&raw)?,
+        "lrc" | "" => parse_lrc(&raw),
+        _ => return None,
+    };
+    crate::lyrics::has_advancing_timestamps(&lines).then_some(lines)
+}
+
+/// Fetches community-curated word/line-synced lyrics from Better Lyrics' public Unison endpoint.
+pub async fn fetch_unison_synced(
+    http: &Client,
+    video_id: Option<&str>,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_secs: Option<u64>,
+) -> Option<Vec<LyricLine>> {
+    let vid = video_id.map(str::trim).filter(|v| !v.is_empty());
+    let clean_title = title.trim();
+    let clean_artist = artist.trim();
+    if vid.is_none() && (clean_title.is_empty() || clean_artist.is_empty()) {
+        return None;
+    }
+
+    let dur_str = duration_secs.filter(|&d| d > 0).map(|d| d.to_string());
+    let mut params: Vec<(&str, &str)> = Vec::new();
+    if let Some(v) = vid {
+        params.push(("v", v));
+    }
+    if !clean_title.is_empty() {
+        params.push(("song", clean_title));
+    }
+    if !clean_artist.is_empty() && !clean_artist.eq_ignore_ascii_case("unknown artist") {
+        params.push(("artist", clean_artist));
+    }
+    if !album.trim().is_empty() {
+        params.push(("album", album.trim()));
+    }
+    if let Some(d) = dur_str.as_deref() {
+        params.push(("duration", d));
+    }
+
+    let resp = http
+        .get("https://unison.betterlyrics.org/lyrics")
+        .query(&params)
+        .header("User-Agent", SONATA_LYRICS_UA)
+        .timeout(Duration::from_millis(3500))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body =
+        crate::providers::read_response_text_limited(resp, MAX_TTML_RESPONSE_BYTES, "lyrics")
+            .await
+            .ok()?;
+    let env: UnisonEnvelope = serde_json::from_str(&body).ok()?;
+    parse_unison_payload(env, vid, clean_title, clean_artist, duration_secs)
 }
 
 #[derive(Deserialize)]
@@ -172,7 +427,10 @@ pub async fn fetch_betterlyrics_synced(
     if !resp.status().is_success() {
         return None;
     }
-    let payload: BetterLyricsResponse = resp.json().await.ok()?;
+    let payload: BetterLyricsResponse =
+        crate::providers::read_response_json_limited(resp, MAX_LYRICS_JSON_BYTES, "betterlyrics")
+            .await
+            .ok()?;
     let xml = payload.ttml.as_deref()?.trim();
     if xml.is_empty() {
         return None;
@@ -243,17 +501,19 @@ pub async fn fetch_lyricsplus_synced(
     if title.trim().is_empty() || artist.trim().is_empty() {
         return None;
     }
-    const MIRRORS: [&str; 3] = [
-        "https://lyricsplus.prjktla.my.id",
-        "https://lyricsplus.atomix.one",
+    const MIRRORS: [&str; 4] = [
         "https://lyricsplus.binimum.org",
+        "https://lyricsplus.prjktla.workers.dev",
+        "https://lyricsplus-seven.vercel.app",
+        "https://lyricsplus.prjktla.my.id",
     ];
-    let (r0, r1, r2) = tokio::join!(
+    let (r0, r1, r2, r3) = tokio::join!(
         query_lyricsplus_mirror(http, MIRRORS[0], title, artist, album, duration_secs),
         query_lyricsplus_mirror(http, MIRRORS[1], title, artist, album, duration_secs),
         query_lyricsplus_mirror(http, MIRRORS[2], title, artist, album, duration_secs),
+        query_lyricsplus_mirror(http, MIRRORS[3], title, artist, album, duration_secs),
     );
-    r0.or(r1).or(r2)
+    r0.or(r1).or(r2).or(r3)
 }
 
 async fn query_lyricsplus_mirror(
@@ -283,7 +543,10 @@ async fn query_lyricsplus_mirror(
     if !resp.status().is_success() {
         return None;
     }
-    let payload: LyricsPlusResponse = resp.json().await.ok()?;
+    let payload: LyricsPlusResponse =
+        crate::providers::read_response_json_limited(resp, MAX_LYRICS_JSON_BYTES, "lyricsplus")
+            .await
+            .ok()?;
     parse_lyricsplus_response(payload, title, artist, duration_secs)
 }
 
@@ -569,10 +832,10 @@ pub async fn fetch_ttml_synced(
         let Some(url) = cand.lyrics_url.as_deref() else {
             continue;
         };
-        if !url.starts_with("https://") {
+        if !is_safe_ttml_url(url) {
             continue;
         }
-        let Ok(resp) = http
+        let Ok(resp) = safe_ttml_client()
             .get(url)
             .header("User-Agent", SONATA_LYRICS_UA)
             .timeout(Duration::from_millis(3500))
@@ -584,7 +847,10 @@ pub async fn fetch_ttml_synced(
         if !resp.status().is_success() {
             continue;
         }
-        let Ok(xml) = resp.text().await else {
+        let Ok(xml) =
+            crate::providers::read_response_text_limited(resp, MAX_TTML_RESPONSE_BYTES, "lyrics")
+                .await
+        else {
             continue;
         };
         if let Some(lines) = ttml::parse_ttml(&xml) {
@@ -624,10 +890,14 @@ async fn query_ttml_catalogue(
     if !resp.status().is_success() {
         return Vec::new();
     }
-    resp.json::<TtmlSearchResponse>()
-        .await
-        .map(|payload| payload.results)
-        .unwrap_or_default()
+    crate::providers::read_response_json_limited::<TtmlSearchResponse>(
+        resp,
+        MAX_LYRICS_JSON_BYTES,
+        "ttml-search",
+    )
+    .await
+    .map(|payload| payload.results)
+    .unwrap_or_default()
 }
 
 /// Fetches time-synced KRC (word-level) or LRC lyrics from KuGou's public lyrics API.
@@ -643,7 +913,7 @@ pub async fn fetch_kugou_synced(
         format!("{title} - {artist}")
     };
 
-    let song_resp = http
+    let song_resp_raw = http
         .get("https://mobileservice.kugou.com/api/v3/search/song")
         .query(&[
             ("version", "9108"),
@@ -655,10 +925,11 @@ pub async fn fetch_kugou_synced(
         .timeout(Duration::from_secs(4))
         .send()
         .await
-        .ok()?
-        .json::<Value>()
-        .await
         .ok()?;
+    let song_resp: Value =
+        crate::providers::read_response_json_limited(song_resp_raw, MAX_LYRICS_JSON_BYTES, "kugou")
+            .await
+            .ok()?;
 
     let mut hashes: Vec<(u64, String)> = song_resp
         .pointer("/data/info")
@@ -699,7 +970,7 @@ pub async fn fetch_kugou_synced(
         return Some(krc_lines);
     }
 
-    let dl: Value = http
+    let dl_resp = http
         .get("https://lyrics.kugou.com/download")
         .query(&[
             ("fmt", "lrc"),
@@ -712,10 +983,11 @@ pub async fn fetch_kugou_synced(
         .timeout(Duration::from_secs(4))
         .send()
         .await
-        .ok()?
-        .json()
-        .await
         .ok()?;
+    let dl: Value =
+        crate::providers::read_response_json_limited(dl_resp, MAX_LYRICS_JSON_BYTES, "kugou")
+            .await
+            .ok()?;
 
     let b64 = dl.get("content").and_then(|v| v.as_str())?;
     let bytes = base64::engine::general_purpose::STANDARD
@@ -731,7 +1003,7 @@ pub async fn fetch_kugou_synced(
 }
 
 async fn download_kugou_krc(http: &Client, id: &str, accesskey: &str) -> Option<Vec<LyricLine>> {
-    let dl: Value = http
+    let dl_resp = http
         .get("https://lyrics.kugou.com/download")
         .query(&[
             ("fmt", "krc"),
@@ -744,10 +1016,11 @@ async fn download_kugou_krc(http: &Client, id: &str, accesskey: &str) -> Option<
         .timeout(Duration::from_secs(4))
         .send()
         .await
-        .ok()?
-        .json()
-        .await
         .ok()?;
+    let dl: Value =
+        crate::providers::read_response_json_limited(dl_resp, MAX_LYRICS_JSON_BYTES, "kugou")
+            .await
+            .ok()?;
 
     let b64 = dl.get("content").and_then(|v| v.as_str())?;
     let decoded = decode_krc(b64.trim())?;
@@ -933,7 +1206,7 @@ pub async fn fetch_netease_synced(
         return None;
     }
 
-    let search: Value = http
+    let search_resp = http
         .get("https://music.163.com/api/search/get")
         .query(&[("s", query.as_str()), ("type", "1"), ("limit", "5")])
         .header("User-Agent", SONATA_LYRICS_UA)
@@ -941,10 +1214,11 @@ pub async fn fetch_netease_synced(
         .timeout(Duration::from_secs(4))
         .send()
         .await
-        .ok()?
-        .json()
-        .await
         .ok()?;
+    let search: Value =
+        crate::providers::read_response_json_limited(search_resp, MAX_LYRICS_JSON_BYTES, "netease")
+            .await
+            .ok()?;
 
     let songs = search.pointer("/result/songs")?.as_array()?;
     let mut matched_ids: Vec<(u64, u64)> = songs
@@ -1005,7 +1279,13 @@ pub async fn fetch_netease_synced(
         if !resp.status().is_success() {
             continue;
         }
-        let Ok(sheet) = resp.json::<Value>().await else {
+        let Ok(sheet) = crate::providers::read_response_json_limited::<Value>(
+            resp,
+            MAX_LYRICS_JSON_BYTES,
+            "netease",
+        )
+        .await
+        else {
             continue;
         };
         if let Some(yrc) = sheet.pointer("/yrc/lyric").and_then(|v| v.as_str()) {
@@ -1146,7 +1426,7 @@ pub async fn fetch_qqmusic_synced(
         return None;
     }
 
-    let search: Value = http
+    let search_resp = http
         .get("https://c.y.qq.com/soso/fcgi-bin/client_search_cp")
         .query(&[("w", query.as_str()), ("format", "json"), ("n", "5")])
         .header("User-Agent", SONATA_LYRICS_UA)
@@ -1154,10 +1434,11 @@ pub async fn fetch_qqmusic_synced(
         .timeout(Duration::from_secs(4))
         .send()
         .await
-        .ok()?
-        .json()
-        .await
         .ok()?;
+    let search: Value =
+        crate::providers::read_response_json_limited(search_resp, MAX_LYRICS_JSON_BYTES, "qqmusic")
+            .await
+            .ok()?;
 
     let list = search.pointer("/data/song/list")?.as_array()?;
     let mut mids: Vec<(u64, String)> = list
@@ -1220,7 +1501,13 @@ pub async fn fetch_qqmusic_synced(
         if !resp.status().is_success() {
             continue;
         }
-        let Ok(payload) = resp.json::<Value>().await else {
+        let Ok(payload) = crate::providers::read_response_json_limited::<Value>(
+            resp,
+            MAX_LYRICS_JSON_BYTES,
+            "qqmusic",
+        )
+        .await
+        else {
             continue;
         };
         if let Some(b64) = payload.get("lyric").and_then(|v| v.as_str()) {
@@ -1265,14 +1552,11 @@ async fn search_kugou_candidate(
             req = req.query(&[("duration", (dur * 1000).to_string().as_str())]);
         }
     }
-    let val: Value = req
-        .timeout(Duration::from_secs(4))
-        .send()
-        .await
-        .ok()?
-        .json()
-        .await
-        .ok()?;
+    let search_resp = req.timeout(Duration::from_secs(4)).send().await.ok()?;
+    let val: Value =
+        crate::providers::read_response_json_limited(search_resp, MAX_LYRICS_JSON_BYTES, "kugou")
+            .await
+            .ok()?;
     let candidates = val.get("candidates")?.as_array()?;
     pick_matching_kugou_candidate(candidates, req_title, req_artist, duration_secs)
 }
@@ -1337,25 +1621,52 @@ fn is_allowed_genius_url(raw: &str) -> bool {
     host_lower == "genius.com" || host_lower.ends_with(".genius.com")
 }
 
+fn genius_http_client() -> &'static Client {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        Client::builder()
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 || !is_allowed_genius_url(attempt.url().as_str()) {
+                    attempt.stop()
+                } else {
+                    attempt.follow()
+                }
+            }))
+            .timeout(Duration::from_secs(8))
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    })
+}
+
 /// Scrape plain lyrics from Genius after validating title and artist matches.
-pub async fn fetch_genius_lyrics(http: &Client, title: &str, artist: &str) -> Option<Vec<String>> {
+pub async fn fetch_genius_lyrics(_http: &Client, title: &str, artist: &str) -> Option<Vec<String>> {
+    let client = genius_http_client();
     let query = if artist.is_empty() || artist == "Unknown Artist" {
         title.to_string()
     } else {
         format!("{artist} {title}")
     };
 
-    let search: Value = http
+    let search_resp = client
         .get("https://genius.com/api/search/multi")
         .query(&[("q", query.as_str())])
-        .header("User-Agent", "Sonata/0.1 (lyrics lookup)")
+        .header("User-Agent", SONATA_LYRICS_UA)
         .timeout(Duration::from_secs(5))
         .send()
         .await
-        .ok()?
-        .json()
-        .await
         .ok()?;
+    if !search_resp.status().is_success() || !is_allowed_genius_url(search_resp.url().as_str()) {
+        return None;
+    }
+    let search_raw = crate::providers::read_response_text_limited(
+        search_resp,
+        MAX_GENIUS_SEARCH_BYTES,
+        "genius",
+    )
+    .await
+    .ok()?;
+    let search: Value = serde_json::from_str(&search_raw).ok()?;
 
     let sections = search.pointer("/response/sections")?.as_array()?;
     let mut song_url: Option<String> = None;
@@ -1389,14 +1700,17 @@ pub async fn fetch_genius_lyrics(http: &Client, title: &str, artist: &str) -> Op
     }
 
     let url = song_url.filter(|u| is_allowed_genius_url(u))?;
-    let html = http
+    let resp = client
         .get(&url)
-        .header("User-Agent", "Sonata/0.1 (lyrics lookup)")
+        .header("User-Agent", SONATA_LYRICS_UA)
         .timeout(Duration::from_secs(6))
         .send()
         .await
-        .ok()?
-        .text()
+        .ok()?;
+    if !resp.status().is_success() || !is_allowed_genius_url(resp.url().as_str()) {
+        return None;
+    }
+    let html = crate::providers::read_response_text_limited(resp, MAX_GENIUS_HTML_BYTES, "genius")
         .await
         .ok()?;
 
@@ -1804,5 +2118,138 @@ mod tests {
             "zero-timestamp syllable must not pull line to 0.0, got {}",
             parsed[1].time_secs
         );
+    }
+
+    #[test]
+    fn parse_unison_payload_handles_ttml_enhanced_lrc_plain_and_matching() {
+        let ttml_env: UnisonEnvelope = serde_json::from_value(serde_json::json!({
+            "success": true,
+            "data": {
+                "videoId": "vid-1",
+                "song": "Test Song",
+                "artist": "Test Artist",
+                "format": "ttml",
+                "syncType": "richsync",
+                "lyrics": "<tt xmlns=\"http://www.w3.org/ns/ttml\"><body><div><p begin=\"1.00\" end=\"3.00\"><span begin=\"1.00\" end=\"1.50\">Hello</span> <span begin=\"1.60\" end=\"2.50\">world</span></p><p begin=\"4.00\" end=\"6.00\"><span begin=\"4.00\" end=\"5.00\">Again</span></p></div></body></tt>"
+            }
+        }))
+        .unwrap();
+        let ttml_lines = parse_unison_payload(
+            ttml_env,
+            Some("vid-1"),
+            "Test Song",
+            "Test Artist",
+            Some(180),
+        )
+        .expect("TTML unison should parse");
+        assert_eq!(ttml_lines.len(), 2);
+        assert_eq!(ttml_lines[0].words.len(), 2);
+
+        let lrc_env: UnisonEnvelope = serde_json::from_value(serde_json::json!({
+            "success": true,
+            "data": {
+                "song": "Test Song",
+                "artist": "Test Artist",
+                "format": "lrc",
+                "syncType": "richsync",
+                "lyrics": "[00:01.00] <00:01.00>Hello <00:01.50>world\n[00:04.00] <00:04.00>Again\n"
+            }
+        }))
+        .unwrap();
+        let lrc_lines = parse_unison_payload(lrc_env, None, "Test Song", "Test Artist", Some(180))
+            .expect("Enhanced LRC unison should parse");
+        assert_eq!(lrc_lines.len(), 2);
+        assert_eq!(lrc_lines[0].words.len(), 2);
+
+        let plain_env: UnisonEnvelope = serde_json::from_value(serde_json::json!({
+            "success": true,
+            "data": {
+                "videoId": "vid-1",
+                "format": "lrc",
+                "syncType": "plain",
+                "lyrics": "Just plain text\nSecond line"
+            }
+        }))
+        .unwrap();
+        assert!(
+            parse_unison_payload(plain_env, Some("vid-1"), "Test Song", "Test Artist", None)
+                .is_none()
+        );
+
+        let mismatch_env: UnisonEnvelope = serde_json::from_value(serde_json::json!({
+            "success": true,
+            "data": {
+                "song": "Different Song",
+                "artist": "Other Artist",
+                "format": "lrc",
+                "syncType": "linesync",
+                "lyrics": "[00:01.00] Line one\n[00:05.00] Line two\n"
+            }
+        }))
+        .unwrap();
+        assert!(
+            parse_unison_payload(mismatch_env, None, "Test Song", "Test Artist", None).is_none()
+        );
+
+        let vid_match_env: UnisonEnvelope = serde_json::from_value(serde_json::json!({
+            "success": true,
+            "data": {
+                "videoId": "vid-exact-1",
+                "song": "Different Title Override",
+                "artist": "Other Artist",
+                "format": "lrc",
+                "syncType": "linesync",
+                "lyrics": "[00:01.00] Line one\n[00:05.00] Line two\n"
+            }
+        }))
+        .unwrap();
+        assert!(parse_unison_payload(
+            vid_match_env,
+            Some("vid-exact-1"),
+            "Test Song",
+            "Test Artist",
+            None
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn parse_lrcred_match_payload_supports_single_hit_and_hits_array() {
+        let single = serde_json::json!({
+            "isrc": "USRC17607839",
+            "title": "Test Song",
+            "artist": "Test Artist",
+            "duration": 180.0
+        });
+        assert_eq!(parse_lrcred_match_payload(single).len(), 1);
+
+        let wrapped = serde_json::json!({
+            "hits": [
+                {
+                    "isrc": "USRC17607839",
+                    "title": "Test Song",
+                    "artist": "Test Artist",
+                    "duration": 180.0
+                }
+            ]
+        });
+        assert_eq!(parse_lrcred_match_payload(wrapped).len(), 1);
+    }
+
+    #[test]
+    fn allowed_genius_url_enforces_https_domain_and_no_userinfo() {
+        assert!(is_allowed_genius_url(
+            "https://genius.com/Test-artist-lyrics"
+        ));
+        assert!(is_allowed_genius_url("https://api.genius.com/songs/123"));
+        assert!(!is_allowed_genius_url(
+            "http://genius.com/Test-artist-lyrics"
+        ));
+        assert!(!is_allowed_genius_url(
+            "https://genius.com.evil.com/Test-artist-lyrics"
+        ));
+        assert!(!is_allowed_genius_url(
+            "https://user@genius.com/Test-artist-lyrics"
+        ));
     }
 }

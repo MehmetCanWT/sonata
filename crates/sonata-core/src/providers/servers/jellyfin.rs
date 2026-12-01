@@ -9,29 +9,49 @@
 
 use super::{
     default_http_timeout, encode_server_item_id, format_audio_badge, map_http_status,
-    no_redirect_http_client, validate_server_transport, validate_server_transport_sync,
+    safe_no_redirect_client_for, validate_server_transport, validate_server_transport_sync,
     validate_url_transport, ServerKind, ServerLibrary, ServerProfile, ServerSearchResult,
     ServerStream,
 };
 use crate::error::CoreError;
 use crate::providers::ytmusic::{AlbumDetail, HomeCard, HomeCardKind};
-use crate::providers::{Playlist, ProviderSource, Track};
+use crate::providers::{read_response_text_limited, Playlist, ProviderSource, Track};
 use reqwest::header::{HeaderMap, HeaderValue};
-use reqwest::{Client, RequestBuilder};
+use reqwest::RequestBuilder;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::fmt;
 
 const DEFAULT_DEVICE_ID: &str = "sonata-core-client";
 const CLIENT_NAME: &str = "Sonata";
-const CLIENT_VERSION: &str = "1.0";
+const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const MAX_JELLYFIN_JSON_BYTES: usize = 16 * 1024 * 1024;
 
 /// Result of calling Jellyfin `POST /Users/AuthenticateByName`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JellyfinAuthResult {
     pub access_token: String,
     pub user_id: String,
     pub user_name: Option<String>,
     pub server_id: Option<String>,
+}
+
+impl fmt::Debug for JellyfinAuthResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JellyfinAuthResult")
+            .field(
+                "access_token",
+                &if self.access_token.trim().is_empty() {
+                    "<none>"
+                } else {
+                    "[redacted]"
+                },
+            )
+            .field("user_id", &self.user_id)
+            .field("user_name", &self.user_name)
+            .field("server_id", &self.server_id)
+            .finish()
+    }
 }
 
 /// Builds the Jellyfin `MediaBrowser` authorization header value.
@@ -94,13 +114,9 @@ fn apply_auth(req: RequestBuilder, profile: &ServerProfile) -> Result<RequestBui
     Ok(req.headers(header_map))
 }
 
-async fn send_json_get(
-    _http: &Client,
-    url: &str,
-    profile: &ServerProfile,
-) -> Result<Value, CoreError> {
+async fn send_json_get(url: &str, profile: &ServerProfile) -> Result<Value, CoreError> {
     validate_server_transport(profile).await?;
-    let req = no_redirect_http_client()
+    let req = safe_no_redirect_client_for(url)
         .get(url)
         .timeout(default_http_timeout());
     let req = apply_auth(req, profile)?;
@@ -109,10 +125,7 @@ async fn send_json_get(
         .await
         .map_err(|err| CoreError::from_reqwest("jellyfin", &err))?;
     let status = resp.status();
-    let body = resp
-        .text()
-        .await
-        .map_err(|err| CoreError::from_reqwest("jellyfin", &err))?;
+    let body = read_response_text_limited(resp, MAX_JELLYFIN_JSON_BYTES, "jellyfin").await?;
     if !status.is_success() {
         return Err(map_http_status("jellyfin", status, &body));
     }
@@ -124,14 +137,12 @@ async fn send_json_get(
 /// Exchanges a Jellyfin username and password for an access token via `/Users/AuthenticateByName`,
 /// requiring HTTPS unless `allow_insecure_lan_http` is explicitly enabled for a private LAN host.
 pub async fn authenticate_by_name_with_policy(
-    http: &Client,
     base_url: &str,
     username: &str,
     password: &str,
     device_id: &str,
     allow_insecure_lan_http: bool,
 ) -> Result<JellyfinAuthResult, CoreError> {
-    let _ = http;
     let base = base_url.trim().trim_end_matches('/');
     if base.is_empty() {
         return Err(CoreError::invalid_response(
@@ -141,7 +152,7 @@ pub async fn authenticate_by_name_with_policy(
     }
     validate_url_transport(base, allow_insecure_lan_http, true).await?;
     let url = format!("{base}/Users/AuthenticateByName");
-    let resp = no_redirect_http_client()
+    let resp = safe_no_redirect_client_for(&url)
         .post(&url)
         .timeout(default_http_timeout())
         .header("Authorization", build_mediabrowser_header(device_id, None))
@@ -154,10 +165,7 @@ pub async fn authenticate_by_name_with_policy(
         .await
         .map_err(|err| CoreError::from_reqwest("jellyfin", &err))?;
     let status = resp.status();
-    let body = resp
-        .text()
-        .await
-        .map_err(|err| CoreError::from_reqwest("jellyfin", &err))?;
+    let body = read_response_text_limited(resp, MAX_JELLYFIN_JSON_BYTES, "jellyfin").await?;
     if !status.is_success() {
         return Err(map_http_status("jellyfin", status, &body));
     }
@@ -167,17 +175,16 @@ pub async fn authenticate_by_name_with_policy(
 /// Exchanges a Jellyfin username and password for an access token via `/Users/AuthenticateByName`,
 /// strictly requiring HTTPS.
 pub async fn authenticate_by_name(
-    http: &Client,
     base_url: &str,
     username: &str,
     password: &str,
     device_id: &str,
 ) -> Result<JellyfinAuthResult, CoreError> {
-    authenticate_by_name_with_policy(http, base_url, username, password, device_id, false).await
+    authenticate_by_name_with_policy(base_url, username, password, device_id, false).await
 }
 
 /// Checks connectivity and credentials via `GET /System/Info` (falling back to `/Users/Me`).
-pub async fn ping(http: &Client, profile: &ServerProfile) -> Result<String, CoreError> {
+pub async fn ping(profile: &ServerProfile) -> Result<String, CoreError> {
     let base = profile.normalized_base_url();
     if base.is_empty() {
         return Err(CoreError::invalid_response(
@@ -186,7 +193,7 @@ pub async fn ping(http: &Client, profile: &ServerProfile) -> Result<String, Core
         ));
     }
     let url = format!("{base}/System/Info");
-    let val = send_json_get(http, &url, profile).await?;
+    let val = send_json_get(&url, profile).await?;
     let server_name = val
         .get("ServerName")
         .and_then(Value::as_str)
@@ -199,10 +206,7 @@ pub async fn ping(http: &Client, profile: &ServerProfile) -> Result<String, Core
 }
 
 /// Fetches music libraries visible to the configured user or API key.
-pub async fn get_music_libraries(
-    http: &Client,
-    profile: &ServerProfile,
-) -> Result<Vec<ServerLibrary>, CoreError> {
+pub async fn get_music_libraries(profile: &ServerProfile) -> Result<Vec<ServerLibrary>, CoreError> {
     let base = profile.normalized_base_url();
     let url = match profile
         .user_id
@@ -213,13 +217,12 @@ pub async fn get_music_libraries(
         Some(uid) => format!("{base}/Users/{}/Views", urlencoding::encode(uid)),
         None => format!("{base}/Library/MediaFolders"),
     };
-    let val = send_json_get(http, &url, profile).await?;
+    let val = send_json_get(&url, profile).await?;
     parse_libraries_json(&val)
 }
 
 /// Fetches album artists from Jellyfin and maps them to `HomeCard` (`HomeCardKind::Artist`).
 pub async fn get_artists(
-    http: &Client,
     profile: &ServerProfile,
     library_id: Option<&str>,
 ) -> Result<Vec<HomeCard>, CoreError> {
@@ -238,13 +241,12 @@ pub async fn get_artists(
     if let Some(lib) = library_id.map(str::trim).filter(|s| !s.is_empty()) {
         url.push_str(&format!("&ParentId={}", urlencoding::encode(lib)));
     }
-    let val = send_json_get(http, &url, profile).await?;
+    let val = send_json_get(&url, profile).await?;
     parse_artists_json(profile, &val)
 }
 
 /// Fetches albums from Jellyfin filtered by optional library or artist ID.
 pub async fn get_albums(
-    http: &Client,
     profile: &ServerProfile,
     library_id: Option<&str>,
     artist_id: Option<&str>,
@@ -267,13 +269,12 @@ pub async fn get_albums(
     if let Some(aid) = artist_id.map(str::trim).filter(|s| !s.is_empty()) {
         url.push_str(&format!("&AlbumArtistIds={}", urlencoding::encode(aid)));
     }
-    let val = send_json_get(http, &url, profile).await?;
+    let val = send_json_get(&url, profile).await?;
     parse_albums_json(profile, &val)
 }
 
 /// Fetches full album metadata and ordered tracks for a Jellyfin `MusicAlbum` item.
 pub async fn get_album_detail(
-    http: &Client,
     profile: &ServerProfile,
     album_id: &str,
 ) -> Result<AlbumDetail, CoreError> {
@@ -297,8 +298,8 @@ pub async fn get_album_detail(
     }
 
     let (meta_res, tracks_res) = tokio::join!(
-        send_json_get(http, &meta_url, profile),
-        send_json_get(http, &tracks_url, profile),
+        send_json_get(&meta_url, profile),
+        send_json_get(&tracks_url, profile),
     );
     let meta_val = meta_res?;
     let tracks_val = tracks_res?;
@@ -306,10 +307,7 @@ pub async fn get_album_detail(
 }
 
 /// Fetches Jellyfin playlists mapped to Sonata `Playlist` entries.
-pub async fn get_playlists(
-    http: &Client,
-    profile: &ServerProfile,
-) -> Result<Vec<Playlist>, CoreError> {
+pub async fn get_playlists(profile: &ServerProfile) -> Result<Vec<Playlist>, CoreError> {
     let base = profile.normalized_base_url();
     let mut url = format!(
         "{base}/Items?IncludeItemTypes=Playlist&Recursive=true&Fields=PrimaryImageAspectRatio,ChildCount&Limit=200"
@@ -322,13 +320,12 @@ pub async fn get_playlists(
     {
         url.push_str(&format!("&UserId={}", urlencoding::encode(uid)));
     }
-    let val = send_json_get(http, &url, profile).await?;
+    let val = send_json_get(&url, profile).await?;
     parse_playlists_json(profile, &val)
 }
 
 /// Fetches ordered audio tracks inside a Jellyfin playlist.
 pub async fn get_playlist_tracks(
-    http: &Client,
     profile: &ServerProfile,
     playlist_id: &str,
 ) -> Result<Vec<Track>, CoreError> {
@@ -345,13 +342,12 @@ pub async fn get_playlist_tracks(
     {
         url.push_str(&format!("&UserId={}", urlencoding::encode(uid)));
     }
-    let val = send_json_get(http, &url, profile).await?;
+    let val = send_json_get(&url, profile).await?;
     parse_tracks_json(profile, &val)
 }
 
 /// Searches Jellyfin audio tracks, albums, artists, and playlists.
 pub async fn search(
-    http: &Client,
     profile: &ServerProfile,
     query: &str,
     limit: usize,
@@ -373,7 +369,7 @@ pub async fn search(
     {
         url.push_str(&format!("&UserId={}", urlencoding::encode(uid)));
     }
-    let val = send_json_get(http, &url, profile).await?;
+    let val = send_json_get(&url, profile).await?;
     parse_search_json(profile, &val)
 }
 
@@ -433,18 +429,16 @@ pub fn stream_request(
 
 /// Fetches server-managed lyrics from Jellyfin (`GET /Audio/{item_id}/Lyrics`), returning LRC or plain text.
 pub async fn fetch_lyrics(
-    http: &Client,
     profile: &ServerProfile,
     item_id: &str,
 ) -> Result<Option<String>, CoreError> {
-    let _ = http;
     validate_server_transport(profile).await?;
     let base = profile.normalized_base_url();
     if base.is_empty() {
         return Ok(None);
     }
     let url = format!("{base}/Audio/{}/Lyrics", urlencoding::encode(item_id));
-    let req = no_redirect_http_client()
+    let req = safe_no_redirect_client_for(&url)
         .get(&url)
         .timeout(default_http_timeout());
     let req = apply_auth(req, profile)?;
@@ -459,10 +453,7 @@ pub async fn fetch_lyrics(
     {
         return Ok(None);
     }
-    let body = resp
-        .text()
-        .await
-        .map_err(|err| CoreError::from_reqwest("jellyfin", &err))?;
+    let body = read_response_text_limited(resp, MAX_JELLYFIN_JSON_BYTES, "jellyfin").await?;
     if !status.is_success() {
         return Err(map_http_status("jellyfin", status, &body));
     }
@@ -1176,15 +1167,14 @@ mod tests {
         );
         profile.access_token = Some("test-jf-token".to_string());
 
-        let http = crate::providers::build_http_client();
-        assert!(ping(&http, &profile).await.is_err());
+        assert!(ping(&profile).await.is_err());
         assert!(
-            authenticate_by_name(&http, &profile.base_url, "alice", "test-pass", "dev")
+            authenticate_by_name(&profile.base_url, "alice", "test-pass", "dev")
                 .await
                 .is_err()
         );
         profile.allow_insecure_lan_http = true;
-        let err = ping(&http, &profile)
+        let err = ping(&profile)
             .await
             .expect_err("302 redirect must not be followed");
         assert!(err.to_string().contains("302"));

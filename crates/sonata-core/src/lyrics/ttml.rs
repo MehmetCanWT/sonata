@@ -19,8 +19,11 @@ const BG_ROLE: &str = "x-bg";
 const SKIP_ROLES: [&str; 2] = ["x-translation", "x-roman"];
 
 /// Parses a TTML XML document into time-synced `LyricLine`s.
-/// Returns `None` if XML parsing fails or no timed lines are present.
+/// Returns `None` if input exceeds `MAX_LYRICS_INPUT_BYTES`, XML parsing fails, or no timed lines are present.
 pub fn parse_ttml(xml: &str) -> Option<Vec<LyricLine>> {
+    if xml.len() > crate::lyrics::MAX_LYRICS_INPUT_BYTES {
+        return None;
+    }
     let doc = Document::parse(xml).ok()?;
     let person_agents = collect_person_agents(&doc);
     let lead_agent = find_lead_agent(&doc, &person_agents);

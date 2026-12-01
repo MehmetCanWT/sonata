@@ -4,15 +4,31 @@
 //! 2. **Linux Backend**: runs `mpris_server::Player` inside a dedicated single-threaded Tokio `LocalSet`.
 //! 3. **macOS & Windows Backend**: publishes metadata, playback state, and media key events via `souvlaki::MediaControls`.
 
-use crate::backend::{BackendCmd, DesktopSnapshot, UiWindowCmd};
-#[cfg(target_os = "linux")]
+use crate::backend::{BackendCmd, UiWindowCmd};
 use sonata_core::player::RepeatMode;
-use std::sync::Arc;
+use sonata_core::providers::Track;
+use std::path::PathBuf;
 use tokio::sync::mpsc::UnboundedSender;
+
+#[derive(Debug, Clone, Default)]
+pub struct MprisSnapshot {
+    pub track: Option<Track>,
+    pub art_path: Option<PathBuf>,
+    pub motion_cover_path: Option<PathBuf>,
+    pub position_secs: f64,
+    pub duration_secs: f64,
+    pub paused: bool,
+    pub muted: bool,
+    pub volume: u8,
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
+    pub queue_len: usize,
+    pub current_index: Option<usize>,
+}
 
 #[derive(Debug, Clone)]
 pub enum MprisUpdate {
-    Sync(Arc<DesktopSnapshot>),
+    Sync(Box<MprisSnapshot>),
     Seeked(f64),
 }
 
@@ -290,7 +306,7 @@ mod linux_impl {
                             MprisUpdate::Sync(snap) => {
                                 player.set_position(secs_to_time(snap.position_secs));
 
-                                let track = snap.current_track();
+                                let track = snap.track.as_ref();
                                 let playback_status = match track {
                                     None => PlaybackStatus::Stopped,
                                     Some(_) if snap.paused => PlaybackStatus::Paused,
@@ -299,7 +315,7 @@ mod linux_impl {
 
                                 let eff_vol = if snap.muted { 0 } else { snap.volume };
                                 let (can_go_next, can_go_prev) = compute_nav_capabilities(
-                                    snap.queue.len(),
+                                    snap.queue_len,
                                     snap.current_index,
                                     snap.repeat,
                                 );
@@ -308,7 +324,11 @@ mod linux_impl {
                                     .art_path
                                     .as_deref()
                                     .and_then(local_art_url)
-                                    .or_else(|| track.and_then(|t| t.thumbnail_url.clone()));
+                                    .or_else(|| {
+                                        track.and_then(
+                                            crate::backend::sanitize_external_art_fallback,
+                                        )
+                                    });
                                 let motion_art_url = snap
                                     .motion_cover_path
                                     .as_deref()
@@ -551,7 +571,7 @@ mod souvlaki_impl {
                             }
                         }
                         MprisUpdate::Sync(snap) => {
-                            let track = snap.current_track();
+                            let track = snap.track.as_ref();
                             last_has_track = track.is_some();
                             last_paused = snap.paused;
                             let cover_url = track.and_then(|t| {
@@ -560,7 +580,7 @@ mod souvlaki_impl {
                                     .and_then(|p| {
                                         reqwest::Url::from_file_path(p).ok().map(String::from)
                                     })
-                                    .or_else(|| t.thumbnail_url.clone())
+                                    .or_else(|| crate::backend::sanitize_external_art_fallback(t))
                             });
                             let duration = safe_media_duration(snap.duration_secs);
                             let track_key =
@@ -762,5 +782,16 @@ mod souvlaki_helper_tests {
         assert_ne!(initial, with_art);
         assert_ne!(with_art, with_dur);
         assert_eq!(souvlaki_metadata_key(None, None, None), "");
+    }
+
+    #[test]
+    fn mpris_snapshot_defaults_and_wraps_compactly_in_update() {
+        let snap = super::MprisSnapshot::default();
+        assert!(snap.track.is_none());
+        assert_eq!(snap.queue_len, 0);
+        assert!(matches!(
+            super::MprisUpdate::Sync(Box::new(snap)),
+            super::MprisUpdate::Sync(_)
+        ));
     }
 }

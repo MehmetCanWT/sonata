@@ -19,7 +19,10 @@ use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::protocol::StatefulProtocol;
 use reqwest::Client;
 use sonata_core::auth::ExtractedCookies;
-use sonata_core::cache::{enforce_media_cache_limit_async, start_media_cache_maintenance, CacheDb};
+use sonata_core::cache::{
+    enforce_media_cache_limit_async, start_media_cache_maintenance, CacheDb,
+    MediaCacheMaintenanceHandle,
+};
 use sonata_core::connect::ConnectCommand;
 use sonata_core::lyrics::LyricsState;
 use sonata_core::paths::CorePaths;
@@ -80,12 +83,15 @@ pub struct App {
     pub base_theme: Theme,
     pub theme: TuiTheme,
     pub hyprland_window: Option<String>,
+    pub hyprland_probe_inflight: bool,
     pub picker: Picker,
     pub album_art: Option<StatefulProtocol>,
     pub album_art_track_id: Option<String>,
+    pub resolved_art_path: Option<std::path::PathBuf>,
     pub kitty_art_png: Option<Vec<u8>>,
     pub motion_cover_path: Option<std::path::PathBuf>,
     pub anim_art_frames: Vec<(Option<StatefulProtocol>, Vec<u8>)>,
+    pub kitty_motion_b64: Vec<String>,
     pub anim_art_idx: usize,
     pub anim_fps: f32,
     pub last_anim_step: Instant,
@@ -105,7 +111,13 @@ pub struct App {
     pub lyrics_cur_active: Option<usize>,
     pub lyrics_changed_at: Instant,
     pub lyrics_offset_ms: i32,
+    pub lyrics_offset_cache: std::collections::HashMap<String, i32>,
+    pub lyrics_offset_write_lock: Arc<tokio::sync::Mutex<()>>,
+    pub lyrics_offset_write_seq: Arc<AtomicU64>,
+    pub lyrics_cache_rev: u64,
+    pub lyrics_layout_cache: Option<TuiLyricsLayoutCache>,
     pub playback: PlaybackState,
+    pub muted: bool,
     pub focus: FocusPane,
     pub modal: ActiveModal,
     pub sidebar_items: Vec<SidebarEntry>,
@@ -123,6 +135,7 @@ pub struct App {
     pub dragging_split: Option<SplitTarget>,
     pub last_track_click: Option<(Instant, usize)>,
     pub last_art_click: Option<Instant>,
+    pub last_modal_row_click: Option<(Instant, usize)>,
     pub mini_mode: bool,
     pub search_query: String,
     pub status_line: String,
@@ -153,8 +166,12 @@ pub struct App {
     pub download_store: Option<sonata_runtime::downloads::DownloadStore>,
     pub downloaded_tracks: Vec<sonata_runtime::downloads::DownloadedTrack>,
     pub downloaded_collections: Vec<sonata_runtime::downloads::DownloadedCollection>,
+    pub synced_collection_ids: std::collections::HashSet<String>,
     pub downloaded_track_ids: std::collections::HashSet<String>,
     pub downloading_track_ids: std::collections::HashSet<String>,
+    pub in_flight_collection_owners:
+        std::collections::HashMap<String, Vec<sonata_runtime::downloads::DownloadCollectionRef>>,
+    pub collection_download_tasks: std::collections::HashMap<String, tokio::task::JoinHandle<()>>,
     pub downloads_total_bytes: u64,
     pub discord_rpc: sonata_runtime::discord::DiscordRpcHandle,
     pub playback_speed: f64,
@@ -186,7 +203,7 @@ pub struct App {
     pub local_scan: sonata_core::providers::local::LocalScanResult,
     pub local_scanning: bool,
     pub local_scan_req_id: u64,
-    pub media_cache_maintenance_started: bool,
+    pub media_cache_maintenance_handle: Option<MediaCacheMaintenanceHandle>,
     pub server_health:
         std::collections::HashMap<String, sonata_core::providers::servers::ServerHealthReport>,
     pub server_speed_tests:
@@ -320,11 +337,7 @@ impl App {
             .find(|t| t.name.eq_ignore_ascii_case(&config.theme))
             .cloned()
             .unwrap_or_else(Theme::catppuccin_mocha);
-        let hyprland_window = if enable_integrations {
-            hyprland::find_terminal_window_address()
-        } else {
-            None
-        };
+        let hyprland_window = None;
 
         let show_warning =
             picker.protocol_type() == ProtocolType::Halfblocks && !config.suppress_image_warning;
@@ -340,6 +353,12 @@ impl App {
         let cache_db = CacheDb::open_with_paths(&paths, config.cache_limit_gb > 0);
         let download_store =
             sonata_runtime::downloads::DownloadStore::open(config.effective_downloads_dir()).ok();
+        let initial_synced_collection_ids: std::collections::HashSet<String> = download_store
+            .as_ref()
+            .and_then(|s| s.list_synced_collection_ids().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
         let discord_cfg = if enable_integrations {
             Self::discord_config_from(&config)
         } else {
@@ -355,7 +374,7 @@ impl App {
             let (mpris_tx, _mpris_rx) = mpsc::unbounded_channel();
             mpris_tx
         };
-        let server_client = sonata_core::providers::servers::ServerClient::new(http.clone());
+        let server_client = sonata_core::providers::servers::ServerClient::new();
         let server_profiles =
             sonata_core::providers::servers::load_server_profiles(&paths).unwrap_or_default();
         let personal_playlists = sonata_core::playlists::PersonalPlaylistStore::new(&paths)
@@ -461,12 +480,15 @@ impl App {
             theme: TuiTheme::from_core(&base_theme),
             base_theme,
             hyprland_window,
+            hyprland_probe_inflight: false,
             picker,
             album_art: None,
             album_art_track_id: None,
+            resolved_art_path: None,
             kitty_art_png: None,
             motion_cover_path: None,
             anim_art_frames: Vec::new(),
+            kitty_motion_b64: Vec::new(),
             anim_art_idx: 0,
             anim_fps: 16.0,
             last_anim_step: Instant::now(),
@@ -486,7 +508,13 @@ impl App {
             lyrics_cur_active: None,
             lyrics_changed_at: Instant::now(),
             lyrics_offset_ms: 0,
+            lyrics_offset_cache: std::collections::HashMap::new(),
+            lyrics_offset_write_lock: Arc::new(tokio::sync::Mutex::new(())),
+            lyrics_offset_write_seq: Arc::new(AtomicU64::new(0)),
+            lyrics_cache_rev: 0,
+            lyrics_layout_cache: None,
             playback,
+            muted: false,
             focus: FocusPane::Sidebar,
             modal,
             sidebar_items,
@@ -505,6 +533,7 @@ impl App {
             dragging_split: None,
             last_track_click: None,
             last_art_click: None,
+            last_modal_row_click: None,
             mini_mode: false,
             search_query: String::new(),
             status_line: initial_status,
@@ -533,8 +562,11 @@ impl App {
             download_store,
             downloaded_tracks: Vec::new(),
             downloaded_collections: Vec::new(),
+            synced_collection_ids: initial_synced_collection_ids,
             downloaded_track_ids: std::collections::HashSet::new(),
             downloading_track_ids: std::collections::HashSet::new(),
+            in_flight_collection_owners: std::collections::HashMap::new(),
+            collection_download_tasks: std::collections::HashMap::new(),
             downloads_total_bytes: 0,
             discord_rpc,
             playback_speed: initial_speed,
@@ -575,7 +607,7 @@ impl App {
             local_scan: sonata_core::providers::local::LocalScanResult::default(),
             local_scanning: false,
             local_scan_req_id: 0,
-            media_cache_maintenance_started: false,
+            media_cache_maintenance_handle: None,
             server_health: std::collections::HashMap::new(),
             server_speed_tests: std::collections::HashMap::new(),
             server_speed_testing: std::collections::HashSet::new(),
@@ -626,6 +658,9 @@ impl App {
         if !initial_gapless {
             app.enqueue_session_cmd(SessionCommand::SetGapless(false));
         }
+        if enable_integrations && hyprland::is_hyprland() {
+            let _ = app.ensure_hyprland_window();
+        }
         (app, session_rx)
     }
 
@@ -652,9 +687,11 @@ impl App {
     }
 
     pub fn start_background_init(&mut self) {
-        if !self.media_cache_maintenance_started {
-            self.media_cache_maintenance_started = true;
-            start_media_cache_maintenance(self.paths.clone(), Arc::clone(&self.cache_limit_bytes));
+        if self.media_cache_maintenance_handle.is_none() {
+            self.media_cache_maintenance_handle = Some(start_media_cache_maintenance(
+                self.paths.clone(),
+                Arc::clone(&self.cache_limit_bytes),
+            ));
         }
         let init_paths = self.paths.clone();
         let init_limit = self.config.cache_limit_bytes();
@@ -821,7 +858,7 @@ impl App {
                 } else {
                     self.sync_loaded_tracks_liked(&mut tracks);
                 }
-                self.visible_tracks = tracks;
+                self.visible_tracks = tracks.clone();
                 if self.visible_tracks.is_empty() {
                     self.track_table_state.select(None);
                 } else if silent_replace {
@@ -829,6 +866,23 @@ impl App {
                     self.track_table_state.select(Some(next_sel));
                 } else {
                     self.track_table_state.select(Some(0));
+                }
+                if let Some(ref pid) = self.current_playlist_id {
+                    let norm_id = sonata_runtime::downloads::normalize_collection_ownership_id(pid)
+                        .to_string();
+                    if self.synced_collection_ids.contains(&norm_id)
+                        && norm_id != "SONATA:DOWNLOADS"
+                    {
+                        let title = self.tracks_heading.clone();
+                        let source = tracks
+                            .first()
+                            .map(|t| t.source)
+                            .unwrap_or(ProviderSource::YouTubeMusic);
+                        let art = tracks.first().and_then(|t| t.thumbnail_url.clone());
+                        self.reconcile_synced_collection_if_enabled(
+                            &norm_id, title, source, art, tracks,
+                        );
+                    }
                 }
                 self.status_line = sonata_runtime::i18n::fmt_loaded_tracks(
                     self.config.language,
@@ -885,6 +939,8 @@ impl App {
                     self.lyrics = lyrics;
                     self.translated_lyrics = None;
                     self.romanized_lyrics = None;
+                    self.lyrics_cache_rev = self.lyrics_cache_rev.wrapping_add(1);
+                    self.lyrics_layout_cache = None;
                     self.lyrics_scroll_init = false;
                     self.lyrics_scroll_target = 0.0;
                     self.lyrics_scroll_vel = 0.0;
@@ -908,6 +964,7 @@ impl App {
                         .is_some_and(|t| t.id == track_id)
                 {
                     self.translated_lyrics = lines;
+                    self.lyrics_cache_rev = self.lyrics_cache_rev.wrapping_add(1);
                 }
             }
             AppEvent::LyricsRomanized {
@@ -923,6 +980,7 @@ impl App {
                         .is_some_and(|t| t.id == track_id)
                 {
                     self.romanized_lyrics = lines;
+                    self.lyrics_cache_rev = self.lyrics_cache_rev.wrapping_add(1);
                 }
             }
             AppEvent::ArtworkReady {
@@ -931,6 +989,7 @@ impl App {
                 url,
                 image,
                 png_bytes,
+                art_path,
             } => {
                 if play_seq != self.play_seq {
                     return;
@@ -945,6 +1004,9 @@ impl App {
                     self.kitty_art_png = Some(png_bytes);
                     self.kitty_drawn_track = None;
                     self.album_art_track_id = Some(track_id);
+                    if art_path.is_some() {
+                        self.resolved_art_path = art_path;
+                    }
                 }
             }
             AppEvent::ArtworkEnhanced {
@@ -953,6 +1015,7 @@ impl App {
                 url,
                 image,
                 png_bytes,
+                art_path,
             } => {
                 if play_seq != self.play_seq {
                     return;
@@ -979,7 +1042,65 @@ impl App {
                     self.kitty_art_png = Some(png_bytes);
                     self.kitty_drawn_track = None;
                     self.album_art_track_id = Some(track_id);
+                    if art_path.is_some() {
+                        self.resolved_art_path = art_path;
+                    }
                 }
+            }
+            AppEvent::ArtPathReady {
+                play_seq,
+                track_id,
+                art_path,
+            } => {
+                if play_seq != self.play_seq {
+                    return;
+                }
+                if self
+                    .playback
+                    .current_track()
+                    .is_some_and(|track| track.id == track_id)
+                {
+                    self.resolved_art_path = Some(art_path);
+                    self.export_now_playing();
+                }
+            }
+            AppEvent::LyricsOffsetLoaded {
+                track_id,
+                video_mode,
+                offset_ms,
+            } => {
+                let key = sonata_core::cache::lyric_offset_storage_key(&track_id, video_mode);
+                let cached = *self.lyrics_offset_cache.entry(key).or_insert(offset_ms);
+                if self.video_mode == video_mode
+                    && self
+                        .playback
+                        .current_track()
+                        .is_some_and(|t| t.id == track_id)
+                {
+                    self.lyrics_offset_ms = cached;
+                    self.last_lyrics_export_key = None;
+                    self.export_now_playing();
+                }
+            }
+            AppEvent::ConnectTransferQueueReady {
+                result,
+                position_secs,
+            } => {
+                let s = sonata_runtime::i18n::strings(self.config.language);
+                let Some((filtered, idx)) = result else {
+                    self.status_line = s.connect_handoff_ignored.to_string();
+                    return;
+                };
+                self.pending_connect_seek = filtered
+                    .get(idx)
+                    .filter(|_| position_secs.is_finite() && position_secs > 0.5)
+                    .map(|t| (t.id.clone(), position_secs.max(0.0)));
+                self.status_line = s.connect_queue_adopted.to_string();
+                self.enqueue_session_cmd(SessionCommand::PlayQueue {
+                    tracks: filtered,
+                    start_index: idx,
+                    push_history: true,
+                });
             }
             AppEvent::AnimatedArtworkReady {
                 play_seq,
@@ -998,6 +1119,7 @@ impl App {
                     && !frames.is_empty()
                 {
                     self.motion_cover_path = Some(motion_path);
+                    self.kitty_motion_b64 = vec![String::new(); frames.len()];
                     self.anim_art_frames = frames;
                     self.anim_art_idx = 0;
                     self.anim_fps = fps.clamp(8.0, 24.0);
@@ -1022,7 +1144,6 @@ impl App {
                     .playback
                     .current_track()
                     .is_some_and(|track| track.id == track_id)
-                    && motion_path.is_file()
                 {
                     self.motion_cover_path = Some(motion_path);
                     self.export_now_playing();
@@ -1090,6 +1211,7 @@ impl App {
                 self.status_line = msg;
             }
             AppEvent::LikeMutationFinished {
+                track,
                 track_id,
                 title,
                 target_liked,
@@ -1114,13 +1236,18 @@ impl App {
                         }
                     }
                     self.status_line = error;
+                } else if target_liked {
+                    self.status_line =
+                        sonata_runtime::i18n::fmt_saved_to_liked(self.config.language, &title);
+                    self.trigger_auto_download_liked_track(track);
                 } else {
-                    self.status_line = if target_liked {
-                        sonata_runtime::i18n::fmt_saved_to_liked(self.config.language, &title)
-                    } else {
-                        sonata_runtime::i18n::fmt_removed_from_liked(self.config.language, &title)
-                    };
+                    self.status_line =
+                        sonata_runtime::i18n::fmt_removed_from_liked(self.config.language, &title);
+                    self.detach_liked_track_and_prune(track_id);
                 }
+            }
+            AppEvent::LikedPlaylistFetched(tracks) => {
+                self.sync_liked_music_auto_downloads(tracks, true);
             }
             AppEvent::AutomixModelsDownloadFinished(res) => {
                 self.automix_downloading = false;
@@ -1131,30 +1258,96 @@ impl App {
                         self.status_line = s.automix_models_downloaded_notice.to_string();
                     }
                     Err(err) => {
-                        self.automix_error = Some(err.clone());
-                        self.status_line = format!("{}: {err}", s.automix_models_download_failed);
+                        let localized = sonata_runtime::i18n::localize_automix_error(
+                            self.config.language,
+                            &err,
+                        );
+                        self.automix_error = Some(localized.clone());
+                        self.status_line =
+                            format!("{}: {localized}", s.automix_models_download_failed);
+                    }
+                }
+            }
+            AppEvent::PlaylistTrackAddedToSynced { playlist_id, track } => {
+                let norm_id =
+                    sonata_runtime::downloads::normalize_collection_ownership_id(&playlist_id)
+                        .to_string();
+                if self.synced_collection_ids.contains(&norm_id) {
+                    let title = self
+                        .ytm_playlists
+                        .iter()
+                        .find(|p| {
+                            sonata_runtime::downloads::normalize_collection_ownership_id(&p.id)
+                                == norm_id
+                        })
+                        .map(|p| p.name.clone())
+                        .or_else(|| {
+                            self.personal_playlists
+                                .iter()
+                                .find(|p| p.id == norm_id)
+                                .map(|p| p.name.clone())
+                        })
+                        .unwrap_or_else(|| self.tracks_heading.clone());
+                    let source = track.source;
+                    let art = track.thumbnail_url.clone();
+                    self.enqueue_synced_collection_tracks(norm_id, title, source, art, vec![track]);
+                }
+            }
+            AppEvent::PlaylistTrackRemovedFromSynced {
+                playlist_id,
+                track_id,
+            } => {
+                let norm_id =
+                    sonata_runtime::downloads::normalize_collection_ownership_id(&playlist_id)
+                        .to_string();
+                if self.synced_collection_ids.contains(&norm_id) {
+                    if let Some(owners) = self.in_flight_collection_owners.get_mut(&track_id) {
+                        owners.retain(|c| {
+                            sonata_runtime::downloads::normalize_collection_ownership_id(
+                                &c.collection_id,
+                            ) != norm_id
+                        });
+                        if owners.is_empty() {
+                            self.in_flight_collection_owners.remove(&track_id);
+                        }
+                    }
+                    if let Some(store) = self.download_store.clone() {
+                        let tx = self.tx.clone();
+                        tokio::spawn(async move {
+                            if store
+                                .detach_collection_and_prune_if_orphaned_async(track_id, norm_id)
+                                .await
+                                .unwrap_or(false)
+                            {
+                                library::emit_tui_downloads_loaded(&store, &tx).await;
+                            }
+                        });
                     }
                 }
             }
             AppEvent::DownloadsLoaded {
                 tracks,
                 collections,
+                synced_collection_ids,
                 total_bytes,
             } => {
                 self.downloaded_track_ids = tracks.iter().map(|t| t.track_id.clone()).collect();
                 self.downloaded_tracks = tracks;
                 self.downloaded_collections = collections;
+                self.synced_collection_ids = synced_collection_ids;
                 self.downloads_total_bytes = total_bytes;
                 if matches!(
                     self.sidebar_items.get(self.sidebar_idx),
                     Some(SidebarEntry::Downloads)
                 ) && self.current_playlist_id.as_deref() == Some("SONATA:DOWNLOADS")
                 {
-                    self.visible_tracks = self
+                    let mut visible: Vec<Track> = self
                         .downloaded_tracks
                         .iter()
                         .map(|d| d.to_track())
                         .collect();
+                    self.apply_liked_set_to_tracks(&mut visible);
+                    self.visible_tracks = visible;
                 }
                 self.rebuild_sidebar();
             }
@@ -1164,9 +1357,38 @@ impl App {
                 result,
             } => {
                 self.downloading_track_ids.remove(&track_id);
+                let extra_owners = self.in_flight_collection_owners.remove(&track_id);
                 let lang = self.config.language;
                 match result {
                     Ok(()) => {
+                        self.downloaded_track_ids.insert(track_id.clone());
+                        if let (Some(owners), Some(store)) =
+                            (extra_owners, self.download_store.clone())
+                        {
+                            let active_synced = self.synced_collection_ids.clone();
+                            let tx = self.tx.clone();
+                            tokio::spawn(async move {
+                                let mut attached = false;
+                                for owner in owners {
+                                    let norm =
+                                        sonata_runtime::downloads::normalize_collection_ownership_id(
+                                            &owner.collection_id,
+                                        );
+                                    if active_synced.contains(norm) {
+                                        let _ = store
+                                            .attach_track_to_collection_async(
+                                                track_id.clone(),
+                                                owner,
+                                            )
+                                            .await;
+                                        attached = true;
+                                    }
+                                }
+                                if attached {
+                                    library::emit_tui_downloads_loaded(&store, &tx).await;
+                                }
+                            });
+                        }
                         self.status_line = sonata_runtime::i18n::fmt_downloaded_track(lang, &title);
                         self.refresh_downloads();
                     }
@@ -1177,11 +1399,15 @@ impl App {
                 }
             }
             AppEvent::CollectionDownloadFinished {
+                collection_id,
                 title,
                 track_ids,
                 saved,
                 errors,
             } => {
+                if let Some(cid) = collection_id {
+                    self.collection_download_tasks.remove(&cid);
+                }
                 for id in track_ids {
                     self.downloading_track_ids.remove(&id);
                 }
@@ -1264,7 +1490,7 @@ impl App {
                     self.sidebar_items.get(self.sidebar_idx),
                     Some(SidebarEntry::LocalSongs)
                 ) {
-                    self.visible_tracks = self.local_scan.tracks.clone();
+                    self.set_visible_tracks_synced(self.local_scan.tracks.clone());
                 }
                 self.status_line = sonata_runtime::i18n::fmt_local_scan_summary(
                     self.config.language,
@@ -1279,7 +1505,7 @@ impl App {
                     if pid.starts_with(sonata_core::playlists::PERSONAL_PLAYLIST_ID_PREFIX) {
                         if let Some(pl) = self.personal_playlists.iter().find(|p| p.id == pid) {
                             self.tracks_heading = format!("[{}] {}", s.personal_tag, pl.name);
-                            self.visible_tracks = pl.tracks.clone();
+                            self.set_visible_tracks_synced(pl.tracks.clone());
                             if self.visible_tracks.is_empty() {
                                 self.track_table_state.select(None);
                             } else if self
@@ -1305,7 +1531,7 @@ impl App {
                 self.tracks_req_id = self.tracks_req_id.wrapping_add(1);
                 self.current_playlist_id = Some(playlist.id.clone());
                 self.tracks_heading = format!("[{}] {}", s.personal_tag, playlist.name);
-                self.visible_tracks = playlist.tracks.clone();
+                self.set_visible_tracks_synced(playlist.tracks.clone());
                 self.track_table_state
                     .select((!self.visible_tracks.is_empty()).then_some(0));
                 self.rebuild_sidebar();
@@ -1351,6 +1577,8 @@ impl App {
                 self.server_artists = artists;
                 self.server_albums = albums;
                 self.server_playlists = playlists;
+                let mut tracks = tracks;
+                self.apply_liked_set_to_tracks(&mut tracks);
                 self.server_tracks = tracks.clone();
                 self.server_folders = folders;
                 if let Some(err) = error {
@@ -1377,6 +1605,61 @@ impl App {
             }
             AppEvent::ScrobbleError(err) => {
                 self.scrobble_last_error = err;
+            }
+            AppEvent::HyprlandWindowReady(addr) => {
+                self.hyprland_probe_inflight = false;
+                if addr.is_some() {
+                    self.hyprland_window = addr;
+                    self.sync_appearance();
+                }
+            }
+            AppEvent::DownloadsStoreOpened { store, target_dir } => {
+                self.download_store = Some(store.clone());
+                self.resolver.set_downloads_store(Some(store));
+                self.enqueue_session_cmd(
+                    sonata_runtime::player::SessionCommand::UpdateStreamSource(
+                        std::sync::Arc::new(self.resolver.clone()),
+                    ),
+                );
+                self.refresh_downloads();
+                let s = sonata_runtime::i18n::strings(self.config.language);
+                self.status_line = format!("{}: {}", s.downloads_dir, target_dir.display());
+            }
+            AppEvent::ConnectApprovalFinished { result } => {
+                let s = sonata_runtime::i18n::strings(self.config.language);
+                match result {
+                    Ok(approved) => {
+                        if let Some(ref handle) = self.connect_handle {
+                            self.connect_paired_devices = handle.paired_devices();
+                            self.connect_pending_pair =
+                                handle.pending_pair_requests().into_iter().next();
+                        }
+                        if approved {
+                            self.status_line = s.connect_pair_approved.to_string();
+                        }
+                    }
+                    Err(safe) => {
+                        self.connect_error = Some(safe.clone());
+                        self.status_line = format!("{}: {safe}", s.connect_pair_failed);
+                    }
+                }
+            }
+            AppEvent::ConnectUnpairFinished { result } => {
+                let s = sonata_runtime::i18n::strings(self.config.language);
+                match result {
+                    Ok(removed) => {
+                        if let Some(ref handle) = self.connect_handle {
+                            self.connect_paired_devices = handle.paired_devices();
+                        }
+                        if removed {
+                            self.status_line = s.connect_device_unpaired.to_string();
+                        }
+                    }
+                    Err(safe) => {
+                        self.connect_error = Some(safe.clone());
+                        self.status_line = format!("{}: {safe}", s.connect_unpair_failed);
+                    }
+                }
             }
             AppEvent::Mpris(cmd) => match cmd {
                 MprisCmd::SetPaused(paused) => {
@@ -1458,11 +1741,24 @@ impl App {
                 .name("sonata-url-open".into())
                 .spawn(move || {
                     #[cfg(target_os = "macos")]
-                    let opener = "open";
-                    #[cfg(not(target_os = "macos"))]
-                    let opener = "xdg-open";
-                    if let Ok(mut child) = std::process::Command::new(opener)
-                        .arg(&url)
+                    let mut cmd = {
+                        let mut c = std::process::Command::new("open");
+                        c.arg(&url);
+                        c
+                    };
+                    #[cfg(target_os = "windows")]
+                    let mut cmd = {
+                        let mut c = std::process::Command::new("rundll32");
+                        c.args(["url.dll,FileProtocolHandler", &url]);
+                        c
+                    };
+                    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+                    let mut cmd = {
+                        let mut c = std::process::Command::new("xdg-open");
+                        c.arg(&url);
+                        c
+                    };
+                    if let Ok(mut child) = cmd
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::null())
@@ -1508,14 +1804,16 @@ impl App {
         self.save_config_async();
         let ytm = self.ytm.clone();
         let lang_code = self.config.language.code();
+        let db_opt = self.cache_db.clone();
         tokio::spawn(async move {
             ytm.set_language(lang_code).await;
+            if let Some(db) = db_opt {
+                let _ = tokio::task::spawn_blocking(move || db.invalidate_playlist(None)).await;
+            }
         });
-        if let Some(db) = &self.cache_db {
-            db.invalidate_playlist(None);
-        }
         if self.config.lyrics_translate {
             self.translated_lyrics = None;
+            self.lyrics_cache_rev = self.lyrics_cache_rev.wrapping_add(1);
             self.refresh_lyrics_transforms();
         }
         self.status_line = format!(
@@ -1557,6 +1855,7 @@ impl App {
     }
 
     pub async fn shutdown_playback_tasks(&mut self) {
+        self.media_cache_maintenance_handle = None;
         self.finalize_listen_stats();
         if let Some(handle) = self.connect_handle.take() {
             handle.shutdown();
@@ -1719,20 +2018,12 @@ impl App {
 
     pub fn unpair_connect_device(&mut self, device_id: &str) {
         if let Some(ref handle) = self.connect_handle {
-            let s = sonata_runtime::i18n::strings(self.config.language);
-            match handle.unpair_device(device_id) {
-                Ok(removed) => {
-                    self.connect_paired_devices = handle.paired_devices();
-                    if removed {
-                        self.status_line = s.connect_device_unpaired.to_string();
-                    }
-                }
-                Err(err) => {
-                    let safe = sensitive_text(&err.to_string());
-                    self.connect_error = Some(safe.clone());
-                    self.status_line = format!("{}: {safe}", s.connect_unpair_failed);
-                }
-            }
+            let task = handle.unpair_device_task(device_id);
+            let tx = self.tx.clone();
+            tokio::spawn(async move {
+                let result = task.await.map_err(|err| sensitive_text(&err.to_string()));
+                let _ = tx.send(AppEvent::ConnectUnpairFinished { result });
+            });
         }
     }
 
@@ -1741,21 +2032,12 @@ impl App {
             return;
         };
         if let Some(ref handle) = self.connect_handle {
-            let s = sonata_runtime::i18n::strings(self.config.language);
-            match handle.approve_pair_request(&pending.request_id) {
-                Ok(approved) => {
-                    self.connect_paired_devices = handle.paired_devices();
-                    self.connect_pending_pair = handle.pending_pair_requests().into_iter().next();
-                    if approved {
-                        self.status_line = s.connect_pair_approved.to_string();
-                    }
-                }
-                Err(err) => {
-                    let safe = sensitive_text(&err.to_string());
-                    self.connect_error = Some(safe.clone());
-                    self.status_line = format!("{}: {safe}", s.connect_pair_failed);
-                }
-            }
+            let task = handle.approve_pair_request_task(&pending.request_id);
+            let tx = self.tx.clone();
+            tokio::spawn(async move {
+                let result = task.await.map_err(|err| sensitive_text(&err.to_string()));
+                let _ = tx.send(AppEvent::ConnectApprovalFinished { result });
+            });
         }
     }
 
@@ -1971,28 +2253,23 @@ impl App {
                 } else {
                     Vec::new()
                 };
-                let Some((filtered, idx)) = filter_tui_transfer_tracks(
-                    tracks,
-                    start_index,
-                    self.config.personal_only_mode,
-                    &self.downloaded_track_ids,
-                    &local_roots,
-                    &self.server_profiles,
-                ) else {
-                    let s = sonata_runtime::i18n::strings(self.config.language);
-                    self.status_line = s.connect_handoff_ignored.to_string();
-                    return;
-                };
-                self.pending_connect_seek = filtered
-                    .get(idx)
-                    .filter(|_| position_secs.is_finite() && position_secs > 0.5)
-                    .map(|t| (t.id.clone(), position_secs.max(0.0)));
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = s.connect_queue_adopted.to_string();
-                self.enqueue_session_cmd(SessionCommand::PlayQueue {
-                    tracks: filtered,
-                    start_index: idx,
-                    push_history: true,
+                let personal_only_mode = self.config.personal_only_mode;
+                let downloaded_track_ids = self.downloaded_track_ids.clone();
+                let server_profiles = self.server_profiles.clone();
+                let tx = self.tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = filter_tui_transfer_tracks(
+                        tracks,
+                        start_index,
+                        personal_only_mode,
+                        &downloaded_track_ids,
+                        &local_roots,
+                        &server_profiles,
+                    );
+                    let _ = tx.send(AppEvent::ConnectTransferQueueReady {
+                        result,
+                        position_secs,
+                    });
                 });
             }
         }
@@ -2371,6 +2648,7 @@ mod tests {
 
         // Rollback on failed YTM mutation restores VLLM row and liked flags.
         app.handle_app_event(AppEvent::LikeMutationFinished {
+            track: track.clone(),
             track_id: track.id.clone(),
             title: track.title.clone(),
             target_liked: false,
@@ -2386,5 +2664,101 @@ mod tests {
             Some(SessionCommand::UpdateTrackLiked { track_id, liked: true })
                 if track_id == "test-track-tui-1"
         ));
+    }
+
+    #[tokio::test]
+    async fn downloads_and_personal_playlist_loads_sync_against_liked_track_ids() {
+        use crate::app::SidebarEntry;
+        use sonata_core::playlists::PersonalPlaylist;
+        use sonata_runtime::downloads::DownloadedTrack;
+
+        let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
+        let mut stale_dl_track = Track {
+            id: "test-track-sync-1".to_string(),
+            title: "Test Track".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            album_id: None,
+            duration_secs: Some(180),
+            thumbnail_url: None,
+            source: ProviderSource::YouTubeMusic,
+            liked: true,
+            is_explicit: false,
+            set_video_id: None,
+            audio_badge: None,
+        };
+        let liked_track = Track {
+            id: "test-track-sync-2".to_string(),
+            liked: false,
+            ..stale_dl_track.clone()
+        };
+        app.liked_track_ids.insert(liked_track.id.clone());
+
+        // Simulate Downloads view active while receiving DownloadsLoaded with stale liked flags.
+        app.sidebar_items = vec![SidebarEntry::Downloads];
+        app.sidebar_idx = 0;
+        app.current_playlist_id = Some("SONATA:DOWNLOADS".to_string());
+        app.handle_app_event(AppEvent::DownloadsLoaded {
+            tracks: vec![
+                DownloadedTrack {
+                    track_id: stale_dl_track.id.clone(),
+                    source: ProviderSource::YouTubeMusic,
+                    title: stale_dl_track.title.clone(),
+                    artist: stale_dl_track.artist.clone(),
+                    album: stale_dl_track.album.clone(),
+                    duration_secs: Some(180),
+                    audio_path: std::path::PathBuf::from("/tmp/test-1.m4a"),
+                    relative_path: "audio/test-1.m4a".to_string(),
+                    file_size_bytes: 1024,
+                    audio_badge: "AAC".to_string(),
+                    bitrate_kbps: Some(256),
+                    container: "m4a".to_string(),
+                    artwork_url: None,
+                    artwork_path: None,
+                    collection_id: None,
+                    collection_title: None,
+                    downloaded_at: 1,
+                    last_played_at: 1,
+                },
+                DownloadedTrack {
+                    track_id: liked_track.id.clone(),
+                    source: ProviderSource::YouTubeMusic,
+                    title: liked_track.title.clone(),
+                    artist: liked_track.artist.clone(),
+                    album: liked_track.album.clone(),
+                    duration_secs: Some(180),
+                    audio_path: std::path::PathBuf::from("/tmp/test-2.m4a"),
+                    relative_path: "audio/test-2.m4a".to_string(),
+                    file_size_bytes: 1024,
+                    audio_badge: "AAC".to_string(),
+                    bitrate_kbps: Some(256),
+                    container: "m4a".to_string(),
+                    artwork_url: None,
+                    artwork_path: None,
+                    collection_id: None,
+                    collection_title: None,
+                    downloaded_at: 1,
+                    last_played_at: 1,
+                },
+            ],
+            collections: Vec::new(),
+            synced_collection_ids: std::collections::HashSet::new(),
+            total_bytes: 2048,
+        });
+        assert!(!app.visible_tracks[0].liked);
+        assert!(app.visible_tracks[1].liked);
+
+        // Simulate Personal Playlist view receiving PersonalPlaylistsLoaded.
+        stale_dl_track.liked = true;
+        app.current_playlist_id = Some("personal:test-1".to_string());
+        app.handle_app_event(AppEvent::PersonalPlaylistsLoaded(vec![PersonalPlaylist {
+            id: "personal:test-1".to_string(),
+            name: "Test Mix".to_string(),
+            tracks: vec![stale_dl_track, liked_track],
+            created_at_epoch_secs: 1,
+            updated_at_epoch_secs: 1,
+        }]));
+        assert!(!app.visible_tracks[0].liked);
+        assert!(app.visible_tracks[1].liked);
     }
 }

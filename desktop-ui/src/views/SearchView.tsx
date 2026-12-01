@@ -1,32 +1,67 @@
 import { Play, Search } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { ArtworkImage } from "@/components/ArtworkImage";
 import { MediaCard } from "@/components/MediaCard";
 import { TrackRow } from "@/components/TrackRow";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getStrings } from "@/lib/i18n";
+import { createDebouncedCallback } from "@/lib/timing";
 import { useSonataStore } from "@/store/useSonataStore";
 
 export function SearchView() {
-  const snapshot = useSonataStore((s) => s.snapshot);
+  const {
+    language,
+    searchQuery,
+    searchRich,
+    searchResults,
+    searchLoading,
+    searchSuggestions,
+    recentSearches,
+  } = useSonataStore(
+    useShallow((s) => ({
+      language: s.snapshot.config.language,
+      searchQuery: s.snapshot.search_query,
+      searchRich: s.snapshot.search_rich,
+      searchResults: s.snapshot.search_results,
+      searchLoading: s.snapshot.search_loading,
+      searchSuggestions: s.snapshot.search_suggestions,
+      recentSearches: s.snapshot.recent_searches,
+    })),
+  );
   const dispatch = useSonataStore((s) => s.dispatch);
-  const [query, setQuery] = useState(snapshot.search_query);
-  const t = getStrings(snapshot.config.language);
+  const [query, setQuery] = useState(searchQuery);
+  const t = getStrings(language);
+
+  const debouncedSuggest = useMemo(
+    () =>
+      createDebouncedCallback((q: string) => {
+        void dispatch({ type: "FetchSearchSuggestions", query: q });
+      }, 200),
+    [dispatch],
+  );
+
+  useEffect(() => () => debouncedSuggest.cancel(), [debouncedSuggest]);
+
+  useEffect(() => {
+    setQuery(searchQuery);
+  }, [searchQuery]);
 
   const runSearch = (q: string) => {
     const trimmed = q.trim();
     if (!trimmed) return;
+    debouncedSuggest.cancel();
     setQuery(trimmed);
     void dispatch({ type: "Search", query: trimmed });
   };
 
   const songs =
-    snapshot.search_rich.songs.length > 0
-      ? snapshot.search_rich.songs
-      : snapshot.search_results;
-  const topTrack = snapshot.search_rich.top_track || songs[0];
-  const topCard = snapshot.search_rich.top_result;
+    searchRich.songs.length > 0
+      ? searchRich.songs
+      : searchResults;
+  const topTrack = searchRich.top_track || songs[0];
+  const topCard = searchRich.top_result;
 
   return (
     <div className="sonata-scroll h-full overflow-y-auto px-5 @md:px-8 pt-5 pb-36 flex flex-col gap-6">
@@ -44,9 +79,12 @@ export function SearchView() {
             autoFocus
             value={query}
             onChange={(e) => {
-              setQuery(e.target.value);
-              if (e.target.value.trim().length > 1) {
-                void dispatch({ type: "FetchSearchSuggestions", query: e.target.value });
+              const next = e.target.value;
+              setQuery(next);
+              if (next.trim().length > 1) {
+                debouncedSuggest.call(next);
+              } else {
+                debouncedSuggest.cancel();
               }
             }}
             placeholder={t.searchPlaceholder}
@@ -59,13 +97,13 @@ export function SearchView() {
       </form>
 
       {/* Suggestions & Recent Searches */}
-      {!snapshot.search_loading &&
+      {!searchLoading &&
         songs.length === 0 &&
-        (snapshot.search_suggestions.length > 0 || snapshot.recent_searches.length > 0) && (
+        (searchSuggestions.length > 0 || recentSearches.length > 0) && (
           <div className="space-y-4">
-            {snapshot.search_suggestions.length > 0 && (
+            {searchSuggestions.length > 0 && (
               <div className="flex flex-wrap gap-2">
-                {snapshot.search_suggestions.map((sug) => (
+                {searchSuggestions.map((sug) => (
                   <button
                     key={sug}
                     type="button"
@@ -77,13 +115,13 @@ export function SearchView() {
                 ))}
               </div>
             )}
-            {snapshot.recent_searches.length > 0 && (
+            {recentSearches.length > 0 && (
               <div>
                 <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
                   {t.recentSearches}
                 </h2>
                 <div className="flex flex-wrap gap-2">
-                  {snapshot.recent_searches.map((recent) => (
+                  {recentSearches.map((recent) => (
                     <button
                       key={recent}
                       type="button"
@@ -99,13 +137,13 @@ export function SearchView() {
           </div>
         )}
 
-      {snapshot.search_loading ? (
+      {searchLoading ? (
         <div className="py-12 text-sm text-[var(--ink-muted)]">{t.searching}</div>
       ) : (
         (songs.length > 0 ||
           topCard ||
-          snapshot.search_rich.albums.length > 0 ||
-          snapshot.search_rich.artists.length > 0) && (
+          searchRich.albums.length > 0 ||
+          searchRich.artists.length > 0) && (
           <div className="space-y-6">
             {/* Top Result Banner */}
             {(topCard || topTrack) && (
@@ -154,13 +192,13 @@ export function SearchView() {
               <TabsList>
                 <TabsTrigger value="songs">{t.songs} ({songs.length})</TabsTrigger>
                 <TabsTrigger value="albums">
-                  {t.albums} ({snapshot.search_rich.albums.length})
+                  {t.albums} ({searchRich.albums.length})
                 </TabsTrigger>
                 <TabsTrigger value="artists">
-                  {t.artists} ({snapshot.search_rich.artists.length})
+                  {t.artists} ({searchRich.artists.length})
                 </TabsTrigger>
                 <TabsTrigger value="playlists">
-                  {t.playlists} ({snapshot.search_rich.playlists.length})
+                  {t.playlists} ({searchRich.playlists.length})
                 </TabsTrigger>
               </TabsList>
 
@@ -179,7 +217,7 @@ export function SearchView() {
 
               <TabsContent value="albums">
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-3">
-                  {snapshot.search_rich.albums.map((card) => (
+                  {searchRich.albums.map((card) => (
                     <MediaCard key={card.id} card={card} layout="grid" />
                   ))}
                 </div>
@@ -187,7 +225,7 @@ export function SearchView() {
 
               <TabsContent value="artists">
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-3">
-                  {snapshot.search_rich.artists.map((card) => (
+                  {searchRich.artists.map((card) => (
                     <MediaCard key={card.id} card={card} layout="grid" />
                   ))}
                 </div>
@@ -195,7 +233,7 @@ export function SearchView() {
 
               <TabsContent value="playlists">
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-3">
-                  {snapshot.search_rich.playlists.map((card) => (
+                  {searchRich.playlists.map((card) => (
                     <MediaCard key={card.id} card={card} layout="grid" />
                   ))}
                 </div>

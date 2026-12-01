@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -148,17 +147,17 @@ internal fun MoodCategoryScreen(
                                     contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
                                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 ) {
-                                    items(
+                                    itemsIndexed(
                                         items = cards,
-                                        key = { card -> "mc_${card.kind}_${card.id}_${card.title}" },
-                                        contentType = { card ->
+                                        key = { idx, card -> "mc_${idx}_${card.kind}_${card.id}_${card.title}" },
+                                        contentType = { _, card ->
                                             when {
                                                 isVideoShelf -> "mood_video_card"
                                                 card.kind == AndroidHomeCardKind.ARTIST -> "mood_artist_card"
                                                 else -> "mood_editorial_card"
                                             }
                                         },
-                                    ) { card ->
+                                    ) { _, card ->
                                         val current = activeTrackId != null && card.track?.id == activeTrackId
                                         when {
                                             isVideoShelf -> VideoShelfCard(

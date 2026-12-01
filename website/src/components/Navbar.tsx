@@ -67,7 +67,7 @@ export function Navbar({
           </Badge>
         </div>
 
-        <nav aria-label="Primary" className="hidden items-center gap-1 md:flex">
+        <nav aria-label={t.nav.primaryNavLabel} className="hidden items-center gap-1 md:flex">
           {navItems.map((item) => (
             <a
               key={item.href}
@@ -85,7 +85,7 @@ export function Navbar({
             variant="ghost"
             size="sm"
             onClick={onCycleLocale}
-            aria-label={t.nav.switchLanguage}
+            aria-label={`${t.nav.switchLanguage}: ${locale.toUpperCase()}`}
             className="min-h-11 px-3 font-mono uppercase"
           >
             <Globe data-icon="inline-start" />
@@ -138,7 +138,7 @@ export function Navbar({
                 <SheetTitle>{t.nav.menuTitle}</SheetTitle>
                 <SheetDescription>{t.nav.menuDescription}</SheetDescription>
               </SheetHeader>
-              <nav aria-label="Mobile" className="flex flex-col gap-1">
+              <nav aria-label={t.nav.mobileNavLabel} className="flex flex-col gap-1">
                 {navItems.map((item) => (
                   <SheetClose asChild key={item.href}>
                     <a

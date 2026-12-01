@@ -31,9 +31,10 @@ use sonata_core::providers::Track;
 use sonata_core::redaction::sensitive_text;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use tokio::io::AsyncReadExt as _;
 
 /// Maximum audio window duration decoded by `ffmpeg` for Automix analysis.
 pub const AUTOMIX_DECODE_WINDOW_SECS: f64 = 45.0;
@@ -42,7 +43,115 @@ const UMXHQ_SAMPLE_RATE: u32 = 44_100;
 const BEAT_THIS_SAMPLE_RATE: u32 = 22_050;
 // 45s * 44100 Hz * 2 channels * 4 bytes = ~15.9 MiB; cap at 24 MiB as a safety guard.
 const MAX_FFMPEG_PCM_BYTES: usize = 24 * 1024 * 1024;
+const MAX_FFMPEG_STDERR_BYTES: usize = 64 * 1024;
+const MAX_AUTOMIX_HTTP_FETCH_BYTES: usize = 64 * 1024 * 1024;
 const ORT_INTRA_THREADS: usize = 2;
+static AUTOMIX_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct AutomixTempFileGuard {
+    path: PathBuf,
+}
+
+impl Drop for AutomixTempFileGuard {
+    fn drop(&mut self) {
+        let path = std::mem::take(&mut self.path);
+        if path.as_os_str().is_empty() {
+            return;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(move || {
+                let _ = std::fs::remove_file(&path);
+            });
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+fn shared_automix_stream_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(FFMPEG_DECODE_TIMEOUT)
+            .connect_timeout(Duration::from_secs(6))
+            .pool_max_idle_per_host(4)
+            .pool_idle_timeout(Duration::from_secs(60))
+            .build()
+            .expect("failed building Automix HTTP client")
+    })
+}
+
+async fn fetch_authenticated_stream_to_private_temp(
+    url: &str,
+    headers: &[(String, String)],
+) -> Result<(PathBuf, AutomixTempFileGuard), String> {
+    let trimmed = url.trim();
+    if trimmed.starts_with("http://") {
+        sonata_core::providers::servers::validate_url_transport(trimmed, true, !headers.is_empty())
+            .await
+            .map_err(|e| sensitive_text(&e.to_string()))?;
+    }
+    let client = shared_automix_stream_http_client();
+    let mut req = client.get(trimmed);
+    for (k, v) in headers {
+        let key = k.trim();
+        if key.is_empty() || key.contains(['\r', '\n', '\0']) || v.contains(['\r', '\n', '\0']) {
+            return Err("invalid control character in HTTP header".to_string());
+        }
+        req = req.header(key, v.as_str());
+    }
+    let mut resp = req
+        .send()
+        .await
+        .map_err(|err| sensitive_text(&format!("Automix stream HTTP request failed: {err}")))?;
+    if !resp.status().is_success() {
+        return Err(format!("Automix stream HTTP {}", resp.status()));
+    }
+    if resp
+        .content_length()
+        .is_some_and(|len| len > MAX_AUTOMIX_HTTP_FETCH_BYTES as u64)
+    {
+        return Err("Automix stream exceeded size limit".to_string());
+    }
+
+    let tmp_dir = crate::config::AppConfig::cache_dir().join("automix_tmp");
+    let dir_clone = tmp_dir.clone();
+    tokio::task::spawn_blocking(move || sonata_core::auth::ensure_private_dir(&dir_clone))
+        .await
+        .map_err(|err| format!("Automix temp dir task failed: {err}"))?
+        .map_err(|err| format!("Automix temp dir creation failed: {err}"))?;
+    let seq = AUTOMIX_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = tmp_dir.join(format!("stream-{}-{seq}.bin", std::process::id()));
+    let guard = AutomixTempFileGuard {
+        path: tmp_path.clone(),
+    };
+    let open_path = tmp_path.clone();
+    let std_file =
+        tokio::task::spawn_blocking(move || sonata_core::auth::create_private_file(&open_path))
+            .await
+            .map_err(|err| format!("Automix temp file task failed: {err}"))?
+            .map_err(|err| format!("Automix temp file creation failed: {err}"))?;
+    let mut file = tokio::fs::File::from_std(std_file);
+    let mut written = 0usize;
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|err| sensitive_text(&format!("Automix stream read failed: {err}")))?
+    {
+        written = written.saturating_add(chunk.len());
+        if written > MAX_AUTOMIX_HTTP_FETCH_BYTES {
+            return Err("Automix stream exceeded size limit".to_string());
+        }
+        tokio::io::AsyncWriteExt::write_all(&mut file, &chunk)
+            .await
+            .map_err(|err| format!("Automix temp write failed: {err}"))?;
+    }
+    tokio::io::AsyncWriteExt::flush(&mut file)
+        .await
+        .map_err(|err| format!("Automix temp flush failed: {err}"))?;
+    Ok((tmp_path, guard))
+}
 
 struct OrtRuntimeHandle {
     env: Environment,
@@ -404,31 +513,57 @@ pub async fn decode_audio_window_ffmpeg(
     let (window_start_secs, window_duration_secs) =
         compute_analysis_window(duration_secs, is_outro);
 
+    let is_http = trimmed.starts_with("http://") || trimmed.starts_with("https://");
+    let validated_headers = format_ffmpeg_headers(headers)?;
+    let mut _temp_guard: Option<AutomixTempFileGuard> = None;
+    let (effective_input, protocol_whitelist) = if is_http && validated_headers.is_some() {
+        // Download credentialed HTTP(S) streams into a 0o600 temp file so secrets never enter argv.
+        let (tmp_path, guard) =
+            fetch_authenticated_stream_to_private_temp(trimmed, headers).await?;
+        _temp_guard = Some(guard);
+        (tmp_path.to_string_lossy().into_owned(), "file,pipe")
+    } else if is_http {
+        let wl = if trimmed.starts_with("http://") {
+            sonata_core::providers::servers::validate_url_transport(trimmed, true, false)
+                .await
+                .map_err(|e| sensitive_text(&e.to_string()))?;
+            "http,https,tls,tcp"
+        } else {
+            "https,tls,tcp"
+        };
+        (trimmed.to_string(), wl)
+    } else {
+        (trimmed.to_string(), "file,pipe")
+    };
+
     let ffmpeg_bin = resolve_distro_binary("ffmpeg");
     let mut std_cmd = std::process::Command::new(&ffmpeg_bin);
     configure_background_std_command(&mut std_cmd);
-    std_cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
-
-    let is_http = trimmed.starts_with("http://") || trimmed.starts_with("https://");
-    if is_http {
-        if let Some(header_blob) = format_ffmpeg_headers(headers)? {
-            std_cmd.arg("-headers").arg(header_blob);
-        }
-    }
+    std_cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-enable_drefs",
+        "0",
+        "-protocol_whitelist",
+        protocol_whitelist,
+    ]);
 
     if window_start_secs >= 0.05 {
         std_cmd.arg("-ss").arg(format!("{window_start_secs:.3}"));
     }
-    std_cmd.arg("-t").arg(format!("{window_duration_secs:.3}"));
 
-    let input_arg = if !trimmed.contains("://") && trimmed.starts_with('-') {
-        format!("./{trimmed}")
+    let input_arg = if !effective_input.contains("://") && effective_input.starts_with('-') {
+        format!("./{effective_input}")
     } else {
-        trimmed.to_string()
+        effective_input
     };
     std_cmd
         .arg("-i")
         .arg(input_arg)
+        .arg("-t")
+        .arg(format!("{window_duration_secs:.3}"))
         .args([
             "-vn", "-sn", "-dn", "-ac", "2", "-ar", "44100", "-f", "f32le", "pipe:1",
         ])
@@ -439,28 +574,60 @@ pub async fn decode_audio_window_ffmpeg(
     let mut cmd = tokio::process::Command::from(std_cmd);
     cmd.kill_on_drop(true);
 
-    let output = tokio::time::timeout(FFMPEG_DECODE_TIMEOUT, cmd.output())
-        .await
-        .map_err(|_| "ffmpeg Automix PCM decode timed out".to_string())?
+    let mut child = cmd
+        .spawn()
         .map_err(|err| sensitive_text(&format!("failed to spawn ffmpeg ({ffmpeg_bin}): {err}")))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "ffmpeg stdout unavailable".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "ffmpeg stderr unavailable".to_string())?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(sensitive_text(&format!(
-            "ffmpeg Automix PCM decode failed ({}): {}",
-            output.status,
-            stderr.trim()
-        )));
-    }
+    let decode_fut = async {
+        let mut stdout_buf = Vec::new();
+        let mut stderr_buf = Vec::new();
+        let out_fut = async {
+            let mut reader = stdout.take(MAX_FFMPEG_PCM_BYTES as u64);
+            let res = reader.read_to_end(&mut stdout_buf).await;
+            drop(reader);
+            res
+        };
+        let err_fut = async {
+            let mut reader = stderr.take(MAX_FFMPEG_STDERR_BYTES as u64);
+            let res = reader.read_to_end(&mut stderr_buf).await;
+            drop(reader);
+            res
+        };
+        let (out_res, err_res, status_res) = tokio::join!(out_fut, err_fut, child.wait());
+        let _ = out_res.map_err(|err| sensitive_text(&format!("ffmpeg stdout error: {err}")))?;
+        let _ = err_res;
+        let status =
+            status_res.map_err(|err| sensitive_text(&format!("ffmpeg wait error: {err}")))?;
+        if !status.success() {
+            let stderr_text = String::from_utf8_lossy(&stderr_buf);
+            return Err(sensitive_text(&format!(
+                "ffmpeg Automix PCM decode failed ({status}): {}",
+                stderr_text.trim()
+            )));
+        }
+        Ok(stdout_buf)
+    };
 
-    let capped_len = output.stdout.len().min(MAX_FFMPEG_PCM_BYTES);
+    let stdout_bytes = tokio::time::timeout(FFMPEG_DECODE_TIMEOUT, decode_fut)
+        .await
+        .map_err(|_| "ffmpeg Automix PCM decode timed out".to_string())??;
+
+    let capped_len = stdout_bytes.len().min(MAX_FFMPEG_PCM_BYTES);
     let aligned_len = (capped_len / 8) * 8;
     if aligned_len == 0 {
         return Err("ffmpeg returned zero audio frames for Automix decode".to_string());
     }
 
     let mut stereo_44100 = Vec::with_capacity(aligned_len / 4);
-    let (chunks, _) = output.stdout[..aligned_len].as_chunks::<4>();
+    let (chunks, _) = stdout_bytes[..aligned_len].as_chunks::<4>();
     for &chunk in chunks {
         let sample = f32::from_le_bytes(chunk);
         stereo_44100.push(if sample.is_finite() { sample } else { 0.0 });
@@ -650,18 +817,22 @@ impl AutomixService {
     }
 
     /// Downloads and SHA-256-verifies the Automix ONNX models into `models_dir`.
-    pub async fn download_models(
-        &self,
-        http: &reqwest::Client,
-    ) -> Result<AutomixModelsStatus, String> {
+    pub async fn download_models(&self) -> Result<AutomixModelsStatus, String> {
+        struct DownloadingGuard<'a>(&'a AtomicBool);
+        impl Drop for DownloadingGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+
         if self.downloading.swap(true, Ordering::AcqRel) {
             return Ok(self.models_status());
         }
+        let _guard = DownloadingGuard(&self.downloading);
         if let Ok(mut err) = self.last_error.lock() {
             *err = None;
         }
-        let res = download_automix_models(http, &self.models_dir, None).await;
-        self.downloading.store(false, Ordering::Release);
+        let res = download_automix_models(&self.models_dir, None).await;
         match res {
             Ok(status) => Ok(status),
             Err(err) => {

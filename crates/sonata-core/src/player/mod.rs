@@ -76,6 +76,15 @@ impl RepeatMode {
         }
     }
 
+    /// Returns the stable i18n lookup key for this repeat mode.
+    pub const fn i18n_key(self) -> &'static str {
+        match self {
+            Self::Off => "repeat_mode_off",
+            Self::All => "repeat_mode_all",
+            Self::One => "repeat_mode_one",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "Off",
@@ -116,7 +125,7 @@ impl PlaybackState {
             volume,
             shuffle: false,
             repeat: RepeatMode::Off,
-            stream_badge: "Idle".to_string(),
+            stream_badge: String::new(),
             loading_track: false,
             active_stream: None,
             base_stream: None,
@@ -215,15 +224,18 @@ impl PlaybackState {
             return Some(cur);
         }
         if self.shuffle && self.queue.len() > 1 {
-            // Deterministic-free fast pseudo-random index distinct from current
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos() as usize)
-                .unwrap_or(1);
-            let mut next = nanos % self.queue.len();
-            if next == cur {
-                next = (cur + 1) % self.queue.len();
-            }
+            let others = self.queue.len() - 1;
+            let mut rand_bytes = [0u8; 8];
+            let raw = if getrandom::fill(&mut rand_bytes).is_ok() {
+                u64::from_le_bytes(rand_bytes) as usize
+            } else {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.subsec_nanos() as usize)
+                    .unwrap_or(1)
+            };
+            let pick = raw % others;
+            let next = if pick >= cur { pick + 1 } else { pick };
             return Some(next);
         }
         if cur + 1 < self.queue.len() {
@@ -292,5 +304,14 @@ mod tests {
         st.commit_play(peek1, true);
         assert_eq!(st.current_index, Some(peek1));
         assert_eq!(st.pop_prev_index(), Some(0));
+
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..48 {
+            st.clear_upcoming();
+            let candidate = st.next_index().expect("shuffle next");
+            assert_ne!(candidate, peek1);
+            seen.insert(candidate);
+        }
+        assert!(seen.len() >= 2);
     }
 }

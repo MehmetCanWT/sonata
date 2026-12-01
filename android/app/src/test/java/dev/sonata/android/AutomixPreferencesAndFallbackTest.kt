@@ -9,6 +9,8 @@ import dev.sonata.android.playback.AndroidAutomixEngine
 import dev.sonata.android.playback.AutomixPcmDecoder
 import dev.sonata.android.playback.DecodedAutomixPcmWindow
 import dev.sonata.android.playback.OrtAutomixRunner
+import dev.sonata.android.playback.asLittleEndianFloatBuffer
+import dev.sonata.android.playback.toLittleEndianBytes
 import dev.sonata.android.ui.i18n.resolveSonataStrings
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -152,7 +154,7 @@ class AutomixPreferencesAndFallbackTest {
                     error("synthetic ORT inference failure")
                 }
 
-                override fun runUmxhqVocals(modelFile: File, stft: AndroidUmxhqStft): List<Float> {
+                override fun runUmxhqVocals(modelFile: File, stft: AndroidUmxhqStft): ByteArray {
                     error("synthetic ORT inference failure")
                 }
             }
@@ -164,8 +166,8 @@ class AutomixPreferencesAndFallbackTest {
                     isOutro: Boolean,
                     knownDurationSecs: Double?,
                 ): DecodedAutomixPcmWindow = DecodedAutomixPcmWindow(
-                    mono22050 = List(22_050) { 0.1f },
-                    stereo44100 = List(44_100 * 2) { 0.1f },
+                    mono22050 = FloatArray(22_050) { 0.1f },
+                    stereo44100 = FloatArray(44_100 * 2) { 0.1f },
                     windowStartSecs = if (isOutro) 135.0 else 0.0,
                     windowDurationSecs = 45.0,
                     fullDurationSecs = 180.0,
@@ -255,9 +257,14 @@ class AutomixPreferencesAndFallbackTest {
                     return List(frames) { 0f } to List(frames) { 0f }
                 }
 
-                override fun runUmxhqVocals(modelFile: File, stft: AndroidUmxhqStft): List<Float> {
+                override fun runUmxhqVocals(modelFile: File, stft: AndroidUmxhqStft): ByteArray {
                     ortCalls += 1
-                    return List(stft.data.size) { 0.05f }
+                    val count = stft.data.size / 4
+                    val out = FloatArray(count) { 0.05f }
+                    val encoded = out.toLittleEndianBytes()
+                    val decoded = encoded.asLittleEndianFloatBuffer()
+                    assertEquals(count, decoded.remaining())
+                    return encoded
                 }
             }
             val fakeDecoder = object : AutomixPcmDecoder {
@@ -268,8 +275,8 @@ class AutomixPreferencesAndFallbackTest {
                     isOutro: Boolean,
                     knownDurationSecs: Double?,
                 ): DecodedAutomixPcmWindow = DecodedAutomixPcmWindow(
-                    mono22050 = List(22_050) { 0.1f },
-                    stereo44100 = List(44_100 * 2) { 0.1f },
+                    mono22050 = FloatArray(22_050) { 0.1f },
+                    stereo44100 = FloatArray(44_100 * 2) { 0.1f },
                     windowStartSecs = if (isOutro) 135.0 else 0.0,
                     windowDurationSecs = 45.0,
                     fullDurationSecs = 180.0,

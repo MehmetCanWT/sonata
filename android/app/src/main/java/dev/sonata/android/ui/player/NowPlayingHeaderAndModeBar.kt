@@ -61,7 +61,7 @@ import androidx.media3.common.Player
 import dev.sonata.android.LocalNowPlayingExtras
 import dev.sonata.android.PlaybackClockState
 import dev.sonata.android.R
-import dev.sonata.android.SonataUiState
+import dev.sonata.android.viewmodel.PlaybackUiState
 import dev.sonata.android.SquirclePillShape
 import dev.sonata.android.data.AudioPipelineBus
 import dev.sonata.android.formatDurationMs
@@ -159,7 +159,9 @@ internal fun NowPlayingTopHandleAndModeBar(
 
 @Composable
 internal fun NowPlayingActionRowBlock(
-    state: SonataUiState,
+    showLyrics: Boolean,
+    shuffleEnabled: Boolean,
+    repeatMode: Int,
     showQueue: Boolean,
     compact: Boolean = false,
     onToggleLyrics: () -> Unit,
@@ -179,7 +181,7 @@ internal fun NowPlayingActionRowBlock(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ActionCutoutTile(
-            active = state.showLyrics,
+            active = showLyrics,
             onClick = onToggleLyrics,
         ) {
             Icon(
@@ -207,7 +209,7 @@ internal fun NowPlayingActionRowBlock(
                     Icon(
                         imageVector = SonataIcons.Shuffle,
                         contentDescription = LocalSonataStrings.current.shuffle,
-                        tint = if (state.shuffleEnabled) themeAccent else Color.White.copy(alpha = 0.72f),
+                        tint = if (shuffleEnabled) themeAccent else Color.White.copy(alpha = 0.72f),
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -216,17 +218,17 @@ internal fun NowPlayingActionRowBlock(
                     modifier = Modifier.size(32.dp),
                 ) {
                     Icon(
-                        imageVector = if (state.repeatMode == Player.REPEAT_MODE_ONE) {
+                        imageVector = if (repeatMode == Player.REPEAT_MODE_ONE) {
                             SonataIcons.RepeatOne
                         } else {
                             SonataIcons.Repeat
                         },
-                        contentDescription = when (state.repeatMode) {
+                        contentDescription = when (repeatMode) {
                             Player.REPEAT_MODE_ALL -> LocalSonataStrings.current.repeatAll
                             Player.REPEAT_MODE_ONE -> LocalSonataStrings.current.repeatOne
                             else -> LocalSonataStrings.current.repeatOff
                         },
-                        tint = if (state.repeatMode != Player.REPEAT_MODE_OFF) {
+                        tint = if (repeatMode != Player.REPEAT_MODE_OFF) {
                             themeAccent
                         } else {
                             Color.White.copy(alpha = 0.72f)
@@ -416,7 +418,8 @@ internal fun NowPlayingProgressSection(
 
 @Composable
 internal fun NowPlayingScrubberAndTransportBlock(
-    state: SonataUiState,
+    playbackState: PlaybackUiState,
+    showLyrics: Boolean = false,
     clock: PlaybackClockState,
     showQueue: Boolean,
     includeActions: Boolean = true,
@@ -436,9 +439,9 @@ internal fun NowPlayingScrubberAndTransportBlock(
 ) {
     NowPlayingProgressSection(
         clock = clock,
-        isBuffering = state.isBuffering,
-        isUpgradingQuality = state.isUpgradingQuality,
-        streamBadge = state.streamBadge,
+        isBuffering = playbackState.isBuffering,
+        isUpgradingQuality = playbackState.isUpgradingQuality,
+        streamBadge = playbackState.streamBadge,
         onScrubbingChanged = onScrubbingChanged,
         onSeekFraction = onSeekFraction,
     )
@@ -447,8 +450,8 @@ internal fun NowPlayingScrubberAndTransportBlock(
         Spacer(Modifier.height(transportTopGap))
     }
 
-    val hasPrevious by remember(state.activeTrack, state.repeatMode, state.queueIndex, clock) {
-        derivedStateOf { state.hasPrevious(clock.positionMs) }
+    val hasPrevious by remember(playbackState.activeTrack, playbackState.repeatMode, playbackState.queueIndex, clock) {
+        derivedStateOf { playbackState.hasPrevious(clock.positionMs) }
     }
     val sideButtonSize = if (compactTransport) 44.dp else 64.dp
     val sideIconSize = if (compactTransport) 34.dp else 53.dp
@@ -475,7 +478,7 @@ internal fun NowPlayingScrubberAndTransportBlock(
             )
         }
 
-        if (state.isBuffering) {
+        if (playbackState.isBuffering) {
             Box(
                 modifier = Modifier.size(playButtonSize),
                 contentAlignment = Alignment.Center,
@@ -493,9 +496,9 @@ internal fun NowPlayingScrubberAndTransportBlock(
             ) {
                 Icon(
                     painter = painterResource(
-                        if (state.isPlaying) R.drawable.ic_player_pause else R.drawable.ic_player_play
+                        if (playbackState.isPlaying) R.drawable.ic_player_pause else R.drawable.ic_player_play
                     ),
-                    contentDescription = if (state.isPlaying) LocalSonataStrings.current.pause else LocalSonataStrings.current.play,
+                    contentDescription = if (playbackState.isPlaying) LocalSonataStrings.current.pause else LocalSonataStrings.current.play,
                     tint = Color.White,
                     modifier = Modifier.size(playIconSize),
                 )
@@ -504,13 +507,13 @@ internal fun NowPlayingScrubberAndTransportBlock(
 
         IconButton(
             onClick = onNext,
-            enabled = state.hasNext,
+            enabled = playbackState.hasNext,
             modifier = Modifier.size(sideButtonSize),
         ) {
             Icon(
                 painter = painterResource(R.drawable.ic_player_next),
                 contentDescription = LocalSonataStrings.current.next,
-                tint = if (state.hasNext) Color.White else Color.White.copy(alpha = 0.35f),
+                tint = if (playbackState.hasNext) Color.White else Color.White.copy(alpha = 0.35f),
                 modifier = Modifier
                     .size(sideIconSize)
                     .graphicsLayer { scaleY = 0.85f },
@@ -560,7 +563,9 @@ internal fun NowPlayingScrubberAndTransportBlock(
             Spacer(Modifier.height(transportBottomGap))
         }
         NowPlayingActionRowBlock(
-            state = state,
+            showLyrics = showLyrics,
+            shuffleEnabled = playbackState.shuffleEnabled,
+            repeatMode = playbackState.repeatMode,
             showQueue = showQueue,
             onToggleLyrics = onToggleLyrics,
             onToggleQueue = onToggleQueue,
@@ -668,7 +673,7 @@ internal fun CurrentLyricStrip(
                     label = "liveLyricStripLine",
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clipToBounds(),
+                        .padding(vertical = 2.dp),
                 ) { idx ->
                     val activeLine = lyrics.getOrNull(idx)
                     if (activeLine != null) {
@@ -697,6 +702,8 @@ internal fun CurrentLyricStrip(
                             uncommittedColor = Color(0xFF98989F).copy(alpha = 0.42f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            glowBlurRadiusPx = 10f,
+                            glowBleedDp = 8.dp,
                         )
                     }
                 }

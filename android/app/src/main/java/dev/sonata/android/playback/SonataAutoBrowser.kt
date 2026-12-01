@@ -38,6 +38,11 @@ class SonataAutoBrowser(
 
     private object EmptyAutoDataProvider : AutoDataProvider
 
+    fun clearProviders() {
+        dataProvider = EmptyAutoDataProvider
+        stringsProvider = { ecosystemStrings(AppLanguage.SYSTEM) }
+    }
+
     fun getRootItem(): MediaItem {
         val strings = stringsProvider()
         return buildFolderItem(

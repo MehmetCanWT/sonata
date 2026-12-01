@@ -214,6 +214,24 @@ fn print_help() {
     );
 }
 
+fn dispatch_term_event(app: &mut App, ev: Event, had_resize: &mut bool) -> bool {
+    match ev {
+        Event::Key(key) if key.kind == KeyEventKind::Press => {
+            input::handle_key(app, key);
+            true
+        }
+        Event::Mouse(mouse) => {
+            input::handle_mouse(app, mouse);
+            true
+        }
+        Event::Resize(_, _) => {
+            *had_resize = true;
+            true
+        }
+        _ => false,
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -333,7 +351,10 @@ async fn main() -> Result<()> {
         );
         let needs_fast_tick = app.fx.is_running()
             || app.is_lyrics_scrolling()
-            || (playing && !app.anim_art_frames.is_empty())
+            || (playing
+                && !app.anim_art_frames.is_empty()
+                && app.config.motion_covers
+                && !app.config.reduce_motion)
             || (playing && has_synced_lyrics);
 
         tokio::select! {
@@ -373,19 +394,25 @@ async fn main() -> Result<()> {
                 app.sync_kitty_artwork();
             }
             Some(ev) = term_rx.recv() => {
-                match ev {
-                    Event::Key(key) if key.kind == KeyEventKind::Press => {
-                        input::handle_key(&mut app, key);
+                let mut had_resize = false;
+                let mut handled = dispatch_term_event(&mut app, ev, &mut had_resize);
+                while !app.should_quit {
+                    match term_rx.try_recv() {
+                        Ok(more) => {
+                            if dispatch_term_event(&mut app, more, &mut had_resize) {
+                                handled = true;
+                            }
+                        }
+                        Err(_) => break,
                     }
-                    Event::Mouse(mouse) => {
-                        input::handle_mouse(&mut app, mouse);
-                    }
-                    Event::Resize(_, _) => {
-                        app.clear_kitty_images();
-                        let _ = term_guard.terminal_mut().clear();
-                        app.kitty_drawn_track = None;
-                    }
-                    _ => continue,
+                }
+                if !handled {
+                    continue;
+                }
+                if had_resize {
+                    app.clear_kitty_images();
+                    let _ = term_guard.terminal_mut().clear();
+                    app.kitty_drawn_track = None;
                 }
                 app.flush_session_commands().await;
                 if app.connect_sync_needed {

@@ -1,4 +1,5 @@
 import { Radio, RefreshCw } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { HorizontalScroller } from "@/components/HorizontalScroller";
 import { MediaCard } from "@/components/MediaCard";
 import { TrackRow } from "@/components/TrackRow";
@@ -8,9 +9,15 @@ import { cn } from "@/lib/utils";
 import { useSonataStore } from "@/store/useSonataStore";
 
 export function RadioView() {
-  const snapshot = useSonataStore((s) => s.snapshot);
+  const { language, radioLoading, radioShelves } = useSonataStore(
+    useShallow((s) => ({
+      language: s.snapshot.config.language,
+      radioLoading: s.snapshot.radio_loading,
+      radioShelves: s.snapshot.radio_shelves,
+    })),
+  );
   const dispatch = useSonataStore((s) => s.dispatch);
-  const t = getStrings(snapshot.config.language);
+  const t = getStrings(language);
 
   return (
     <div className="sonata-scroll h-full overflow-y-auto px-5 @md:px-8 pt-5 pb-36 flex flex-col gap-7">
@@ -35,16 +42,16 @@ export function RadioView() {
             variant="ghost"
             onClick={() => void dispatch({ type: "RefreshRadio" })}
           >
-            <RefreshCw className={cn("h-3.5 w-3.5", snapshot.radio_loading && "animate-spin")} />
+            <RefreshCw className={cn("h-3.5 w-3.5", radioLoading && "animate-spin")} />
             {t.refresh}
           </Button>
         </div>
       </div>
 
-      {snapshot.radio_loading && snapshot.radio_shelves.length === 0 ? (
+      {radioLoading && radioShelves.length === 0 ? (
         <div className="text-sm text-[var(--ink-muted)]">{t.loadingRadioMixes}</div>
       ) : (
-        snapshot.radio_shelves.map((shelf) => (
+        radioShelves.map((shelf) => (
           <section key={shelf.title} className="space-y-3">
             <h2 className="text-lg font-semibold text-[var(--ink-primary)]">{shelf.title}</h2>
             {shelf.tracks.length > 0 ? (

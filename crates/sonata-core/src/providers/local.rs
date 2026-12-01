@@ -31,6 +31,7 @@ const COVER_BASE_NAMES: [&str; 3] = ["cover", "folder", "front"];
 const COVER_EXTENSIONS: [&str; 7] = ["jpg", "jpeg", "png", "webp", "bmp", "gif", "avif"];
 const MAX_SCAN_DEPTH: usize = 16;
 const MAX_METADATA_READ_BYTES: usize = 8 * 1024 * 1024;
+const MAX_FLAC_PICTURE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Parsed technical and tag metadata for a single local audio file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,9 +166,9 @@ struct ParsedTags {
     replay_gain: ReplayGainTags,
 }
 
-/// Extracted metadata and audio stream parameters from an in-memory FLAC header slice.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct FlacHeaderTags {
+/// Extracted metadata, audio stream parameters, and optional artwork from an in-memory FLAC header slice.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FlacHeaderTags {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album_artist: Option<String>,
@@ -176,11 +177,15 @@ pub(crate) struct FlacHeaderTags {
     pub disc_number: Option<u32>,
     pub year: Option<String>,
     pub duration_secs: Option<u64>,
+    pub exact_duration_secs: Option<f64>,
     pub sample_rate: Option<u32>,
     pub bits_per_sample: Option<u16>,
     pub channels: Option<u8>,
     pub bitrate_kbps: Option<u32>,
     pub lyrics: Option<String>,
+    pub picture_mime: Option<String>,
+    pub picture_bytes: Option<Vec<u8>>,
+    pub has_picture_block: bool,
 }
 
 /// Returns `true` when `path` has a supported local audio file extension.
@@ -309,6 +314,13 @@ pub fn find_folder_cover(dir: &Path) -> Option<PathBuf> {
 
 /// Parses audio tags, technical stream parameters, and folder cover for a single file.
 pub fn parse_audio_file(path: &Path) -> Option<LocalAudioMetadata> {
+    parse_audio_file_with_cover(path, None)
+}
+
+fn parse_audio_file_with_cover(
+    path: &Path,
+    cached_folder_cover: Option<Option<PathBuf>>,
+) -> Option<LocalAudioMetadata> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() {
         return None;
@@ -384,7 +396,10 @@ pub fn parse_audio_file(path: &Path) -> Option<LocalAudioMetadata> {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(fallback_album);
 
-    let cover_path = path.parent().and_then(find_folder_cover);
+    let cover_path = match cached_folder_cover {
+        Some(cached) => cached,
+        None => path.parent().and_then(find_folder_cover),
+    };
 
     Some(LocalAudioMetadata {
         path: path.to_path_buf(),
@@ -533,33 +548,17 @@ pub fn scan_directories(dirs: &[PathBuf]) -> LocalScanResult {
         collect_dir_recursive(dir, 0, &mut visited_dirs, &mut seen_files, &mut items);
     }
 
-    items.sort_by(|a, b| {
-        a.album_artist
-            .as_deref()
-            .unwrap_or(&a.artist)
-            .to_ascii_lowercase()
-            .cmp(
-                &b.album_artist
-                    .as_deref()
-                    .unwrap_or(&b.artist)
-                    .to_ascii_lowercase(),
-            )
-            .then_with(|| {
-                a.album
-                    .to_ascii_lowercase()
-                    .cmp(&b.album.to_ascii_lowercase())
-            })
-            .then_with(|| a.disc_number.unwrap_or(1).cmp(&b.disc_number.unwrap_or(1)))
-            .then_with(|| {
-                a.track_number
-                    .unwrap_or(u32::MAX)
-                    .cmp(&b.track_number.unwrap_or(u32::MAX))
-            })
-            .then_with(|| {
-                a.title
-                    .to_ascii_lowercase()
-                    .cmp(&b.title.to_ascii_lowercase())
-            })
+    items.sort_by_cached_key(|a| {
+        (
+            a.album_artist
+                .as_deref()
+                .unwrap_or(&a.artist)
+                .to_ascii_lowercase(),
+            a.album.to_ascii_lowercase(),
+            a.disc_number.unwrap_or(1),
+            a.track_number.unwrap_or(u32::MAX),
+            a.title.to_ascii_lowercase(),
+        )
     });
 
     let mut tracks = Vec::with_capacity(items.len());
@@ -669,8 +668,9 @@ fn collect_dir_recursive(
     audio_files.sort();
     subdirs.sort();
 
+    let folder_cover = (!audio_files.is_empty()).then(|| find_folder_cover(dir));
     for file_path in audio_files {
-        if let Some(meta) = parse_audio_file(&file_path) {
+        if let Some(meta) = parse_audio_file_with_cover(&file_path, folder_cover.clone()) {
             out.push(meta);
         }
     }
@@ -744,9 +744,27 @@ fn clean_filename_title(stem: &str) -> String {
 }
 
 /// Parses FLAC `STREAMINFO` and `VORBIS_COMMENT` metadata blocks from an initial header byte slice.
-pub(crate) fn parse_flac_header_bytes(
+/// Also records `has_picture_block` when a `PICTURE` block header is seen without allocating picture bytes.
+pub fn parse_flac_header_bytes(
     data: &[u8],
     file_size_bytes: Option<u64>,
+) -> Option<FlacHeaderTags> {
+    parse_flac_header_bytes_inner(data, file_size_bytes, false)
+}
+
+/// Parses FLAC `STREAMINFO`, `VORBIS_COMMENT`, and bounded `PICTURE` metadata blocks from an
+/// in-memory header byte slice.
+pub fn parse_flac_header_bytes_with_picture(
+    data: &[u8],
+    file_size_bytes: Option<u64>,
+) -> Option<FlacHeaderTags> {
+    parse_flac_header_bytes_inner(data, file_size_bytes, true)
+}
+
+fn parse_flac_header_bytes_inner(
+    data: &[u8],
+    file_size_bytes: Option<u64>,
+    include_picture: bool,
 ) -> Option<FlacHeaderTags> {
     if data.len() < 8 || &data[0..4] != b"fLaC" {
         return None;
@@ -756,6 +774,9 @@ pub(crate) fn parse_flac_header_bytes(
         is_lossless: true,
         ..ParsedTags::default()
     };
+    let mut has_picture_block = false;
+    let mut picture_mime: Option<String> = None;
+    let mut picture_bytes: Option<Vec<u8>> = None;
     let mut offset = 4usize;
     for _ in 0..128 {
         if offset + 4 > data.len() {
@@ -767,28 +788,43 @@ pub(crate) fn parse_flac_header_bytes(
             | ((data[offset + 2] as usize) << 8)
             | (data[offset + 3] as usize);
         let block_start = offset + 4;
-        if block_start + block_len > data.len() {
+        if block_type == 6 {
+            has_picture_block = true;
+        }
+        if block_start
+            .checked_add(block_len)
+            .is_none_or(|end| end > data.len())
+        {
             break;
         }
         if block_type == 0 && (34..=1024).contains(&block_len) {
             parse_flac_streaminfo_slice(&data[block_start..block_start + block_len], &mut parsed);
         } else if block_type == 4 && block_len <= MAX_METADATA_READ_BYTES {
             parse_vorbis_comment(&data[block_start..block_start + block_len], &mut parsed);
+        } else if include_picture
+            && block_type == 6
+            && picture_bytes.is_none()
+            && (32..=MAX_FLAC_PICTURE_BYTES).contains(&block_len)
+        {
+            if let Some((mime, bytes)) =
+                parse_flac_picture_slice(&data[block_start..block_start + block_len])
+            {
+                picture_mime = Some(mime);
+                picture_bytes = Some(bytes);
+            }
         }
         offset = block_start + block_len;
         if is_last {
             break;
         }
     }
-    let duration_secs = parsed
+    let exact_duration_secs = parsed
         .duration_secs_f64
-        .filter(|d| d.is_finite() && *d > 0.0)
-        .map(|d| d.round().max(1.0) as u64);
-    let bitrate_kbps = file_size_bytes.filter(|&b| b > 0).and_then(|bytes| {
-        parsed
-            .duration_secs_f64
-            .and_then(|dur| compute_bitrate_kbps(bytes, dur))
-    });
+        .filter(|d| d.is_finite() && *d > 0.0);
+    let duration_secs = exact_duration_secs.map(|d| d.round().max(1.0) as u64);
+    let bitrate_kbps = file_size_bytes
+        .filter(|&b| b > 0)
+        .and_then(|bytes| exact_duration_secs.and_then(|dur| compute_bitrate_kbps(bytes, dur)));
     Some(FlacHeaderTags {
         title: parsed.title,
         artist: parsed.artist,
@@ -798,12 +834,54 @@ pub(crate) fn parse_flac_header_bytes(
         disc_number: parsed.disc_number,
         year: parsed.year,
         duration_secs,
+        exact_duration_secs,
         sample_rate: parsed.sample_rate,
         bits_per_sample: parsed.bits_per_sample,
         channels: parsed.channels,
         bitrate_kbps,
         lyrics: parsed.lyrics,
+        picture_mime,
+        picture_bytes,
+        has_picture_block,
     })
+}
+
+fn parse_flac_picture_slice(buf: &[u8]) -> Option<(String, Vec<u8>)> {
+    if buf.len() < 32 {
+        return None;
+    }
+    let mut pos = 4usize; // pictureType
+    let mime_len =
+        u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]) as usize;
+    pos += 4;
+    if pos.checked_add(mime_len).is_none_or(|end| end > buf.len()) {
+        return None;
+    }
+    let mime = String::from_utf8_lossy(&buf[pos..pos + mime_len]).into_owned();
+    pos += mime_len;
+    if pos + 4 > buf.len() {
+        return None;
+    }
+    let desc_len =
+        u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]) as usize;
+    pos += 4;
+    if pos
+        .checked_add(desc_len)
+        .and_then(|p| p.checked_add(20))
+        .is_none_or(|end| end > buf.len())
+    {
+        return None;
+    }
+    pos += desc_len + 16; // width, height, depth, indexed colors
+    let pic_len = u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]) as usize;
+    pos += 4;
+    if pic_len == 0
+        || pic_len > MAX_FLAC_PICTURE_BYTES
+        || pos.checked_add(pic_len).is_none_or(|end| end > buf.len())
+    {
+        return None;
+    }
+    Some((mime, buf[pos..pos + pic_len].to_vec()))
 }
 
 fn parse_flac_streaminfo_slice(buf: &[u8], out: &mut ParsedTags) {
@@ -916,7 +994,7 @@ fn apply_tag_pair_inner(key: &str, raw_val: &str, is_opus: bool, out: &mut Parse
         "ARTIST" => {
             out.artist.get_or_insert_with(|| val.to_string());
         }
-        "ALBUMARTIST" | "ALBUM ARTIST" => {
+        "ALBUMARTIST" | "ALBUM_ARTIST" | "ALBUM ARTIST" => {
             out.album_artist.get_or_insert_with(|| val.to_string());
         }
         "ALBUM" => {
@@ -1642,10 +1720,13 @@ fn parse_aiff(file: &mut File, _file_size: u64, out: &mut ParsedTags) {
                 if bits > 0 {
                     out.bits_per_sample = Some(bits);
                 }
-                if sr > 0.0 {
+                if sr.is_finite() && sr > 0.0 && sr <= f64::from(u32::MAX) {
                     out.sample_rate = Some(sr.round() as u32);
                     if frames > 0 {
-                        out.duration_secs_f64 = Some(frames as f64 / sr);
+                        let dur = frames as f64 / sr;
+                        if dur.is_finite() && dur > 0.0 {
+                            out.duration_secs_f64 = Some(dur);
+                        }
                     }
                 }
             }
@@ -1666,12 +1747,17 @@ fn decode_ieee80_extended(bytes: &[u8]) -> f64 {
     let mantissa = u64::from_be_bytes([
         bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9],
     ]);
-    if exp == 0 && mantissa == 0 {
+    if (exp == 0 && mantissa == 0) || exp == 0x7FFF {
         return 0.0;
     }
     let sign = if (bytes[0] & 0x80) != 0 { -1.0 } else { 1.0 };
     let shift = exp - 16383 - 63;
-    sign * (mantissa as f64) * (2.0_f64).powi(shift)
+    let decoded = sign * (mantissa as f64) * (2.0_f64).powi(shift);
+    if decoded.is_finite() {
+        decoded
+    } else {
+        0.0
+    }
 }
 
 const MAX_MP4_BOX_DEPTH: usize = 32;
@@ -1806,9 +1892,38 @@ fn parse_mp4_stsd(payload: &[u8], out: &mut ParsedTags) {
             out.codec = Some("ALAC".to_string());
             out.is_lossless = true;
             if entry.len() >= 28 {
-                let channels = u16::from_be_bytes([entry[16], entry[17]]) as u8;
-                let bits = u16::from_be_bytes([entry[18], entry[19]]);
-                let sr = u16::from_be_bytes([entry[24], entry[25]]) as u32;
+                let mut channels = u16::from_be_bytes([entry[16], entry[17]]) as u8;
+                let mut bits = u16::from_be_bytes([entry[18], entry[19]]);
+                let mut sr = u16::from_be_bytes([entry[24], entry[25]]) as u32;
+                let sound_ver = u16::from_be_bytes([entry[8], entry[9]]);
+                let child_off = match sound_ver {
+                    1 => 44,
+                    2 => 64,
+                    _ => 28,
+                };
+                if entry.len() > child_off {
+                    walk_mp4_boxes(&entry[child_off..], &mut |sub_kind, sub_payload| {
+                        if sub_kind == b"alac" && sub_payload.len() >= 28 {
+                            let cfg_bits = u16::from(sub_payload[9]);
+                            let cfg_ch = sub_payload[13];
+                            let cfg_sr = u32::from_be_bytes([
+                                sub_payload[24],
+                                sub_payload[25],
+                                sub_payload[26],
+                                sub_payload[27],
+                            ]);
+                            if cfg_ch > 0 {
+                                channels = cfg_ch;
+                            }
+                            if cfg_bits > 0 {
+                                bits = cfg_bits;
+                            }
+                            if cfg_sr > 0 {
+                                sr = cfg_sr;
+                            }
+                        }
+                    });
+                }
                 if channels > 0 {
                     out.channels = Some(channels);
                 }
@@ -2603,5 +2718,85 @@ mod tests {
             compute_replaygain_linear_gain(&ReplayGainTags::default(), false),
             None
         );
+    }
+
+    #[test]
+    fn decode_ieee80_extended_handles_valid_rate_and_rejects_inf_nan() {
+        // 44100 Hz in 80-bit IEEE extended big-endian: 0x400E 0xAC44 0x000000000000
+        let hz_44100 = [0x40, 0x0E, 0xAC, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+        assert!((decode_ieee80_extended(&hz_44100) - 44_100.0).abs() < 1e-6);
+
+        // exp == 0x7FFF (IEEE 80-bit Inf/NaN) must return 0.0 rather than Inf/NaN
+        let inf_bytes = [0x7F, 0xFF, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+        assert_eq!(decode_ieee80_extended(&inf_bytes), 0.0);
+    }
+
+    #[test]
+    fn parse_flac_header_bytes_with_picture_extracts_tags_duration_and_bounded_picture() {
+        let mut flac = Vec::new();
+        flac.extend_from_slice(b"fLaC");
+
+        // Block 0: STREAMINFO (34 bytes) -> 44_100 Hz, 2 ch, 16-bit, 88_200 total samples (2.0s)
+        let mut streaminfo = [0u8; 34];
+        // sample_rate=44100 (0x0AC44), channels-1=1, bps-1=15, total_samples=88200 (0x15888)
+        let sr_ch_bps_samples: u64 = (44_100u64 << 44) | (1u64 << 41) | (15u64 << 36) | 88_200u64;
+        streaminfo[10..18].copy_from_slice(&sr_ch_bps_samples.to_be_bytes());
+        flac.push(0); // not last, type 0
+        flac.extend_from_slice(&(streaminfo.len() as u32).to_be_bytes()[1..4]);
+        flac.extend_from_slice(&streaminfo);
+
+        // Block 4: VORBIS_COMMENT
+        let mut vorbis = Vec::new();
+        vorbis.extend_from_slice(&0u32.to_le_bytes()); // vendor len
+        let comments = [
+            "TITLE=Test Title",
+            "ARTIST=Test Artist",
+            "ALBUM=Test Album",
+            "ALBUM_ARTIST=Test Album Artist",
+        ];
+        vorbis.extend_from_slice(&(comments.len() as u32).to_le_bytes());
+        for c in comments {
+            vorbis.extend_from_slice(&(c.len() as u32).to_le_bytes());
+            vorbis.extend_from_slice(c.as_bytes());
+        }
+        flac.push(4);
+        flac.extend_from_slice(&(vorbis.len() as u32).to_be_bytes()[1..4]);
+        flac.extend_from_slice(&vorbis);
+
+        // Block 6: PICTURE (last=true)
+        let mime = b"image/png";
+        let pic_data = [0x89u8, b'P', b'N', b'G'];
+        let mut pic = Vec::new();
+        pic.extend_from_slice(&3u32.to_be_bytes()); // front cover
+        pic.extend_from_slice(&(mime.len() as u32).to_be_bytes());
+        pic.extend_from_slice(mime);
+        pic.extend_from_slice(&0u32.to_be_bytes()); // description len
+        pic.extend_from_slice(&0u32.to_be_bytes()); // width
+        pic.extend_from_slice(&0u32.to_be_bytes()); // height
+        pic.extend_from_slice(&0u32.to_be_bytes()); // depth
+        pic.extend_from_slice(&0u32.to_be_bytes()); // indexed colors
+        pic.extend_from_slice(&(pic_data.len() as u32).to_be_bytes());
+        pic.extend_from_slice(&pic_data);
+        flac.push(0x80 | 6);
+        flac.extend_from_slice(&(pic.len() as u32).to_be_bytes()[1..4]);
+        flac.extend_from_slice(&pic);
+
+        let without_pic = parse_flac_header_bytes(&flac, Some(flac.len() as u64))
+            .expect("parse flac without pic bytes");
+        assert_eq!(without_pic.title.as_deref(), Some("Test Title"));
+        assert_eq!(without_pic.artist.as_deref(), Some("Test Artist"));
+        assert_eq!(without_pic.album.as_deref(), Some("Test Album"));
+        assert_eq!(
+            without_pic.album_artist.as_deref(),
+            Some("Test Album Artist")
+        );
+        assert_eq!(without_pic.exact_duration_secs, Some(2.0));
+        assert!(without_pic.has_picture_block);
+        assert!(without_pic.picture_bytes.is_none());
+
+        let with_pic = parse_flac_header_bytes_with_picture(&flac, Some(flac.len() as u64))
+            .expect("parse flac with pic");
+        assert_eq!(with_pic.picture_mime.as_deref(), Some("image/png"));
+        assert_eq!(with_pic.picture_bytes.as_deref(), Some(&pic_data[..]));
     }
 }

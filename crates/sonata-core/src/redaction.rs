@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 const REDACTED_STREAM: &str = "[redacted-stream-url]";
 const REDACTED_SECRET: &str = "[redacted-sensitive-value]";
 
-const FULL_LINE_MARKERS: [&str; 23] = [
+const FULL_LINE_MARKERS: [&str; 32] = [
     "authorization:",
     "authorization=",
     "cookie:",
@@ -22,6 +22,9 @@ const FULL_LINE_MARKERS: [&str; 23] = [
     "cookies=",
     "sapisid:",
     "sapisid=",
+    "sapisidhash",
+    "sapisid1phash",
+    "sapisid3phash",
     "sp_dc:",
     "sp_dc=",
     "x-emby-token:",
@@ -38,6 +41,12 @@ const FULL_LINE_MARKERS: [&str; 23] = [
     "api_sig=",
     "session_key:",
     "session_key=",
+    "access_token=",
+    "access_token:",
+    "bearer_token=",
+    "bearer_token:",
+    "password=",
+    "password:",
 ];
 
 pub fn stream_url(input: &str) -> String {
@@ -54,6 +63,66 @@ pub fn stream_url(input: &str) -> String {
         .port()
         .map_or_else(String::new, |port| format!(":{port}"));
     format!("{}://{host}{port}/{REDACTED_STREAM}", url.scheme())
+}
+
+/// Returns `true` when an HTTP query parameter name carries credentials or auth tokens.
+pub fn is_sensitive_url_query_param(key: &str) -> bool {
+    matches!(
+        key.trim().to_ascii_lowercase().as_str(),
+        "u" | "t"
+            | "s"
+            | "p"
+            | "token"
+            | "api_key"
+            | "apikey"
+            | "x-emby-token"
+            | "x-mediabrowser-token"
+            | "access_token"
+            | "bearer_token"
+            | "password"
+            | "sk"
+            | "api_sig"
+            | "api_secret"
+            | "session_key"
+    )
+}
+
+/// Returns `true` when `raw` is a URL containing embedded userinfo or sensitive auth query params.
+pub fn url_has_sensitive_auth(raw: &str) -> bool {
+    let Ok(url) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    !url.username().is_empty()
+        || url.password().is_some()
+        || url
+            .query_pairs()
+            .any(|(k, _)| is_sensitive_url_query_param(&k))
+}
+
+/// Strips embedded credentials and sensitive query parameters from HTTP(S) URLs while keeping
+/// non-sensitive query parameters intact.
+pub fn redact_url_query_params(raw: &str) -> String {
+    let Ok(mut url) = Url::parse(raw) else {
+        return raw.to_string();
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return raw.to_string();
+    }
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    if url.query().is_some() {
+        let kept: Vec<(String, String)> = url
+            .query_pairs()
+            .filter(|(k, _)| !is_sensitive_url_query_param(k))
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        if kept.is_empty() {
+            url.set_query(None);
+        } else {
+            url.query_pairs_mut().clear().extend_pairs(kept);
+        }
+    }
+    url.to_string()
 }
 
 pub fn sensitive_text(text: &str) -> String {
@@ -73,7 +142,7 @@ fn named_secret_param_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r#"(?i)(^|[?&\s;,])(api_key|api_secret|api_sig|session_key|x-emby-token|x-mediabrowser-token)=([^&\s"';,]+)"#,
+            r#"(?i)(^|[?&\s;,])(api_key|api_secret|api_sig|session_key|access_token|bearer_token|password|x-emby-token|x-mediabrowser-token)=([^&\s"';,]+)"#,
         )
         .unwrap()
     })
@@ -150,6 +219,9 @@ fn is_sensitive_json_key(lower: &str) -> bool {
         || lower.contains("api_secret")
         || lower.contains("api_sig")
         || lower.contains("session_key")
+        || lower.contains("sp_dc")
+        || lower.contains("sapisid")
+        || lower.contains("secret")
         || matches!(
             lower,
             "apikey"
@@ -379,5 +451,40 @@ mod tests {
         let line = sensitive_text("header Bearer inline-jwt-secret rejected");
         assert!(!line.contains("inline-jwt-secret"));
         assert!(line.contains("Bearer [redacted-sensitive-value]"));
+
+        let extended = sensitive_text(
+            "access_token=at-secret&bearer_token=bt-secret&password=pw-secret SAPISIDHASH 123_abc",
+        );
+        for secret in ["at-secret", "bt-secret", "pw-secret", "123_abc"] {
+            assert!(
+                !extended.contains(secret),
+                "leaked `{secret}` in `{extended}`"
+            );
+        }
+    }
+
+    #[test]
+    fn redacts_sp_dc_sapisid_secret_json_keys_and_colon_passwords() {
+        let payload = json_payload(&json!({
+            "sp_dc": "mock-sp-dc-1",
+            "sapisid": "mock-sapisid-1",
+            "secret": "mock-secret-1",
+            "client_secret": "mock-client-secret-1",
+            "title": "Normal Track"
+        }));
+        let rendered = payload.to_string();
+        for leaked in [
+            "mock-sp-dc-1",
+            "mock-sapisid-1",
+            "mock-secret-1",
+            "mock-client-secret-1",
+        ] {
+            assert!(!rendered.contains(leaked), "leaked `{leaked}`");
+        }
+        assert!(rendered.contains("Normal Track"));
+
+        let line = sensitive_text("password: test-pass-1");
+        assert!(!line.contains("test-pass-1"));
+        assert!(line.contains(REDACTED_SECRET));
     }
 }

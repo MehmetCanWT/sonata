@@ -39,6 +39,7 @@
 /desktop-ui/node_modules/
 /desktop-ui/dist/
 /desktop-ui/tsconfig.tsbuildinfo
+/desktop-ui/tsconfig.node.tsbuildinfo
 /crates/sonata-desktop/binaries/
 /crates/sonata-desktop/gen/
 
@@ -46,6 +47,7 @@
 /website/node_modules/
 /website/dist/
 /website/tsconfig.tsbuildinfo
+/website/tsconfig.node.tsbuildinfo
 /.taste-skill/
 /website/.taste-skill/
 /website/shots/

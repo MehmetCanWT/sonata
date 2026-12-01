@@ -12,23 +12,34 @@ import {
   X,
 } from "lucide-react";
 import { useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { ArtworkImage } from "@/components/ArtworkImage";
-import { getStrings } from "@/lib/i18n";
+import { getIntlLocale, getStrings } from "@/lib/i18n";
 import { cn, formatDuration, formatQueueEta } from "@/lib/utils";
 import { useInterpolatedPosition, useSonataStore } from "@/store/useSonataStore";
 
 function QueueEtaPill({
   durationSecs,
   upcomingSecs,
+  hourUnit,
+  minuteUnit,
+  locale,
   onOpenSleepTimer,
 }: {
   durationSecs: number;
   upcomingSecs: number;
+  hourUnit: string;
+  minuteUnit: string;
+  locale: string;
   onOpenSleepTimer: () => void;
 }) {
   const posSecs = useInterpolatedPosition({ intervalMs: 5000 });
   const currentRemaining = Math.max(0, durationSecs - posSecs);
-  const eta = formatQueueEta(currentRemaining + upcomingSecs);
+  const eta = formatQueueEta(
+    currentRemaining + upcomingSecs,
+    { hourUnit, minuteUnit },
+    locale,
+  );
 
   return (
     <button
@@ -45,21 +56,41 @@ function QueueEtaPill({
 }
 
 export function QueuePanel() {
-  const snapshot = useSonataStore((s) => s.snapshot);
+  const {
+    language,
+    queue,
+    currentIndex,
+    shuffle,
+    repeat,
+    autoplay,
+    artPath,
+    durationSecs,
+  } = useSonataStore(
+    useShallow((s) => ({
+      language: s.snapshot.config.language,
+      queue: s.snapshot.queue,
+      currentIndex: s.snapshot.current_index,
+      shuffle: s.snapshot.shuffle,
+      repeat: s.snapshot.repeat,
+      autoplay: s.snapshot.autoplay,
+      artPath: s.snapshot.art_path,
+      durationSecs: s.snapshot.duration_secs,
+    })),
+  );
   const dispatch = useSonataStore((s) => s.dispatch);
   const setModal = useSonataStore((s) => s.setModal);
 
-  const t = getStrings(snapshot.config.language);
+  const t = getStrings(language);
+  const locale = getIntlLocale(language);
   const [dragFromIdx, setDragFromIdx] = useState<number | null>(null);
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
   const dragFromRef = useRef<number | null>(null);
 
-  const currentIdx = snapshot.current_index ?? 0;
-  const currentTrack =
-    snapshot.current_index != null ? snapshot.queue[snapshot.current_index] : undefined;
-  const upcomingEntries = snapshot.queue
+  const currentIdx = currentIndex ?? 0;
+  const currentTrack = currentIndex != null ? queue[currentIndex] : undefined;
+  const upcomingEntries = queue
     .map((track, idx) => ({ track, idx }))
-    .filter(({ idx }) => snapshot.current_index == null || idx > currentIdx);
+    .filter(({ idx }) => currentIndex == null || idx > currentIdx);
 
   const upcomingSecs = upcomingEntries.reduce(
     (sum, { track }) => sum + (track.duration_secs ?? 180),
@@ -80,7 +111,7 @@ export function QueuePanel() {
             aria-label={t.toggleShuffle}
             className={cn(
               "flex h-6 w-6 items-center justify-center rounded-full transition-colors",
-              snapshot.shuffle
+              shuffle
                 ? "bg-[var(--bg-hover)] text-[var(--accent)]"
                 : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
             )}
@@ -93,12 +124,12 @@ export function QueuePanel() {
             aria-label={t.cycleRepeat}
             className={cn(
               "flex h-6 w-6 items-center justify-center rounded-full transition-colors",
-              snapshot.repeat !== "Off"
+              repeat !== "Off"
                 ? "bg-[var(--bg-hover)] text-[var(--accent)]"
                 : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
             )}
           >
-            {snapshot.repeat === "One" ? (
+            {repeat === "One" ? (
               <Repeat1 className="h-3.5 w-3.5" />
             ) : (
               <Repeat className="h-3.5 w-3.5" />
@@ -110,7 +141,7 @@ export function QueuePanel() {
             aria-label={t.toggleAutoplay}
             className={cn(
               "flex h-6 w-6 items-center justify-center rounded-full transition-colors",
-              snapshot.autoplay
+              autoplay
                 ? "bg-[var(--bg-hover)] text-[var(--accent)]"
                 : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
             )}
@@ -123,7 +154,7 @@ export function QueuePanel() {
           <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] tabular-nums">
             {upcomingEntries.length} {t.items}
           </span>
-          {snapshot.queue.length > 0 && (
+          {queue.length > 0 && (
             <>
               <button
                 type="button"
@@ -162,7 +193,7 @@ export function QueuePanel() {
             </div>
             <div className="flex items-center gap-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2">
               <ArtworkImage
-                src={snapshot.art_path || currentTrack.thumbnail_url}
+                src={artPath || currentTrack.thumbnail_url}
                 alt={currentTrack.title}
                 className="h-9 w-9"
                 rounded="rounded-md"
@@ -192,16 +223,16 @@ export function QueuePanel() {
                 </div>
               )}
             </div>
-            {snapshot.queue.length > 0 && (
+            {queue.length > 0 && (
               <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
-                {(snapshot.current_index ?? 0) + 1} {t.ofSeparator} {snapshot.queue.length}
+                {(currentIndex ?? 0) + 1} {t.ofSeparator} {queue.length}
               </span>
             )}
           </div>
 
           {upcomingEntries.length === 0 ? (
             <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 p-4 text-center text-xs text-[var(--ink-muted)]">
-              {snapshot.autoplay ? t.autoplayHint : t.emptyQueue}
+              {autoplay ? t.autoplayHint : t.emptyQueue}
             </div>
           ) : (
             <div className="space-y-0.5">
@@ -307,7 +338,7 @@ export function QueuePanel() {
                           <ArrowUp className="h-3 w-3" />
                         </button>
                       )}
-                      {idx + 1 < snapshot.queue.length && (
+                      {idx + 1 < queue.length && (
                         <button
                           type="button"
                           onClick={() =>
@@ -341,16 +372,19 @@ export function QueuePanel() {
             <span>{t.autoplay}</span>
           </div>
           <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-            {snapshot.autoplay ? t.autoplayHint : t.autoplayPaused}
+            {autoplay ? t.autoplayHint : t.autoplayPaused}
           </p>
         </div>
       </div>
 
       {/* Bottom floating ETA & Sleep Timer pill matching reference */}
-      {snapshot.queue.length > 0 && (
+      {queue.length > 0 && (
         <QueueEtaPill
-          durationSecs={snapshot.duration_secs || currentTrack?.duration_secs || 0}
+          durationSecs={durationSecs || currentTrack?.duration_secs || 0}
           upcomingSecs={upcomingSecs}
+          hourUnit={t.durationHourShort}
+          minuteUnit={t.durationMinuteShort}
+          locale={locale}
           onOpenSleepTimer={() => setModal({ type: "sleepTimer" })}
         />
       )}

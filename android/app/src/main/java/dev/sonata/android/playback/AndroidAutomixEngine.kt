@@ -15,6 +15,8 @@ import dev.sonata.android.data.SonataEngineGateway
 import dev.sonata.android.data.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import uniffi.sonata_android.AndroidBeatThisMel
 import uniffi.sonata_android.AndroidTrack
@@ -22,22 +24,51 @@ import uniffi.sonata_android.AndroidTrackAnalysis
 import uniffi.sonata_android.AndroidTransitionPlan
 import uniffi.sonata_android.AndroidUmxhqStft
 import java.io.File
+import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+internal fun FloatArray.toLittleEndianBytes(): ByteArray {
+    val buf = ByteBuffer.allocate(size * 4).order(ByteOrder.LITTLE_ENDIAN)
+    buf.asFloatBuffer().put(this)
+    return buf.array()
+}
+
+internal fun ByteArray.asLittleEndianFloatBuffer(): FloatBuffer =
+    ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+
 /**
  * Decoded bounded PCM window ready for Beat This (`22,050 Hz` mono) and UMX-HQ (`44,100 Hz` stereo).
  */
 data class DecodedAutomixPcmWindow(
-    val mono22050: List<Float>,
-    val stereo44100: List<Float>,
+    val mono22050: FloatArray,
+    val stereo44100: FloatArray,
     val windowStartSecs: Double,
     val windowDurationSecs: Double,
     val fullDurationSecs: Double,
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is DecodedAutomixPcmWindow) return false
+        return mono22050.contentEquals(other.mono22050) &&
+            stereo44100.contentEquals(other.stereo44100) &&
+            windowStartSecs == other.windowStartSecs &&
+            windowDurationSecs == other.windowDurationSecs &&
+            fullDurationSecs == other.fullDurationSecs
+    }
+
+    override fun hashCode(): Int {
+        var result = mono22050.contentHashCode()
+        result = 31 * result + stereo44100.contentHashCode()
+        result = 31 * result + windowStartSecs.hashCode()
+        result = 31 * result + windowDurationSecs.hashCode()
+        result = 31 * result + fullDurationSecs.hashCode()
+        return result
+    }
+}
 
 /**
  * Abstraction over Android MediaExtractor + MediaCodec PCM decoding for testability.
@@ -57,7 +88,7 @@ interface AutomixPcmDecoder {
  */
 interface OrtAutomixRunner {
     fun runBeatThis(modelFile: File, mel: AndroidBeatThisMel): Pair<List<Float>, List<Float>>
-    fun runUmxhqVocals(modelFile: File, stft: AndroidUmxhqStft): List<Float>
+    fun runUmxhqVocals(modelFile: File, stft: AndroidUmxhqStft): ByteArray
 }
 
 /**
@@ -77,7 +108,7 @@ class DefaultOrtAutomixRunner : OrtAutomixRunner {
             opts.setIntraOpNumThreads(ORT_INTRA_THREADS)
             env.createSession(modelFile.absolutePath, opts).use { session ->
                 val shape = longArrayOf(1L, mel.frames.toLong(), mel.nMels.toLong())
-                val buffer = FloatBuffer.wrap(mel.data.toFloatArray())
+                val buffer = mel.data.asLittleEndianFloatBuffer()
                 OnnxTensor.createTensor(env, buffer, shape).use { inputTensor ->
                     val inputName = session.inputNames.firstOrNull() ?: "mel"
                     session.run(mapOf(inputName to inputTensor)).use { results ->
@@ -90,7 +121,7 @@ class DefaultOrtAutomixRunner : OrtAutomixRunner {
         }
     }
 
-    override fun runUmxhqVocals(modelFile: File, stft: AndroidUmxhqStft): List<Float> {
+    override fun runUmxhqVocals(modelFile: File, stft: AndroidUmxhqStft): ByteArray {
         if (!modelFile.isFile) {
             error("Missing UMX-HQ ONNX model: ${modelFile.name}")
         }
@@ -104,11 +135,11 @@ class DefaultOrtAutomixRunner : OrtAutomixRunner {
                     stft.channels.toLong(),
                     stft.freqBins.toLong(),
                 )
-                val buffer = FloatBuffer.wrap(stft.data.toFloatArray())
+                val buffer = stft.data.asLittleEndianFloatBuffer()
                 OnnxTensor.createTensor(env, buffer, shape).use { inputTensor ->
                     val inputName = session.inputNames.firstOrNull() ?: "mag"
                     session.run(mapOf(inputName to inputTensor)).use { results ->
-                        return extractFloatTensor(results, "vocals_mag", 0)
+                        return extractFloatTensorLeBytes(results, "vocals_mag", 0)
                     }
                 }
             }
@@ -132,6 +163,25 @@ class DefaultOrtAutomixRunner : OrtAutomixRunner {
         val out = FloatArray(floatBuffer.remaining())
         floatBuffer.get(out)
         return out.toList()
+    }
+
+    private fun extractFloatTensorLeBytes(
+        results: OrtSession.Result,
+        preferredName: String,
+        fallbackIndex: Int,
+    ): ByteArray {
+        val optional = results.get(preferredName)
+        val value = if (optional.isPresent) {
+            optional.get()
+        } else {
+            results[fallbackIndex]
+        }
+        val tensor = (value as? OnnxTensor)
+            ?: error("ONNX output '$preferredName' is not a float tensor")
+        val floatBuffer = tensor.floatBuffer
+        val bytes = ByteBuffer.allocate(floatBuffer.remaining() * 4).order(ByteOrder.LITTLE_ENDIAN)
+        bytes.asFloatBuffer().put(floatBuffer)
+        return bytes.array()
     }
 
     companion object {
@@ -231,19 +281,21 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
                 start()
             }
 
-            val maxWindowFrames = ((windowDurationSecs + 0.5) * srcSampleRate.toDouble())
+            var maxWindowFrames = ((windowDurationSecs + 0.5) * srcSampleRate.toDouble())
                 .roundToInt()
                 .coerceAtLeast(1)
             val pcmChunks = ArrayList<FloatArray>()
             var totalDecodedFrames = 0
             var inputDone = false
             var outputDone = false
+            var consecutiveEosDrainTimeouts = 0
             val bufferInfo = MediaCodec.BufferInfo()
             val windowEndUs = ((windowStartSecs + windowDurationSecs) * 1_000_000.0).toLong()
             val windowStartUs = (windowStartSecs * 1_000_000.0).toLong()
             var actualStartSecs: Double? = null
 
             while (!outputDone && totalDecodedFrames < maxWindowFrames) {
+                currentCoroutineContext().ensureActive()
                 if (!inputDone) {
                     val inIndex = codec.dequeueInputBuffer(CODEC_TIMEOUT_US)
                     if (inIndex >= 0) {
@@ -264,8 +316,15 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
                             inputDone = true
                         } else {
                             val ptsUs = extractor.sampleTime
-                            codec.queueInputBuffer(inIndex, 0, sampleSize, ptsUs, 0)
-                            if (ptsUs > windowEndUs + 500_000L) {
+                            val pastWindow = ptsUs > windowEndUs + 500_000L
+                            codec.queueInputBuffer(
+                                inIndex,
+                                0,
+                                sampleSize,
+                                ptsUs,
+                                if (pastWindow) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0,
+                            )
+                            if (pastWindow) {
                                 inputDone = true
                             } else {
                                 extractor.advance()
@@ -277,9 +336,13 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
                 val outIndex = codec.dequeueOutputBuffer(bufferInfo, CODEC_TIMEOUT_US)
                 when {
                     outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        consecutiveEosDrainTimeouts = 0
                         val outFmt = codec.outputFormat
                         if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                             srcSampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8_000)
+                            maxWindowFrames = ((windowDurationSecs + 0.5) * srcSampleRate.toDouble())
+                                .roundToInt()
+                                .coerceAtLeast(1)
                         }
                         if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             srcChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
@@ -288,7 +351,16 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
                             outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
                             outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
                     }
+                    outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        if (inputDone) {
+                            consecutiveEosDrainTimeouts += 1
+                            if (consecutiveEosDrainTimeouts >= MAX_EOS_DRAIN_RETRIES) {
+                                outputDone = true
+                            }
+                        }
+                    }
                     outIndex >= 0 -> {
+                        consecutiveEosDrainTimeouts = 0
                         val outBuf = codec.getOutputBuffer(outIndex)
                         if (outBuf != null && bufferInfo.size > 0) {
                             outBuf.position(bufferInfo.offset)
@@ -356,7 +428,11 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            Log.w(TAG, "MediaCodec Automix PCM decode failed for $mediaUri: ${t.message}")
+            val safeTarget = mediaUri?.let { uri ->
+                val seg = uri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "<unknown>"
+                "${uri.scheme ?: "file"}://.../$seg"
+            } ?: "<local>"
+            Log.w(TAG, "MediaCodec Automix PCM decode failed for $safeTarget: ${t.message}")
             null
         } finally {
             runCatching { codec?.stop() }
@@ -385,6 +461,7 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
         private const val TAG = "AndroidAutomixDecoder"
         private const val MAX_WINDOW_SECS = 45.0
         private const val CODEC_TIMEOUT_US = 10_000L
+        private const val MAX_EOS_DRAIN_RETRIES = 50
         private const val BEAT_THIS_SAMPLE_RATE = 22_050
         private const val UMXHQ_SAMPLE_RATE = 44_100
     }
@@ -529,7 +606,8 @@ class AndroidAutomixEngine(
         ) ?: return cached
 
         val fresh = runSuspendCatching {
-            val mel = gateway.computeBeatThisMel(decoded.mono22050)
+            val monoLe = decoded.mono22050.toLittleEndianBytes()
+            val mel = gateway.computeBeatThisMel(monoLe)
             if (mel.frames == 0u) error("Empty Beat This Mel spectrogram")
 
             val (beatLogits, downbeatLogits) = withContext(Dispatchers.Default) {
@@ -537,22 +615,23 @@ class AndroidAutomixEngine(
             }
             val decodedBeats = gateway.decodeBeatThisActivations(beatLogits, downbeatLogits)
 
-            val stft = gateway.computeUmxhqStftMag(decoded.stereo44100)
+            val stereoLe = decoded.stereo44100.toLittleEndianBytes()
+            val stft = gateway.computeUmxhqStftMag(stereoLe)
             if (stft.frames == 0u) error("Empty UMX-HQ STFT")
 
             val vocalsMag = withContext(Dispatchers.Default) {
                 ortRunner.runUmxhqVocals(umxhqFile, stft)
             }
             val vocalActivity = gateway.computeVocalActivityEnvelope(
-                mixMag = stft.data,
-                vocalsMag = vocalsMag,
+                mixMagLe = stft.data,
+                vocalsMagLe = vocalsMag,
                 frames = stft.frames,
                 channels = stft.channels,
                 freqBins = stft.freqBins,
                 hopSecs = VOCAL_ACTIVITY_HOP_SECS,
             )
             val boundsAndRms = gateway.computeIntroOutroAndRms(
-                monoPcm22050 = decoded.mono22050,
+                monoPcm22050Le = monoLe,
                 vocalActivity = vocalActivity,
                 durationSecs = decoded.windowDurationSecs,
             )
@@ -765,10 +844,10 @@ class AndroidAutomixEngine(
             srcRate: Int,
             srcChannels: Int,
             dstRate: Int,
-        ): List<Float> {
+        ): FloatArray {
             val ch = srcChannels.coerceAtLeast(1)
             val frames = pcm.size / ch
-            if (frames == 0 || srcRate <= 0 || dstRate <= 0) return emptyList()
+            if (frames == 0 || srcRate <= 0 || dstRate <= 0) return FloatArray(0)
             val mono = FloatArray(frames) { frameIdx ->
                 val base = frameIdx * ch
                 var sum = 0f
@@ -777,8 +856,8 @@ class AndroidAutomixEngine(
                 }
                 sum / ch.toFloat()
             }
-            if (srcRate == dstRate) return mono.toList()
-            return resampleMonoLinear(mono, srcRate, dstRate).toList()
+            if (srcRate == dstRate) return mono
+            return resampleMonoLinear(mono, srcRate, dstRate)
         }
 
         internal fun convertAndResampleStereo(
@@ -786,12 +865,12 @@ class AndroidAutomixEngine(
             srcRate: Int,
             srcChannels: Int,
             dstRate: Int,
-        ): List<Float> {
+        ): FloatArray {
             val ch = srcChannels.coerceAtLeast(1)
             val frames = pcm.size / ch
-            if (frames == 0 || srcRate <= 0 || dstRate <= 0) return emptyList()
+            if (frames == 0 || srcRate <= 0 || dstRate <= 0) return FloatArray(0)
             if (ch == 2 && srcRate == dstRate) {
-                return if (pcm.size == frames * 2) pcm.toList() else pcm.copyOf(frames * 2).toList()
+                return if (pcm.size == frames * 2) pcm else pcm.copyOf(frames * 2)
             }
             val left = FloatArray(frames)
             val right = FloatArray(frames)
@@ -803,10 +882,10 @@ class AndroidAutomixEngine(
             val lRes = if (srcRate == dstRate) left else resampleMonoLinear(left, srcRate, dstRate)
             val rRes = if (srcRate == dstRate) right else resampleMonoLinear(right, srcRate, dstRate)
             val outFrames = min(lRes.size, rRes.size)
-            val interleaved = ArrayList<Float>(outFrames * 2)
+            val interleaved = FloatArray(outFrames * 2)
             for (i in 0 until outFrames) {
-                interleaved.add(lRes[i])
-                interleaved.add(rRes[i])
+                interleaved[i * 2] = lRes[i]
+                interleaved[i * 2 + 1] = rRes[i]
             }
             return interleaved
         }

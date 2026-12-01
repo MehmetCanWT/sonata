@@ -1,6 +1,9 @@
 package dev.sonata.android
 
+import android.app.Application
 import android.system.Os
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.sonata.android.data.NativeSonataEngineGateway
@@ -10,6 +13,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -72,7 +76,7 @@ class NativeEngineInstrumentedTest {
         val gateway = NativeSonataEngineGateway(engine)
 
         val job = launch {
-            runCatching { gateway.searchSongs("daft punk") }
+            runCatching { gateway.searchSongs("test track query") }
         }
         job.cancelAndJoin()
         assertTrue(job.isCancelled)
@@ -80,5 +84,40 @@ class NativeEngineInstrumentedTest {
         // Engine remains healthy and responsive immediately after native future cancellation.
         assertFalse(gateway.isSignedIn())
         assertTrue(gateway.getCachedLibraryPlaylists().isEmpty())
+    }
+
+    @Test
+    fun sonataViewModelInitializesAllControllerSlicesWithoutCycle() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val app = instrumentation.targetContext.applicationContext as Application
+        val store = ViewModelStore()
+        try {
+            instrumentation.runOnMainSync {
+                val vm = ViewModelProvider(
+                    store,
+                    ViewModelProvider.AndroidViewModelFactory.getInstance(app),
+                )[SonataViewModel::class.java]
+                assertNotNull(vm.playbackState.value)
+                assertNotNull(vm.lyricsState.value)
+                assertNotNull(vm.videoState.value)
+                assertNotNull(vm.searchState.value)
+                assertNotNull(vm.homeExploreState.value)
+                assertNotNull(vm.libraryState.value)
+                assertNotNull(vm.collectionDetailState.value)
+                assertNotNull(vm.serversState.value)
+                assertNotNull(vm.serverBrowserState.value)
+                assertNotNull(vm.authState.value)
+                assertNotNull(vm.ecosystemState.value)
+                assertNotNull(vm.updateState.value)
+                assertNotNull(vm.downloads.value)
+                assertNotNull(vm.connectState.value)
+                assertNotNull(vm.discordStatus.value)
+                assertNotNull(vm.autoDataProvider)
+            }
+        } finally {
+            instrumentation.runOnMainSync {
+                store.clear()
+            }
+        }
     }
 }

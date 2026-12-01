@@ -14,10 +14,12 @@ pub use sonata_core::cache::{
 };
 use sonata_core::paths::CorePaths;
 use sonata_core::player::RepeatMode;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 pub const DEFAULT_DOWNLOADS_LIMIT_GB: u8 = 10;
 pub const MIN_PLAYBACK_SPEED: f64 = 0.5;
@@ -376,20 +378,41 @@ pub fn configure_background_tokio_command(cmd: &mut tokio::process::Command) {
     }
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 fn find_binary_in_dir(dir: &Path, bin_name: &str) -> Option<PathBuf> {
     let direct = dir.join(bin_name);
-    if direct.is_file() {
+    if is_executable_file(&direct) {
         return Some(direct);
     }
     #[cfg(windows)]
     if !bin_name.to_ascii_lowercase().ends_with(".exe") {
         let with_exe = dir.join(format!("{bin_name}.exe"));
-        if with_exe.is_file() {
+        if is_executable_file(&with_exe) {
             return Some(with_exe);
         }
     }
     None
 }
+
+type BinaryCache = Mutex<(Option<OsString>, HashMap<String, String>)>;
+static RESOLVED_BINARIES_CACHE: OnceLock<BinaryCache> = OnceLock::new();
 
 /// Resolves an external CLI dependency across bundled sidecars, `PATH`, and platform package directories.
 pub fn resolve_distro_binary(bin_name: &str) -> String {
@@ -397,6 +420,27 @@ pub fn resolve_distro_binary(bin_name: &str) -> String {
         return bin_name.to_string();
     }
 
+    let current_path = std::env::var_os("PATH");
+    let cache = RESOLVED_BINARIES_CACHE.get_or_init(|| Mutex::new((None, HashMap::new())));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.0 != current_path {
+            guard.0 = current_path.clone();
+            guard.1.clear();
+        } else if let Some(cached) = guard.1.get(bin_name) {
+            return cached.clone();
+        }
+    }
+
+    let resolved = resolve_distro_binary_uncached(bin_name, current_path.as_deref());
+    if let Ok(mut guard) = cache.lock() {
+        if guard.0 == current_path {
+            guard.1.insert(bin_name.to_string(), resolved.clone());
+        }
+    }
+    resolved
+}
+
+fn resolve_distro_binary_uncached(bin_name: &str, path_var: Option<&std::ffi::OsStr>) -> String {
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
             if let Some(found) = find_binary_in_dir(exe_dir, bin_name) {
@@ -409,8 +453,8 @@ pub fn resolve_distro_binary(bin_name: &str) -> String {
         }
     }
 
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
+    if let Some(path_var) = path_var {
+        for dir in std::env::split_paths(path_var) {
             if let Some(found) = find_binary_in_dir(&dir, bin_name) {
                 return found.to_string_lossy().into_owned();
             }
@@ -637,6 +681,9 @@ pub struct AppConfig {
     /// Whether exclusive hardware audio mode (`--audio-exclusive=yes`) is requested.
     #[serde(default)]
     pub audio_exclusive: bool,
+    /// Automatically download tracks in Liked Music (`VLLM`) and prune unliked orphans.
+    #[serde(default)]
+    pub auto_download_liked: bool,
 }
 
 impl Default for AppConfig {
@@ -691,6 +738,7 @@ impl Default for AppConfig {
             normalization_mode: NormalizationMode::Off,
             audio_device: default_audio_device(),
             audio_exclusive: false,
+            auto_download_liked: false,
         }
     }
 }
@@ -1755,5 +1803,20 @@ mod tests {
 
         let reloaded = AppConfig::load_from(&cfg_path);
         assert!(reloaded.automix_enabled);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_binary_in_dir_requires_executable_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = TempTestDir::new("bin_exec_perm");
+        let bin = dir.path().join("fake-mpv");
+        std::fs::write(&bin, b"#!/bin/sh\n").expect("write dummy binary");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+        assert!(super::find_binary_in_dir(dir.path(), "fake-mpv").is_none());
+
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod 0755");
+        assert_eq!(super::find_binary_in_dir(dir.path(), "fake-mpv"), Some(bin));
     }
 }

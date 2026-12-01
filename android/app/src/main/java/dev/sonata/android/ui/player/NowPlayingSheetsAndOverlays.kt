@@ -54,7 +54,8 @@ import dev.sonata.android.PlaybackClockState
 import dev.sonata.android.R
 import dev.sonata.android.Shape10
 import dev.sonata.android.Shape7
-import dev.sonata.android.SonataUiState
+import dev.sonata.android.viewmodel.PlaybackUiState
+import dev.sonata.android.viewmodel.VideoModeUiState
 import dev.sonata.android.backdrop.backdrops.LayerBackdrop
 import dev.sonata.android.data.ActiveDownload
 import dev.sonata.android.data.SonataSettingsState
@@ -207,7 +208,8 @@ internal fun NowPlayingQueuePanel(
 @Composable
 internal fun NowPlayingOverlays(
     track: AndroidTrack,
-    state: SonataUiState,
+    playbackState: PlaybackUiState,
+    videoState: VideoModeUiState,
     settings: SonataSettingsState,
     clock: PlaybackClockState,
     isLiked: Boolean,
@@ -289,15 +291,15 @@ internal fun NowPlayingOverlays(
         onOpenArtist = onOpenArtist,
     )
 
-    if (state.videoModeEnabled && state.videoFullscreen) {
+    if (videoState.videoModeEnabled && videoState.videoFullscreen) {
         FullscreenMusicVideoOverlay(
             track = track,
-            isPlaying = state.isPlaying,
-            isBuffering = state.isBuffering || state.videoLoading,
-            hasNext = state.hasNext,
-            hasPrevious = state.hasPrevious(clock.positionMs),
+            isPlaying = playbackState.isPlaying,
+            isBuffering = playbackState.isBuffering || videoState.videoLoading,
+            hasNext = playbackState.hasNext,
+            hasPrevious = playbackState.hasPrevious(clock.positionMs),
             clock = clock,
-            qualityLabel = state.activeVideoQualityLabel,
+            qualityLabel = videoState.activeVideoQualityLabel,
             suspendAutoHide = showVideoQualityDialog,
             onTogglePlayPause = onTogglePlayPause,
             onNext = onNext,
@@ -324,9 +326,9 @@ internal fun NowPlayingOverlays(
 
     if (showVideoQualityDialog) {
         VideoQualityPickerDialog(
-            qualities = state.availableVideoQualities,
+            qualities = videoState.availableVideoQualities,
             selectedPreference = settings.videoQuality,
-            activeHeight = state.activeVideoQualityHeight,
+            activeHeight = videoState.activeVideoQualityHeight,
             onSelect = onSelectVideoQuality,
             onDismiss = onDismissVideoQualityDialog,
         )

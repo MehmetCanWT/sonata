@@ -6,6 +6,64 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-01
+
+### Added
+
+- **Resilient Android Background Downloads & Queue Deduplication (`android`)**:
+  - Replaced competing per-playlist download coroutines with a centralized reference-counted `DownloadQueueCoordinator`, canonical `VL`-prefixed collection ID ownership, and isolated per-playlist UI sync/loading indicators across `DetailScreen` and `HeldContextMenu`.
+  - Added `DownloadForegroundService` (`dataSync` + bounded `PARTIAL_WAKE_LOCK`), `DownloadResumeScheduler` / `DownloadResumeJobService`, persisted pending queues, mid-transfer Wi-Fi enforcement (`evaluateNetworkState`), `ConnectivityManager.NetworkCallback` auto-resume on network/Wi-Fi recovery, localized waiting notifications (`en`/`tr`/`ru`), and bounded retries for transient online errors.
+- **Desktop YouTube Music Playlist Editor & Track Reordering (`sonata-core`, `sonata-runtime`, `sonata-desktop`, `desktop-ui`)**:
+  - Added `YtMusicClient::move_playlist_track` (`ACTION_MOVE_VIDEO_BEFORE`) and `ReorderPlaylistTrack` IPC/backend support with optimistic reordering, SQLite cache invalidation, and automatic rollback on failure across `AlbumView` and the playlist editor modal.
+  - Redesigned the `EditPlaylist` modal with a click-and-drop visual cover image picker (PNG/JPEG/WebP preview + base64 upload), description and visibility controls (`PRIVATE`/`UNLISTED`/`PUBLIC`), and inline drag/button track reordering synced directly to YouTube Music.
+
+- **Auto-Download Liked Music & Synced Playlist Offline Toggle (`sonata-runtime`, `sonata-desktop`, `desktop-ui`, `sonata-tui`, `android`)**:
+  - Added reference-counted offline ownership (`manual_download`, `collection_tracks`, and `synced_collections` schema v2/v3 on Linux; `syncedCollectionIds`, `manualDownload`, and persisted `synced_collections_v1` on Android) so enabling Auto-Download Liked Music automatically syncs Liked Music (`VLLM`), auto-downloads newly liked songs, and safely prunes unliked/removed tracks only when neither manually downloaded nor owned by another synced playlist.
+  - Added playlist offline sync toggling and cross-playlist download deduplication (attaching shared or in-flight track ownership without duplicate queues or disk writes), clickable cancellation/removal of synced playlists on Desktop (`Remove downloaded playlist`) and Android (`DownloadDone` / progress button toggle), and automatic offline downloading/pruning when adding or removing tracks or reopening synced playlists.
+- **Desktop Playlist Editing, Deletion & Drag Reordering (`sonata-desktop`, `desktop-ui`)**:
+  - Exposed personal and editable YouTube Music playlist editing (title/description/optional cover path), personal playlist deletion confirmation, and Move Up/Down + HTML5 drag-and-drop track reordering (`ReorderPersonalPlaylistTrack`) across `AlbumView`, `LibraryView`, `Modals`, and `TrackRow`.
+- **Full TUI Mouse Control (`sonata-tui`)**:
+  - Extended `UiRects` and `ModalMouseRects` with full mouse routing across sidebar library source tabs, player toolbar buttons (shuffle, repeat, like, mute, settings, equalizer, listening stats, help, mini mode), synced lyrics click-to-seek and offset `[-]`/`[+]` controls, Equalizer band click/drag/wheel and preset/Auto-EQ buttons, Listening Stats / Server Browser tabs, Settings/ThemePicker rows, and `[×]` / outside-popup modal dismissal.
+- **Lyrics Providers & Cross-Client Sync (`sonata-core`, `desktop-ui`, `android`)**:
+  - Added the public **Unison** (`unison.betterlyrics.org`) community word/line-synced lyrics provider, upgraded `lrc.red` lookup to try `/match.json` before `/search.json`, and expanded LyricsPlus v2 mirror coverage in `sonata-core`.
+  - Added organic sine-bell word lift, softer feathered karaoke sweeps, depth-of-field inactive blur (clearing on hover/manual scroll), and animated 3-dot instrumental break indicators in Desktop `ImmersiveLyricsView`, plus matching draw-phase animated `InstrumentalBreakDots` (including intro breaks) in Android `EnhancedLyricsPanel`.
+
+### Changed
+
+- **Android ViewModel, UI State Slices & Service Modularization (`android`, `sonata-android`)**:
+  - Decomposed `SonataViewModel.kt` into focused domain controllers under `viewmodel/` (`AuthAndEngineController`, `ServersAndSourcesController`, `SearchAndExploreController`, `DownloadsController`, `LibraryAndPlaylistsController`, `EcosystemAndStatsController`, `VideoAndRadioController`, `PlaybackQueueController`), split the 105-field `SonataUiState` into 12 `@Immutable` `StateFlow` slices (`UiStateSlices.kt`) collected at leaf composables, and bounded in-memory caches via `BoundedCaches.kt` (`putBounded`, `TimedBoundedCache`).
+  - Modularized `PlaybackService.kt` into `playback/AudioOutputDeviceRouter.kt`, `DualDeckCrossfadeController.kt`, `SonataMediaSessionController.kt`, and `SonataMediaDataSource.kt` while preserving `PlaybackOrchestrator` and `EndedStateTransitionGuard` invariants.
+  - Consolidated `SmbClient.kt` lyrics and FLAC tag/picture parsing onto `sonata-core` (`parse_lyrics_auto`, `parse_ttml`, `parse_flac_header_bytes_with_picture`) via UniFFI (`sonata-android`) and removed the dead `SonataWidgetProvider.kt` / `SonataWidgetControlReceiver` code.
+- **Desktop & TUI Modularization, Sliced IPC & Cleanup (`sonata-desktop`, `desktop-ui`, `sonata-tui`)**:
+  - Split `sonata-desktop` `backend/mod.rs`, `backend/library.rs`, and `ipc.rs` into domain submodules, added revisioned `SnapshotRevisions` / `SnapshotDelta` IPC updates alongside narrowed `useShallow` Zustand selectors in `desktop-ui`, and removed 12 legacy fields from `DesktopSettings`.
+  - Split `sonata-tui` `ui/modals.rs` and `input.rs` into `ui/modals/*` and `input/*` submodules, coalesced `term_rx` event draining, and avoided double-writes on downloads via `DownloadStore::adopt_track_from_file_async`.
+  - Uninstalled unused npm dependencies across `desktop-ui` (`@tanstack/react-virtual`, `@radix-ui/react-popover`, `@radix-ui/react-scroll-area`) and `website` (`@radix-ui/react-tooltip`) with synced lockfiles.
+- **Install Scripts, CI, Flatpak & Website Hardening (`install.sh`, `install-desktop.sh`, `scripts/`, `.github/`, `packaging/flatpak/`, `website/`)**:
+  - Extracted shared POSIX installer helpers into `scripts/install-common.sh` with deterministic `scripts/sync_install_scripts.sh` (`--check` enforced in `scripts/check_boundaries.sh`), removed legacy pre-Tauri apt packages from `.github/workflows/{ci,release}.yml`, pinned `actions/setup-python` in `automix-models.yml`, tightened `check_boundaries.sh` (`normal,build,no-proc-macro` tree checks and fail-closed `rg` wrappers), and added static CLI `ffmpeg` 7.1.5 + offline npm cache configuration to `packaging/flatpak/dev.sonata.Desktop.yml`.
+  - Removed hardcoded `DEFAULT_VERSION` in `website/src/lib/release.ts` (derived from `package.json`) and stale `v1.0.6` placeholder in `.github/ISSUE_TEMPLATE/bug_report.yml`, and localized remaining `DownloadSection`, `EngineSection` SVG, `Navbar`, `sonata-core`/`sonata-runtime` (`shelf_*_mixes`, `RepeatMode::i18n_key`, `SONATA_USER_AGENT`), and Android strings across `en`/`tr`/`ru`.
+
+### Fixed
+
+- **Security, Hardcoding & Async I/O (`sonata-core`, `sonata-runtime`, `sonata-desktop`, `sonata-tui`)**:
+  - Replaced hand-rolled `constant_time_eq` in `sonata_core::connect` with CSPRNG-keyed `hmac::Mac::verify_slice`, unified private atomic writes (`0o700` dir, `0o600` file, `sync_all`, `drop(file)` before rename) under `write_private_file_atomic`, and replaced remaining unbounded `.json()`/`.text()` HTTP reads with `read_response_json_limited` / `read_response_text_limited`.
+  - Removed the hardcoded `fHI8X4OXluQ` probe video ID and `yt-dlp-wins` prelude in `cipher.rs` in favor of dynamic `video_id`-scoped `base.js` discovery, gated legacy SQLite `saavncdn` cleanup behind `CACHE_SCHEMA_VERSION = 5`, added `MediaCacheMaintenanceHandle` abort-on-drop, skipped duplicate `/player` POST calls in `report_watchtime`, reused shared HTTP clients, and offloaded remaining synchronous SQLite/FS/`canonicalize` paths off async/UI threads.
+
+- **Lyrics Credit & Header Filtering (`sonata-core`)**:
+  - Expanded `is_generic_credit_line` and `is_track_title_artist_header` across `parse_lyrics_auto`, `usable_synced_lyrics`, and `usable_plain_lyrics` to strip leading/trailing `"Artist - Title"` headers, CJK KuGou/NetEase/QQ credits, section labels (`[Intro]`, `[Verse 1]`), and platform watermarks while preserving real mid-song lyrics and cleaning cached `.lrc`/SQLite entries on read.
+- **Android Automix, Playback, Downloads & UI Keys (`android`)**:
+  - Fixed `MediaCodecAutomixPcmDecoder.decodeWindow` infinite drain loop and `MediaCodec`/IO-thread leaks by signaling `BUFFER_FLAG_END_OF_STREAM` when exceeding the bounded window, checking `ensureActive()`, updating `maxWindowFrames` on `INFO_OUTPUT_FORMAT_CHANGED`, and bounding consecutive `INFO_TRY_AGAIN_LATER` retries after EOS.
+  - Paused `outgoingPlayer` and released `standbyPlayer` on audio-focus loss / `playWhenReady` changes during dual-deck crossfades, and preserved active Automix tempo ramps across `PlaybackAudioBridge.syncAllTo` in `promoteStandbyDeck`.
+  - Fixed `setSleepTimerImpl` to pause active Sonata Connect remote peers and wait for ExoPlayer sink drain before resetting `sleepFadeMultiplier` to `1.0f`.
+  - Trimmed `state.query` comparisons in `search()` so trailing whitespace no longer drops Personal Only / Server results or leaves `serverSearchLoading` spinning.
+  - Rejected unexpected `200 OK` / mismatched `Content-Range` responses on non-zero offsets in `DownloadManager.streamChunkedHttpRanges`, and preserved companion offline video metadata when re-downloading track audio.
+  - Disambiguated remaining `LazyRow`/`LazyColumn` item keys with indices/deduplication across `HomeScreen`, `ExploreScreen`, and `ServersScreen`.
+  - Configured `MediaLibrarySession` with an immutable `MainActivity` `sessionActivity` `PendingIntent`, `DefaultMediaNotificationProvider` (`ic_sonata_moon`), and `MEDIA_BUTTON` manifest filter on `PlaybackService` so Samsung One UI `MediaOngoingActivity` / status-bar Now Bar pill and notification tap-to-open populate reliably.
+- **Desktop, Core & Runtime (`sonata-core`, `sonata-runtime`, `sonata-desktop`, `desktop-ui`)**:
+  - Allowed Sonata's dedicated downloads `artwork/` directory in `is_safe_asset_scope_dir` / `tauri.conf.json`, moved WebDAV cover caching into `<cache_dir>/art/webdav/` with `ServerClient::with_cache_dir` and `Url::from_file_path`, and decoded `file://` URLs before `convertFileSrc` in `resolveArtworkSrc`.
+  - Cancelled active dual-deck overlap / LoopMix loops when `tick_sleep_timer()` enters fade-out or expires.
+  - Persisted explicit `is_artist` on `PinnedCollection` (with `UC...` and `en`/`tr`/`ru` fallbacks) so pinned artists open as `Artist` across locales.
+  - Routed blank-username secrets in the Add Music Server modal to Jellyfin `api_key` and WebDAV `bearer_token`, and switched "Download All" in `AlbumView` and `ArtistView` to `DownloadCollection`.
+
 ## [1.1.1] - 2026-11-30
 
 ### Fixed

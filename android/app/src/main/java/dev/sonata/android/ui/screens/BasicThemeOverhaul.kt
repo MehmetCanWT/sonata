@@ -487,6 +487,7 @@ fun BasicDetailHeroHeader(
     onToggleShuffle: () -> Unit,
     onDownloadAll: (() -> Unit)?,
     isDownloading: Boolean,
+    isSynced: Boolean = false,
     allDownloaded: Boolean,
     onMoreOptions: (() -> Unit)? = null,
     onOpenArtist: (() -> Unit)?,
@@ -747,7 +748,7 @@ fun BasicDetailHeroHeader(
                             .size(iconButtonSize)
                             .clip(BasicActionPillShape)
                             .background(secondaryFill)
-                            .clickable(enabled = !isDownloading, onClick = onDownloadAll),
+                            .clickable(onClick = onDownloadAll),
                         contentAlignment = Alignment.Center,
                     ) {
                         when {
@@ -756,9 +757,9 @@ fun BasicDetailHeroHeader(
                                 strokeWidth = 2.dp,
                                 modifier = Modifier.size(18.dp),
                             )
-                            allDownloaded -> Icon(
+                            isSynced || allDownloaded -> Icon(
                                 imageVector = SonataIcons.DownloadDone,
-                                contentDescription = strings.downloaded,
+                                contentDescription = if (isSynced) strings.removePlaylistDownloads else strings.downloaded,
                                 tint = Color(0xFF34C759),
                                 modifier = Modifier.size(20.dp),
                             )

@@ -1,0 +1,3169 @@
+/*
+ * Domain controller owning LibraryUiState, CollectionDetailUiState, liked/disliked/subscribed state,
+ * pinned & saved collections, personal/local/YTM playlist mutations, FIFO track reordering,
+ * listening history, and artist/collection browsing.
+ */
+package dev.sonata.android.viewmodel
+
+import android.util.Log
+import dev.sonata.android.PinnedCollectionEntry
+import dev.sonata.android.SavedExternalPlaylist
+import dev.sonata.android.ServerSourceSummary
+import dev.sonata.android.SonataViewModel
+import dev.sonata.android.data.DownloadedTrackRecord
+import dev.sonata.android.data.LocalMusicLibrary
+import dev.sonata.android.data.SmbClient
+import dev.sonata.android.data.SonataDownloadManager
+import dev.sonata.android.data.SonataEngineGateway
+import dev.sonata.android.data.SonataPreferences
+import dev.sonata.android.data.isLocalTrackId
+import dev.sonata.android.data.isPersonalTrackId
+import dev.sonata.android.data.resolveYtmFallbackCoverUrl
+import dev.sonata.android.data.runSuspendCatching
+import dev.sonata.android.isSelfHostedId
+import dev.sonata.android.playback.PlaybackQueueShuffler
+import dev.sonata.android.ui.components.PERSONAL_PLAYLIST_ID_PREFIX
+import dev.sonata.android.ui.components.isEditableUserPlaylist
+import dev.sonata.android.ui.components.normalizeCollectionId
+import dev.sonata.android.ui.i18n.SonataStrings
+import dev.sonata.android.ui.i18n.sourcesStrings
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.sonata_android.AndroidAccountProfile
+import uniffi.sonata_android.AndroidArtistPage
+import uniffi.sonata_android.AndroidHomeCard
+import uniffi.sonata_android.AndroidHomeCardKind
+import uniffi.sonata_android.AndroidHomeShelf
+import uniffi.sonata_android.AndroidPersonalPlaylist
+import uniffi.sonata_android.AndroidPlaylist
+import uniffi.sonata_android.AndroidServerKind
+import uniffi.sonata_android.AndroidServerProfile
+import uniffi.sonata_android.AndroidTrack
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+internal class LibraryAndPlaylistsController(
+    private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+    private val preferences: SonataPreferences,
+    private val storage: PlaylistStorageAndHistory,
+    private val engineProvider: suspend () -> SonataEngineGateway?,
+    private val engineUnavailableMessage: () -> String,
+    private val stringsProvider: () -> SonataStrings,
+    private val statusMessageFlow: MutableStateFlow<String>,
+    private val signedInProvider: () -> Boolean,
+    private val accountProfileProvider: () -> AndroidAccountProfile?,
+    private val serversProvider: () -> List<AndroidServerProfile>,
+    private val serverSourceSnapshotsProvider: () -> Map<String, ServerSourceSummary>,
+    private val localMusicLibraryProvider: () -> LocalMusicLibrary,
+    private val downloadsProvider: () -> List<DownloadedTrackRecord>,
+    private val downloadedRecordToTrack: (DownloadedTrackRecord) -> AndroidTrack,
+    private val isDownloadedProvider: (String) -> Boolean,
+    private val shelvesProvider: () -> List<AndroidHomeShelf>,
+    private val exploreShelvesProvider: () -> List<AndroidHomeShelf>,
+    private val radioMixShelvesProvider: () -> List<AndroidHomeShelf>,
+    private val moodCategoryShelvesProvider: () -> List<AndroidHomeShelf>,
+    private val searchTracksProvider: () -> List<AndroidTrack>,
+    private val activeTrackProvider: () -> AndroidTrack?,
+    private val queueProvider: () -> List<AndroidTrack>,
+    private val originalQueueProvider: () -> List<AndroidTrack>,
+    private val queueIndexProvider: () -> Int,
+    private val isPlayingProvider: () -> Boolean,
+    private val shuffleEnabledProvider: () -> Boolean,
+    private val shuffledPlaylistIdsProvider: () -> Set<String>,
+    private val activeQueuePlaylistIdProvider: () -> String?,
+    private val onUpdatePlaybackShuffleAndQueue: (
+        shuffleEnabled: Boolean,
+        queue: List<AndroidTrack>?,
+        originalQueue: List<AndroidTrack>?,
+        queueIndex: Int?,
+        shuffledPlaylistIds: Set<String>?,
+    ) -> Unit,
+    private val onPlayTrack: (
+        track: AndroidTrack,
+        queueList: List<AndroidTrack>?,
+        preserveOrder: Boolean,
+        explicitQueueIndex: Int?,
+        originalQueueOverride: List<AndroidTrack>?,
+    ) -> Unit,
+    private val onToggleGlobalShuffle: () -> Unit,
+    private val onStageCrossfadeNextIfEligible: () -> Unit,
+    private val onSyncRemoteQueueIfConnected: (List<AndroidTrack>, Int, Boolean) -> Unit,
+    private val onDownloadTrack: (AndroidTrack) -> Unit,
+    private val onDownloadCollection: (List<AndroidTrack>, String) -> Unit,
+    private val isCollectionSyncedProvider: (String) -> Boolean = { false },
+    private val onCollectionTracksAdded: (String, List<AndroidTrack>) -> Unit = { _, _ -> },
+    private val onCollectionTrackRemoved: (String, String) -> Unit = { _, _ -> },
+    private val onReconcileSyncedCollection: (String, List<AndroidTrack>) -> Unit = { _, _ -> },
+    private val onAutoDownloadLikedTrack: (AndroidTrack) -> Unit = {},
+    private val onDetachLikedAutoDownload: (String) -> Unit = {},
+    private val onSyncLikedAutoDownloads: (List<AndroidTrack>, Boolean) -> Unit = { _, _ -> },
+    private val onTriggerSmartOfflineSync: (Boolean) -> Unit,
+    private val onOpenMoodCategory: (title: String, browseId: String, params: String) -> Unit,
+    private val onClearMoodCategory: () -> Unit,
+    private val onSearchFallback: (String) -> Unit,
+    private val onPrefetchTracks: (List<AndroidTrack>, Long) -> Unit,
+    private val onCancelPrefetch: () -> Unit,
+    private val onFilterHomeShelvesDisliked: (Set<String>) -> Unit,
+    private val onRateLimitError: (Throwable) -> Unit,
+) {
+    internal val _libraryState = MutableStateFlow(LibraryUiState())
+    val libraryState: StateFlow<LibraryUiState> = _libraryState.asStateFlow()
+
+    internal val _detailState = MutableStateFlow(CollectionDetailUiState())
+    val detailState: StateFlow<CollectionDetailUiState> = _detailState.asStateFlow()
+
+    internal val _lastPlayedTracks = MutableStateFlow<List<AndroidTrack>>(emptyList())
+    val lastPlayedTracks: StateFlow<List<AndroidTrack>> = _lastPlayedTracks.asStateFlow()
+
+    internal val artistPageCache = TimedBoundedCache<String, AndroidArtistPage>(
+        maxEntries = MAX_ARTIST_PAGE_CACHE_ENTRIES,
+        ttlMs = ARTIST_CACHE_TTL_MS,
+    )
+    internal val resolvedArtistCardCache = ConcurrentHashMap<String, AndroidHomeCard>()
+    internal val inFlightArtistLookups = ConcurrentHashMap.newKeySet<String>()
+    internal val pendingDownloadCollectionFetches = ConcurrentHashMap.newKeySet<String>()
+    internal val jioToYtmIdCache = ConcurrentHashMap<String, String>()
+    internal val trackCollectionContext = ConcurrentHashMap<String, String>()
+    internal val autoPlaylistTracksCache = ConcurrentHashMap<String, List<AndroidTrack>>()
+
+    internal val pendingLikeOverrides = ConcurrentHashMap<String, Pair<Boolean, Long>>()
+    internal val pendingLikedTrackSnapshots = ConcurrentHashMap<String, AndroidTrack>()
+    internal val pendingArtistSubscriptionOverrides = ConcurrentHashMap<String, Pair<Boolean, Long>>()
+    internal val pendingSavedPlaylistOverrides = ConcurrentHashMap<String, Pair<Boolean, Long>>()
+
+    @Volatile internal var personalPlaylistsCache: List<AndroidPersonalPlaylist> = emptyList()
+    @Volatile internal var likedTracksCache: List<AndroidTrack> = emptyList()
+    @Volatile internal var latestLikedCoverUrl: String? = null
+
+    internal val playlistReorderEnqueueLock = Any()
+    internal val playlistReorderChannel = Channel<PlaylistReorderOp>(Channel.UNLIMITED)
+    internal var playlistReorderWorkerJob: Job? = null
+    internal val playlistReorderGen = AtomicLong(0L)
+
+    internal var artistJob: Job? = null
+    internal var collectionJob: Job? = null
+    internal var listeningHistoryJob: Job? = null
+
+    fun setAddToPlaylistStatus(msg: String?) {
+        _libraryState.update { it.copy(addToPlaylistStatus = msg) }
+    }
+
+    fun getAutoPlaylistTracks(playlistId: String): List<AndroidTrack> =
+        autoPlaylistTracksCache[playlistId].orEmpty()
+
+    fun putAutoPlaylistTracks(playlistId: String, tracks: List<AndroidTrack>) {
+        putBounded(autoPlaylistTracksCache, playlistId, tracks, MAX_AUTO_PLAYLIST_CACHE_ENTRIES)
+    }
+
+    fun getLocalPlaylistTracks(playlistId: String): List<AndroidTrack> =
+        storage.getLocalPlaylistTracks(playlistId)
+
+    fun isLikedMusicPlaylistId(id: String): Boolean =
+        id.equals("VLLM", ignoreCase = true) || id.equals("LM", ignoreCase = true)
+
+    fun resolveTrackCoverUrl(track: AndroidTrack): String? =
+        track.thumbnailUrl?.takeIf { it.isNotBlank() }
+            ?: resolveYtmFallbackCoverUrl(
+                trackId = track.id,
+                personalOnlyMode = preferences.state.value.personalOnlyMode,
+            )
+
+    fun applyLatestLikedCover(playlists: List<AndroidPlaylist>): List<AndroidPlaylist> {
+        val likedCover = latestLikedCoverUrl?.takeIf { it.isNotBlank() } ?: return playlists
+        return playlists.map { pl ->
+            if (isLikedMusicPlaylistId(pl.id)) pl.copy(thumbnailUrl = likedCover) else pl
+        }
+    }
+
+    fun updateLatestLikedCover(coverUrl: String?, clearIfNull: Boolean = false) {
+        val normalized = coverUrl?.takeIf { it.isNotBlank() }
+        if (normalized != null) {
+            latestLikedCoverUrl = normalized
+            storage.prefs.edit().putString("last_liked_cover_url", normalized).apply()
+        } else if (clearIfNull) {
+            latestLikedCoverUrl = null
+            storage.prefs.edit().remove("last_liked_cover_url").apply()
+        } else {
+            return
+        }
+        _libraryState.update { state ->
+            val updatedPlaylists = state.playlists.map { pl ->
+                if (isLikedMusicPlaylistId(pl.id)) pl.copy(thumbnailUrl = normalized) else pl
+            }
+            if (updatedPlaylists == state.playlists) state else state.copy(playlists = updatedPlaylists)
+        }
+        _detailState.update { detail ->
+            val viewingLiked = detail.collectionBrowseId?.let { isLikedMusicPlaylistId(it) } == true
+            if (viewingLiked && detail.collectionCoverUrl != normalized) {
+                detail.copy(collectionCoverUrl = normalized)
+            } else {
+                detail
+            }
+        }
+        if (normalized != null) {
+            syncCollectionMetadataToSavedAndPinned("VLLM", stringsProvider().likedSongs, null, normalized)
+        }
+    }
+
+    fun computeOwnedPlaylistIds(
+        remote: List<AndroidPlaylist>,
+        savedExternalIds: Set<String>,
+    ): Set<String> {
+        val owned = LinkedHashSet<String>()
+        remote.forEach { pl ->
+            if (pl.isOwned) {
+                val norm = normalizeCollectionId(pl.id)
+                if (norm.startsWith("PL") && norm !in savedExternalIds) {
+                    owned.add(norm)
+                }
+            }
+        }
+        return owned
+    }
+
+    fun mergePlaylistsWithLocal(
+        remote: List<AndroidPlaylist>,
+        personalList: List<AndroidPersonalPlaylist> = personalPlaylistsCache,
+    ): List<AndroidPlaylist> {
+        val personalAsAndroid = personalList.map { p ->
+            AndroidPlaylist(
+                id = p.id,
+                name = p.name,
+                thumbnailUrl = p.tracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
+                isOwned = true,
+            )
+        }
+        val local = storage.loadLocalPlaylistsAsAndroid()
+        if (preferences.state.value.personalOnlyMode) {
+            val combined = personalAsAndroid + local
+            if (combined.isEmpty()) return emptyList()
+            val seen = HashSet<String>(combined.size)
+            return combined.filter { pl ->
+                val key = normalizeCollectionId(pl.id).ifBlank { pl.id }
+                seen.add(key)
+            }
+        }
+        val filteredRemote = reconcileRemotePlaylistsWithOverrides(
+            remotePlaylists = remote,
+            pendingOverrides = pendingSavedPlaylistOverrides,
+        )
+        val pendingUnsaved = HashSet<String>()
+        pendingSavedPlaylistOverrides.forEach { (id, entry) ->
+            if (!entry.first) pendingUnsaved.add(id)
+        }
+        val decoratedRemote = applyLatestLikedCover(filteredRemote)
+        val savedExternal = synchronized(storage.pinnedSavedLock) { storage.cachedSavedExternalPlaylists }
+            .filterNot { saved -> normalizeCollectionId(saved.id) in pendingUnsaved }
+            .map { saved ->
+                AndroidPlaylist(
+                    id = saved.id,
+                    name = saved.title,
+                    thumbnailUrl = saved.coverUrl,
+                    isOwned = false,
+                )
+            }
+        val combined = decoratedRemote + savedExternal + personalAsAndroid + local
+        if (combined.isEmpty()) return emptyList()
+        val seen = HashSet<String>(combined.size)
+        return combined.filter { pl ->
+            val key = normalizeCollectionId(pl.id).ifBlank { pl.id }
+            seen.add(key)
+        }
+    }
+
+    fun initPinnedAndSavedFromPrefs() {
+        val (pinned, saved) = synchronized(storage.pinnedSavedLock) {
+            storage.cachedPinnedCollections = storage.loadPinnedCollectionsLocked()
+            storage.cachedSavedExternalPlaylists = storage.loadSavedExternalPlaylistsLocked()
+            storage.cachedPinnedCollections to storage.cachedSavedExternalPlaylists
+        }
+        val savedIds = saved.mapTo(HashSet()) { normalizeCollectionId(it.id) }
+        _libraryState.update {
+            it.copy(
+                pinnedCollections = pinned,
+                savedExternalPlaylistIds = savedIds,
+            )
+        }
+    }
+
+    fun initDislikedTracksFromPrefs() {
+        val loaded = synchronized(storage.dislikedTracksLock) {
+            storage.loadDislikedTracksLocked()
+        }
+        val ids = loaded.mapTo(HashSet(loaded.size)) { it.id }
+        _libraryState.update {
+            it.copy(
+                dislikedTracks = loaded,
+                dislikedTrackIds = ids,
+            )
+        }
+    }
+
+    fun initSubscribedArtistsFromPrefs() {
+        val loaded = storage.prefs
+            .getStringSet(SonataViewModel.SUBSCRIBED_ARTISTS_PREFS_KEY, emptySet())
+            .orEmpty()
+            .map { canonicalArtistSubscriptionKey(it) }
+            .filter { it.isNotBlank() }
+            .toSet()
+        _libraryState.update { it.copy(subscribedArtistIds = loaded) }
+    }
+
+    fun initLocalLikedIdsFromPrefs(signedIn: Boolean, personalOnlyMode: Boolean) {
+        val persisted = synchronized(storage.localLikedLock) {
+            storage.prefs.getStringSet(SonataViewModel.LOCAL_LIKED_IDS_PREFS_KEY, emptySet())
+                .orEmpty()
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+        }
+        if (persisted.isEmpty()) return
+        val restored = persisted.filterTo(HashSet(persisted.size)) { id ->
+            when {
+                personalOnlyMode -> isPersonalTrackId(id)
+                signedIn -> !shouldSyncLikeToYtm(id, false) || id.startsWith("jiosaavn:", ignoreCase = true)
+                else -> true
+            }
+        }
+        if (restored.isEmpty()) return
+        _libraryState.update { state ->
+            val merged = state.likedTrackIds + restored
+            if (merged == state.likedTrackIds) state else state.copy(likedTrackIds = merged)
+        }
+    }
+
+    fun applyInitialBootstrapLibrary(
+        personalList: List<AndroidPersonalPlaylist>,
+        mergedCachedPlaylists: List<AndroidPlaylist>,
+        ownedIds: Set<String>,
+        savedHistory: List<AndroidTrack>,
+        shelves: List<AndroidHomeShelf>,
+    ) {
+        personalPlaylistsCache = personalList
+        _lastPlayedTracks.value = savedHistory
+        val artists = buildRecentArtistCards(savedHistory, shelves)
+        _libraryState.update {
+            it.copy(
+                personalPlaylists = personalList,
+                playlists = if (it.playlists.isEmpty()) mergedCachedPlaylists else it.playlists,
+                ownedPlaylistIds = if (it.ownedPlaylistIds.isEmpty()) ownedIds else it.ownedPlaylistIds,
+                lastPlayedTracks = savedHistory,
+                recentArtistCards = artists,
+            )
+        }
+    }
+
+    fun applyFetchedRemotePlaylists(remotePlaylists: List<AndroidPlaylist>?) {
+        if (remotePlaylists != null) {
+            val reconciled = reconcileRemotePlaylistsWithOverrides(
+                remotePlaylists = remotePlaylists,
+                pendingOverrides = pendingSavedPlaylistOverrides,
+            )
+            val savedIds = _libraryState.value.savedExternalPlaylistIds
+            val ownedIds = computeOwnedPlaylistIds(reconciled, savedIds)
+            val merged = mergePlaylistsWithLocal(reconciled)
+            _libraryState.update { it.copy(playlists = merged, ownedPlaylistIds = ownedIds) }
+        } else {
+            val localOnly = mergePlaylistsWithLocal(emptyList())
+            _libraryState.update { it.copy(playlists = localOnly, ownedPlaylistIds = emptySet()) }
+        }
+    }
+
+    fun applyPersonalOnlyLibraryClear(personalOnlyHistory: List<AndroidTrack>) {
+        listeningHistoryJob?.cancel()
+        artistJob?.cancel()
+        _lastPlayedTracks.value = personalOnlyHistory
+        val localOnly = mergePlaylistsWithLocal(emptyList())
+        _libraryState.update {
+            it.copy(
+                lastPlayedTracks = personalOnlyHistory,
+                recentArtistCards = emptyList(),
+                playlists = localOnly,
+                ownedPlaylistIds = emptySet(),
+            )
+        }
+        _detailState.update { detail ->
+            val id = detail.collectionBrowseId
+            val keepCollection = id != null && (
+                id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) ||
+                    id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) ||
+                    isSelfHostedId(id)
+                )
+            detail.copy(
+                artistPage = null,
+                artistLoading = false,
+                collectionBrowseId = if (keepCollection) detail.collectionBrowseId else null,
+                collectionTitle = if (keepCollection) detail.collectionTitle else null,
+                collectionTracks = if (keepCollection) detail.collectionTracks else emptyList(),
+            )
+        }
+    }
+
+    fun restoreHistoryOnPersonalOnlyDisabled() {
+        val restored = storage.loadLocalLastPlayedHistory(signedInProvider())
+        _lastPlayedTracks.value = restored
+        _libraryState.update { it.copy(lastPlayedTracks = restored) }
+    }
+
+    fun refreshRecentArtistCardsForShelves(shelves: List<AndroidHomeShelf>) {
+        val updatedArtists = buildRecentArtistCards(_lastPlayedTracks.value, shelves)
+        _libraryState.update { it.copy(recentArtistCards = updatedArtists) }
+    }
+
+    fun syncCollectionMetadataToSavedAndPinned(
+        id: String,
+        title: String,
+        subtitle: String?,
+        coverUrl: String?,
+    ) {
+        val norm = normalizeCollectionId(id)
+        if (norm.isBlank()) return
+        val cleanTitle = title.trim()
+        val cleanCover = coverUrl?.takeIf { it.isNotBlank() }
+        val cleanSubtitle = subtitle?.trim()
+        var pinnedUpdated: List<PinnedCollectionEntry>? = null
+        var savedUpdated: List<SavedExternalPlaylist>? = null
+        synchronized(storage.pinnedSavedLock) {
+            val nextPinned = storage.cachedPinnedCollections.map { entry ->
+                if (normalizeCollectionId(entry.id) == norm) {
+                    entry.copy(
+                        title = cleanTitle.ifBlank { entry.title },
+                        subtitle = cleanSubtitle?.takeIf { it.isNotBlank() } ?: entry.subtitle,
+                        coverUrl = cleanCover ?: entry.coverUrl,
+                    )
+                } else {
+                    entry
+                }
+            }
+            if (nextPinned != storage.cachedPinnedCollections) {
+                storage.cachedPinnedCollections = nextPinned
+                storage.savePinnedCollectionsLocked(nextPinned)
+                pinnedUpdated = nextPinned
+            }
+
+            val nextSaved = storage.cachedSavedExternalPlaylists.map { entry ->
+                if (normalizeCollectionId(entry.id) == norm) {
+                    entry.copy(
+                        title = cleanTitle.ifBlank { entry.title },
+                        subtitle = cleanSubtitle?.takeIf { it.isNotBlank() } ?: entry.subtitle,
+                        coverUrl = cleanCover ?: entry.coverUrl,
+                    )
+                } else {
+                    entry
+                }
+            }
+            if (nextSaved != storage.cachedSavedExternalPlaylists) {
+                storage.cachedSavedExternalPlaylists = nextSaved
+                storage.saveExternalPlaylistsLocked(nextSaved)
+                savedUpdated = nextSaved
+            }
+        }
+        if (pinnedUpdated != null || savedUpdated != null) {
+            _libraryState.update { state ->
+                val updatedPlaylists = if (savedUpdated != null) {
+                    state.playlists.map { pl ->
+                        if (normalizeCollectionId(pl.id) == norm) {
+                            pl.copy(
+                                name = cleanTitle.ifBlank { pl.name },
+                                thumbnailUrl = cleanCover ?: pl.thumbnailUrl,
+                            )
+                        } else {
+                            pl
+                        }
+                    }
+                } else {
+                    state.playlists
+                }
+                state.copy(
+                    pinnedCollections = pinnedUpdated ?: state.pinnedCollections,
+                    playlists = updatedPlaylists,
+                )
+            }
+        }
+    }
+
+    fun getCachedArtistPage(key: String): AndroidArtistPage? =
+        key.trim().lowercase().takeIf { it.isNotBlank() }?.let { artistPageCache.get(it) }
+
+    fun putCachedArtistPage(page: AndroidArtistPage, queryName: String = "") {
+        if (page.id.isNotBlank()) {
+            artistPageCache.put(page.id.trim().lowercase(), page)
+        }
+        if (page.name.isNotBlank()) {
+            artistPageCache.put("name:${page.name.trim().lowercase()}", page)
+        }
+        if (queryName.isNotBlank()) {
+            artistPageCache.put("name:${queryName.trim().lowercase()}", page)
+        }
+        val primaryKey = page.name.trim().lowercase()
+        if (primaryKey.isNotBlank() && page.id.startsWith("UC")) {
+            val card = AndroidHomeCard(
+                kind = AndroidHomeCardKind.ARTIST,
+                id = page.id,
+                title = page.name,
+                subtitle = page.monthlyListeners ?: page.subscribers ?: stringsProvider().artistDefault,
+                thumbnailUrl = page.thumbnailUrl,
+                track = null,
+            )
+            putBounded(resolvedArtistCardCache, primaryKey, card, MAX_ARTIST_CARD_CACHE_ENTRIES)
+            queryName.trim().lowercase().takeIf { it.isNotBlank() }?.let { qKey ->
+                if (!resolvedArtistCardCache.containsKey(qKey)) {
+                    putBounded(resolvedArtistCardCache, qKey, card, MAX_ARTIST_CARD_CACHE_ENTRIES)
+                }
+            }
+        }
+    }
+
+    private fun seedArtistCardsFromShelves(shelves: List<AndroidHomeShelf>) {
+        shelves.asSequence()
+            .flatMap { it.cards.asSequence() }
+            .filter { it.kind == AndroidHomeCardKind.ARTIST && it.title.isNotBlank() }
+            .forEach { card ->
+                val key = card.title.trim().lowercase()
+                val existing = resolvedArtistCardCache[key]
+                if (existing == null || (!existing.id.startsWith("UC") && card.id.startsWith("UC"))) {
+                    putBounded(resolvedArtistCardCache, key, card, MAX_ARTIST_CARD_CACHE_ENTRIES)
+                }
+            }
+    }
+
+    fun buildRecentArtistCards(
+        historyTracks: List<AndroidTrack>,
+        shelves: List<AndroidHomeShelf>,
+    ): List<AndroidHomeCard> {
+        seedArtistCardsFromShelves(shelves)
+        val merged = linkedMapOf<String, AndroidHomeCard>()
+        for (track in historyTracks) {
+            val primary = SonataViewModel.extractPrimaryArtistName(track.artist)
+            val key = primary.lowercase()
+            if (key.isBlank() || merged.containsKey(key)) continue
+            val cached = resolvedArtistCardCache[key]
+            merged[key] = if (cached != null) {
+                if (cached.thumbnailUrl.isNullOrBlank() && !track.thumbnailUrl.isNullOrBlank()) {
+                    cached.copy(thumbnailUrl = track.thumbnailUrl)
+                } else {
+                    cached
+                }
+            } else {
+                AndroidHomeCard(
+                    kind = AndroidHomeCardKind.ARTIST,
+                    id = "",
+                    title = primary,
+                    subtitle = stringsProvider().recentlyPlayedSubtitle,
+                    thumbnailUrl = track.thumbnailUrl,
+                    track = null,
+                )
+            }
+        }
+        shelves.asSequence()
+            .flatMap { it.cards.asSequence() }
+            .filter { it.kind == AndroidHomeCardKind.ARTIST && it.title.isNotBlank() }
+            .forEach { card ->
+                val key = card.title.trim().lowercase()
+                if (!merged.containsKey(key)) {
+                    merged[key] = card
+                }
+            }
+        return merged.values.take(16)
+    }
+
+    private fun ensureArtistCardEnriched(rawArtist: String) {
+        if (preferences.state.value.personalOnlyMode) return
+        val primary = SonataViewModel.extractPrimaryArtistName(rawArtist)
+        val key = primary.lowercase()
+        if (key.isBlank()) return
+        val existing = resolvedArtistCardCache[key]
+        if (existing != null && existing.id.startsWith("UC") && !existing.thumbnailUrl.isNullOrBlank()) {
+            return
+        }
+        if (!inFlightArtistLookups.add(key)) return
+        scope.launch(ioDispatcher) {
+            try {
+                val engine = engineProvider() ?: return@launch
+                val page = getCachedArtistPage("name:$key")
+                    ?: runSuspendCatching { engine.fetchArtistByName(primary) }.getOrNull()
+                        ?.also { putCachedArtistPage(it, primary) }
+                if (page != null && page.id.startsWith("UC")) {
+                    val refreshed = buildRecentArtistCards(_lastPlayedTracks.value, shelvesProvider())
+                    _libraryState.update { it.copy(recentArtistCards = refreshed) }
+                }
+            } finally {
+                inFlightArtistLookups.remove(key)
+            }
+        }
+    }
+
+    fun recordLastPlayed(track: AndroidTrack) {
+        if (track.id.isBlank() || track.title.isBlank()) return
+        val signedIn = signedInProvider()
+        val trackKey = SonataViewModel.canonicalTrackKey(track)
+        val merged = synchronized(storage.historyLock) {
+            val dismissed = storage.parseDismissedEntries(
+                storage.historyPrefs.getString(SonataViewModel.DISMISSED_LAST_PLAYED_KEY, null),
+            )
+            val remainingDismissed = dismissed.filterNot {
+                it.id == track.id || (trackKey.isNotBlank() && it.canonicalKey == trackKey)
+            }
+            if (remainingDismissed.size != dismissed.size) {
+                storage.historyPrefs.edit()
+                    .putString(SonataViewModel.DISMISSED_LAST_PLAYED_KEY, storage.encodeDismissedEntries(remainingDismissed))
+                    .apply()
+            }
+            val currentLocal = storage.loadLocalLastPlayedHistory(signedIn)
+            val updatedLocal = SonataViewModel.deduplicateTracks(
+                listOf(track) + currentLocal.filterNot {
+                    it.id == track.id || SonataViewModel.canonicalTrackKey(it) == trackKey
+                },
+            ).take(SonataViewModel.MAX_LAST_PLAYED_HISTORY)
+            storage.saveLocalLastPlayedHistory(updatedLocal, signedIn)
+            SonataViewModel.deduplicateTracks(
+                updatedLocal + _lastPlayedTracks.value.filterNot { existing ->
+                    existing.id == track.id ||
+                        SonataViewModel.canonicalTrackKey(existing) == trackKey ||
+                        updatedLocal.any { it.id == existing.id || SonataViewModel.canonicalTrackKey(it) == SonataViewModel.canonicalTrackKey(existing) }
+                },
+            ).take(SonataViewModel.MAX_LAST_PLAYED_HISTORY)
+        }
+        _lastPlayedTracks.value = merged
+        val updatedArtists = buildRecentArtistCards(merged, shelvesProvider())
+        _libraryState.update { it.copy(lastPlayedTracks = merged, recentArtistCards = updatedArtists) }
+        ensureArtistCardEnriched(track.artist)
+    }
+
+    fun removeFromLastPlayed(track: AndroidTrack) {
+        if (track.id.isBlank()) return
+        val signedIn = signedInProvider()
+        val trackKey = SonataViewModel.canonicalTrackKey(track)
+        val updated = synchronized(storage.historyLock) {
+            val currentDismissed = storage.parseDismissedEntries(
+                storage.historyPrefs.getString(SonataViewModel.DISMISSED_LAST_PLAYED_KEY, null),
+            )
+            val nextDismissed = (
+                currentDismissed.filterNot {
+                    it.id == track.id || (trackKey.isNotBlank() && it.canonicalKey == trackKey)
+                } + DismissedHistoryEntry(id = track.id, canonicalKey = trackKey)
+                ).takeLast(SonataViewModel.MAX_DISMISSED_LAST_PLAYED)
+            storage.historyPrefs.edit()
+                .putString(SonataViewModel.DISMISSED_LAST_PLAYED_KEY, storage.encodeDismissedEntries(nextDismissed))
+                .apply()
+
+            val currentLocal = storage.loadLocalLastPlayedHistory(signedIn)
+            val nextLocal = currentLocal.filterNot {
+                it.id == track.id || SonataViewModel.canonicalTrackKey(it) == trackKey
+            }
+            storage.saveLocalLastPlayedHistory(nextLocal, signedIn)
+            _lastPlayedTracks.value.filterNot {
+                it.id == track.id || SonataViewModel.canonicalTrackKey(it) == trackKey
+            }
+        }
+        _lastPlayedTracks.value = updated
+        val updatedArtists = buildRecentArtistCards(updated, shelvesProvider())
+        _libraryState.update { it.copy(lastPlayedTracks = updated, recentArtistCards = updatedArtists) }
+
+        if (signedIn && !preferences.state.value.personalOnlyMode && !isPersonalTrackId(track.id)) {
+            scope.launch(ioDispatcher) {
+                val engine = engineProvider() ?: return@launch
+                runSuspendCatching { engine.removeFromListeningHistory(track.id) }
+                    .onFailure { err ->
+                        onRateLimitError(err)
+                        Log.w("SonataLibrary", "Failed to remove track from YTM listening history: ${err.message}")
+                    }
+            }
+        }
+    }
+
+    fun mergeYtmListeningHistory(ytmHistory: List<AndroidTrack>) {
+        if (ytmHistory.isEmpty()) return
+        if (preferences.state.value.personalOnlyMode || !signedInProvider()) return
+        val merged = synchronized(storage.historyLock) {
+            val dismissedEntries = storage.parseDismissedEntries(
+                storage.historyPrefs.getString(SonataViewModel.DISMISSED_LAST_PLAYED_KEY, null),
+            )
+            val dismissedPairs = dismissedEntries.mapTo(HashSet()) { it.id to it.canonicalKey }
+            val dismissedIds = dismissedEntries.mapNotNullTo(HashSet()) { it.id.takeIf(String::isNotBlank) }
+            val dismissedKeys = dismissedEntries.mapNotNullTo(HashSet()) { it.canonicalKey.takeIf(String::isNotBlank) }
+
+            val filteredRemote = ytmHistory.filterNot {
+                isDismissedHistoryTrack(it, dismissedPairs, dismissedIds, dismissedKeys)
+            }
+            val accountLocal = storage.loadLocalLastPlayedHistory(signedIn = true).filterNot {
+                isDismissedHistoryTrack(it, dismissedPairs, dismissedIds, dismissedKeys)
+            }
+            val combined = SonataViewModel.deduplicateTracks(filteredRemote + accountLocal)
+                .take(SonataViewModel.MAX_LAST_PLAYED_HISTORY)
+            storage.saveLocalLastPlayedHistory(combined, signedIn = true)
+            combined
+        }
+        _lastPlayedTracks.value = merged
+        val updatedArtists = buildRecentArtistCards(merged, shelvesProvider())
+        _libraryState.update { it.copy(lastPlayedTracks = merged, recentArtistCards = updatedArtists) }
+    }
+
+    fun refreshListeningHistory() {
+        if (preferences.state.value.personalOnlyMode) return
+        if (listeningHistoryJob?.isActive == true) return
+        listeningHistoryJob = scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: return@launch
+            if (!runCatching { engine.isSignedIn() }.getOrDefault(false)) return@launch
+            runSuspendCatching { engine.fetchListeningHistory() }
+                .onSuccess { history -> mergeYtmListeningHistory(history) }
+                .onFailure { err ->
+                    onRateLimitError(err)
+                    Log.w("SonataLibrary", "Listening history refresh failed: ${err.message}")
+                }
+        }
+    }
+
+    suspend fun resolveYtmVideoIdForTrack(
+        engine: SonataEngineGateway,
+        track: AndroidTrack,
+    ): String? {
+        if (preferences.state.value.personalOnlyMode) return null
+        val rawId = track.id.trim()
+        if (rawId.isBlank() ||
+            isLocalTrackId(rawId) ||
+            isSelfHostedId(rawId) ||
+            isPersonalTrackId(rawId) ||
+            rawId.startsWith("personal:", ignoreCase = true)
+        ) {
+            return null
+        }
+        if (!rawId.startsWith("jiosaavn:", ignoreCase = true)) return rawId
+        jioToYtmIdCache[rawId]?.let { return it }
+
+        val query = listOf(track.title.trim(), track.artist.trim())
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        if (query.isBlank()) return null
+
+        val match = runSuspendCatching { engine.searchSongs(query) }
+            .getOrNull()
+            ?.firstOrNull { cand ->
+                cand.id.isNotBlank() &&
+                    !cand.id.startsWith("jiosaavn:", ignoreCase = true) &&
+                    !cand.id.startsWith("personal:", ignoreCase = true) &&
+                    !isPersonalTrackId(cand.id)
+            }
+            ?.id
+            ?.takeIf { it.isNotBlank() }
+
+        if (match != null) {
+            putBounded(jioToYtmIdCache, rawId, match, MAX_JIO_TO_YTM_CACHE_ENTRIES)
+        }
+        return match
+    }
+
+    suspend fun resolveYtmVideoIds(
+        engine: SonataEngineGateway,
+        tracks: List<AndroidTrack>,
+    ): List<String> = tracks.mapNotNull { resolveYtmVideoIdForTrack(engine, it) }.distinct()
+
+    private fun persistLocalLikedIdChange(trackId: String, nowLiked: Boolean) {
+        val cleanId = trackId.trim()
+        if (cleanId.isBlank()) return
+        val shouldStoreWhenLiked = !signedInProvider() ||
+            !shouldSyncLikeToYtm(cleanId, preferences.state.value.personalOnlyMode) ||
+            cleanId.startsWith("jiosaavn:", ignoreCase = true)
+        synchronized(storage.localLikedLock) {
+            val current = storage.prefs.getStringSet(SonataViewModel.LOCAL_LIKED_IDS_PREFS_KEY, emptySet())
+                .orEmpty()
+                .toMutableSet()
+            val changed = if (nowLiked) {
+                if (shouldStoreWhenLiked) current.add(cleanId) else false
+            } else {
+                current.remove(cleanId)
+            }
+            if (changed) {
+                storage.prefs.edit().putStringSet(SonataViewModel.LOCAL_LIKED_IDS_PREFS_KEY, HashSet(current)).apply()
+            }
+        }
+    }
+
+    fun reconcileRemoteLikedTracks(rawLikedTracks: List<AndroidTrack>): List<AndroidTrack> {
+        val reconciled = reconcileLikedTracksState(
+            rawLikedTracks = rawLikedTracks,
+            currentLikedIds = _libraryState.value.likedTrackIds,
+            existingLikedTracksCache = likedTracksCache,
+            pendingOverrides = pendingLikeOverrides,
+            pendingSnapshots = pendingLikedTrackSnapshots,
+            jioToYtmIdMap = jioToYtmIdCache,
+            personalOnlyMode = preferences.state.value.personalOnlyMode,
+        )
+        likedTracksCache = reconciled.tracks
+        putAutoPlaylistTracks("VLLM", reconciled.tracks)
+        putAutoPlaylistTracks("LM", reconciled.tracks)
+        _libraryState.update { state ->
+            if (reconciled.likedTrackIds == state.likedTrackIds) state
+            else state.copy(likedTrackIds = reconciled.likedTrackIds)
+        }
+        if (preferences.state.value.autoDownloadLiked) {
+            onSyncLikedAutoDownloads(reconciled.tracks, true)
+        }
+        return reconciled.tracks
+    }
+
+    fun toggleStarTrack(trackId: String) {
+        val nowLiked = trackId !in _libraryState.value.likedTrackIds
+        val nowMs = System.currentTimeMillis()
+        putBounded(pendingLikeOverrides, trackId, nowLiked to nowMs, MAX_PENDING_OVERRIDE_ENTRIES)
+        jioToYtmIdCache[trackId]?.let { mappedYtmId ->
+            putBounded(pendingLikeOverrides, mappedYtmId, nowLiked to nowMs, MAX_PENDING_OVERRIDE_ENTRIES)
+        }
+        if (!nowLiked) {
+            jioToYtmIdCache.forEach { (jioId, ytmId) ->
+                if (ytmId == trackId) {
+                    putBounded(pendingLikeOverrides, jioId, false to nowMs, MAX_PENDING_OVERRIDE_ENTRIES)
+                    pendingLikedTrackSnapshots.remove(jioId)
+                }
+            }
+        }
+        val lib = _libraryState.value
+        val detail = _detailState.value
+        val snapshotTrack = listOfNotNull(activeTrackProvider()).firstOrNull { it.id == trackId }
+            ?: queueProvider().firstOrNull { it.id == trackId }
+            ?: detail.collectionTracks.firstOrNull { it.id == trackId }
+            ?: searchTracksProvider().firstOrNull { it.id == trackId }
+            ?: lib.lastPlayedTracks.firstOrNull { it.id == trackId }
+            ?: (shelvesProvider() + exploreShelvesProvider() + radioMixShelvesProvider() + moodCategoryShelvesProvider())
+                .asSequence()
+                .flatMap { shelf -> shelf.tracks.asSequence() + shelf.cards.asSequence().mapNotNull { it.track } }
+                .firstOrNull { it.id == trackId }
+        if (nowLiked && snapshotTrack != null) {
+            putBounded(pendingLikedTrackSnapshots, trackId, snapshotTrack, MAX_PENDING_OVERRIDE_ENTRIES)
+        } else if (!nowLiked) {
+            pendingLikedTrackSnapshots.remove(trackId)
+        }
+        val updatedLikedCache = if (nowLiked) {
+            if (snapshotTrack != null && likedTracksCache.none { it.id == trackId }) {
+                listOf(snapshotTrack) + likedTracksCache
+            } else {
+                likedTracksCache
+            }
+        } else {
+            likedTracksCache.filterNot { it.id == trackId }
+        }
+        likedTracksCache = updatedLikedCache
+        putAutoPlaylistTracks("VLLM", updatedLikedCache)
+        putAutoPlaylistTracks("LM", updatedLikedCache)
+
+        var removedFromDisliked = false
+        _libraryState.update { state ->
+            val updated = if (nowLiked) {
+                state.likedTrackIds + trackId
+            } else {
+                val mappedJioIds = jioToYtmIdCache.entries
+                    .filter { it.value == trackId }
+                    .map { it.key }
+                state.likedTrackIds - trackId - mappedJioIds.toSet()
+            }
+            if (nowLiked && trackId in state.dislikedTrackIds) {
+                removedFromDisliked = true
+                val nextDisliked = state.dislikedTracks.filterNot { it.id == trackId }
+                state.copy(
+                    likedTrackIds = updated,
+                    dislikedTrackIds = state.dislikedTrackIds - trackId,
+                    dislikedTracks = nextDisliked,
+                )
+            } else {
+                state.copy(likedTrackIds = updated)
+            }
+        }
+        _detailState.update { d ->
+            val viewingLiked = d.collectionBrowseId?.let { isLikedMusicPlaylistId(it) } == true
+            val nextCollectionTracks = when {
+                nowLiked && removedFromDisliked && d.collectionBrowseId == SonataViewModel.DISLIKED_PLAYLIST_ID ->
+                    d.collectionTracks.filterNot { it.id == trackId }
+                !nowLiked && viewingLiked ->
+                    d.collectionTracks.filterNot { it.id == trackId }
+                nowLiked && viewingLiked && snapshotTrack != null && d.collectionTracks.none { it.id == trackId } ->
+                    listOf(snapshotTrack) + d.collectionTracks
+                else -> d.collectionTracks
+            }
+            if (nextCollectionTracks == d.collectionTracks) d else d.copy(collectionTracks = nextCollectionTracks)
+        }
+        scope.launch(ioDispatcher) {
+            persistLocalLikedIdChange(trackId, nowLiked)
+        }
+        if (removedFromDisliked) {
+            val updatedDisliked = _libraryState.value.dislikedTracks
+            scope.launch(ioDispatcher) {
+                synchronized(storage.dislikedTracksLock) {
+                    storage.saveDislikedTracksLocked(updatedDisliked)
+                }
+            }
+        }
+        if (nowLiked) {
+            val likedCover = snapshotTrack?.let { resolveTrackCoverUrl(it) }
+                ?: resolveYtmFallbackCoverUrl(
+                    trackId = trackId,
+                    personalOnlyMode = preferences.state.value.personalOnlyMode,
+                )
+            updateLatestLikedCover(likedCover)
+        }
+        if (nowLiked &&
+            preferences.state.value.autoDownloadLiked &&
+            snapshotTrack != null &&
+            !isLocalTrackId(snapshotTrack.id)
+        ) {
+            onAutoDownloadLikedTrack(snapshotTrack)
+        } else if (!nowLiked) {
+            onDetachLikedAutoDownload(trackId)
+            jioToYtmIdCache[trackId]?.let(onDetachLikedAutoDownload)
+            jioToYtmIdCache.forEach { (jioId, ytmId) ->
+                if (ytmId == trackId) onDetachLikedAutoDownload(jioId)
+            }
+        }
+        val canSyncYtmLike = shouldSyncLikeToYtm(trackId, preferences.state.value.personalOnlyMode)
+        if (canSyncYtmLike) {
+            scope.launch(ioDispatcher) {
+                if (preferences.state.value.personalOnlyMode) return@launch
+                val engine = engineProvider() ?: return@launch
+                if (runCatching { engine.isSignedIn() }.getOrDefault(false)) {
+                    val ytmId: String = (if (snapshotTrack != null) {
+                        resolveYtmVideoIdForTrack(engine, snapshotTrack)
+                    } else if (
+                        !trackId.startsWith("jiosaavn:", ignoreCase = true) &&
+                        !isPersonalTrackId(trackId) &&
+                        !isSelfHostedId(trackId) &&
+                        !isLocalTrackId(trackId) &&
+                        !trackId.startsWith("personal:", ignoreCase = true)
+                    ) {
+                        trackId
+                    } else {
+                        null
+                    }) ?: return@launch
+                    if (ytmId != trackId) {
+                        putBounded(pendingLikeOverrides, ytmId, nowLiked to System.currentTimeMillis(), MAX_PENDING_OVERRIDE_ENTRIES)
+                        if (nowLiked && snapshotTrack != null) {
+                            putBounded(pendingLikedTrackSnapshots, ytmId, snapshotTrack.copy(id = ytmId), MAX_PENDING_OVERRIDE_ENTRIES)
+                        } else if (!nowLiked) {
+                            pendingLikedTrackSnapshots.remove(ytmId)
+                            onDetachLikedAutoDownload(ytmId)
+                        }
+                    }
+                    runSuspendCatching { engine.setLikeStatus(ytmId, nowLiked) }
+                        .onSuccess {
+                            if (!nowLiked) {
+                                runSuspendCatching { engine.fetchCollectionTracks("VLLM") }
+                                    .onSuccess { likedTracks ->
+                                        val reconciled = reconcileRemoteLikedTracks(likedTracks)
+                                        val nextCover = reconciled.firstNotNullOfOrNull { resolveTrackCoverUrl(it) }
+                                        updateLatestLikedCover(nextCover, clearIfNull = reconciled.isEmpty())
+                                    }
+                            }
+                        }
+                        .onFailure { err ->
+                            Log.w("SonataLibrary", "Like status sync failed for '$ytmId': ${err.message}")
+                        }
+                }
+            }
+        }
+    }
+
+    private fun updateCachedArtistSubscription(
+        canonicalKey: String,
+        artistName: String,
+        isSubscribed: Boolean,
+    ) {
+        val keysToCheck = buildSet {
+            if (canonicalKey.isNotBlank()) add(canonicalKey.lowercase())
+            if (artistName.isNotBlank()) add("name:${artistName.trim().lowercase()}")
+        }
+        artistPageCache.updateValuesInPlace { k, page ->
+            val entryKey = canonicalArtistSubscriptionKey(page.id, page.channelId)
+            if (k in keysToCheck || entryKey.equals(canonicalKey, ignoreCase = true)) {
+                page.copy(isSubscribed = isSubscribed)
+            } else {
+                null
+            }
+        }
+    }
+
+    fun toggleArtistSubscription(
+        artistId: String,
+        channelId: String? = null,
+        artistName: String = "",
+    ) {
+        val key = canonicalArtistSubscriptionKey(artistId, channelId)
+        if (key.isBlank()) return
+        val s = stringsProvider()
+        val currentSubs = _libraryState.value.subscribedArtistIds
+        val activePage = _detailState.value.artistPage
+        val activeMatches = activePage != null &&
+            canonicalArtistSubscriptionKey(activePage.id, activePage.channelId)
+                .equals(key, ignoreCase = true)
+        val currentlySubscribed = (activeMatches && activePage?.isSubscribed == true) || key in currentSubs
+        val nowSubscribed = !currentlySubscribed
+        putBounded(pendingArtistSubscriptionOverrides, key, nowSubscribed to System.currentTimeMillis(), MAX_PENDING_OVERRIDE_ENTRIES)
+        val displayName = artistName.trim().ifBlank { activePage?.name.orEmpty().ifBlank { s.artistDefault } }
+        val nextSet = if (nowSubscribed) currentSubs + key else currentSubs - key
+
+        _libraryState.update { it.copy(subscribedArtistIds = nextSet) }
+        _detailState.update { detail ->
+            val updatedPage = detail.artistPage?.let { page ->
+                val pageKey = canonicalArtistSubscriptionKey(page.id, page.channelId)
+                if (pageKey.equals(key, ignoreCase = true)) {
+                    page.copy(
+                        channelId = page.channelId ?: key.takeIf { it.startsWith("UC") },
+                        isSubscribed = nowSubscribed,
+                    )
+                } else {
+                    page
+                }
+            }
+            if (updatedPage == detail.artistPage) detail else detail.copy(artistPage = updatedPage)
+        }
+        statusMessageFlow.value = if (nowSubscribed) s.addedArtistToast(displayName) else s.removedArtistToast(displayName)
+        updateCachedArtistSubscription(key, displayName, nowSubscribed)
+        persistSubscribedArtists(nextSet)
+
+        scope.launch(ioDispatcher) {
+            if (preferences.state.value.personalOnlyMode) return@launch
+            val engine = engineProvider() ?: return@launch
+            if (!runCatching { engine.isSignedIn() }.getOrDefault(false)) return@launch
+            val resolvedChannelId = when {
+                key.startsWith("UC") -> key
+                displayName.isNotBlank() -> runSuspendCatching { engine.resolveArtistBrowseId(displayName) }
+                    .getOrNull()
+                    ?.let { canonicalArtistSubscriptionKey(it) }
+                    ?.takeIf { it.startsWith("UC") }
+                else -> null
+            } ?: return@launch
+            if (resolvedChannelId != key) {
+                putBounded(
+                    pendingArtistSubscriptionOverrides,
+                    resolvedChannelId,
+                    nowSubscribed to System.currentTimeMillis(),
+                    MAX_PENDING_OVERRIDE_ENTRIES,
+                )
+            }
+            runSuspendCatching { engine.setArtistSubscription(resolvedChannelId, nowSubscribed) }
+                .onSuccess {
+                    if (resolvedChannelId != key) {
+                        val syncedSet = if (nowSubscribed) {
+                            _libraryState.value.subscribedArtistIds + resolvedChannelId
+                        } else {
+                            _libraryState.value.subscribedArtistIds - resolvedChannelId
+                        }
+                        _libraryState.update { it.copy(subscribedArtistIds = syncedSet) }
+                        persistSubscribedArtists(syncedSet)
+                    }
+                }
+                .onFailure { err ->
+                    Log.w(
+                        "SonataLibrary",
+                        "Artist subscription sync failed for '$resolvedChannelId' (subscribed=$nowSubscribed): ${err.message}",
+                    )
+                }
+        }
+    }
+
+    private fun persistSubscribedArtists(ids: Set<String>) {
+        storage.prefs.edit()
+            .putStringSet(SonataViewModel.SUBSCRIBED_ARTISTS_PREFS_KEY, HashSet(ids))
+            .apply()
+    }
+
+    fun toggleDislikeTrack(track: AndroidTrack) {
+        if (track.id.isBlank()) return
+        val s = stringsProvider()
+        val nowDisliked = track.id !in _libraryState.value.dislikedTrackIds
+        if (nowDisliked) {
+            putBounded(pendingLikeOverrides, track.id, false to System.currentTimeMillis(), MAX_PENDING_OVERRIDE_ENTRIES)
+            pendingLikedTrackSnapshots.remove(track.id)
+            val prunedLiked = likedTracksCache.filterNot { it.id == track.id }
+            likedTracksCache = prunedLiked
+            putAutoPlaylistTracks("VLLM", prunedLiked)
+            putAutoPlaylistTracks("LM", prunedLiked)
+        }
+        val currentDisliked = _libraryState.value.dislikedTracks
+        val updatedDislikedList = if (nowDisliked) {
+            listOf(track) + currentDisliked.filterNot { it.id == track.id }
+        } else {
+            currentDisliked.filterNot { it.id == track.id }
+        }
+        val updatedDislikedIds = updatedDislikedList.mapTo(HashSet(updatedDislikedList.size)) { it.id }
+        _libraryState.update { state ->
+            val nextLiked = if (nowDisliked) state.likedTrackIds - track.id else state.likedTrackIds
+            state.copy(
+                likedTrackIds = nextLiked,
+                dislikedTrackIds = updatedDislikedIds,
+                dislikedTracks = updatedDislikedList,
+            )
+        }
+        if (nowDisliked) {
+            onFilterHomeShelvesDisliked(updatedDislikedIds)
+        }
+        _detailState.update { detail ->
+            if (detail.collectionBrowseId == SonataViewModel.DISLIKED_PLAYLIST_ID) {
+                detail.copy(
+                    collectionTracks = updatedDislikedList,
+                    collectionSubtitle = s.tracksCount(updatedDislikedList.size),
+                )
+            } else {
+                detail
+            }
+        }
+        statusMessageFlow.value = if (nowDisliked) {
+            s.dislikedTrackStatus(track.title)
+        } else {
+            s.removedDislikeTrackStatus(track.title)
+        }
+        scope.launch(ioDispatcher) {
+            synchronized(storage.dislikedTracksLock) {
+                storage.saveDislikedTracksLocked(updatedDislikedList)
+            }
+            if (nowDisliked) {
+                persistLocalLikedIdChange(track.id, nowLiked = false)
+            }
+            val canSyncYtm = shouldSyncLikeToYtm(track.id, preferences.state.value.personalOnlyMode)
+            if (!canSyncYtm) return@launch
+            val engine = engineProvider() ?: return@launch
+            if (!runCatching { engine.isSignedIn() }.getOrDefault(false)) return@launch
+            val ytmId = resolveYtmVideoIdForTrack(engine, track) ?: return@launch
+            runSuspendCatching { engine.setDislikeStatus(ytmId, nowDisliked) }
+                .onFailure { err ->
+                    Log.w("SonataLibrary", "Dislike status sync failed for '$ytmId': ${err.message}")
+                }
+        }
+    }
+
+    fun openDislikedSongsPlaylist() {
+        val s = stringsProvider()
+        val tracks = _libraryState.value.dislikedTracks
+        val cover = tracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
+        openCollectionById(
+            id = SonataViewModel.DISLIKED_PLAYLIST_ID,
+            title = s.dislikedSongs,
+            coverUrl = cover,
+            subtitle = s.tracksCount(tracks.size),
+            kindLabel = s.playlistLabel,
+        )
+    }
+
+    private fun ensurePlaylistReorderWorkerStarted() {
+        synchronized(playlistReorderEnqueueLock) {
+            if (playlistReorderWorkerJob?.isActive == true) return
+            playlistReorderWorkerJob = startFifoReorderLoop(
+                scope = scope,
+                channel = playlistReorderChannel,
+                dispatcher = ioDispatcher,
+            ) { op ->
+                executePlaylistReorderOp(op)
+            }
+        }
+    }
+
+    private suspend fun executePlaylistReorderOp(op: PlaylistReorderOp) {
+        when {
+            op.browseId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) -> {
+                val engine = engineProvider() ?: return
+                runSuspendCatching {
+                    engine.reorderPersonalPlaylistTrack(op.browseId, op.fromIndex, op.toIndex)
+                }.onSuccess { updated ->
+                    val updatedList = personalPlaylistsCache.map { if (it.id == updated.id) updated else it }
+                    personalPlaylistsCache = updatedList
+                    val isLatest = playlistReorderGen.get() == op.generation
+                    _libraryState.update { state ->
+                        val baseRemote = state.playlists.filterNot {
+                            it.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) || it.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)
+                        }
+                        state.copy(
+                            personalPlaylists = updatedList,
+                            playlists = mergePlaylistsWithLocal(baseRemote, updatedList),
+                        )
+                    }
+                    if (isLatest) {
+                        _detailState.update { detail ->
+                            if (detail.collectionBrowseId == op.browseId) detail.copy(collectionTracks = updated.tracks)
+                            else detail
+                        }
+                    }
+                }.onFailure { err ->
+                    Log.w("SonataLibrary", "Personal playlist reorder failed id=${op.browseId}: ${err.message}")
+                }
+            }
+            op.browseId.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) -> {
+                synchronized(storage.localPlaylistsLock) {
+                    val entries = storage.loadLocalPlaylistsLocked().toMutableList()
+                    val idx = entries.indexOfFirst { it.id == op.browseId }
+                    if (idx >= 0) {
+                        val existing = entries[idx]
+                        entries[idx] = existing.copy(tracks = moveTrackInList(existing.tracks, op.fromIndex, op.toIndex))
+                        storage.saveLocalPlaylistsLocked(entries)
+                    }
+                }
+            }
+            op.browseId == SonataViewModel.DISLIKED_PLAYLIST_ID -> {
+                if (playlistReorderGen.get() == op.generation) {
+                    synchronized(storage.dislikedTracksLock) {
+                        if (playlistReorderGen.get() == op.generation) {
+                            storage.saveDislikedTracksLocked(op.snapshot)
+                        }
+                    }
+                    if (playlistReorderGen.get() == op.generation) {
+                        _libraryState.update { it.copy(dislikedTracks = op.snapshot) }
+                    }
+                }
+            }
+            else -> {
+                if (playlistReorderGen.get() == op.generation) {
+                    storage.saveCustomPlaylistOrder(op.browseId, op.snapshot.map { it.id })
+                    if (playlistReorderGen.get() == op.generation) {
+                        putAutoPlaylistTracks(op.browseId, op.snapshot)
+                    }
+                }
+            }
+        }
+    }
+
+    fun reorderCollectionTrack(browseId: String, fromIndex: Int, toIndex: Int) {
+        synchronized(playlistReorderEnqueueLock) {
+            val currentTracks = _detailState.value.collectionTracks
+            if (fromIndex == toIndex || fromIndex !in currentTracks.indices || toIndex !in currentTracks.indices) return
+            val reorderGen = playlistReorderGen.incrementAndGet()
+            val reordered = moveTrackInList(currentTracks, fromIndex, toIndex)
+            _detailState.update { detail ->
+                if (detail.collectionBrowseId == browseId) detail.copy(collectionTracks = reordered) else detail
+            }
+            playlistReorderChannel.trySend(
+                PlaylistReorderOp(
+                    browseId = browseId,
+                    fromIndex = fromIndex,
+                    toIndex = toIndex,
+                    snapshot = reordered,
+                    generation = reorderGen,
+                ),
+            )
+        }
+        ensurePlaylistReorderWorkerStarted()
+    }
+
+    fun canRemoveTrackFromCollection(browseId: String?): Boolean =
+        !browseId.isNullOrBlank() && (
+            browseId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) ||
+                browseId.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) ||
+                browseId == SonataViewModel.DISLIKED_PLAYLIST_ID ||
+                isOwnedEditablePlaylist(browseId)
+            )
+
+    fun removeTrackFromCollection(browseId: String, track: AndroidTrack) {
+        if (browseId.isBlank() || track.id.isBlank()) return
+        if (browseId == SonataViewModel.DISLIKED_PLAYLIST_ID) {
+            toggleDislikeTrack(track)
+            return
+        }
+        val s = stringsProvider()
+        if (browseId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)) {
+            val previousTracks = _detailState.value.collectionTracks
+            _detailState.update { d ->
+                if (d.collectionBrowseId == browseId) d.copy(collectionTracks = d.collectionTracks.filterNot { it.id == track.id }) else d
+            }
+            statusMessageFlow.value = s.removedFromPlaylistStatus
+            scope.launch(ioDispatcher) {
+                val engine = engineProvider() ?: run {
+                    _detailState.update { d ->
+                        if (d.collectionBrowseId == browseId) d.copy(collectionTracks = previousTracks) else d
+                    }
+                    statusMessageFlow.value = engineUnavailableMessage()
+                    return@launch
+                }
+                runSuspendCatching { engine.removeTrackFromPersonalPlaylist(browseId, track.id) }
+                    .onSuccess { updatedPl ->
+                        val updatedPersonal = runSuspendCatching { engine.listPersonalPlaylists() }
+                            .getOrDefault(personalPlaylistsCache)
+                            .also { personalPlaylistsCache = it }
+                        _libraryState.update { state ->
+                            val baseRemote = state.playlists.filterNot {
+                                it.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) || it.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)
+                            }
+                            state.copy(
+                                personalPlaylists = updatedPersonal,
+                                playlists = mergePlaylistsWithLocal(baseRemote, updatedPersonal),
+                            )
+                        }
+                        _detailState.update { d ->
+                            if (d.collectionBrowseId == browseId) d.copy(collectionTracks = updatedPl.tracks) else d
+                        }
+                        onCollectionTrackRemoved(browseId, track.id)
+                        statusMessageFlow.value = s.removedFromPlaylistStatus
+                    }
+                    .onFailure {
+                        _detailState.update { d ->
+                            if (d.collectionBrowseId == browseId) d.copy(collectionTracks = previousTracks) else d
+                        }
+                        statusMessageFlow.value = s.couldNotRemoveFromPlaylist
+                    }
+            }
+            return
+        }
+        if (browseId.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX)) {
+            _detailState.update { d ->
+                if (d.collectionBrowseId == browseId) d.copy(collectionTracks = d.collectionTracks.filterNot { it.id == track.id }) else d
+            }
+            statusMessageFlow.value = s.removedFromPlaylistStatus
+            scope.launch(ioDispatcher) {
+                synchronized(storage.localPlaylistsLock) {
+                    val entries = storage.loadLocalPlaylistsLocked().toMutableList()
+                    val idx = entries.indexOfFirst { it.id == browseId }
+                    if (idx >= 0) {
+                        val existing = entries[idx]
+                        entries[idx] = existing.copy(tracks = existing.tracks.filterNot { it.id == track.id })
+                        storage.saveLocalPlaylistsLocked(entries)
+                    }
+                }
+                _libraryState.update { state ->
+                    val baseRemote = state.playlists.filterNot {
+                        it.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) || it.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)
+                    }
+                    state.copy(playlists = mergePlaylistsWithLocal(baseRemote, personalPlaylistsCache))
+                }
+                onCollectionTrackRemoved(browseId, track.id)
+                statusMessageFlow.value = s.removedFromPlaylistStatus
+            }
+            return
+        }
+        if (!isOwnedEditablePlaylist(browseId)) return
+        val previousTracks = _detailState.value.collectionTracks
+        val nextTracks = previousTracks.filterNot { it.id == track.id }
+        _detailState.update { d ->
+            if (d.collectionBrowseId == browseId) d.copy(collectionTracks = nextTracks) else d
+        }
+        statusMessageFlow.value = s.removedFromPlaylistStatus
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: run {
+                _detailState.update { d ->
+                    if (d.collectionBrowseId == browseId) d.copy(collectionTracks = previousTracks) else d
+                }
+                statusMessageFlow.value = engineUnavailableMessage()
+                return@launch
+            }
+            runSuspendCatching { engine.removeTrackFromPlaylist(browseId, track.id, null) }
+                .onSuccess {
+                    putAutoPlaylistTracks(browseId, nextTracks)
+                    onCollectionTrackRemoved(browseId, track.id)
+                    statusMessageFlow.value = s.removedFromPlaylistStatus
+                }
+                .onFailure { err ->
+                    Log.w("SonataLibrary", "YTM playlist track removal failed id=$browseId: ${err.message}")
+                    _detailState.update { d ->
+                        if (d.collectionBrowseId == browseId) d.copy(collectionTracks = previousTracks) else d
+                    }
+                    statusMessageFlow.value = s.couldNotRemoveFromPlaylist
+                }
+        }
+    }
+
+    fun isPlaylistShuffleEnabled(browseId: String?): Boolean {
+        val norm = normalizeCollectionId(browseId)
+        if (norm.isBlank()) return false
+        return norm in shuffledPlaylistIdsProvider()
+    }
+
+    fun togglePlaylistShuffle(browseId: String?) {
+        val norm = normalizeCollectionId(browseId)
+        if (norm.isBlank()) {
+            onToggleGlobalShuffle()
+            return
+        }
+        val currentSet = preferences.state.value.shuffledPlaylistIds
+        val nowEnabled = norm !in currentSet
+        val nextSet = if (nowEnabled) currentSet + norm else currentSet - norm
+        preferences.update { it.copy(shuffledPlaylistIds = nextSet) }
+        onUpdatePlaybackShuffleAndQueue(shuffleEnabledProvider(), null, null, null, nextSet)
+
+        val detail = _detailState.value
+        val activeTrack = activeTrackProvider()
+        val activePlaylistMatches = normalizeCollectionId(activeQueuePlaylistIdProvider()) == norm ||
+            (detail.collectionBrowseId != null &&
+                normalizeCollectionId(detail.collectionBrowseId) == norm &&
+                queueProvider().isNotEmpty() &&
+                activeTrack != null &&
+                detail.collectionTracks.any { it.id == activeTrack.id })
+        if (activePlaylistMatches && shuffleEnabledProvider() != nowEnabled) {
+            onToggleGlobalShuffle()
+        }
+    }
+
+    fun playCollectionAll(tracks: List<AndroidTrack>, browseId: String?) {
+        if (tracks.isEmpty()) return
+        val wantsShuffle = isPlaylistShuffleEnabled(browseId)
+        if (wantsShuffle) {
+            val shuffled = PlaybackQueueShuffler.shuffleForPlay(tracks, startIndex = null)
+            preferences.update { it.copy(shuffleEnabled = true) }
+            onUpdatePlaybackShuffleAndQueue(true, null, shuffled.originalQueue, null, null)
+            val first = shuffled.queue.firstOrNull() ?: return
+            onPlayTrack(first, shuffled.queue, true, 0, shuffled.originalQueue)
+        } else {
+            preferences.update { it.copy(shuffleEnabled = false) }
+            onUpdatePlaybackShuffleAndQueue(false, null, tracks, null, null)
+            onPlayTrack(tracks.first(), tracks, true, 0, tracks)
+        }
+    }
+
+    fun playCollectionTrack(track: AndroidTrack, tracks: List<AndroidTrack>, browseId: String?) {
+        if (tracks.isEmpty()) {
+            onPlayTrack(track, null, false, null, null)
+            return
+        }
+        val wantsShuffle = isPlaylistShuffleEnabled(browseId)
+        if (wantsShuffle && tracks.size > 1) {
+            val startIdx = tracks.indexOfFirst { it.id == track.id }.takeIf { it >= 0 }
+            val shuffled = PlaybackQueueShuffler.shuffleForPlay(tracks, startIndex = startIdx)
+            preferences.update { it.copy(shuffleEnabled = true) }
+            onUpdatePlaybackShuffleAndQueue(true, null, shuffled.originalQueue, null, null)
+            onPlayTrack(shuffled.queue.firstOrNull() ?: track, shuffled.queue, true, 0, shuffled.originalQueue)
+        } else {
+            preferences.update { it.copy(shuffleEnabled = false) }
+            onUpdatePlaybackShuffleAndQueue(false, null, tracks, null, null)
+            val idx = tracks.indexOfFirst { it.id == track.id }.takeIf { it >= 0 }
+            onPlayTrack(track, tracks, true, idx, tracks)
+        }
+    }
+
+    fun openAddToPlaylist(tracks: List<AndroidTrack>) {
+        val unique = tracks.filter { it.id.isNotBlank() }.distinctBy { it.id }
+        if (unique.isEmpty()) return
+        _libraryState.update { it.copy(addToPlaylistTargets = unique, addToPlaylistStatus = null) }
+    }
+
+    fun dismissAddToPlaylist() {
+        _libraryState.update { it.copy(addToPlaylistTargets = emptyList(), addToPlaylistStatus = null) }
+    }
+
+    fun clearAddToPlaylistStatus() {
+        _libraryState.update {
+            if (it.addToPlaylistStatus != null) it.copy(addToPlaylistStatus = null) else it
+        }
+    }
+
+    fun addTracksToPlaylists(
+        tracks: List<AndroidTrack>,
+        playlistIds: List<String>,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> },
+    ) {
+        val s = stringsProvider()
+        val cleanTracks = tracks.filter { it.id.isNotBlank() }.distinctBy { it.id }
+        val cleanPlaylistIds = playlistIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (cleanTracks.isEmpty() || cleanPlaylistIds.isEmpty()) {
+            onComplete(false, s.selectAtLeastOnePlaylist)
+            return
+        }
+        val hasPersonalTrack = cleanTracks.any { isPersonalTrackId(it.id) }
+        val ytmOnlyTracks = cleanTracks.filterNot { isPersonalTrackId(it.id) }
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: run {
+                val msg = engineUnavailableMessage()
+                statusMessageFlow.value = msg
+                _libraryState.update { it.copy(addToPlaylistStatus = msg) }
+                withContext(mainDispatcher) { onComplete(false, msg) }
+                return@launch
+            }
+            val personalOnly = preferences.state.value.personalOnlyMode
+            val signedIn = !personalOnly && runCatching { engine.isSignedIn() }.getOrDefault(false)
+            val resolvedVideoIds = if (signedIn && !hasPersonalTrack && ytmOnlyTracks.isNotEmpty() &&
+                cleanPlaylistIds.any { !it.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) && !it.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) }
+            ) {
+                resolveYtmVideoIds(engine, ytmOnlyTracks)
+            } else {
+                emptyList()
+            }
+            _libraryState.update { it.copy(addToPlaylistStatus = s.addingToPlaylistStatus) }
+
+            var successCount = 0
+            var firstError: String? = null
+            val results = coroutineScope {
+                cleanPlaylistIds.map { plId ->
+                    async {
+                        when {
+                            plId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) -> runSuspendCatching {
+                                cleanTracks.forEach { tr -> engine.addTrackToPersonalPlaylist(plId, tr) }
+                            }
+                            plId.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) -> {
+                                if (storage.appendTracksToLocalPlaylist(plId, cleanTracks)) {
+                                    Result.success(Unit)
+                                } else {
+                                    Result.failure(IllegalStateException(s.failedUpdatePlaylist))
+                                }
+                            }
+                            hasPersonalTrack -> {
+                                Result.failure(IllegalStateException(sourcesStrings(preferences.state.value.appLanguage).addToPersonalPlaylist))
+                            }
+                            !signedIn -> {
+                                Result.failure(IllegalStateException(s.signInToEditPlaylists))
+                            }
+                            resolvedVideoIds.isEmpty() -> {
+                                Result.failure(IllegalStateException(s.noYtmMatchFound))
+                            }
+                            else -> {
+                                runSuspendCatching { engine.addTracksToPlaylist(plId, resolvedVideoIds) }
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+            cleanPlaylistIds.zip(results).forEach { (plId, res) ->
+                res.onSuccess {
+                    successCount++
+                    onCollectionTracksAdded(plId, cleanTracks)
+                }
+                    .onFailure { err -> if (firstError == null) firstError = err.message ?: s.failedUpdatePlaylist }
+            }
+            val updatedPersonal = runSuspendCatching { engine.listPersonalPlaylists() }
+                .getOrNull()
+                ?.also { personalPlaylistsCache = it }
+            val updatedRemote = if (signedIn && successCount > 0 &&
+                cleanPlaylistIds.any { !it.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) && !it.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) }
+            ) {
+                runSuspendCatching { engine.fetchLibraryPlaylists() }.getOrNull()
+            } else {
+                null
+            }
+            val ok = successCount == cleanPlaylistIds.size
+            val message = when {
+                ok -> if (cleanTracks.size == 1) {
+                    s.addedSingleTrackToPlaylists(cleanTracks.first().title, cleanPlaylistIds.size)
+                } else {
+                    s.addedTracksToPlaylistsCount(cleanTracks.size, cleanPlaylistIds.size)
+                }
+                successCount > 0 -> s.addedToSomePlaylists(successCount, cleanPlaylistIds.size)
+                else -> firstError ?: s.couldNotAddToPlaylist
+            }
+            statusMessageFlow.value = message
+            _libraryState.update { state ->
+                val personalNow = updatedPersonal ?: state.personalPlaylists
+                val baseRemote = updatedRemote ?: state.playlists.filterNot {
+                    it.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) || it.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)
+                }
+                state.copy(
+                    personalPlaylists = personalNow,
+                    playlists = mergePlaylistsWithLocal(baseRemote, personalNow),
+                    addToPlaylistTargets = if (ok) emptyList() else state.addToPlaylistTargets,
+                    addToPlaylistStatus = message,
+                )
+            }
+            _detailState.update { d ->
+                if (d.collectionBrowseId != null &&
+                    d.collectionBrowseId in cleanPlaylistIds &&
+                    d.collectionBrowseId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) &&
+                    updatedPersonal != null
+                ) {
+                    val updatedTracks = updatedPersonal.firstOrNull { it.id == d.collectionBrowseId }?.tracks
+                    if (updatedTracks != null) d.copy(collectionTracks = updatedTracks) else d
+                } else {
+                    d
+                }
+            }
+            withContext(mainDispatcher) { onComplete(ok, message) }
+        }
+    }
+
+    fun createPlaylistWithTracks(
+        title: String,
+        tracks: List<AndroidTrack>,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> },
+        forcePersonal: Boolean = false,
+    ) {
+        val s = stringsProvider()
+        val srcStrings = sourcesStrings(preferences.state.value.appLanguage)
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) {
+            onComplete(false, s.playlistNameEmpty)
+            return
+        }
+        val cleanTracks = tracks.filter { it.id.isNotBlank() }.distinctBy { it.id }
+        val hasPersonalTrack = cleanTracks.any { isPersonalTrackId(it.id) }
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: run {
+                val msg = engineUnavailableMessage()
+                statusMessageFlow.value = msg
+                _libraryState.update { it.copy(addToPlaylistStatus = msg) }
+                withContext(mainDispatcher) { onComplete(false, msg) }
+                return@launch
+            }
+            val personalOnly = preferences.state.value.personalOnlyMode
+            val signedIn = !personalOnly && runCatching { engine.isSignedIn() }.getOrDefault(false)
+            _libraryState.update { it.copy(addToPlaylistStatus = s.creatingPlaylistStatus(cleanTitle)) }
+
+            if (shouldCreatePersonalPlaylist(forcePersonal, hasPersonalTrack, signedIn)) {
+                val createRes = runSuspendCatching {
+                    var created = engine.createPersonalPlaylist(cleanTitle)
+                    cleanTracks.forEach { tr -> created = engine.addTrackToPersonalPlaylist(created.id, tr) }
+                    created
+                }
+                if (createRes.isSuccess) {
+                    val updatedPersonal = runSuspendCatching { engine.listPersonalPlaylists() }
+                        .getOrDefault(personalPlaylistsCache)
+                        .also { personalPlaylistsCache = it }
+                    val message = srcStrings.personalPlaylistCreated(cleanTitle)
+                    statusMessageFlow.value = message
+                    _libraryState.update { state ->
+                        val baseRemote = state.playlists.filterNot {
+                            it.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) || it.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)
+                        }
+                        state.copy(
+                            personalPlaylists = updatedPersonal,
+                            playlists = mergePlaylistsWithLocal(baseRemote, updatedPersonal),
+                            addToPlaylistTargets = emptyList(),
+                            addToPlaylistStatus = message,
+                        )
+                    }
+                    withContext(mainDispatcher) { onComplete(true, message) }
+                } else {
+                    val errMsg = createRes.exceptionOrNull()?.message ?: s.failedCreatePlaylist
+                    statusMessageFlow.value = errMsg
+                    _libraryState.update { it.copy(addToPlaylistStatus = errMsg) }
+                    withContext(mainDispatcher) { onComplete(false, errMsg) }
+                }
+                return@launch
+            }
+
+            val resolvedVideoIds = resolveYtmVideoIds(engine, cleanTracks)
+            val remoteResult = runSuspendCatching { engine.createPlaylist(cleanTitle, "", resolvedVideoIds) }
+            if (remoteResult.isSuccess) {
+                val createdId = remoteResult.getOrNull().orEmpty()
+                val updatedRemote = runSuspendCatching { engine.fetchLibraryPlaylists() }.getOrNull()
+                val createdThumb = cleanTracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
+                val message = s.createdPlaylistStatus(cleanTitle)
+                statusMessageFlow.value = message
+                _libraryState.update { state ->
+                    val base = updatedRemote ?: (listOf(AndroidPlaylist(createdId, cleanTitle, createdThumb, isOwned = true)) + state.playlists)
+                    val ownedNorm = normalizeCollectionId(createdId)
+                    val nextOwned = if (ownedNorm.startsWith("PL")) {
+                        state.ownedPlaylistIds + ownedNorm
+                    } else {
+                        computeOwnedPlaylistIds(base, state.savedExternalPlaylistIds)
+                    }
+                    state.copy(
+                        playlists = mergePlaylistsWithLocal(base),
+                        ownedPlaylistIds = nextOwned,
+                        addToPlaylistTargets = emptyList(),
+                        addToPlaylistStatus = message,
+                    )
+                }
+                withContext(mainDispatcher) { onComplete(true, message) }
+            } else {
+                val errMsg = remoteResult.exceptionOrNull()?.message ?: s.failedCreatePlaylist
+                statusMessageFlow.value = errMsg
+                _libraryState.update { it.copy(addToPlaylistStatus = errMsg) }
+                withContext(mainDispatcher) { onComplete(false, errMsg) }
+            }
+        }
+    }
+
+    fun deletePersonalPlaylist(playlistId: String) {
+        if (!playlistId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)) return
+        val srcStrings = sourcesStrings(preferences.state.value.appLanguage)
+        val existingName = _libraryState.value.personalPlaylists.firstOrNull { it.id == playlistId }?.name ?: playlistId
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: run {
+                statusMessageFlow.value = engineUnavailableMessage()
+                return@launch
+            }
+            runSuspendCatching { engine.deletePersonalPlaylist(playlistId) }
+                .onSuccess {
+                    val updatedPersonal = runSuspendCatching { engine.listPersonalPlaylists() }
+                        .getOrDefault(emptyList())
+                        .also { personalPlaylistsCache = it }
+                    val msg = srcStrings.personalPlaylistRemoved(existingName)
+                    statusMessageFlow.value = msg
+                    _libraryState.update { state ->
+                        val baseRemote = state.playlists.filterNot {
+                            it.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) || it.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)
+                        }
+                        state.copy(
+                            personalPlaylists = updatedPersonal,
+                            playlists = mergePlaylistsWithLocal(baseRemote, updatedPersonal),
+                        )
+                    }
+                    _detailState.update { d ->
+                        if (d.collectionBrowseId == playlistId) {
+                            d.copy(collectionBrowseId = null, collectionTitle = null, collectionTracks = emptyList())
+                        } else {
+                            d
+                        }
+                    }
+                }
+        }
+    }
+
+    fun removeTrackFromPersonalPlaylist(playlistId: String, trackId: String) {
+        if (!playlistId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) || trackId.isBlank()) return
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: run {
+                statusMessageFlow.value = engineUnavailableMessage()
+                return@launch
+            }
+            runSuspendCatching { engine.removeTrackFromPersonalPlaylist(playlistId, trackId) }
+                .onSuccess { updatedPl ->
+                    val updatedPersonal = runSuspendCatching { engine.listPersonalPlaylists() }
+                        .getOrDefault(personalPlaylistsCache)
+                        .also { personalPlaylistsCache = it }
+                    _libraryState.update { state ->
+                        val baseRemote = state.playlists.filterNot {
+                            it.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) || it.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)
+                        }
+                        state.copy(
+                            personalPlaylists = updatedPersonal,
+                            playlists = mergePlaylistsWithLocal(baseRemote, updatedPersonal),
+                        )
+                    }
+                    _detailState.update { d ->
+                        if (d.collectionBrowseId == playlistId) d.copy(collectionTracks = updatedPl.tracks) else d
+                    }
+                }
+        }
+    }
+
+    suspend fun exportPlaylistContent(
+        name: String,
+        tracks: List<AndroidTrack>,
+        format: String,
+    ): Result<String> = withContext(ioDispatcher) {
+        val engine = engineProvider() ?: run {
+            val msg = engineUnavailableMessage()
+            statusMessageFlow.value = msg
+            _libraryState.update { it.copy(addToPlaylistStatus = msg) }
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
+        exportPlaylistContentInternal(
+            engine = engine,
+            strings = stringsProvider(),
+            libraryState = _libraryState,
+            statusMessage = statusMessageFlow,
+            name = name,
+            tracks = tracks,
+            format = format,
+        )
+    }
+
+    fun importPersonalPlaylistContent(content: String, fallbackName: String) {
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: run {
+                val msg = engineUnavailableMessage()
+                statusMessageFlow.value = msg
+                _libraryState.update { it.copy(addToPlaylistStatus = msg) }
+                return@launch
+            }
+            importPersonalPlaylistContentInternal(
+                engine = engine,
+                strings = stringsProvider(),
+                libraryState = _libraryState,
+                statusMessage = statusMessageFlow,
+                content = content,
+                fallbackName = fallbackName,
+                currentPersonalCache = { personalPlaylistsCache },
+                updatePersonalCache = { personalPlaylistsCache = it },
+                mergePlaylists = ::mergePlaylistsWithLocal,
+            )
+        }
+    }
+
+    fun deduplicatePersonalPlaylist(playlistId: String) {
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: run {
+                val msg = engineUnavailableMessage()
+                statusMessageFlow.value = msg
+                _libraryState.update { it.copy(addToPlaylistStatus = msg) }
+                return@launch
+            }
+            deduplicatePersonalPlaylistInternal(
+                engine = engine,
+                strings = stringsProvider(),
+                libraryState = _libraryState,
+                detailState = _detailState,
+                statusMessage = statusMessageFlow,
+                playlistId = playlistId,
+                currentPersonalCache = { personalPlaylistsCache },
+                updatePersonalCache = { personalPlaylistsCache = it },
+                mergePlaylists = ::mergePlaylistsWithLocal,
+            )
+        }
+    }
+
+    fun reportPlaylistImportError(err: Throwable?) {
+        val s = stringsProvider()
+        val msg = if (err is dev.sonata.android.data.PlaylistImportTooLargeException) {
+            s.playlistImportTooLarge
+        } else {
+            s.playlistImportFailed(err?.message.orEmpty())
+        }
+        statusMessageFlow.value = msg
+        _libraryState.update { it.copy(addToPlaylistStatus = msg) }
+    }
+
+    fun reportPlaylistExportWriteError(errorMessage: String?) {
+        val msg = stringsProvider().playlistExportFailed(errorMessage.orEmpty())
+        statusMessageFlow.value = msg
+        _libraryState.update { it.copy(addToPlaylistStatus = msg) }
+    }
+
+    fun editPlaylist(
+        playlistId: String,
+        title: String?,
+        description: String?,
+        privacy: String?,
+        coverBytes: ByteArray?,
+        mimeType: String?,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> },
+    ) {
+        val s = stringsProvider()
+        val cleanId = playlistId.trim()
+        val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanDesc = description?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanPrivacy = privacy?.trim()?.takeIf { it.isNotEmpty() }
+        val hasMetadata = cleanTitle != null || cleanDesc != null || cleanPrivacy != null
+        val hasCover = coverBytes != null && coverBytes.isNotEmpty()
+        if (cleanId.isEmpty() || (!hasMetadata && !hasCover)) {
+            onComplete(false, s.nothingToUpdate)
+            return
+        }
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: run {
+                val msg = engineUnavailableMessage()
+                statusMessageFlow.value = msg
+                withContext(mainDispatcher) { onComplete(false, msg) }
+                return@launch
+            }
+            if (cleanId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)) {
+                if (cleanTitle == null) {
+                    withContext(mainDispatcher) { onComplete(false, s.nothingToUpdate) }
+                    return@launch
+                }
+                val renameRes = runSuspendCatching { engine.renamePersonalPlaylist(cleanId, cleanTitle) }
+                if (renameRes.isSuccess) {
+                    val updatedPersonal = runSuspendCatching { engine.listPersonalPlaylists() }
+                        .getOrDefault(personalPlaylistsCache)
+                        .also { personalPlaylistsCache = it }
+                    statusMessageFlow.value = s.updatedPlaylist
+                    _libraryState.update { state ->
+                        val baseRemote = state.playlists.filterNot {
+                            it.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) || it.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)
+                        }
+                        state.copy(
+                            personalPlaylists = updatedPersonal,
+                            playlists = mergePlaylistsWithLocal(baseRemote, updatedPersonal),
+                        )
+                    }
+                    _detailState.update { d ->
+                        if (d.collectionBrowseId == cleanId) d.copy(collectionTitle = cleanTitle) else d
+                    }
+                    withContext(mainDispatcher) { onComplete(true, s.updatedPlaylist) }
+                } else {
+                    val err = renameRes.exceptionOrNull()?.message ?: s.failedUpdatePlaylist
+                    statusMessageFlow.value = err
+                    withContext(mainDispatcher) { onComplete(false, err) }
+                }
+                return@launch
+            }
+            if (!runCatching { engine.isSignedIn() }.getOrDefault(false)) {
+                val msg = s.signInToEditPlaylists
+                withContext(mainDispatcher) { onComplete(false, msg) }
+                return@launch
+            }
+            if (hasMetadata) {
+                val metaRes = runSuspendCatching {
+                    engine.editPlaylistMetadata(cleanId, cleanTitle, cleanDesc, cleanPrivacy)
+                }
+                if (metaRes.isFailure) {
+                    val err = metaRes.exceptionOrNull()?.message ?: s.failedUpdatePlaylist
+                    statusMessageFlow.value = err
+                    withContext(mainDispatcher) { onComplete(false, err) }
+                    return@launch
+                }
+            }
+            if (hasCover) {
+                val bytes = coverBytes!!
+                val mime = mimeType?.takeIf { it.isNotBlank() } ?: "image/jpeg"
+                val coverRes = runSuspendCatching { engine.uploadPlaylistCover(cleanId, bytes, mime) }
+                if (coverRes.isFailure) {
+                    val err = coverRes.exceptionOrNull()?.message ?: s.failedUploadCover
+                    statusMessageFlow.value = err
+                    withContext(mainDispatcher) { onComplete(false, err) }
+                    return@launch
+                }
+            }
+            val refreshedRemote = runSuspendCatching { engine.fetchLibraryPlaylists() }.getOrNull()
+            val normalizedId = cleanId.removePrefix("VL")
+            val matchedRemote = refreshedRemote?.firstOrNull {
+                it.id == cleanId || it.id.removePrefix("VL") == normalizedId
+            }
+            val updatedTitle = cleanTitle ?: matchedRemote?.name
+            val statusMsg = if (hasCover && cleanTitle != null) {
+                s.updatedPlaylistAndCover
+            } else if (hasCover) {
+                s.updatedPlaylistCover
+            } else {
+                s.updatedPlaylist
+            }
+            statusMessageFlow.value = statusMsg
+            _libraryState.update { state ->
+                val basePlaylists = refreshedRemote ?: state.playlists.map { pl ->
+                    if (pl.id == cleanId || pl.id.removePrefix("VL") == normalizedId) {
+                        pl.copy(name = updatedTitle ?: pl.name)
+                    } else {
+                        pl
+                    }
+                }
+                state.copy(playlists = mergePlaylistsWithLocal(basePlaylists))
+            }
+            _detailState.update { d ->
+                val isCurrentDetail = d.collectionBrowseId?.let {
+                    it == cleanId || it.removePrefix("VL") == normalizedId
+                } == true
+                if (isCurrentDetail) {
+                    d.copy(
+                        collectionTitle = updatedTitle ?: d.collectionTitle,
+                        collectionCoverUrl = matchedRemote?.thumbnailUrl ?: d.collectionCoverUrl,
+                    )
+                } else {
+                    d
+                }
+            }
+            withContext(mainDispatcher) { onComplete(true, statusMsg) }
+        }
+    }
+
+    suspend fun fetchTracksForCollectionAction(
+        engine: SonataEngineGateway,
+        browseId: String,
+    ): List<AndroidTrack> {
+        return when {
+            browseId == SonataViewModel.DOWNLOADS_PLAYLIST_ID -> {
+                val base = downloadsProvider().map(downloadedRecordToTrack)
+                applyCustomTrackOrder(base, storage.loadCustomPlaylistOrder(browseId))
+            }
+            browseId == SonataViewModel.DISLIKED_PLAYLIST_ID -> _libraryState.value.dislikedTracks
+            browseId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) -> {
+                _libraryState.value.personalPlaylists.firstOrNull { it.id == browseId }?.tracks
+                    ?: personalPlaylistsCache.firstOrNull { it.id == browseId }?.tracks
+                    ?: runSuspendCatching {
+                        engine.listPersonalPlaylists().firstOrNull { it.id == browseId }?.tracks
+                    }.getOrNull().orEmpty()
+            }
+            browseId.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) -> getLocalPlaylistTracks(browseId)
+            browseId.startsWith("local:album:") -> {
+                val library = localMusicLibraryProvider()
+                library.albums.firstOrNull { it.id == browseId }?.tracks?.map { it.toAndroidTrack() }
+                    ?: library.tracks
+                        .filter { it.toAndroidTrack().albumId == browseId }
+                        .map { it.toAndroidTrack() }
+            }
+            isLocalTrackId(browseId) -> emptyList()
+            browseId.startsWith("smb:") -> {
+                val srvId = browseId.removePrefix("smb:").substringBefore(':')
+                val srv = serversProvider().firstOrNull { it.id == srvId }
+                if (srv != null) {
+                    runSuspendCatching { SmbClient.getAlbumTracks(srv, browseId) }.getOrDefault(emptyList())
+                } else {
+                    runSuspendCatching { engine.getServerPlaylistTracks(browseId) }.getOrDefault(emptyList())
+                }
+            }
+            isSelfHostedId(browseId) -> runSuspendCatching { engine.getServerPlaylistTracks(browseId) }.getOrDefault(emptyList())
+            preferences.state.value.personalOnlyMode -> emptyList()
+            else -> runSuspendCatching { engine.fetchCollectionTracks(browseId) }.getOrDefault(emptyList())
+        }
+    }
+
+    fun playCollectionShuffled(
+        browseId: String,
+        title: String,
+        subtitle: String = "",
+        coverUrl: String? = null,
+    ) {
+        if (browseId.isBlank()) return
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: run {
+                statusMessageFlow.value = engineUnavailableMessage()
+                return@launch
+            }
+            val tracks = fetchTracksForCollectionAction(engine, browseId)
+            if (tracks.isEmpty()) {
+                statusMessageFlow.value = stringsProvider().noTracksInCollection(title)
+                return@launch
+            }
+            val backfilled = SonataViewModel.backfillCollectionTracks(
+                rawTracks = tracks,
+                id = browseId,
+                title = title.ifBlank { stringsProvider().playlistLabel },
+                subtitle = subtitle.takeIf { it.isNotBlank() },
+                coverUrl = coverUrl,
+            )
+            toggleShuffleAndPlay(backfilled)
+        }
+    }
+
+    fun enqueueCollectionNext(browseId: String) {
+        enqueueCollectionTracks(browseId, asPlayNext = true)
+    }
+
+    fun enqueueCollectionLater(browseId: String) {
+        enqueueCollectionTracks(browseId, asPlayNext = false)
+    }
+
+    private fun enqueueCollectionTracks(browseId: String, asPlayNext: Boolean) {
+        if (browseId.isBlank()) return
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: run {
+                statusMessageFlow.value = engineUnavailableMessage()
+                return@launch
+            }
+            val tracks = fetchTracksForCollectionAction(engine, browseId)
+            if (tracks.isEmpty()) return@launch
+            val existingQueue = queueProvider()
+            val active = activeTrackProvider()
+            if (existingQueue.isEmpty() || active == null) {
+                onPlayTrack(tracks.first(), tracks, false, null, null)
+                return@launch
+            }
+            val currentIdx = queueIndexProvider()
+            val insertIndex = (currentIdx + 1).coerceIn(0, existingQueue.size)
+            val mutable = existingQueue.toMutableList()
+            mutable.addAll(insertIndex, tracks)
+            val orig = originalQueueProvider().ifEmpty { existingQueue }.toMutableList().apply {
+                val anchor = indexOfFirst { it.id == active.id }
+                val origInsert = if (anchor >= 0) (anchor + 1).coerceIn(0, size) else size
+                addAll(origInsert, tracks)
+            }
+            onUpdatePlaybackShuffleAndQueue(shuffleEnabledProvider(), mutable, orig, null, null)
+            statusMessageFlow.value = if (asPlayNext) {
+                stringsProvider().addedToPlayNextStatus(tracks.size)
+            } else {
+                stringsProvider().addedToQueueStatus(tracks.size)
+            }
+            onStageCrossfadeNextIfEligible()
+            onSyncRemoteQueueIfConnected(mutable, currentIdx, isPlayingProvider())
+        }
+    }
+
+    fun downloadCollectionById(browseId: String) {
+        val normId = SonataDownloadManager.normalizeCollectionOwnershipId(browseId)
+        if (normId.isEmpty() ||
+            normId == SonataViewModel.DOWNLOADS_PLAYLIST_ID ||
+            normId.startsWith("local:album:")
+        ) {
+            return
+        }
+        if (isCollectionSyncedProvider(normId)) {
+            onDownloadCollection(emptyList(), normId)
+            return
+        }
+        if (!pendingDownloadCollectionFetches.add(normId)) return
+        scope.launch(ioDispatcher) {
+            try {
+                val engine = engineProvider() ?: run {
+                    statusMessageFlow.value = engineUnavailableMessage()
+                    return@launch
+                }
+                val tracks = fetchTracksForCollectionAction(engine, browseId)
+                if (tracks.isNotEmpty()) {
+                    onDownloadCollection(tracks, normId)
+                }
+            } finally {
+                pendingDownloadCollectionFetches.remove(normId)
+            }
+        }
+    }
+
+    fun playNext(track: AndroidTrack) {
+        enqueueSingleTrack(track, isPlayNext = true)
+    }
+
+    fun addToQueue(track: AndroidTrack) {
+        enqueueSingleTrack(track, isPlayNext = false)
+    }
+
+    private fun enqueueSingleTrack(track: AndroidTrack, isPlayNext: Boolean) {
+        val queue = queueProvider()
+        if (queue.isEmpty() || activeTrackProvider() == null) {
+            onPlayTrack(track, listOf(track), false, null, null)
+            return
+        }
+        val mutated = PlaybackQueueShuffler.insertPlayNext(
+            queue = queue,
+            originalQueue = originalQueueProvider().ifEmpty { queue },
+            queueIndex = queueIndexProvider(),
+            track = track,
+            shuffleEnabled = shuffleEnabledProvider(),
+        )
+        onUpdatePlaybackShuffleAndQueue(
+            shuffleEnabledProvider(),
+            mutated.queue,
+            mutated.originalQueue,
+            mutated.queueIndex,
+            null,
+        )
+        statusMessageFlow.value = if (isPlayNext) {
+            stringsProvider().playingNextStatus(track.title)
+        } else {
+            stringsProvider().addedTrackToQueueStatus(track.title)
+        }
+        onStageCrossfadeNextIfEligible()
+        onSyncRemoteQueueIfConnected(mutated.queue, mutated.queueIndex, isPlayingProvider())
+    }
+
+    fun toggleShuffleAndPlay(tracks: List<AndroidTrack>) {
+        if (tracks.isEmpty()) return
+        val shuffled = PlaybackQueueShuffler.shuffleForPlay(tracks, startIndex = null)
+        preferences.update { it.copy(shuffleEnabled = true) }
+        onUpdatePlaybackShuffleAndQueue(true, null, shuffled.originalQueue, null, null)
+        val start = shuffled.queue.firstOrNull() ?: return
+        onPlayTrack(start, shuffled.queue, true, 0, shuffled.originalQueue)
+    }
+
+    fun isCollectionPinned(browseId: String?): Boolean {
+        val norm = normalizeCollectionId(browseId)
+        if (norm.isBlank()) return false
+        return _libraryState.value.pinnedCollections.any { normalizeCollectionId(it.id) == norm }
+    }
+
+    fun isPlaylistSavedToLibrary(browseId: String?): Boolean {
+        val norm = normalizeCollectionId(browseId)
+        if (norm.isBlank()) return false
+        val state = _libraryState.value
+        if (norm in state.savedExternalPlaylistIds) return true
+        if (norm in state.ownedPlaylistIds) return false
+        return state.playlists.any { normalizeCollectionId(it.id) == norm }
+    }
+
+    fun isOwnedEditablePlaylist(browseId: String?): Boolean {
+        if (browseId?.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) == true) return true
+        val state = _libraryState.value
+        return isEditableUserPlaylist(
+            browseId = browseId,
+            signedIn = signedInProvider(),
+            ownedPlaylistIds = state.ownedPlaylistIds,
+            savedExternalPlaylistIds = state.savedExternalPlaylistIds,
+        )
+    }
+
+    fun togglePinCollection(
+        id: String,
+        title: String,
+        subtitle: String = "",
+        coverUrl: String? = null,
+        kindLabel: String = "",
+        isAlbum: Boolean = false,
+    ) {
+        val norm = normalizeCollectionId(id)
+        if (norm.isBlank()) return
+        val s = stringsProvider()
+        val cleanTitle = title.trim().ifBlank { s.playlistLabel }
+        scope.launch(ioDispatcher) {
+            var nowPinned = false
+            val updatedList = synchronized(storage.pinnedSavedLock) {
+                val existingIdx = storage.cachedPinnedCollections.indexOfFirst { normalizeCollectionId(it.id) == norm }
+                val next = if (existingIdx >= 0) {
+                    nowPinned = false
+                    storage.cachedPinnedCollections.filterNot { normalizeCollectionId(it.id) == norm }
+                } else {
+                    nowPinned = true
+                    val resolvedCover = coverUrl?.takeIf { it.isNotBlank() }
+                        ?: _libraryState.value.playlists.firstOrNull { normalizeCollectionId(it.id) == norm }?.thumbnailUrl
+                    val entry = PinnedCollectionEntry(
+                        id = id.trim(),
+                        title = cleanTitle,
+                        subtitle = subtitle.trim().ifBlank { if (isAlbum) s.albumLabel else s.playlistLabel },
+                        coverUrl = resolvedCover,
+                        kindLabel = kindLabel.ifBlank { if (isAlbum) s.albumLabel else s.playlistLabel },
+                        isAlbum = isAlbum,
+                        pinnedAtMs = System.currentTimeMillis(),
+                    )
+                    listOf(entry) + storage.cachedPinnedCollections
+                }
+                storage.cachedPinnedCollections = next
+                storage.savePinnedCollectionsLocked(next)
+                next
+            }
+            statusMessageFlow.value = if (nowPinned) s.pinnedStatus(cleanTitle) else s.unpinnedStatus(cleanTitle)
+            _libraryState.update { it.copy(pinnedCollections = updatedList) }
+            if (nowPinned &&
+                preferences.state.value.smartOfflineSyncEnabled &&
+                preferences.state.value.smartSyncPinnedPlaylists
+            ) {
+                onTriggerSmartOfflineSync(false)
+            }
+        }
+    }
+
+    fun toggleSaveExternalPlaylist(
+        id: String,
+        title: String,
+        subtitle: String = "",
+        coverUrl: String? = null,
+        kindLabel: String = "",
+    ) {
+        val norm = normalizeCollectionId(id)
+        if (norm.isBlank() || isOwnedEditablePlaylist(id)) return
+        val s = stringsProvider()
+        val cleanTitle = title.trim().ifBlank { s.playlistLabel }
+        scope.launch(ioDispatcher) {
+            var nowSaved = false
+            val updatedSaved = synchronized(storage.pinnedSavedLock) {
+                val existsInSaved = storage.cachedSavedExternalPlaylists.any { normalizeCollectionId(it.id) == norm }
+                val inPlaylists = _libraryState.value.playlists.any { normalizeCollectionId(it.id) == norm }
+                val shouldRemove = existsInSaved || inPlaylists
+                val next = if (shouldRemove) {
+                    nowSaved = false
+                    storage.cachedSavedExternalPlaylists.filterNot { normalizeCollectionId(it.id) == norm }
+                } else {
+                    nowSaved = true
+                    val entry = SavedExternalPlaylist(
+                        id = id.trim(),
+                        title = cleanTitle,
+                        subtitle = subtitle.trim().ifBlank { s.playlistLabel },
+                        coverUrl = coverUrl?.takeIf { it.isNotBlank() },
+                        kindLabel = kindLabel.ifBlank { s.playlistLabel },
+                        savedAtMs = System.currentTimeMillis(),
+                    )
+                    listOf(entry) + storage.cachedSavedExternalPlaylists
+                }
+                storage.cachedSavedExternalPlaylists = next
+                storage.saveExternalPlaylistsLocked(next)
+                next
+            }
+            putBounded(
+                pendingSavedPlaylistOverrides,
+                norm,
+                nowSaved to System.currentTimeMillis(),
+                MAX_PENDING_OVERRIDE_ENTRIES,
+            )
+            val savedIdSet = updatedSaved.mapTo(HashSet()) { normalizeCollectionId(it.id) }
+            statusMessageFlow.value = if (nowSaved) s.addedToLibraryStatus(cleanTitle) else s.removedFromLibraryStatus(cleanTitle)
+            _libraryState.update { state ->
+                val remoteClean = state.playlists.filter { pl ->
+                    val plNorm = normalizeCollectionId(pl.id)
+                    !pl.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) &&
+                        !pl.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) &&
+                        plNorm !in state.savedExternalPlaylistIds &&
+                        (nowSaved || plNorm != norm)
+                }
+                state.copy(
+                    savedExternalPlaylistIds = savedIdSet,
+                    playlists = mergePlaylistsWithLocal(remoteClean),
+                )
+            }
+            val engine = engineProvider() ?: return@launch
+            if (runCatching { engine.isSignedIn() }.getOrDefault(false)) {
+                runSuspendCatching { engine.setPlaylistSaved(id, nowSaved) }
+                    .onFailure { err ->
+                        Log.w("SonataLibrary", "setPlaylistSaved($id, $nowSaved) remote sync failed: ${err.message}")
+                    }
+            }
+        }
+    }
+
+    fun openPinnedCollection(entry: PinnedCollectionEntry) {
+        if (entry.id == SonataViewModel.DOWNLOADS_PLAYLIST_ID) {
+            openDownloadsPlaylist()
+        } else {
+            openAlbumOrPlaylist(
+                id = entry.id,
+                title = entry.title,
+                coverUrl = entry.coverUrl,
+                subtitle = entry.subtitle,
+                kindLabel = entry.kindLabel,
+            )
+        }
+    }
+
+    fun openPlaylist(playlist: AndroidPlaylist) {
+        val s = stringsProvider()
+        openCollectionById(
+            id = playlist.id,
+            title = playlist.name,
+            coverUrl = playlist.thumbnailUrl,
+            subtitle = if (playlist.isOwned) (accountProfileProvider()?.name ?: s.playlistLabel) else s.playlistLabel,
+            kindLabel = s.playlistLabel,
+        )
+    }
+
+    fun openDownloadsPlaylist() {
+        val s = stringsProvider()
+        val currentDownloads = downloadsProvider()
+        val latestCover = currentDownloads.maxByOrNull { it.downloadedAtMs }?.coverUrl?.takeIf { it.isNotBlank() }
+            ?: currentDownloads.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
+        openCollectionById(
+            id = SonataViewModel.DOWNLOADS_PLAYLIST_ID,
+            title = s.downloads,
+            coverUrl = latestCover,
+            subtitle = s.offlineSongsCount(currentDownloads.size),
+            kindLabel = s.offlineLibrary,
+        )
+    }
+
+    fun refreshOpenDownloadsCollectionIfVisible() {
+        if (_detailState.value.collectionBrowseId != SonataViewModel.DOWNLOADS_PLAYLIST_ID) return
+        val s = stringsProvider()
+        val currentDownloads = downloadsProvider()
+        val latestDownloadCover = currentDownloads.maxByOrNull { it.downloadedAtMs }?.coverUrl?.takeIf { it.isNotBlank() }
+        val offlineTracks = applyCustomTrackOrder(
+            currentDownloads.map(downloadedRecordToTrack),
+            storage.loadCustomPlaylistOrder(SonataViewModel.DOWNLOADS_PLAYLIST_ID),
+        )
+        val resolvedCover = latestDownloadCover
+            ?: offlineTracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
+        syncCollectionMetadataToSavedAndPinned(
+            id = SonataViewModel.DOWNLOADS_PLAYLIST_ID,
+            title = s.downloads,
+            subtitle = s.offlineSongsCount(offlineTracks.size),
+            coverUrl = resolvedCover,
+        )
+        _detailState.update { d ->
+            if (d.collectionBrowseId == SonataViewModel.DOWNLOADS_PLAYLIST_ID) {
+                d.copy(
+                    collectionTracks = offlineTracks,
+                    collectionSubtitle = s.offlineSongsCount(offlineTracks.size),
+                    collectionCoverUrl = resolvedCover,
+                )
+            } else {
+                d
+            }
+        }
+    }
+
+    fun openAlbumOrPlaylist(
+        id: String,
+        title: String,
+        coverUrl: String? = null,
+        subtitle: String? = null,
+        kindLabel: String? = null,
+        year: String? = null,
+    ) {
+        val isAlbumKind = kindLabel.equals("Album", ignoreCase = true) ||
+            kindLabel.equals(stringsProvider().albumLabel, ignoreCase = true)
+        if (isSelfHostedId(id)) {
+            if (isAlbumKind) {
+                openServerAlbumById(
+                    albumId = id,
+                    albumTitle = title,
+                    artistName = subtitle.orEmpty(),
+                    coverUrl = coverUrl,
+                    year = year,
+                )
+            } else {
+                openCollectionById(id, title, coverUrl, subtitle, kindLabel, year)
+            }
+            return
+        }
+        if (isAlbumKind &&
+            !id.startsWith("MPRE") &&
+            !id.startsWith("OLAK") &&
+            !id.startsWith("VL") &&
+            !id.startsWith("PL")
+        ) {
+            openAlbum(
+                albumId = id,
+                albumTitle = title,
+                artistName = subtitle.orEmpty(),
+                coverUrl = coverUrl,
+                year = year,
+            )
+            return
+        }
+        openCollectionById(id, title, coverUrl, subtitle, kindLabel, year)
+    }
+
+    fun openAlbum(
+        albumId: String,
+        albumTitle: String,
+        artistName: String = "",
+        coverUrl: String? = null,
+        year: String? = null,
+    ) {
+        val s = stringsProvider()
+        val cleanId = albumId.trim()
+        val cleanTitle = albumTitle.trim()
+        if (isSelfHostedId(cleanId)) {
+            openServerAlbumById(
+                albumId = cleanId,
+                albumTitle = cleanTitle.ifBlank { s.albumLabel },
+                artistName = artistName,
+                coverUrl = coverUrl,
+                year = year,
+            )
+            return
+        }
+        if (cleanId.startsWith("MPRE") ||
+            cleanId.startsWith("OLAK") ||
+            cleanId.startsWith("VL") ||
+            cleanId.startsWith("PL")
+        ) {
+            openCollectionById(
+                id = cleanId,
+                title = cleanTitle.ifBlank { s.albumLabel },
+                coverUrl = coverUrl,
+                subtitle = artistName.takeIf { it.isNotBlank() },
+                kindLabel = "Album",
+                year = year,
+            )
+            return
+        }
+        if (cleanTitle.isBlank()) {
+            if (artistName.isNotBlank()) openArtist("", artistName)
+            return
+        }
+        onCancelPrefetch()
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: run {
+                _detailState.update { it.copy(loading = false) }
+                statusMessageFlow.value = engineUnavailableMessage()
+                return@launch
+            }
+            onClearMoodCategory()
+            _detailState.update {
+                it.copy(
+                    artistPage = null,
+                    artistLoading = false,
+                    collectionTitle = cleanTitle,
+                    collectionCoverUrl = coverUrl,
+                    collectionSubtitle = artistName.takeIf { sub -> sub.isNotBlank() },
+                    collectionKindLabel = "Album",
+                    collectionYear = year,
+                    collectionTracks = emptyList(),
+                    loading = true,
+                )
+            }
+            statusMessageFlow.value = s.openingNamedStatus(cleanTitle)
+            val resolvedId = runSuspendCatching {
+                engine.resolveAlbumBrowseId(cleanTitle, artistName)
+            }.getOrNull()
+            if (!resolvedId.isNullOrBlank()) {
+                openCollectionById(
+                    id = resolvedId,
+                    title = cleanTitle,
+                    coverUrl = coverUrl,
+                    subtitle = artistName.takeIf { sub -> sub.isNotBlank() },
+                    kindLabel = "Album",
+                    year = year,
+                )
+            } else {
+                _detailState.update {
+                    it.copy(loading = false, collectionTitle = null, collectionTracks = emptyList())
+                }
+                onSearchFallback(listOf(cleanTitle, artistName).filter { part -> part.isNotBlank() }.joinToString(" "))
+            }
+        }
+    }
+
+    fun openServerAlbumById(
+        albumId: String,
+        albumTitle: String,
+        artistName: String = "",
+        coverUrl: String? = null,
+        year: String? = null,
+    ) {
+        val s = stringsProvider()
+        collectionJob?.cancel()
+        collectionJob = scope.launch(ioDispatcher) {
+            onClearMoodCategory()
+            _detailState.update {
+                it.copy(
+                    artistPage = null,
+                    artistLoading = false,
+                    collectionBrowseId = albumId,
+                    collectionTitle = albumTitle,
+                    collectionCoverUrl = coverUrl,
+                    collectionSubtitle = artistName.takeIf { sub -> sub.isNotBlank() },
+                    collectionKindLabel = s.albumLabel,
+                    collectionYear = year,
+                    collectionTracks = emptyList(),
+                    loading = true,
+                )
+            }
+            statusMessageFlow.value = s.loadingNamedStatus(albumTitle)
+            if (albumId.startsWith("smb:")) {
+                val srvId = albumId.removePrefix("smb:").substringBefore(':')
+                val srv = serversProvider().firstOrNull { it.id == srvId }
+                if (srv != null) {
+                    runSuspendCatching { SmbClient.getAlbumTracks(srv, albumId) }
+                        .onSuccess { tracks ->
+                            _detailState.update { it.copy(loading = false, collectionTracks = tracks) }
+                            statusMessageFlow.value = s.tracksInCollectionStatus(tracks.size, albumTitle)
+                        }
+                        .onFailure { err ->
+                            _detailState.update { it.copy(loading = false) }
+                            statusMessageFlow.value = s.collectionErrorStatus(err.message.orEmpty())
+                        }
+                    return@launch
+                }
+            }
+            val engine = engineProvider() ?: run {
+                _detailState.update { it.copy(loading = false) }
+                statusMessageFlow.value = engineUnavailableMessage()
+                return@launch
+            }
+            runSuspendCatching { engine.getServerAlbum(albumId) }
+                .onSuccess { detail ->
+                    val resolvedCover = detail.coverUrl ?: coverUrl
+                    val resolvedTitle = detail.title.ifBlank { albumTitle }
+                    val resolvedSubtitle = detail.subtitle.ifBlank { artistName }.takeIf { it.isNotBlank() }
+                    _detailState.update {
+                        it.copy(
+                            loading = false,
+                            collectionBrowseId = detail.id,
+                            collectionTitle = resolvedTitle,
+                            collectionCoverUrl = resolvedCover,
+                            collectionSubtitle = resolvedSubtitle,
+                            collectionYear = detail.year ?: year,
+                            collectionTracks = detail.tracks,
+                        )
+                    }
+                    statusMessageFlow.value = s.tracksInCollectionStatus(detail.tracks.size, resolvedTitle)
+                }
+                .onFailure { err ->
+                    _detailState.update { it.copy(loading = false) }
+                    statusMessageFlow.value = s.collectionErrorStatus(err.message.orEmpty())
+                }
+        }
+    }
+
+    fun openArtist(browseId: String, name: String = "") {
+        val cleanBrowseId = browseId.trim()
+        val rawName = name.trim().ifBlank { cleanBrowseId.substringAfter(":artist:", "").trim() }
+        if (cleanBrowseId.isBlank() && rawName.isBlank()) return
+        onCancelPrefetch()
+
+        val isPersonalOnly = preferences.state.value.personalOnlyMode
+        val isPersonalArtistRequest = isPersonalOnly ||
+            isPersonalTrackId(cleanBrowseId) ||
+            cleanBrowseId.startsWith("personal:artist:")
+        val preferPersonalFirst = isPersonalArtistRequest ||
+            (cleanBrowseId.isBlank() && activeTrackProvider()?.id?.let { isPersonalTrackId(it) } == true)
+
+        val canonicalBrowseId = canonicalArtistSubscriptionKey(cleanBrowseId)
+        val cached = if (!isPersonalArtistRequest) {
+            (if (canonicalBrowseId.startsWith("UC")) getCachedArtistPage(canonicalBrowseId) else null)
+                ?: (if (cleanBrowseId.startsWith("UC")) getCachedArtistPage(cleanBrowseId) else null)
+                ?: rawName.takeIf { it.isNotBlank() }?.let { getCachedArtistPage("name:$it") }
+        } else {
+            null
+        }
+        if (cached != null) {
+            val cacheKey = canonicalArtistSubscriptionKey(cached.id, cached.channelId)
+            val mergedSubscribed = resolveArtistSubscriptionState(
+                canonicalKey = cacheKey,
+                remoteIsSubscribed = cached.isSubscribed,
+                signedIn = signedInProvider(),
+                localSubscribedIds = _libraryState.value.subscribedArtistIds,
+                pendingOverrides = pendingArtistSubscriptionOverrides,
+            )
+            val resolvedCached = cached.copy(isSubscribed = mergedSubscribed)
+            onClearMoodCategory()
+            _detailState.update {
+                it.copy(
+                    collectionBrowseId = null,
+                    collectionTitle = null,
+                    collectionTracks = emptyList(),
+                    artistLoading = false,
+                    artistPage = resolvedCached,
+                )
+            }
+            statusMessageFlow.value = resolvedCached.name
+            onPrefetchTracks(resolvedCached.popularTracks.take(2), 1_000L)
+            return
+        }
+
+        val s = stringsProvider()
+        val placeholderKey = canonicalArtistSubscriptionKey(cleanBrowseId)
+        val placeholderSubscribed = placeholderKey.isNotBlank() &&
+            placeholderKey in _libraryState.value.subscribedArtistIds
+        artistJob?.cancel()
+        artistJob = scope.launch(ioDispatcher) {
+            onClearMoodCategory()
+            _detailState.update {
+                it.copy(
+                    collectionBrowseId = null,
+                    collectionTitle = null,
+                    collectionTracks = emptyList(),
+                    artistLoading = true,
+                    artistPage = AndroidArtistPage(
+                        id = cleanBrowseId,
+                        channelId = canonicalBrowseId.takeIf { id -> id.startsWith("UC") },
+                        isSubscribed = placeholderSubscribed,
+                        name = rawName.ifBlank { s.artistDefault },
+                        subtitle = "",
+                        description = null,
+                        subscribers = null,
+                        monthlyListeners = null,
+                        thumbnailUrl = null,
+                        shufflePlaylistId = null,
+                        radioPlaylistId = null,
+                        latestRelease = null,
+                        popularTracks = emptyList(),
+                        releases = emptyList(),
+                        relatedArtists = emptyList(),
+                    ),
+                )
+            }
+            statusMessageFlow.value = s.loadingNamedStatus(rawName.ifBlank { s.artistDefault })
+
+            if (preferPersonalFirst) {
+                val personalPage = runSuspendCatching { buildPersonalArtistPage(cleanBrowseId, rawName) }.getOrNull()
+                if (personalPage != null) {
+                    _detailState.update { it.copy(artistLoading = false, artistPage = personalPage) }
+                    statusMessageFlow.value = personalPage.name
+                    return@launch
+                }
+                if (isPersonalOnly || isPersonalArtistRequest) {
+                    _detailState.update { it.copy(artistLoading = false, artistPage = null) }
+                    return@launch
+                }
+            }
+
+            val engine = engineProvider() ?: run {
+                _detailState.update { it.copy(artistLoading = false) }
+                statusMessageFlow.value = engineUnavailableMessage()
+                return@launch
+            }
+            val signedIn = runCatching { engine.isSignedIn() }.getOrDefault(false)
+            val result = runSuspendCatching {
+                if (canonicalBrowseId.startsWith("UC")) engine.fetchArtistPage(canonicalBrowseId)
+                else engine.fetchArtistByName(rawName)
+            }
+            result
+                .onSuccess { page ->
+                    val key = canonicalArtistSubscriptionKey(page.id, page.channelId)
+                    val resolvedSubscribed = resolveArtistSubscriptionState(
+                        canonicalKey = key,
+                        remoteIsSubscribed = page.isSubscribed,
+                        signedIn = signedIn,
+                        localSubscribedIds = _libraryState.value.subscribedArtistIds,
+                        pendingOverrides = pendingArtistSubscriptionOverrides,
+                    )
+                    val resolvedPage = page.copy(
+                        channelId = page.channelId ?: key.takeIf { it.startsWith("UC") },
+                        isSubscribed = resolvedSubscribed,
+                    )
+                    val nextSubscribedIds = if (signedIn && key.startsWith("UC")) {
+                        if (resolvedSubscribed) _libraryState.value.subscribedArtistIds + key
+                        else _libraryState.value.subscribedArtistIds - key
+                    } else {
+                        _libraryState.value.subscribedArtistIds
+                    }
+                    if (nextSubscribedIds != _libraryState.value.subscribedArtistIds) {
+                        persistSubscribedArtists(nextSubscribedIds)
+                    }
+                    putCachedArtistPage(resolvedPage, rawName)
+                    _libraryState.update { it.copy(subscribedArtistIds = nextSubscribedIds) }
+                    _detailState.update { it.copy(artistLoading = false, artistPage = resolvedPage) }
+                    statusMessageFlow.value = resolvedPage.name
+                    onPrefetchTracks(resolvedPage.popularTracks.take(2), 1_200L)
+                }
+                .onFailure { err ->
+                    val personalFallback = runSuspendCatching { buildPersonalArtistPage(cleanBrowseId, rawName) }.getOrNull()
+                    if (personalFallback != null) {
+                        _detailState.update { it.copy(artistLoading = false, artistPage = personalFallback) }
+                        statusMessageFlow.value = personalFallback.name
+                    } else if (!cleanBrowseId.startsWith("UC") && rawName.isNotBlank()) {
+                        _detailState.update { it.copy(artistLoading = false, artistPage = null) }
+                        onSearchFallback(rawName)
+                    } else {
+                        _detailState.update { it.copy(artistLoading = false) }
+                        statusMessageFlow.value = s.artistErrorStatus(err.message.orEmpty())
+                    }
+                }
+        }
+    }
+
+    private suspend fun buildPersonalArtistPage(
+        cleanBrowseId: String,
+        cleanName: String,
+    ): AndroidArtistPage? {
+        val targetName = cleanName.ifBlank { cleanBrowseId.substringAfter(":artist:", "") }.trim()
+        val preferredSrvId = if (cleanBrowseId.startsWith("smb:") ||
+            cleanBrowseId.startsWith("jellyfin:") ||
+            cleanBrowseId.startsWith("subsonic:") ||
+            cleanBrowseId.startsWith("webdav:")
+        ) {
+            cleanBrowseId.substringAfter(':').substringBefore(':')
+        } else {
+            null
+        }
+        if (targetName.isBlank() && preferredSrvId.isNullOrBlank()) return null
+
+        val srcStrings = sourcesStrings(preferences.state.value.appLanguage)
+        val enabledServers = serversProvider()
+            .filter { it.enabled }
+            .sortedByDescending { it.id == preferredSrvId }
+        val serverSnapshots = serverSourceSnapshotsProvider()
+
+        var resolvedName = targetName
+        var metaAvatar: String? = null
+        var metaBio: String? = null
+        var metaSubtitle: String? = null
+        val collectedTracks = ArrayList<AndroidTrack>()
+        val collectedAlbums = ArrayList<AndroidHomeCard>()
+        val collectedRelated = ArrayList<AndroidHomeCard>()
+
+        for (srv in enabledServers.filter { it.kind == AndroidServerKind.SMB }) {
+            val profile = runSuspendCatching { SmbClient.fetchArtistProfile(srv, resolvedName) }.getOrNull() ?: continue
+            if (resolvedName.isBlank()) resolvedName = profile.name
+            if (metaAvatar == null) metaAvatar = profile.avatarUrl
+            if (metaBio == null) metaBio = profile.bio
+            if (metaSubtitle == null) metaSubtitle = profile.subtitle
+            collectedAlbums.addAll(profile.albums)
+            collectedTracks.addAll(profile.tracks)
+            collectedRelated.addAll(profile.relatedArtists)
+        }
+
+        val otherServers = enabledServers.filter { it.kind != AndroidServerKind.SMB }
+        if (otherServers.isNotEmpty()) {
+            val engine = engineProvider()
+            if (engine != null && cleanBrowseId.startsWith("webdav:")) {
+                val webdavArtist = runSuspendCatching { engine.fetchArtistPage(cleanBrowseId) }.getOrNull()
+                if (webdavArtist != null) {
+                    if (resolvedName.isBlank()) resolvedName = webdavArtist.name
+                    if (metaAvatar == null) metaAvatar = webdavArtist.thumbnailUrl
+                    if (metaBio == null) metaBio = webdavArtist.description
+                    if (metaSubtitle == null && webdavArtist.subtitle.isNotBlank()) metaSubtitle = webdavArtist.subtitle
+                    collectedAlbums.addAll(webdavArtist.releases)
+                    collectedTracks.addAll(webdavArtist.popularTracks)
+                    collectedRelated.addAll(webdavArtist.relatedArtists)
+                }
+            }
+            for (srv in otherServers) {
+                if (engine != null && srv.kind == AndroidServerKind.WEB_DAV && resolvedName.isNotBlank()) {
+                    val webdavId = "webdav:${srv.id}:artist:$resolvedName"
+                    if (webdavId != cleanBrowseId) {
+                        val webdavArtist = runSuspendCatching { engine.fetchArtistPage(webdavId) }.getOrNull()
+                        if (webdavArtist != null) {
+                            if (metaAvatar == null) metaAvatar = webdavArtist.thumbnailUrl
+                            if (metaBio == null) metaBio = webdavArtist.description
+                            if (metaSubtitle == null && webdavArtist.subtitle.isNotBlank()) metaSubtitle = webdavArtist.subtitle
+                            collectedAlbums.addAll(webdavArtist.releases)
+                            collectedTracks.addAll(webdavArtist.popularTracks)
+                            collectedRelated.addAll(webdavArtist.relatedArtists)
+                            continue
+                        }
+                    }
+                }
+                val snap = serverSnapshots[srv.id]
+                if (snap != null) {
+                    collectedTracks.addAll(snap.tracks.filter { it.artist.equals(resolvedName, ignoreCase = true) })
+                    collectedAlbums.addAll(
+                        snap.albums.filter {
+                            it.subtitle.equals(resolvedName, ignoreCase = true) ||
+                                it.title.equals(resolvedName, ignoreCase = true)
+                        },
+                    )
+                    val matchedArtistCard = snap.artists.firstOrNull {
+                        it.title.equals(resolvedName, ignoreCase = true) || it.id == cleanBrowseId
+                    }
+                    if (metaAvatar == null && !matchedArtistCard?.thumbnailUrl.isNullOrBlank()) {
+                        metaAvatar = matchedArtistCard?.thumbnailUrl
+                    }
+                    collectedRelated.addAll(snap.artists.filterNot { it.title.equals(resolvedName, ignoreCase = true) })
+                }
+                if (engine != null && srv.id == preferredSrvId && cleanBrowseId.isNotBlank()) {
+                    val directAlbums = runSuspendCatching {
+                        engine.listServerAlbums(srv.id, null, cleanBrowseId)
+                    }.getOrDefault(emptyList())
+                    collectedAlbums.addAll(directAlbums)
+                }
+            }
+        }
+
+        if (preferences.state.value.localMusicEnabled) {
+            val localLib = localMusicLibraryProvider()
+            val localTracks = localLib.tracks
+                .filter { it.artist.equals(resolvedName, ignoreCase = true) }
+                .map { it.toAndroidTrack() }
+            collectedTracks.addAll(localTracks)
+            localLib.albums
+                .filter {
+                    it.artist.equals(resolvedName, ignoreCase = true) ||
+                        it.tracks.any { tr -> tr.artist.equals(resolvedName, ignoreCase = true) }
+                }
+                .forEach { alb ->
+                    collectedAlbums += AndroidHomeCard(
+                        kind = AndroidHomeCardKind.ALBUM,
+                        id = alb.id,
+                        title = alb.title,
+                        subtitle = alb.artist,
+                        thumbnailUrl = alb.albumArtUri,
+                        track = alb.tracks.firstOrNull()?.toAndroidTrack(),
+                    )
+                }
+        }
+
+        val distinctTracks = collectedTracks.distinctBy { it.id }
+        val distinctAlbums = collectedAlbums.distinctBy { it.id }
+        val distinctRelated = collectedRelated.distinctBy { it.title.lowercase() }.take(12)
+        if (distinctTracks.isEmpty() && distinctAlbums.isEmpty() && metaAvatar == null && metaBio == null) {
+            return null
+        }
+
+        val displayName = resolvedName.ifBlank { stringsProvider().artistDefault }
+        val fallbackSubtitle = listOfNotNull(
+            distinctAlbums.size.takeIf { it > 0 }?.let { stringsProvider().servers.serverAlbumsCount(it) },
+            distinctTracks.size.takeIf { it > 0 }?.let { srcStrings.localTracksCount(it) },
+        ).joinToString(" · ")
+        val heroArt = metaAvatar
+            ?: distinctAlbums.firstNotNullOfOrNull { it.thumbnailUrl }
+            ?: distinctTracks.firstNotNullOfOrNull { it.thumbnailUrl }
+
+        val personalId = cleanBrowseId.ifBlank { "personal:artist:$displayName" }
+        val personalKey = canonicalArtistSubscriptionKey(personalId)
+        return AndroidArtistPage(
+            id = personalId,
+            channelId = null,
+            isSubscribed = personalKey in _libraryState.value.subscribedArtistIds,
+            name = displayName,
+            subtitle = metaSubtitle?.takeIf { it.isNotBlank() } ?: fallbackSubtitle,
+            description = metaBio,
+            subscribers = null,
+            monthlyListeners = null,
+            thumbnailUrl = heroArt,
+            shufflePlaylistId = null,
+            radioPlaylistId = null,
+            latestRelease = distinctAlbums.firstOrNull(),
+            popularTracks = distinctTracks,
+            releases = distinctAlbums,
+            relatedArtists = distinctRelated,
+        )
+    }
+
+    fun openCard(card: AndroidHomeCard, shelfTracks: List<AndroidTrack> = emptyList()) {
+        when (card.kind) {
+            AndroidHomeCardKind.SONG, AndroidHomeCardKind.VIDEO -> {
+                card.track?.let { track ->
+                    val queueSource = shelfTracks.ifEmpty { listOf(track) }
+                    onPlayTrack(track, queueSource, false, null, null)
+                }
+            }
+            AndroidHomeCardKind.MOOD -> onOpenMoodCategory(card.title, card.id, "")
+            AndroidHomeCardKind.PLAYLIST, AndroidHomeCardKind.ALBUM -> {
+                val kind = if (card.kind == AndroidHomeCardKind.ALBUM) "Album" else "Playlist"
+                val year = SonataViewModel.YEAR_REGEX.find(card.subtitle)?.value
+                openCollectionById(
+                    id = card.id,
+                    title = card.title,
+                    coverUrl = card.thumbnailUrl,
+                    subtitle = card.subtitle.ifBlank { null },
+                    kindLabel = kind,
+                    year = year,
+                )
+            }
+            AndroidHomeCardKind.ARTIST -> openArtist(card.id, card.title)
+        }
+    }
+
+    fun openCollectionById(
+        id: String,
+        title: String,
+        coverUrl: String? = null,
+        subtitle: String? = null,
+        kindLabel: String? = null,
+        year: String? = null,
+    ) {
+        val s = stringsProvider()
+        onCancelPrefetch()
+        onClearMoodCategory()
+        if (id == SonataViewModel.DISLIKED_PLAYLIST_ID) {
+            val disliked = _libraryState.value.dislikedTracks
+            val resolvedCover = coverUrl ?: disliked.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
+            _detailState.update {
+                it.copy(
+                    artistPage = null,
+                    artistLoading = false,
+                    collectionBrowseId = id,
+                    collectionTitle = s.dislikedSongs,
+                    collectionCoverUrl = resolvedCover,
+                    collectionSubtitle = s.tracksCount(disliked.size),
+                    collectionKindLabel = s.playlistLabel,
+                    collectionYear = null,
+                    collectionTracks = disliked,
+                    loading = false,
+                )
+            }
+            statusMessageFlow.value = s.tracksInCollectionStatus(disliked.size, s.dislikedSongs)
+            return
+        }
+        if (id == SonataViewModel.DOWNLOADS_PLAYLIST_ID) {
+            val currentDownloads = downloadsProvider()
+            val latestDownloadCover = currentDownloads.maxByOrNull { it.downloadedAtMs }?.coverUrl?.takeIf { it.isNotBlank() }
+            val offlineTracks = applyCustomTrackOrder(
+                currentDownloads.map(downloadedRecordToTrack),
+                storage.loadCustomPlaylistOrder(id),
+            )
+            val resolvedCover = coverUrl ?: latestDownloadCover ?: offlineTracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
+            syncCollectionMetadataToSavedAndPinned(
+                id = id,
+                title = s.downloads,
+                subtitle = s.offlineSongsCount(offlineTracks.size),
+                coverUrl = resolvedCover,
+            )
+            _detailState.update {
+                it.copy(
+                    artistPage = null,
+                    artistLoading = false,
+                    collectionBrowseId = id,
+                    collectionTitle = s.downloads,
+                    collectionCoverUrl = resolvedCover,
+                    collectionSubtitle = s.offlineSongsCount(offlineTracks.size),
+                    collectionKindLabel = s.offlineLibrary,
+                    collectionYear = null,
+                    collectionTracks = offlineTracks,
+                    loading = false,
+                )
+            }
+            statusMessageFlow.value = s.downloadedSongsCount(offlineTracks.size)
+            return
+        }
+        if (id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)) {
+            val cachedPl = _libraryState.value.personalPlaylists.firstOrNull { it.id == id }
+            if (cachedPl != null) {
+                val pTracks = cachedPl.tracks
+                val srcLabel = sourcesStrings(preferences.state.value.appLanguage).personalPlaylistsTitle
+                _detailState.update {
+                    it.copy(
+                        artistPage = null,
+                        artistLoading = false,
+                        collectionBrowseId = id,
+                        collectionTitle = cachedPl.name,
+                        collectionCoverUrl = coverUrl ?: pTracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
+                        collectionSubtitle = s.offlinePlaylistSongsCount(pTracks.size),
+                        collectionKindLabel = kindLabel ?: srcLabel,
+                        collectionYear = year,
+                        collectionTracks = pTracks,
+                        loading = false,
+                    )
+                }
+                statusMessageFlow.value = s.tracksInCollectionStatus(pTracks.size, cachedPl.name)
+                onReconcileSyncedCollection(id, pTracks)
+                return
+            }
+        }
+        if (id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX)) {
+            val localTracks = getLocalPlaylistTracks(id)
+            _detailState.update {
+                it.copy(
+                    artistPage = null,
+                    artistLoading = false,
+                    collectionBrowseId = id,
+                    collectionTitle = title,
+                    collectionCoverUrl = coverUrl ?: localTracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
+                    collectionSubtitle = s.offlinePlaylistSongsCount(localTracks.size),
+                    collectionKindLabel = kindLabel ?: s.offlinePlaylist,
+                    collectionYear = year,
+                    collectionTracks = localTracks,
+                    loading = false,
+                )
+            }
+            statusMessageFlow.value = s.tracksInCollectionStatus(localTracks.size, title)
+            return
+        }
+        if (id.startsWith("local:album:")) {
+            val localLib = localMusicLibraryProvider()
+            val alb = localLib.albums.firstOrNull { it.id == id }
+            val albTracks = alb?.tracks?.map { it.toAndroidTrack() }
+                ?: localLib.tracks
+                    .filter { it.toAndroidTrack().albumId == id }
+                    .map { it.toAndroidTrack() }
+            val resolvedTitle = alb?.title ?: title
+            val resolvedCover = coverUrl ?: alb?.albumArtUri ?: albTracks.firstOrNull()?.thumbnailUrl
+            _detailState.update {
+                it.copy(
+                    artistPage = null,
+                    artistLoading = false,
+                    collectionBrowseId = id,
+                    collectionTitle = resolvedTitle,
+                    collectionCoverUrl = resolvedCover,
+                    collectionSubtitle = subtitle ?: alb?.artist ?: s.albumLabel,
+                    collectionKindLabel = kindLabel ?: s.albumLabel,
+                    collectionYear = year,
+                    collectionTracks = albTracks,
+                    loading = false,
+                )
+            }
+            statusMessageFlow.value = s.tracksInCollectionStatus(albTracks.size, resolvedTitle)
+            return
+        }
+        collectionJob?.cancel()
+        collectionJob = scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: run {
+                _detailState.update { it.copy(loading = false) }
+                statusMessageFlow.value = engineUnavailableMessage()
+                return@launch
+            }
+            _detailState.update {
+                it.copy(
+                    artistPage = null,
+                    artistLoading = false,
+                    collectionBrowseId = id,
+                    collectionTitle = title,
+                    collectionCoverUrl = coverUrl,
+                    collectionSubtitle = subtitle,
+                    collectionKindLabel = kindLabel,
+                    collectionYear = year,
+                    collectionTracks = emptyList(),
+                    loading = true,
+                )
+            }
+            statusMessageFlow.value = s.loadingNamedStatus(title)
+            runSuspendCatching {
+                if (id.startsWith("smb:")) {
+                    val srvId = id.removePrefix("smb:").substringBefore(':')
+                    val srv = serversProvider().firstOrNull { it.id == srvId }
+                    if (srv != null) SmbClient.getAlbumTracks(srv, id)
+                    else engine.getServerPlaylistTracks(id)
+                } else if (isSelfHostedId(id)) {
+                    engine.getServerPlaylistTracks(id)
+                } else {
+                    engine.fetchCollectionTracksFresh(id)
+                }
+            }.onSuccess { rawTracks ->
+                val firstLiveTrackCover = rawTracks.firstNotNullOfOrNull { resolveTrackCoverUrl(it) }
+                val fallbackCover = if (isLikedMusicPlaylistId(id)) {
+                    firstLiveTrackCover ?: coverUrl
+                } else {
+                    coverUrl ?: firstLiveTrackCover
+                }
+                val rawBackfilled = SonataViewModel.backfillCollectionTracks(
+                    rawTracks = rawTracks,
+                    id = id,
+                    title = title,
+                    subtitle = subtitle,
+                    coverUrl = fallbackCover,
+                )
+                val tracks = applyCustomTrackOrder(rawBackfilled, storage.loadCustomPlaylistOrder(id))
+                val effectiveTracks = if (isLikedMusicPlaylistId(id)) {
+                    val reconciled = reconcileRemoteLikedTracks(tracks)
+                    updateLatestLikedCover(
+                        reconciled.firstNotNullOfOrNull { resolveTrackCoverUrl(it) } ?: fallbackCover,
+                        clearIfNull = reconciled.isEmpty(),
+                    )
+                    reconciled
+                } else {
+                    tracks
+                }
+                putAutoPlaylistTracks(id, effectiveTracks)
+                effectiveTracks.forEach { t ->
+                    if (t.id.isNotBlank()) {
+                        putBounded(trackCollectionContext, t.id, id, MAX_TRACK_COLLECTION_CONTEXT_ENTRIES)
+                    }
+                }
+                val resolvedHeaderCover = if (isLikedMusicPlaylistId(id)) {
+                    fallbackCover ?: _detailState.value.collectionCoverUrl
+                } else {
+                    _detailState.value.collectionCoverUrl ?: fallbackCover
+                }
+                syncCollectionMetadataToSavedAndPinned(id, title, subtitle, resolvedHeaderCover)
+                _detailState.update {
+                    it.copy(
+                        loading = false,
+                        collectionBrowseId = id,
+                        collectionTitle = title,
+                        collectionCoverUrl = resolvedHeaderCover,
+                        collectionTracks = effectiveTracks,
+                    )
+                }
+                statusMessageFlow.value = s.tracksInCollectionStatus(effectiveTracks.size, title)
+                onReconcileSyncedCollection(id, effectiveTracks)
+                onPrefetchTracks(effectiveTracks.take(2), 1_500L)
+            }.onFailure { err ->
+                _detailState.update { it.copy(loading = false) }
+                statusMessageFlow.value = s.collectionErrorStatus(err.message.orEmpty())
+            }
+        }
+    }
+
+    fun closeCollection() {
+        _detailState.update {
+            it.copy(
+                collectionBrowseId = null,
+                collectionTitle = null,
+                collectionCoverUrl = null,
+                collectionSubtitle = null,
+                collectionKindLabel = null,
+                collectionYear = null,
+                collectionTracks = emptyList(),
+                artistPage = null,
+                artistLoading = false,
+            )
+        }
+    }
+
+    fun closeArtist() {
+        _detailState.update { it.copy(artistPage = null, artistLoading = false) }
+    }
+
+    fun clearSessionCachesAndState(isSignOut: Boolean) {
+        artistPageCache.clear()
+        resolvedArtistCardCache.clear()
+        jioToYtmIdCache.clear()
+        trackCollectionContext.clear()
+        likedTracksCache = emptyList()
+        pendingLikeOverrides.clear()
+        pendingLikedTrackSnapshots.clear()
+        pendingArtistSubscriptionOverrides.clear()
+        pendingSavedPlaylistOverrides.clear()
+        autoPlaylistTracksCache.clear()
+        latestLikedCoverUrl = null
+        synchronized(storage.pinnedSavedLock) {
+            storage.cachedSavedExternalPlaylists = emptyList()
+        }
+        synchronized(storage.dislikedTracksLock) {
+            storage.prefs.edit().remove(SonataViewModel.DISLIKED_TRACKS_PREFS_KEY).apply()
+        }
+        synchronized(storage.localLikedLock) {
+            storage.prefs.edit().remove(SonataViewModel.LOCAL_LIKED_IDS_PREFS_KEY).apply()
+        }
+        storage.prefs.edit()
+            .remove("last_liked_cover_url")
+            .remove(SonataViewModel.SUBSCRIBED_ARTISTS_PREFS_KEY)
+            .remove("saved_external_playlists_v1")
+            .apply()
+        if (isSignOut) {
+            storage.clearAccountLastPlayedHistory()
+        } else {
+            storage.clearGuestLastPlayedHistory()
+        }
+        _lastPlayedTracks.value = emptyList()
+        _libraryState.update {
+            it.copy(
+                likedTrackIds = emptySet(),
+                subscribedArtistIds = emptySet(),
+                dislikedTracks = emptyList(),
+                dislikedTrackIds = emptySet(),
+                savedExternalPlaylistIds = emptySet(),
+                ownedPlaylistIds = emptySet(),
+                playlists = mergePlaylistsWithLocal(emptyList()),
+                lastPlayedTracks = emptyList(),
+                recentArtistCards = emptyList(),
+            )
+        }
+        _detailState.value = CollectionDetailUiState()
+    }
+
+    fun onLanguageChanged() {
+        artistPageCache.clear()
+        resolvedArtistCardCache.clear()
+    }
+
+    fun onCleared() {
+        listeningHistoryJob?.cancel()
+        listeningHistoryJob = null
+        artistJob?.cancel()
+        artistJob = null
+        collectionJob?.cancel()
+        collectionJob = null
+        playlistReorderWorkerJob?.cancel()
+        playlistReorderWorkerJob = null
+        playlistReorderChannel.close()
+    }
+}

@@ -583,6 +583,22 @@ pub enum PrecacheNotice {
     Failed,
 }
 
+/// Localized queue status notices emitted as part of [`SessionEvent::QueueChanged`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueueStatusNotice {
+    PlayingNext(String),
+    AddedToQueue(String),
+    ClearedUpcoming,
+    ShuffledQueue,
+}
+
+/// Typed badge classification emitted as part of [`SessionEvent::PlaybackError`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackErrorBadge {
+    StreamError,
+    Error,
+}
+
 /// Terminal, state-transition, and error events emitted by [`PlaybackSession`].
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
@@ -590,7 +606,7 @@ pub enum SessionEvent {
     QueueChanged {
         queue: Vec<Track>,
         current_index: Option<usize>,
-        status: Option<String>,
+        status: Option<QueueStatusNotice>,
     },
     TrackTransition {
         generation: PlaybackGeneration,
@@ -681,7 +697,7 @@ pub enum SessionEvent {
         generation: PlaybackGeneration,
         track_id: Option<String>,
         error: String,
-        badge: String,
+        badge: PlaybackErrorBadge,
     },
     ModeChanged {
         shuffle: bool,
@@ -1158,7 +1174,7 @@ impl SessionActor {
                     self.emit(SessionEvent::QueueChanged {
                         queue: self.playback.queue.clone(),
                         current_index: self.playback.current_index,
-                        status: Some(format!("Playing next: {title}")),
+                        status: Some(QueueStatusNotice::PlayingNext(title)),
                     })
                     .await;
                     self.play_index_with_stream(0, false, None).await;
@@ -1182,7 +1198,7 @@ impl SessionActor {
                     self.emit(SessionEvent::QueueChanged {
                         queue: self.playback.queue.clone(),
                         current_index: self.playback.current_index,
-                        status: Some(format!("Playing next: {title}")),
+                        status: Some(QueueStatusNotice::PlayingNext(title)),
                     })
                     .await;
                     self.maybe_precache_next().await;
@@ -1196,7 +1212,7 @@ impl SessionActor {
                 self.emit(SessionEvent::QueueChanged {
                     queue: self.playback.queue.clone(),
                     current_index: self.playback.current_index,
-                    status: Some(format!("Added to queue: {title}")),
+                    status: Some(QueueStatusNotice::AddedToQueue(title)),
                 })
                 .await;
                 self.maybe_precache_next().await;
@@ -1289,7 +1305,7 @@ impl SessionActor {
                 self.emit(SessionEvent::QueueChanged {
                     queue: self.playback.queue.clone(),
                     current_index: self.playback.current_index,
-                    status: Some("Cleared upcoming queue".to_string()),
+                    status: Some(QueueStatusNotice::ClearedUpcoming),
                 })
                 .await;
                 self.maybe_precache_next().await;
@@ -1317,7 +1333,7 @@ impl SessionActor {
                     self.emit(SessionEvent::QueueChanged {
                         queue: self.playback.queue.clone(),
                         current_index: self.playback.current_index,
-                        status: Some("Shuffled queue".to_string()),
+                        status: Some(QueueStatusNotice::ShuffledQueue),
                     })
                     .await;
                     self.maybe_precache_next().await;
@@ -1394,11 +1410,15 @@ impl SessionActor {
                 }
             }
             SessionCommand::SeekAbsolute(secs) => {
-                self.seek_absolute(secs).await;
+                if secs.is_finite() {
+                    self.seek_absolute(secs).await;
+                }
             }
             SessionCommand::SeekRelative(delta) => {
-                let target = self.interpolated_position() + delta;
-                self.seek_absolute(target).await;
+                if delta.is_finite() {
+                    let target = self.interpolated_position() + delta;
+                    self.seek_absolute(target).await;
+                }
             }
             SessionCommand::SetVolume(vol) => {
                 self.set_volume(vol).await;
@@ -1486,12 +1506,12 @@ impl SessionActor {
             }
             SessionCommand::SetAudioExclusive(enabled) => {
                 self.audio_exclusive = enabled;
-                self.driver.set_audio_exclusive(enabled);
                 if enabled {
                     self.cancel_crossfade(true).await;
                     self.prepared_crossfade_next = None;
                     self.driver.teardown_secondary_deck().await;
                 }
+                self.driver.set_audio_exclusive(enabled);
                 self.maybe_emit_audio_pipeline().await;
             }
             SessionCommand::RefreshAudioDevices => {
@@ -1554,7 +1574,7 @@ impl SessionActor {
         self.playback.paused = true;
         self.playback.loading_track = false;
         self.playback.position_secs = 0.0;
-        self.playback.stream_badge = "Stopped".to_string();
+        self.playback.stream_badge.clear();
         self.pos_anchor = None;
         self.driver.stop();
         self.publish_progress();
@@ -1798,14 +1818,14 @@ impl SessionActor {
                 self.playback.paused = true;
                 self.awaiting_playback_start = false;
                 self.pos_anchor = None;
-                self.playback.stream_badge = "Stream Error".to_string();
+                self.playback.stream_badge.clear();
                 self.driver.set_paused(true);
                 self.publish_progress();
                 self.emit(SessionEvent::PlaybackError {
                     generation,
                     track_id: Some(track_id),
                     error,
-                    badge: self.playback.stream_badge.clone(),
+                    badge: PlaybackErrorBadge::StreamError,
                 })
                 .await;
             }
@@ -1916,13 +1936,13 @@ impl SessionActor {
                     Err(error) => {
                         self.playback.loading_track = false;
                         self.playback.paused = true;
-                        self.playback.stream_badge = "Error".to_string();
+                        self.playback.stream_badge.clear();
                         self.publish_progress();
                         self.emit(SessionEvent::PlaybackError {
                             generation,
                             track_id: Some(track_id),
-                            error: format!("Could not prepare next track: {error}"),
-                            badge: self.playback.stream_badge.clone(),
+                            error: format!("prepare_next_failed:{error}"),
+                            badge: PlaybackErrorBadge::Error,
                         })
                         .await;
                     }
@@ -2003,9 +2023,10 @@ impl SessionActor {
     async fn handle_mpv_event(&mut self, ev: MpvEvent) {
         match ev {
             MpvEvent::Position(pos) => {
-                if self.playback.loading_track || self.awaiting_playback_start {
+                if self.playback.loading_track || self.awaiting_playback_start || !pos.is_finite() {
                     return;
                 }
+                let pos = pos.max(0.0);
                 if !self.playback.paused {
                     let next_pos = if self.config.position_steering {
                         let current = self.interpolated_position();
@@ -2030,7 +2051,7 @@ impl SessionActor {
                 self.maybe_trigger_dual_crossfade().await;
             }
             MpvEvent::Duration(dur) => {
-                if self.playback.loading_track || dur <= 1.0 {
+                if self.playback.loading_track || !dur.is_finite() || dur <= 1.0 {
                     return;
                 }
                 self.playback.duration_secs = dur;
@@ -2276,7 +2297,7 @@ impl SessionActor {
                     self.cancel_crossfade(true).await;
                     self.playback.paused = true;
                     self.playback.position_secs = 0.0;
-                    self.playback.stream_badge = "Finished".to_string();
+                    self.playback.stream_badge.clear();
                     self.publish_progress();
                     self.emit(SessionEvent::TrackEnded {
                         generation: self.generation,
@@ -2468,7 +2489,7 @@ impl SessionActor {
                 self.playback.paused = true;
                 self.awaiting_playback_start = false;
                 self.pos_anchor = None;
-                self.playback.stream_badge = "Retrying...".to_string();
+                self.playback.stream_badge.clear();
                 self.publish_progress();
 
                 tracing::warn!(
@@ -2522,14 +2543,14 @@ impl SessionActor {
         self.playback.paused = true;
         self.awaiting_playback_start = false;
         self.pos_anchor = None;
-        self.playback.stream_badge = "Error".to_string();
+        self.playback.stream_badge.clear();
         self.driver.set_paused(true);
         self.publish_progress();
         self.emit(SessionEvent::PlaybackError {
             generation: self.generation,
             track_id: self.playback.current_track().map(|t| t.id.clone()),
             error: err,
-            badge: self.playback.stream_badge.clone(),
+            badge: PlaybackErrorBadge::Error,
         })
         .await;
     }
@@ -2685,7 +2706,7 @@ impl SessionActor {
         self.pending_auto_advance = Some((generation, track.id.clone()));
         self.playback.loading_track = true;
         self.playback.paused = true;
-        self.playback.stream_badge = "Preparing next track...".to_string();
+        self.playback.stream_badge.clear();
         self.pos_anchor = None;
         self.publish_progress();
         self.emit(SessionEvent::PreparingNextTrack {

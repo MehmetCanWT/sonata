@@ -2,6 +2,8 @@ import {
   Activity,
   FolderPlus,
   HardDrive,
+  MoreHorizontal,
+  Pencil,
   PinOff,
   Plus,
   RefreshCw,
@@ -10,10 +12,18 @@ import {
   Upload,
 } from "lucide-react";
 import { type ChangeEvent, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { MediaCard } from "@/components/MediaCard";
 import { TrackRow } from "@/components/TrackRow";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getStrings } from "@/lib/i18n";
@@ -22,8 +32,49 @@ import { cn } from "@/lib/utils";
 import { type LibrarySection, useSonataStore } from "@/store/useSonataStore";
 
 export function LibraryView() {
-  const snapshot = useSonataStore((s) => s.snapshot);
-  const settings = useSonataStore((s) => s.settings);
+  const {
+    language,
+    personalOnlyMode,
+    localMusicDirs,
+    downloadedTracks,
+    libraryExtrasLoading,
+    libraryAlbums,
+    libraryArtists,
+    signedInBrowser,
+    personalPlaylists,
+    ytmPlaylists,
+    lastPlayedTracks,
+    localTracks,
+    downloadsTotalBytes,
+    localScanning,
+    serverProfiles,
+    serverHealth,
+    serverSpeedTests,
+    serverTracks,
+  } = useSonataStore(
+    useShallow((s) => ({
+      language: s.snapshot.config.language,
+      personalOnlyMode: s.snapshot.config.personal_only_mode,
+      localMusicDirs: s.snapshot.config.local_music_dirs,
+      downloadedTracks: s.snapshot.downloaded_tracks,
+      libraryExtrasLoading: s.snapshot.library_extras_loading,
+      libraryAlbums: s.snapshot.library_albums,
+      libraryArtists: s.snapshot.library_artists,
+      signedInBrowser: s.snapshot.signed_in_browser,
+      personalPlaylists: s.snapshot.personal_playlists,
+      ytmPlaylists: s.snapshot.ytm_playlists,
+      lastPlayedTracks: s.snapshot.last_played_tracks,
+      localTracks: s.snapshot.local_tracks,
+      downloadsTotalBytes: s.snapshot.downloads_total_bytes,
+      localScanning: s.snapshot.local_scanning,
+      serverProfiles: s.snapshot.server_profiles,
+      serverHealth: s.snapshot.server_health,
+      serverSpeedTests: s.snapshot.server_speed_tests,
+      serverTracks: s.snapshot.server_tracks,
+    })),
+  );
+  const likedTrackIdsSet = useSonataStore((s) => s.likedTrackIdsSet);
+  const pinnedCollections = useSonataStore((s) => s.settings.pinned_collections);
   const librarySection = useSonataStore((s) => s.librarySection);
   const setLibrarySection = useSonataStore((s) => s.setLibrarySection);
   const togglePin = useSonataStore((s) => s.togglePinCollection);
@@ -33,7 +84,7 @@ export function LibraryView() {
   const [newDirInput, setNewDirInput] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
-  const t = getStrings(snapshot.config.language);
+  const t = getStrings(language);
 
   const handleImportChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const input = e.target;
@@ -71,14 +122,14 @@ export function LibraryView() {
     { id: "local_servers", label: t.localAndServers },
   ];
 
-  const downloadedAsTracks = snapshot.downloaded_tracks.map((dt) => ({
+  const downloadedAsTracks = downloadedTracks.map((dt) => ({
     id: dt.track_id,
     title: dt.title,
     artist: dt.artist,
     album: dt.album,
     duration_secs: dt.duration_secs,
     thumbnail_url: dt.artwork_path || null,
-    liked: snapshot.liked_track_ids.includes(dt.track_id),
+    liked: likedTrackIdsSet.has(dt.track_id),
     audio_badge: dt.badge,
     is_explicit: false,
     source: "YouTubeMusic" as const,
@@ -94,7 +145,7 @@ export function LibraryView() {
           onClick={() => void dispatch({ type: "RefreshLibrary" })}
         >
           <RefreshCw
-            className={cn("h-3.5 w-3.5", snapshot.library_extras_loading && "animate-spin")}
+            className={cn("h-3.5 w-3.5", libraryExtrasLoading && "animate-spin")}
           />
           {t.refresh}
         </Button>
@@ -115,46 +166,55 @@ export function LibraryView() {
 
       {librarySection === "pins" && (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-3">
-          {settings.pinned_collections.length === 0 ? (
+          {pinnedCollections.length === 0 ? (
             <p className="col-span-full text-sm text-[var(--ink-muted)]">
               {t.noPinsYet}
             </p>
           ) : (
-            settings.pinned_collections.map((pin) => (
-              <div key={pin.id} className="relative group">
-                <MediaCard
-                  layout="grid"
-                  card={{
-                    id: pin.id,
-                    title: pin.title,
-                    subtitle: pin.subtitle,
-                    thumbnail_url: pin.thumbnail_url,
-                    is_album: pin.is_album,
-                    is_playlist: !pin.is_album && pin.subtitle !== "Artist",
-                    is_artist: pin.subtitle === "Artist",
-                    source: "YouTubeMusic",
-                  }}
-                />
-                <button
-                  type="button"
-                  aria-label={t.unpin}
-                  onClick={() => void togglePin(pin)}
-                  className="absolute top-3 right-3 hidden group-hover:flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white"
-                >
-                  <PinOff className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ))
+            pinnedCollections.map((pin) => {
+              const isArtist =
+                Boolean(pin.is_artist) ||
+                (!pin.is_album &&
+                  (pin.id.startsWith("UC") ||
+                    pin.subtitle === "Artist" ||
+                    pin.subtitle === "Sanatçı" ||
+                    pin.subtitle === "Исполнитель"));
+              return (
+                <div key={pin.id} className="relative group">
+                  <MediaCard
+                    layout="grid"
+                    card={{
+                      id: pin.id,
+                      title: pin.title,
+                      subtitle: pin.subtitle,
+                      thumbnail_url: pin.thumbnail_url,
+                      is_album: pin.is_album,
+                      is_playlist: !pin.is_album && !isArtist,
+                      is_artist: isArtist,
+                      source: "YouTubeMusic",
+                    }}
+                  />
+                  <button
+                    type="button"
+                    aria-label={t.unpin}
+                    onClick={() => void togglePin(pin)}
+                    className="absolute top-3 right-3 hidden group-hover:flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white"
+                  >
+                    <PinOff className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            })
           )}
         </div>
       )}
 
       {librarySection === "albums" && (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-3">
-          {snapshot.library_albums.map((card) => (
+          {libraryAlbums.map((card) => (
             <MediaCard key={card.id} card={card} layout="grid" />
           ))}
-          {snapshot.library_albums.length === 0 && (
+          {libraryAlbums.length === 0 && (
             <p className="col-span-full text-sm text-[var(--ink-muted)]">
               {t.signInAlbumsPrompt}
             </p>
@@ -164,10 +224,10 @@ export function LibraryView() {
 
       {librarySection === "artists" && (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-3">
-          {snapshot.library_artists.map((card) => (
+          {libraryArtists.map((card) => (
             <MediaCard key={card.id} card={card} layout="grid" />
           ))}
-          {snapshot.library_artists.length === 0 && (
+          {libraryArtists.length === 0 && (
             <p className="col-span-full text-sm text-[var(--ink-muted)]">
               {t.followArtistsPrompt}
             </p>
@@ -203,7 +263,7 @@ export function LibraryView() {
               className="hidden"
               onChange={(e) => void handleImportChange(e)}
             />
-            {snapshot.signed_in_browser && (
+            {signedInBrowser && !personalOnlyMode && (
               <Button
                 size="sm"
                 variant="secondary"
@@ -220,38 +280,115 @@ export function LibraryView() {
             </p>
           )}
           <div className="grid grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-3">
-            {snapshot.personal_playlists.map((pl) => (
-              <MediaCard
-                key={pl.id}
-                layout="grid"
-                card={{
-                  id: pl.id,
-                  title: pl.name,
-                  subtitle: `${pl.tracks.length} ${t.tracks} • ${t.localTag}`,
-                  thumbnail_url: pl.tracks[0]?.thumbnail_url,
-                  is_album: false,
-                  is_playlist: true,
-                  is_artist: false,
-                  source: "YouTubeMusic",
-                }}
-              />
+            {personalPlaylists.map((pl) => (
+              <div key={pl.id} className="relative group">
+                <MediaCard
+                  layout="grid"
+                  card={{
+                    id: pl.id,
+                    title: pl.name,
+                    subtitle: `${pl.tracks.length} ${t.tracks} • ${t.localTag}`,
+                    thumbnail_url: pl.tracks[0]?.thumbnail_url,
+                    is_album: false,
+                    is_playlist: true,
+                    is_artist: false,
+                    source: "YouTubeMusic",
+                  }}
+                />
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      size="icon"
+                      variant="secondary"
+                      aria-label={`${t.moreOptions} ${pl.name}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="absolute top-2 right-2 size-7 rounded-full opacity-80 sm:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 shadow-md"
+                    >
+                      <MoreHorizontal className="h-3.5 w-3.5" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        setModal({
+                          type: "editPlaylist",
+                          playlistId: pl.id,
+                          currentTitle: pl.name,
+                          isPersonal: true,
+                        })
+                      }
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      {t.editPlaylist}
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        setModal({
+                          type: "deletePlaylist",
+                          playlistId: pl.id,
+                          title: pl.name,
+                        })
+                      }
+                    >
+                      <Trash2 className="h-3.5 w-3.5 text-red-400" />
+                      {t.deletePlaylist}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
             ))}
-            {snapshot.ytm_playlists.map((pl) => (
-              <MediaCard
-                key={pl.id}
-                layout="grid"
-                card={{
-                  id: pl.id,
-                  title: pl.name,
-                  subtitle: pl.track_count ? `${pl.track_count} ${t.tracks}` : t.playlistLabel,
-                  thumbnail_url: pl.thumbnail_url,
-                  is_album: false,
-                  is_playlist: true,
-                  is_artist: false,
-                  source: pl.source,
-                }}
-              />
-            ))}
+            {ytmPlaylists.map((pl) => {
+              const canEditYtm = pl.is_owned && pl.id !== "VLLM" && pl.id !== "LM";
+              return (
+                <div key={pl.id} className="relative group">
+                  <MediaCard
+                    layout="grid"
+                    card={{
+                      id: pl.id,
+                      title: pl.name,
+                      subtitle: pl.track_count ? `${pl.track_count} ${t.tracks}` : t.playlistLabel,
+                      thumbnail_url: pl.thumbnail_url,
+                      is_album: false,
+                      is_playlist: true,
+                      is_artist: false,
+                      source: pl.source,
+                    }}
+                  />
+                  {canEditYtm && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          size="icon"
+                          variant="secondary"
+                          aria-label={`${t.moreOptions} ${pl.name}`}
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute top-2 right-2 size-7 rounded-full opacity-80 sm:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 shadow-md"
+                        >
+                          <MoreHorizontal className="h-3.5 w-3.5" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem
+                          onSelect={() =>
+                            setModal({
+                              type: "editPlaylist",
+                              playlistId: pl.id,
+                              currentTitle: pl.name,
+                              isPersonal: false,
+                              ...(pl.thumbnail_url ? { currentCoverUrl: pl.thumbnail_url } : {}),
+                            })
+                          }
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          {t.editPlaylist}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -259,8 +396,8 @@ export function LibraryView() {
       {(librarySection === "songs" || librarySection === "recent") && (
         <div>
           {(librarySection === "recent"
-            ? snapshot.last_played_tracks
-            : [...snapshot.local_tracks, ...snapshot.last_played_tracks]
+            ? lastPlayedTracks
+            : [...localTracks, ...lastPlayedTracks]
           ).map((track, idx, arr) => (
             <TrackRow
               key={`${track.id}-${idx}`}
@@ -278,10 +415,10 @@ export function LibraryView() {
         <div className="space-y-4">
           <div className="flex items-center justify-between rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5">
             <div className="text-xs text-[var(--ink-secondary)]">
-              {snapshot.downloaded_tracks.length} {t.offlineTracksSuffix} (
-              {(snapshot.downloads_total_bytes / (1024 * 1024)).toFixed(1)} {t.usedSuffix})
+              {downloadedTracks.length} {t.offlineTracksSuffix} (
+              {(downloadsTotalBytes / (1024 * 1024)).toFixed(1)} {t.usedSuffix})
             </div>
-            {snapshot.downloaded_tracks.length > 0 && (
+            {downloadedTracks.length > 0 && (
               <Button
                 size="sm"
                 variant="destructive"
@@ -312,14 +449,14 @@ export function LibraryView() {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-semibold">
                 <HardDrive className="h-4 w-4 text-[var(--accent)]" />
-                <span>{t.localMusicDirs} ({snapshot.local_tracks.length} {t.tracks})</span>
+                <span>{t.localMusicDirs} ({localTracks.length} {t.tracks})</span>
               </div>
               <Button
                 size="sm"
                 variant="secondary"
                 onClick={() => void dispatch({ type: "ScanLocalMusic" })}
               >
-                <RefreshCw className={cn("h-3.5 w-3.5", snapshot.local_scanning && "animate-spin")} />
+                <RefreshCw className={cn("h-3.5 w-3.5", localScanning && "animate-spin")} />
                 {t.scan}
               </Button>
             </div>
@@ -345,11 +482,12 @@ export function LibraryView() {
               </Button>
             </div>
             <div className="flex flex-wrap gap-2">
-              {snapshot.config.local_music_dirs.map((dir) => (
+              {localMusicDirs.map((dir) => (
                 <Badge key={dir} className="normal-case gap-2 py-1">
                   <span>{dir}</span>
                   <button
                     type="button"
+                    aria-label={`${t.deleteLabel} ${dir}`}
                     onClick={() => void dispatch({ type: "RemoveLocalMusicDir", path: dir })}
                     className="hover:text-red-400"
                   >
@@ -377,9 +515,9 @@ export function LibraryView() {
               </Button>
             </div>
             <div className="space-y-2">
-              {snapshot.server_profiles.map((srv) => {
-                const health = snapshot.server_health[srv.id];
-                const speed = snapshot.server_speed_tests[srv.id];
+              {serverProfiles.map((srv) => {
+                const health = serverHealth[srv.id];
+                const speed = serverSpeedTests[srv.id];
                 return (
                   <div
                     key={srv.id}
@@ -424,6 +562,7 @@ export function LibraryView() {
                       <Button
                         size="sm"
                         variant="ghost"
+                        aria-label={`${t.deleteLabel} ${srv.name}`}
                         onClick={() => void dispatch({ type: "RemoveServerProfile", id: srv.id })}
                       >
                         <Trash2 className="h-3.5 w-3.5 text-red-400" />
@@ -435,15 +574,15 @@ export function LibraryView() {
             </div>
           </section>
 
-          {snapshot.server_tracks.length > 0 && (
+          {serverTracks.length > 0 && (
             <section className="space-y-2">
               <h2 className="text-base font-semibold">{t.serverTracks}</h2>
-              {snapshot.server_tracks.map((tr, idx) => (
+              {serverTracks.map((tr, idx) => (
                 <TrackRow
                   key={`${tr.id}-${idx}`}
                   track={tr}
                   index={idx}
-                  allTracks={snapshot.server_tracks}
+                  allTracks={serverTracks}
                   showCover
                   showAlbum
                 />

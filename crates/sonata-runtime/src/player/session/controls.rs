@@ -884,6 +884,9 @@ impl SessionActor {
         }
         if let Some(secs) = seconds {
             if secs == 0 {
+                if self.crossfade_exit_active || self.dual_overlap.is_some() {
+                    self.cancel_crossfade(true).await;
+                }
                 self.set_paused(true).await;
             } else {
                 let total = Duration::from_secs(secs);
@@ -901,12 +904,22 @@ impl SessionActor {
 
     pub(super) async fn tick_sleep_timer(&mut self) {
         let now = Instant::now();
-        let Some(timer) = self.sleep_timer.as_mut() else {
+        let Some((deadline, fade_duration)) = self
+            .sleep_timer
+            .as_ref()
+            .map(|timer| (timer.deadline, timer.fade_duration))
+        else {
             return;
         };
-        if now >= timer.deadline {
+        if now >= deadline {
             let timer = self.sleep_timer.take().expect("sleep timer checked above");
             let restore_vol = timer.pre_fade_volume.unwrap_or(self.playback.volume);
+            if self.dual_overlap.is_some()
+                || self.crossfade_exit_active
+                || self.crossfade_entry.is_some()
+            {
+                self.cancel_crossfade(false).await;
+            }
             self.set_paused(true).await;
             self.playback.volume = restore_vol;
             if !self.muted {
@@ -915,14 +928,22 @@ impl SessionActor {
             self.emit_playback_options_changed().await;
             return;
         }
-        let remaining = timer.deadline.saturating_duration_since(now);
-        if remaining <= timer.fade_duration && !timer.fade_duration.is_zero() {
+        let remaining = deadline.saturating_duration_since(now);
+        if remaining <= fade_duration && !fade_duration.is_zero() {
+            if self.dual_overlap.is_some()
+                || self.crossfade_exit_active
+                || self.crossfade_entry.is_some()
+            {
+                self.cancel_crossfade(false).await;
+            }
+            let Some(timer) = self.sleep_timer.as_mut() else {
+                return;
+            };
             if timer.pre_fade_volume.is_none() {
                 timer.pre_fade_volume = Some(self.playback.volume);
             }
             let base_vol = timer.pre_fade_volume.unwrap_or(self.playback.volume);
-            let ratio =
-                (remaining.as_secs_f64() / timer.fade_duration.as_secs_f64()).clamp(0.0, 1.0);
+            let ratio = (remaining.as_secs_f64() / fade_duration.as_secs_f64()).clamp(0.0, 1.0);
             let faded = ((base_vol as f64) * ratio)
                 .round()
                 .clamp(0.0, base_vol as f64) as u8;
@@ -1031,7 +1052,7 @@ impl SessionActor {
                 generation: self.generation,
                 track_id: self.playback.current_track().map(|t| t.id.clone()),
                 error: err,
-                badge: self.playback.stream_badge.clone(),
+                badge: super::PlaybackErrorBadge::Error,
             })
             .await;
         } else if target_url.is_some() && was_paused {
@@ -1077,6 +1098,9 @@ impl SessionActor {
     }
 
     pub(super) async fn seek_absolute(&mut self, secs: f64) {
+        if !secs.is_finite() {
+            return;
+        }
         let Some(PlaybackTransition::Seeked(clamped)) =
             PlaybackCoordinator::apply(&mut self.playback, PlaybackCommand::Seek(secs))
         else {

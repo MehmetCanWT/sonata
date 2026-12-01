@@ -42,10 +42,31 @@ object CanvasResolver {
         val resolvedWithAlbum: Boolean,
     )
 
-    private val resolveMutex = Mutex()
+    private data class KeyLock(
+        val mutex: Mutex = Mutex(),
+        var waiters: Int = 0,
+    )
+
+    private val keyLocks = HashMap<String, KeyLock>()
     private val cache = object : LinkedHashMap<String, CacheEntry>(MAX_CACHE_ENTRIES, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry>): Boolean =
             size > MAX_CACHE_ENTRIES
+    }
+
+    private suspend fun <T> withKeyLock(key: String, block: suspend () -> T): T {
+        val entry = synchronized(keyLocks) {
+            keyLocks.getOrPut(key) { KeyLock() }.also { it.waiters += 1 }
+        }
+        try {
+            return entry.mutex.withLock { block() }
+        } finally {
+            synchronized(keyLocks) {
+                entry.waiters -= 1
+                if (entry.waiters <= 0 && keyLocks[key] === entry) {
+                    keyLocks.remove(key)
+                }
+            }
+        }
     }
 
     @Volatile
@@ -109,11 +130,11 @@ object CanvasResolver {
         }
         val hasAlbum = trimmedAlbum.isNotBlank()
 
-        return resolveMutex.withLock {
+        return withKeyLock(cacheKey) {
             synchronized(cache) {
                 val existing = cache[cacheKey]
                 if (existing != null && (existing.media != null || existing.resolvedWithAlbum || !hasAlbum)) {
-                    return@withLock existing.media
+                    return@withKeyLock existing.media
                 }
             }
 

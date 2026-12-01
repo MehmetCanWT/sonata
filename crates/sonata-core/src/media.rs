@@ -458,7 +458,7 @@ impl NowPlayingExport {
                 .map(|t| t.album.as_str())
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
-            source: input.track.map(|t| t.source.short_tag().to_string()),
+            source: input.track.map(|t| t.source_tag().to_string()),
             quality: (input.track.is_some() && !input.quality.is_empty())
                 .then(|| input.quality.to_string()),
             is_playing: input.status == "Playing",
@@ -626,6 +626,15 @@ pub fn art_cache_path_in(paths: &CorePaths, url: &str) -> PathBuf {
         .map(|b| format!("{b:02x}"))
         .collect();
     paths.art_cache_dir().join(format!("{hex}.png"))
+}
+
+/// Returns a deterministic 16-hex-character SHA-256 digest prefix for collision-safe filenames.
+pub fn short_sha256_hex(input: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(input.as_bytes());
+    let digest = hasher.finalize();
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Resolve one high-resolution cover and persist its source for future plays.
@@ -805,13 +814,15 @@ pub fn select_fast_hls_variant_url(master_m3u8: &str) -> Option<String> {
     preferred_avc.map(|(_, url)| url).or(any_avc).or(any_stream)
 }
 
-fn parse_m3u8_resolution(inf: &str) -> Option<(u32, u32)> {
+pub(crate) fn parse_m3u8_resolution(inf: &str) -> Option<(u32, u32)> {
     let idx = inf.find("RESOLUTION=")?;
     let after = &inf[idx + "RESOLUTION=".len()..];
     let token = after.split([',', ' ']).next()?;
     let (w_str, h_str) = token.split_once('x')?;
     Some((w_str.parse().ok()?, h_str.parse().ok()?))
 }
+
+const MAX_MEDIA_JSON_BYTES: usize = 2 * 1024 * 1024;
 
 pub(crate) async fn fetch_apple_album_urls(http: &Client, track: &Track) -> Vec<String> {
     let clean_title = clean_cover_title(&track.title);
@@ -828,7 +839,13 @@ pub(crate) async fn fetch_apple_album_urls(http: &Client, track: &Track) -> Vec<
     if !response.status().is_success() {
         return Vec::new();
     }
-    let Ok(payload) = response.json::<serde_json::Value>().await else {
+    let Ok(payload) = crate::providers::read_response_json_limited::<serde_json::Value>(
+        response,
+        MAX_MEDIA_JSON_BYTES,
+        "itunes",
+    )
+    .await
+    else {
         return Vec::new();
     };
     let Some(results) = payload.get("results").and_then(serde_json::Value::as_array) else {
@@ -885,7 +902,10 @@ async fn fetch_deezer_cover(http: &Client, track: &Track) -> Option<String> {
     if !response.status().is_success() {
         return None;
     }
-    let payload: serde_json::Value = response.json().await.ok()?;
+    let payload: serde_json::Value =
+        crate::providers::read_response_json_limited(response, MAX_MEDIA_JSON_BYTES, "deezer")
+            .await
+            .ok()?;
     let results = payload.get("data")?.as_array()?;
     results
         .iter()
@@ -948,7 +968,10 @@ async fn fetch_itunes_cover(http: &Client, track: &Track) -> Option<String> {
     if !response.status().is_success() {
         return None;
     }
-    let payload: serde_json::Value = response.json().await.ok()?;
+    let payload: serde_json::Value =
+        crate::providers::read_response_json_limited(response, MAX_MEDIA_JSON_BYTES, "itunes")
+            .await
+            .ok()?;
     let results = payload.get("results")?.as_array()?;
     let duration_ms = track.duration_secs.map(|s| s.saturating_mul(1000));
     results
@@ -1053,18 +1076,7 @@ fn similarity(left: &str, right: &str) -> f64 {
 }
 
 fn normalize_for_match(text: &str) -> String {
-    text.chars()
-        .map(|character| {
-            if character.is_alphanumeric() {
-                character.to_lowercase().next().unwrap_or(character)
-            } else {
-                ' '
-            }
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    crate::lyrics::norm_words(text)
 }
 
 /// Upgrades provider thumbnail URLs (YouTube/Google, Spotify, iTunes, JioSaavn) to high resolution.
@@ -1291,6 +1303,40 @@ mod tests {
 
         assert_eq!(np.schema_version, NOW_PLAYING_SCHEMA_VERSION);
         assert_eq!(np.client, "desktop");
+        assert_eq!(np.source.as_deref(), Some("YTM"));
+
+        let local_track = Track {
+            id: "local:%2Fmusic%2Fsong.flac".to_string(),
+            title: "Local Song".to_string(),
+            artist: "Test Artist".to_string(),
+            album: String::new(),
+            album_id: None,
+            duration_secs: Some(120),
+            thumbnail_url: None,
+            source: ProviderSource::YouTubeMusic,
+            audio_badge: None,
+            set_video_id: None,
+            liked: false,
+            is_explicit: false,
+        };
+        let np_local = NowPlayingExport::build(NowPlayingInput {
+            client: "desktop",
+            status: "Playing",
+            track: Some(&local_track),
+            quality: "FLAC",
+            position_secs: 0.0,
+            duration_secs: 120.0,
+            lyrics: &LyricsState::Idle,
+            lyric_position_secs: 0.0,
+            translated_lyrics: None,
+            romanized_lyrics: None,
+            art_path: None,
+            art_url: None,
+            motion_art_path: None,
+            motion_art_url: None,
+            ambient_rgb: None,
+        });
+        assert_eq!(np_local.source.as_deref(), Some("LOC"));
         assert_eq!(
             np.artwork.motion_url.as_deref(),
             Some("file:///tmp/motion.mp4")

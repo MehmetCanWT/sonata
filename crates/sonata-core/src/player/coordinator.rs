@@ -57,6 +57,9 @@ impl PlaybackCoordinator {
                 Some(PlaybackTransition::Paused(paused))
             }
             PlaybackCommand::Seek(position) => {
+                if !position.is_finite() {
+                    return None;
+                }
                 let position = if state.duration_secs > 0.0 {
                     position.clamp(0.0, state.duration_secs)
                 } else {
@@ -91,7 +94,7 @@ impl PlaybackCoordinator {
         state.duration_secs = track.duration_secs.unwrap_or(0) as f64;
         state.loading_track = true;
         state.paused = true;
-        state.stream_badge = "Resolving...".to_string();
+        state.stream_badge.clear();
         Some(PlaybackTransition::Play {
             index,
             push_history,
@@ -160,5 +163,12 @@ mod tests {
             previous,
             Some(PlaybackTransition::Play { index: 0, .. })
         ));
+
+        let pos_before = state.position_secs;
+        assert!(PlaybackCoordinator::apply(&mut state, PlaybackCommand::Seek(f64::NAN)).is_none());
+        assert!(
+            PlaybackCoordinator::apply(&mut state, PlaybackCommand::Seek(f64::INFINITY)).is_none()
+        );
+        assert_eq!(state.position_secs, pos_before);
     }
 }

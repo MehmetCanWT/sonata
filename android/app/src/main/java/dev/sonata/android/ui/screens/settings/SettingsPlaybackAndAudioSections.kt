@@ -31,7 +31,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -636,7 +635,13 @@ internal fun PlaybackCategoryContent(
                 )
                 automixModelsStatus?.lastError?.takeIf { it.isNotBlank() }?.let { err ->
                     append(" · ")
-                    append(err)
+                    append(
+                        if (err == "automix_models_release_missing") {
+                            strings.automixModelsReleaseMissing
+                        } else {
+                            err
+                        },
+                    )
                 }
             }
             addRow(dividerStart = ROW_INSET) {

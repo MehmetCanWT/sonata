@@ -8,7 +8,7 @@
 //!    without authentication.
 //! 5. **Search**: track search returning Sonata's shared `Track` model.
 
-use crate::providers::{Playlist, ProviderSource, Track};
+use crate::providers::{read_response_text_limited, Playlist, ProviderSource, Track};
 use anyhow::{anyhow, Result};
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha1::Sha1;
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
@@ -31,6 +32,15 @@ const PATHFINDER: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
 const CLIENT_TOKEN_URL: &str = "https://clienttoken.spotify.com/v1/clienttoken";
 const LIKED_COVER: &str = "https://misc.scdn.co/liked-songs/liked-songs-640.png";
 pub const SPOTIFY_LIKED_ID: &str = "spotify:liked";
+const MAX_SPOTIFY_HTML_JSON_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SPOTIFY_BUNDLE_BYTES: usize = 12 * 1024 * 1024;
+
+fn write_private_webplayer_cache(path: &std::path::Path, payload: &str) -> std::io::Result<()> {
+    if path.parent().is_none() {
+        return Ok(());
+    }
+    crate::auth::write_private_file_atomic(path, payload.as_bytes())
+}
 
 type HmacSha1 = Hmac<Sha1>;
 
@@ -75,11 +85,31 @@ impl Default for WebPlayerMeta {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct SessionTokens {
     bearer: String,
     expires_ms: u128,
     client_token: Option<String>,
+}
+
+impl fmt::Debug for SessionTokens {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionTokens")
+            .field(
+                "bearer",
+                &if self.bearer.is_empty() {
+                    "<none>"
+                } else {
+                    "[redacted]"
+                },
+            )
+            .field("expires_ms", &self.expires_ms)
+            .field(
+                "has_client_token",
+                &self.client_token.as_deref().is_some_and(|t| !t.is_empty()),
+            )
+            .finish()
+    }
 }
 
 #[derive(Clone)]
@@ -141,13 +171,18 @@ impl SpotifyClient {
 
         let mut meta = WebPlayerMeta::default();
         if let Ok(html) = self.http.get(format!("{WEB_PLAYER}/")).send().await {
-            if let Ok(html_text) = html.text().await {
+            if let Ok(html_text) =
+                read_response_text_limited(html, MAX_SPOTIFY_HTML_JSON_BYTES, "spotify").await
+            {
                 if let Some(ver) = extract_client_version(&html_text) {
                     meta.client_version = ver;
                 }
                 if let Some(bundle_url) = extract_bundle_url(&html_text) {
                     if let Ok(resp) = self.http.get(&bundle_url).send().await {
-                        if let Ok(js) = resp.text().await {
+                        if let Ok(js) =
+                            read_response_text_limited(resp, MAX_SPOTIFY_BUNDLE_BYTES, "spotify")
+                                .await
+                        {
                             if let Some((ver, codes)) = extract_newest_secret(&js) {
                                 meta.secret_version = ver;
                                 meta.secret_codes = codes;
@@ -165,7 +200,13 @@ impl SpotifyClient {
                             // searchTracks often lives in xpui-routes-search chunk
                             if let Some(search_url) = extract_search_chunk_url(&js) {
                                 if let Ok(s_resp) = self.http.get(&search_url).send().await {
-                                    if let Ok(s_js) = s_resp.text().await {
+                                    if let Ok(s_js) = read_response_text_limited(
+                                        s_resp,
+                                        MAX_SPOTIFY_BUNDLE_BYTES,
+                                        "spotify",
+                                    )
+                                    .await
+                                    {
                                         if let Some(hash) =
                                             extract_query_hash(&s_js, "searchTracks")
                                         {
@@ -182,10 +223,11 @@ impl SpotifyClient {
 
         meta.fetched_at_secs = now_secs;
         if let Ok(serialized) = serde_json::to_string(&meta) {
-            if let Some(parent) = cache_path.parent() {
-                let _ = tokio::fs::create_dir_all(parent).await;
-            }
-            let _ = tokio::fs::write(&cache_path, serialized).await;
+            let path = cache_path.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = write_private_webplayer_cache(&path, &serialized);
+            })
+            .await;
         }
 
         let mut guard = self.state.lock().await;
@@ -231,7 +273,10 @@ impl SpotifyClient {
                 .header("Referer", format!("{WEB_PLAYER}/"))
                 .send()
                 .await?;
-            let json_body: Value = resp.json().await.unwrap_or(Value::Null);
+            let raw_body = read_response_text_limited(resp, MAX_SPOTIFY_HTML_JSON_BYTES, "spotify")
+                .await
+                .unwrap_or_default();
+            let json_body: Value = serde_json::from_str(&raw_body).unwrap_or(Value::Null);
             if json_body.get("totpVerExpired").is_some() && !force {
                 continue;
             }
@@ -279,9 +324,9 @@ impl SpotifyClient {
                 "js_sdk_data": {
                     "device_brand": "unknown",
                     "device_model": "unknown",
-                    "os": "linux",
+                    "os": std::env::consts::OS,
                     "os_version": "unknown",
-                    "device_id": "sonata-linux-tui",
+                    "device_id": format!("sonata-{}", std::env::consts::OS),
                     "device_type": "computer"
                 }
             }
@@ -294,7 +339,9 @@ impl SpotifyClient {
             .json(&body)
             .send()
             .await?;
-        let data: Value = resp.json().await?;
+        let raw_body =
+            read_response_text_limited(resp, MAX_SPOTIFY_HTML_JSON_BYTES, "spotify").await?;
+        let data: Value = serde_json::from_str(&raw_body)?;
         data.pointer("/granted_token/token")
             .and_then(|v| v.as_str())
             .map(str::to_string)
@@ -334,7 +381,9 @@ impl SpotifyClient {
         if !resp.status().is_success() {
             return Err(anyhow!("Spotify Pathfinder HTTP {}", resp.status()));
         }
-        Ok(resp.json().await?)
+        let raw_body =
+            read_response_text_limited(resp, MAX_SPOTIFY_HTML_JSON_BYTES, "spotify").await?;
+        Ok(serde_json::from_str(&raw_body)?)
     }
 
     pub async fn fetch_library_playlists(&self) -> Result<Vec<Playlist>> {
@@ -450,9 +499,25 @@ impl SpotifyClient {
         };
 
         let mut guard = self.state.lock().await;
+        let now = Instant::now();
         guard
             .playlist_cache
-            .insert(playlist_id.to_string(), (Instant::now(), result));
+            .retain(|_, (cached_at, _)| now.duration_since(*cached_at) < Duration::from_secs(300));
+        while guard.playlist_cache.len() >= 32 {
+            if let Some(oldest_key) = guard
+                .playlist_cache
+                .iter()
+                .min_by_key(|(_, (cached_at, _))| *cached_at)
+                .map(|(k, _)| k.clone())
+            {
+                guard.playlist_cache.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
+        guard
+            .playlist_cache
+            .insert(playlist_id.to_string(), (now, result));
         Ok(())
     }
 
@@ -559,8 +624,16 @@ impl SpotifyClient {
 
     /// Fetches public Spotify playlist metadata and tracks with zero login or API key.
     pub async fn fetch_embed_playlist(&self, playlist_id: &str) -> Result<(String, Vec<Track>)> {
-        let url = format!("{WEB_PLAYER}/embed/playlist/{playlist_id}");
-        let html = self.http.get(&url).send().await?.text().await?;
+        let clean_id = playlist_id.trim();
+        if clean_id.is_empty()
+            || clean_id.len() > 64
+            || !clean_id.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            return Err(anyhow!("Invalid Spotify playlist ID"));
+        }
+        let url = format!("{WEB_PLAYER}/embed/playlist/{clean_id}");
+        let resp = self.http.get(&url).send().await?;
+        let html = read_response_text_limited(resp, MAX_SPOTIFY_HTML_JSON_BYTES, "spotify").await?;
         parse_embed_playlist_html(&html)
     }
 
@@ -811,5 +884,44 @@ mod tests {
             Some(hash)
         );
         assert_eq!(extract_query_hash(&js, "libraryV3"), None);
+    }
+
+    #[test]
+    fn write_private_webplayer_cache_enforces_private_permissions_and_cleanup() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "sonata_spotify_cache_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let dir = root.join("nested");
+        let target = dir.join("spotify_webplayer.json");
+
+        write_private_webplayer_cache(&target, r#"{"secret_version":19}"#)
+            .expect("write private cache");
+
+        assert_eq!(
+            std::fs::read_to_string(&target).expect("read cached json"),
+            r#"{"secret_version":19}"#
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            let file_mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            assert_eq!(file_mode, 0o600);
+        }
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["spotify_webplayer.json".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

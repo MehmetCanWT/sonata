@@ -17,10 +17,17 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
+
+OPEN_UNMIX_HUB_REPO = os.environ.get(
+    "SONATA_OPEN_UNMIX_HUB_REPO",
+    "sigsep/open-unmix-pytorch:v1.3.0",
+)
 
 RELEASE_TAG = "automix-models-v1"
 RELEASE_BASE_URL = (
@@ -39,6 +46,15 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(65536), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _onnx_export_kwargs() -> dict[str, Any]:
+    import torch
+
+    if "dynamo" in inspect.signature(torch.onnx.export).parameters:
+        # Preserve opset 17 dynamic_axes behavior on PyTorch 2.9+ where dynamo=True is default.
+        return {"dynamo": False}
+    return {}
 
 
 def export_beat_this(output_dir: Path) -> Path:
@@ -67,30 +83,33 @@ def export_beat_this(output_dir: Path) -> Path:
     q8_path = output_dir / BEAT_THIS_FILENAME
     dummy_mel = torch.randn(1, 512, 128, dtype=torch.float32)
 
-    with torch.no_grad():
-        torch.onnx.export(
-            wrapper,
-            (dummy_mel,),
-            str(fp32_path),
-            input_names=["mel"],
-            output_names=["beat", "downbeat"],
-            dynamic_axes={
-                "mel": {1: "frames"},
-                "beat": {1: "frames"},
-                "downbeat": {1: "frames"},
-            },
-            opset_version=17,
-            do_constant_folding=True,
-        )
+    try:
+        with torch.no_grad():
+            torch.onnx.export(
+                wrapper,
+                (dummy_mel,),
+                str(fp32_path),
+                input_names=["mel"],
+                output_names=["beat", "downbeat"],
+                dynamic_axes={
+                    "mel": {1: "frames"},
+                    "beat": {1: "frames"},
+                    "downbeat": {1: "frames"},
+                },
+                opset_version=17,
+                do_constant_folding=True,
+                **_onnx_export_kwargs(),
+            )
 
-    quantize_dynamic(
-        model_input=str(fp32_path),
-        model_output=str(q8_path),
-        op_types_to_quantize=["MatMul"],
-        per_channel=True,
-        weight_type=QuantType.QInt8,
-    )
-    fp32_path.unlink(missing_ok=True)
+        quantize_dynamic(
+            model_input=str(fp32_path),
+            model_output=str(q8_path),
+            op_types_to_quantize=["MatMul"],
+            per_channel=True,
+            weight_type=QuantType.QInt8,
+        )
+    finally:
+        fp32_path.unlink(missing_ok=True)
     return q8_path
 
 
@@ -110,10 +129,11 @@ def export_umxhq_vocals(output_dir: Path) -> Path:
             return out.permute(1, 0, 2, 3)
 
     separator = torch.hub.load(
-        "sigsep/open-unmix-pytorch",
+        OPEN_UNMIX_HUB_REPO,
         "umxhq",
         targets=["vocals"],
         device="cpu",
+        trust_repo=True,
     )
     vocals_model = separator.target_models["vocals"]
     vocals_model.eval()
@@ -123,27 +143,30 @@ def export_umxhq_vocals(output_dir: Path) -> Path:
     int8_path = output_dir / UMXHQ_VOCALS_FILENAME
     dummy_mag = torch.rand(1, 64, 2, 2049, dtype=torch.float32)
 
-    with torch.no_grad():
-        torch.onnx.export(
-            wrapper,
-            (dummy_mag,),
-            str(fp32_path),
-            input_names=["mag"],
-            output_names=["vocals_mag"],
-            dynamic_axes={
-                "mag": {1: "frames"},
-                "vocals_mag": {1: "frames"},
-            },
-            opset_version=17,
-            do_constant_folding=True,
-        )
+    try:
+        with torch.no_grad():
+            torch.onnx.export(
+                wrapper,
+                (dummy_mag,),
+                str(fp32_path),
+                input_names=["mag"],
+                output_names=["vocals_mag"],
+                dynamic_axes={
+                    "mag": {1: "frames"},
+                    "vocals_mag": {1: "frames"},
+                },
+                opset_version=17,
+                do_constant_folding=True,
+                **_onnx_export_kwargs(),
+            )
 
-    quantize_dynamic(
-        model_input=str(fp32_path),
-        model_output=str(int8_path),
-        weight_type=QuantType.QInt8,
-    )
-    fp32_path.unlink(missing_ok=True)
+        quantize_dynamic(
+            model_input=str(fp32_path),
+            model_output=str(int8_path),
+            weight_type=QuantType.QInt8,
+        )
+    finally:
+        fp32_path.unlink(missing_ok=True)
     return int8_path
 
 

@@ -1,5 +1,6 @@
 import { Activity, ExternalLink, RefreshCw, RotateCcw, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,6 +15,7 @@ import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import {
   bandsMatch,
+  buildOutputDevices,
   detectEqPreset,
   EQ_BAND_LABELS,
   EQ_MAX_DB,
@@ -27,11 +29,11 @@ import {
   resolveEqPresetDisplayLabel,
 } from "@/lib/audioPipeline";
 import { getStrings } from "@/lib/i18n";
+import { createLeadingTrailingThrottle } from "@/lib/timing";
 import { cn } from "@/lib/utils";
 import { useSonataStore } from "@/store/useSonataStore";
 import type {
   AppLanguage,
-  AudioOutputDeviceDto,
   ThemeModePref,
 } from "@/types/sonata";
 
@@ -94,13 +96,52 @@ function SettingRow({
 }
 
 export function SettingsView() {
-  const snapshot = useSonataStore((s) => s.snapshot);
+  const snapshot = useSonataStore(
+    useShallow((s) => ({
+      config: s.snapshot.config,
+      audio_pipeline: s.snapshot.audio_pipeline,
+      audio_devices: s.snapshot.audio_devices,
+      skip_silence: s.snapshot.skip_silence,
+      video_mode: s.snapshot.video_mode,
+      playback_speed: s.snapshot.playback_speed,
+      bit_transparent_dsp: s.snapshot.bit_transparent_dsp,
+      automix_models_ready: s.snapshot.automix_models_ready,
+      automix_models_downloading: s.snapshot.automix_models_downloading,
+      automix_models_total_bytes: s.snapshot.automix_models_total_bytes,
+      automix_models_error: s.snapshot.automix_models_error,
+      signed_in_browser: s.snapshot.signed_in_browser,
+      discord_status: s.snapshot.discord_status,
+      connect_running: s.snapshot.connect_running,
+      connect_http_port: s.snapshot.connect_http_port,
+      connect_pin: s.snapshot.connect_pin,
+      connect_error: s.snapshot.connect_error,
+      connect_pending_pair: s.snapshot.connect_pending_pair,
+      connect_paired_devices: s.snapshot.connect_paired_devices,
+      update_info: s.snapshot.update_info,
+      checking_updates: s.snapshot.checking_updates,
+    })),
+  );
   const settings = useSonataStore((s) => s.settings);
   const platform = useSonataStore((s) => s.platform);
   const setThemeMode = useSonataStore((s) => s.setThemeMode);
   const updateSettings = useSonataStore((s) => s.updateSettings);
   const setModal = useSonataStore((s) => s.setModal);
   const dispatch = useSonataStore((s) => s.dispatch);
+
+  const crossfadeThrottle = useMemo(
+    () =>
+      createLeadingTrailingThrottle((secs: number) => {
+        void dispatch({ type: "SetCrossfade", secs });
+      }, 60),
+    [dispatch],
+  );
+  const playbackSpeedThrottle = useMemo(
+    () =>
+      createLeadingTrailingThrottle((speed: number) => {
+        void dispatch({ type: "SetPlaybackSpeed", speed });
+      }, 60),
+    [dispatch],
+  );
 
   const [connectName, setConnectName] = useState(snapshot.config.connect_device_name);
   const [draftEqEnabled, setDraftEqEnabled] = useState(snapshot.config.eq_enabled);
@@ -135,8 +176,10 @@ export function SettingsView() {
       if (eqThrottleTimerRef.current !== null) {
         clearTimeout(eqThrottleTimerRef.current);
       }
+      crossfadeThrottle.cancel();
+      playbackSpeedThrottle.cancel();
     };
-  }, []);
+  }, [crossfadeThrottle, playbackSpeedThrottle]);
 
   const clearEqThrottleTimer = () => {
     if (eqThrottleTimerRef.current !== null) {
@@ -303,21 +346,7 @@ export function SettingsView() {
     snapshot.config.audio_exclusive,
   );
   const configuredDevice = snapshot.config.audio_device || "auto";
-  const outputDevices: AudioOutputDeviceDto[] = [];
-  const seenDevices = new Set<string>();
-  const pushDevice = (name: string, description: string) => {
-    if (!name || seenDevices.has(name)) return;
-    seenDevices.add(name);
-    outputDevices.push({ name, description });
-  };
-  pushDevice("auto", t.audioOutputAuto);
-  for (const dev of snapshot.audio_devices) {
-    if (dev.name === "auto") continue;
-    pushDevice(dev.name, dev.description || dev.name);
-  }
-  if (configuredDevice !== "auto" && !seenDevices.has(configuredDevice)) {
-    pushDevice(configuredDevice, configuredDevice);
-  }
+  const outputDevices = buildOutputDevices(configuredDevice, snapshot.audio_devices, t);
 
   return (
     <div className="sonata-scroll h-full overflow-y-auto px-5 @md:px-8 pt-5 pb-36">
@@ -436,7 +465,8 @@ export function SettingsView() {
                 min={0}
                 max={12}
                 step={1}
-                onValueChange={([secs]) => void dispatch({ type: "SetCrossfade", secs })}
+                onValueChange={([secs]) => crossfadeThrottle.call(secs)}
+                onValueCommit={([secs]) => crossfadeThrottle.flush(secs)}
               />
             </div>
           </SettingRow>
@@ -507,7 +537,9 @@ export function SettingsView() {
                 role="status"
                 className="mb-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-200"
               >
-                {snapshot.automix_models_error}
+                {snapshot.automix_models_error === "automix_models_release_missing"
+                  ? t.automixModelsReleaseMissing
+                  : snapshot.automix_models_error}
               </div>
             )}
           </div>
@@ -522,9 +554,8 @@ export function SettingsView() {
                 min={50}
                 max={200}
                 step={5}
-                onValueChange={([pct]) =>
-                  void dispatch({ type: "SetPlaybackSpeed", speed: pct / 100 })
-                }
+                onValueChange={([pct]) => playbackSpeedThrottle.call(pct / 100)}
+                onValueCommit={([pct]) => playbackSpeedThrottle.flush(pct / 100)}
               />
             </div>
           </SettingRow>
@@ -1176,6 +1207,19 @@ export function SettingsView() {
                 +
               </Button>
             </div>
+          </SettingRow>
+
+          <SettingRow
+            label={t.autoDownloadLiked}
+            description={t.autoDownloadLikedDesc}
+          >
+            <Switch
+              aria-label={t.autoDownloadLiked}
+              checked={snapshot.config.auto_download_liked}
+              onCheckedChange={(checked) =>
+                void dispatch({ type: "SetAutoDownloadLiked", enabled: checked })
+              }
+            />
           </SettingRow>
 
           <SettingRow

@@ -29,6 +29,7 @@ use tokio::net::TcpStream;
 const DEFAULT_SMB_PORT: u16 = 445;
 const DEFAULT_TCP_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SMB_SCAN_DEPTH: usize = 12;
+const MAX_M3U_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Parsed SMB host, TCP port, share name, and optional subpath from a [`ServerProfile`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,7 +198,15 @@ pub async fn probe_tcp(host: &str, port: u16, timeout: Duration) -> Result<u64, 
 /// Verifies SMB reachability (TCP port 445 or custom port) and reports mount availability.
 pub async fn ping(profile: &ServerProfile) -> Result<String, CoreError> {
     let target = parse_smb_target(profile)?;
-    let mounted = resolve_mount_path(profile);
+    let profile_for_mount = profile.clone();
+    let mounted = tokio::time::timeout(
+        DEFAULT_TCP_TIMEOUT,
+        tokio::task::spawn_blocking(move || resolve_mount_path(&profile_for_mount)),
+    )
+    .await
+    .ok()
+    .and_then(|res| res.ok())
+    .flatten();
     if let Some(host) = target.host.as_deref() {
         let latency_ms = probe_tcp(host, target.port, DEFAULT_TCP_TIMEOUT).await?;
         let mount_note = if mounted.is_some() {
@@ -216,6 +225,14 @@ pub async fn ping(profile: &ServerProfile) -> Result<String, CoreError> {
     Err(CoreError::offline(
         "SMB share has neither a reachable host nor an existing local mount path",
     ))
+}
+
+fn resolve_mount_candidate(base: &Path, subpath: Option<&str>) -> Option<PathBuf> {
+    let candidate = match subpath {
+        Some(sub) => join_safe_relative(base, sub).ok()?,
+        None => base.to_path_buf(),
+    };
+    candidate.is_dir().then_some(candidate)
 }
 
 /// Resolves an accessible local directory path backing the SMB share, if mounted.
@@ -254,11 +271,7 @@ pub fn resolve_mount_path(profile: &ServerProfile) -> Option<PathBuf> {
     }
 
     for base in candidates {
-        let candidate = match target.subpath.as_deref() {
-            Some(sub) => join_safe_relative(&base, sub).unwrap_or(base),
-            None => base,
-        };
-        if candidate.is_dir() {
+        if let Some(candidate) = resolve_mount_candidate(&base, target.subpath.as_deref()) {
             return Some(candidate);
         }
     }
@@ -738,9 +751,22 @@ pub fn get_album_detail(profile: &ServerProfile, raw_id: &str) -> Result<AlbumDe
 /// Discovers `.m3u`/`.m3u8` playlists and top-level music folders on the mounted SMB share.
 pub fn list_playlists(profile: &ServerProfile) -> Result<Vec<Playlist>, CoreError> {
     let root = require_mount_root(profile)?;
+    let canonical_root = fs::canonicalize(&root).map_err(|err| {
+        CoreError::offline(format!(
+            "failed to canonicalize SMB mount root {}: {err}",
+            root.display()
+        ))
+    })?;
     let mut visited = HashSet::new();
     let mut playlists = Vec::new();
-    collect_m3u_playlists(&root, &root, 0, &mut visited, profile, &mut playlists);
+    collect_m3u_playlists(
+        &canonical_root,
+        &canonical_root,
+        0,
+        &mut visited,
+        profile,
+        &mut playlists,
+    );
 
     if playlists.is_empty() {
         for lib in list_libraries(profile)? {
@@ -758,7 +784,7 @@ pub fn list_playlists(profile: &ServerProfile) -> Result<Vec<Playlist>, CoreErro
 }
 
 fn collect_m3u_playlists(
-    mount_root: &Path,
+    canonical_root: &Path,
     dir: &Path,
     depth: usize,
     visited: &mut HashSet<PathBuf>,
@@ -768,28 +794,44 @@ fn collect_m3u_playlists(
     if depth > 4 {
         return;
     }
-    let canon = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    if !visited.insert(canon) {
+    let Ok(canon_dir) = fs::canonicalize(dir) else {
+        return;
+    };
+    if !canon_dir.starts_with(canonical_root) || !visited.insert(canon_dir.clone()) {
         return;
     }
-    let Ok(entries) = fs::read_dir(dir) else {
+    let Ok(entries) = fs::read_dir(&canon_dir) else {
         return;
     };
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.is_dir() {
-            collect_m3u_playlists(mount_root, &p, depth + 1, visited, profile, out);
-        } else if p.is_file()
-            && p.extension()
+        let Ok(canon_entry) = fs::canonicalize(&p) else {
+            continue;
+        };
+        if !canon_entry.starts_with(canonical_root) {
+            continue;
+        }
+        if canon_entry.is_dir() {
+            collect_m3u_playlists(
+                canonical_root,
+                &canon_entry,
+                depth + 1,
+                visited,
+                profile,
+                out,
+            );
+        } else if canon_entry.is_file()
+            && canon_entry
+                .extension()
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("m3u") || e.eq_ignore_ascii_case("m3u8"))
         {
-            let rel = p
-                .strip_prefix(mount_root)
-                .unwrap_or(&p)
+            let rel = canon_entry
+                .strip_prefix(canonical_root)
+                .unwrap_or(&canon_entry)
                 .to_string_lossy()
                 .replace('\\', "/");
-            let name = p
+            let name = canon_entry
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("Playlist")
@@ -809,22 +851,57 @@ fn collect_m3u_playlists(
 /// Loads tracks from an `.m3u`/`.m3u8` file or folder inside the mounted SMB share.
 pub fn get_playlist_tracks(profile: &ServerProfile, raw_id: &str) -> Result<Vec<Track>, CoreError> {
     let root = require_mount_root(profile)?;
-    let target = join_safe_relative(&root, raw_id)?;
-    if target.is_dir() {
-        let items = collect_mount_audio(&root, Some(raw_id), None)?;
+    let canonical_root = fs::canonicalize(&root).map_err(|err| {
+        CoreError::offline(format!(
+            "failed to canonicalize SMB mount root {}: {err}",
+            root.display()
+        ))
+    })?;
+    let target = join_safe_relative(&canonical_root, raw_id)?;
+    let canon_target = fs::canonicalize(&target).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            CoreError::not_found(format!("SMB playlist `{raw_id}` not found"))
+        } else {
+            CoreError::invalid_response("smb", format!("failed to resolve SMB playlist: {err}"))
+        }
+    })?;
+    if !canon_target.starts_with(&canonical_root) {
+        return Err(CoreError::invalid_response(
+            "smb",
+            "SMB playlist path escapes mounted share root",
+        ));
+    }
+    if canon_target.is_dir() {
+        let items = collect_mount_audio(&canonical_root, Some(raw_id), None)?;
         return Ok(items
             .iter()
             .map(|(rel, meta)| meta_to_smb_track(profile, rel, meta))
             .collect());
     }
-    if target.is_file() {
-        let raw = fs::read_to_string(&target).map_err(|err| {
+    if canon_target.is_file() {
+        let file = File::open(&canon_target).map_err(|err| {
             CoreError::io(format!(
-                "failed to read SMB playlist {}: {err}",
-                target.display()
+                "failed to open SMB playlist {}: {err}",
+                canon_target.display()
             ))
         })?;
-        let base_dir = target.parent().unwrap_or(&root);
+        let mut raw_bytes = Vec::new();
+        file.take(MAX_M3U_IMPORT_BYTES + 1)
+            .read_to_end(&mut raw_bytes)
+            .map_err(|err| {
+                CoreError::io(format!(
+                    "failed to read SMB playlist {}: {err}",
+                    canon_target.display()
+                ))
+            })?;
+        if raw_bytes.len() as u64 > MAX_M3U_IMPORT_BYTES {
+            return Err(CoreError::invalid_response(
+                "smb",
+                "SMB playlist exceeds maximum size limit",
+            ));
+        }
+        let raw = String::from_utf8_lossy(&raw_bytes);
+        let base_dir = canon_target.parent().unwrap_or(&canonical_root);
         let mut tracks = Vec::new();
         for line in raw.lines() {
             let trimmed = line.trim();
@@ -833,14 +910,19 @@ pub fn get_playlist_tracks(profile: &ServerProfile, raw_id: &str) -> Result<Vec<
             }
             let normalized = trimmed.replace('\\', "/");
             if let Ok(resolved) = join_safe_relative(base_dir, &normalized) {
-                if resolved.is_file() && is_supported_audio_path(&resolved) {
-                    let rel = resolved
-                        .strip_prefix(&root)
-                        .unwrap_or(&resolved)
-                        .to_string_lossy()
-                        .replace('\\', "/");
-                    if let Some(meta) = parse_audio_file(&resolved) {
-                        tracks.push(meta_to_smb_track(profile, &rel, &meta));
+                if let Ok(canon_resolved) = fs::canonicalize(&resolved) {
+                    if canon_resolved.starts_with(&canonical_root)
+                        && canon_resolved.is_file()
+                        && is_supported_audio_path(&canon_resolved)
+                    {
+                        let rel = canon_resolved
+                            .strip_prefix(&canonical_root)
+                            .unwrap_or(&canon_resolved)
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        if let Some(meta) = parse_audio_file(&canon_resolved) {
+                            tracks.push(meta_to_smb_track(profile, &rel, &meta));
+                        }
                     }
                 }
             }
@@ -943,11 +1025,29 @@ pub(crate) fn read_speed_test_sample(
             "SMB mount accessible; no audio files found to benchmark".to_string(),
         ));
     };
-    let full = join_safe_relative(&root, rel)?;
-    let mut file = File::open(&full).map_err(|err| {
+    let canonical_root = fs::canonicalize(&root).map_err(|err| {
+        CoreError::offline(format!(
+            "failed to canonicalize SMB mount root {}: {err}",
+            root.display()
+        ))
+    })?;
+    let full = join_safe_relative(&canonical_root, rel)?;
+    let canon_full = fs::canonicalize(&full).map_err(|err| {
+        CoreError::io(format!(
+            "failed to resolve SMB sample {}: {err}",
+            full.display()
+        ))
+    })?;
+    if !canon_full.starts_with(&canonical_root) {
+        return Err(CoreError::invalid_response(
+            "smb",
+            "SMB sample path escapes mounted share root",
+        ));
+    }
+    let mut file = File::open(&canon_full).map_err(|err| {
         CoreError::io(format!(
             "failed to open SMB sample {}: {err}",
-            full.display()
+            canon_full.display()
         ))
     })?;
     let mut buf = vec![0u8; 64 * 1024];
@@ -1169,9 +1269,48 @@ mod tests {
             let scanned = collect_mount_audio(&root, None, None).expect("scan smb");
             assert_eq!(scanned.len(), 1);
             assert_eq!(scanned[0].0, "Artist/song.flac");
+
+            let outside_m3u = outside_dir.join("leak.m3u");
+            fs::write(&outside_m3u, "secret.flac\n").expect("write outside m3u");
+            let escape_m3u_link = valid_dir.join("escape.m3u");
+            std::os::unix::fs::symlink(&outside_m3u, &escape_m3u_link).expect("create m3u symlink");
+            let mut profile =
+                ServerProfile::new("smb-esc", "Esc", ServerKind::Smb, "smb://127.0.0.1/Music");
+            profile.local_mount_path = Some(root.clone());
+            let playlists = list_playlists(&profile).expect("list playlists");
+            assert!(
+                !playlists.iter().any(|p| p.name == "escape"),
+                "symlinked outside .m3u must not be listed"
+            );
+            assert!(
+                get_playlist_tracks(&profile, "Artist/escape.m3u").is_err(),
+                "symlinked outside .m3u must be rejected"
+            );
+
+            let inside_m3u = valid_dir.join("mixed.m3u");
+            fs::write(&inside_m3u, "escape.flac\nsong.flac\n").expect("write mixed m3u");
+            let tracks = get_playlist_tracks(&profile, "Artist/mixed.m3u").expect("mixed m3u");
+            assert_eq!(tracks.len(), 1);
+            assert!(tracks[0].id.contains("Artist/song.flac"));
         }
 
         let _ = fs::remove_dir_all(&outside_dir);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_mount_candidate_rejects_traversal_without_falling_back_to_root() {
+        let root = unique_temp_dir("mount_candidate");
+        let sub = root.join("Music");
+        fs::create_dir_all(&sub).expect("mkdir");
+
+        assert_eq!(resolve_mount_candidate(&root, Some("Music")), Some(sub));
+        assert_eq!(resolve_mount_candidate(&root, Some("../etc")), None);
+        assert_eq!(
+            resolve_mount_candidate(&root, Some("Music/../../etc")),
+            None
+        );
+
         let _ = fs::remove_dir_all(&root);
     }
 }

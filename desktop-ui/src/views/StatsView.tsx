@@ -1,3 +1,4 @@
+import { useShallow } from "zustand/react/shallow";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getStrings } from "@/lib/i18n";
 import { formatDuration } from "@/lib/utils";
@@ -5,10 +6,15 @@ import { useSonataStore } from "@/store/useSonataStore";
 import type { StatsWindow } from "@/types/sonata";
 
 export function StatsView() {
-  const snapshot = useSonataStore((s) => s.snapshot);
+  const { language, stats, statsWindow } = useSonataStore(
+    useShallow((s) => ({
+      language: s.snapshot.config.language,
+      stats: s.snapshot.stats_summary,
+      statsWindow: s.snapshot.stats_window,
+    })),
+  );
   const dispatch = useSonataStore((s) => s.dispatch);
-  const t = getStrings(snapshot.config.language);
-  const stats = snapshot.stats_summary;
+  const t = getStrings(language);
 
   const hours = (stats.total_listening_secs / 3600).toFixed(1);
 
@@ -17,7 +23,7 @@ export function StatsView() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-3xl font-bold tracking-tight">{t.stats}</h1>
         <Tabs
-          value={snapshot.stats_window}
+          value={statsWindow}
           onValueChange={(w) => void dispatch({ type: "LoadListeningStats", window: w as StatsWindow })}
         >
           <TabsList>

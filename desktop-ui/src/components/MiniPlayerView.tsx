@@ -1,9 +1,10 @@
 import { Heart, Maximize2, Pause, Play, SkipBack, SkipForward, X } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { ArtworkImage } from "@/components/ArtworkImage";
 import { getStrings } from "@/i18n";
 import { windowClose, windowStartDragging } from "@/lib/ipc";
 import { cn, formatDuration } from "@/lib/utils";
-import { useInterpolatedPosition, useSonataStore } from "@/store/useSonataStore";
+import { isTrackLikedInStore, useInterpolatedPosition, useSonataStore } from "@/store/useSonataStore";
 
 function MiniPlayerProgressBar({
   durSecs,
@@ -65,17 +66,27 @@ function MiniPlayerTimeReadout({ durSecs }: { durSecs: number }) {
 }
 
 export function MiniPlayerView() {
-  const snapshot = useSonataStore((s) => s.snapshot);
+  const { language, queue, currentIndex, durationSecs, artPath, loadingTrack, paused } =
+    useSonataStore(
+      useShallow((s) => ({
+        language: s.snapshot.config.language,
+        queue: s.snapshot.queue,
+        currentIndex: s.snapshot.current_index,
+        durationSecs: s.snapshot.duration_secs,
+        artPath: s.snapshot.art_path,
+        loadingTrack: s.snapshot.loading_track,
+        paused: s.snapshot.paused,
+      })),
+    );
   const dispatch = useSonataStore((s) => s.dispatch);
   const setMiniMode = useSonataStore((s) => s.setMiniMode);
-  const t = getStrings(snapshot.config.language);
+  const t = getStrings(language);
 
-  const currentTrack =
-    snapshot.current_index != null ? snapshot.queue[snapshot.current_index] : undefined;
-  const durSecs = Math.max(snapshot.duration_secs || currentTrack?.duration_secs || 0, 0);
-  const liked = currentTrack
-    ? snapshot.liked_track_ids.includes(currentTrack.id)
-    : false;
+  const currentTrack = currentIndex != null ? queue[currentIndex] : undefined;
+  const durSecs = Math.max(durationSecs || currentTrack?.duration_secs || 0, 0);
+  const liked = useSonataStore((s) =>
+    currentTrack ? isTrackLikedInStore(s, currentTrack.id) : false,
+  );
 
   const iconBtn =
     "flex size-7 shrink-0 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] transition-colors disabled:opacity-35";
@@ -96,14 +107,14 @@ export function MiniPlayerView() {
       {/* Top row: artwork, track info, expand & close */}
       <div className="flex items-center gap-2.5 min-w-0">
         <ArtworkImage
-          src={snapshot.art_path || currentTrack?.thumbnail_url}
+          src={artPath || currentTrack?.thumbnail_url}
           alt={currentTrack?.title || t.noTrackPlaying}
           className="size-10 shrink-0"
           rounded="rounded-lg"
         />
         <div className="min-w-0 flex-1">
           <div className="truncate text-xs font-semibold text-[var(--ink-primary)]">
-            {snapshot.loading_track ? t.loadingStream : currentTrack?.title || t.noTrackPlaying}
+            {loadingTrack ? t.loadingStream : currentTrack?.title || t.noTrackPlaying}
           </div>
           <div className="truncate text-[11px] text-[var(--ink-secondary)]">
             {currentTrack ? currentTrack.artist : t.selectTrackToPlay}
@@ -155,11 +166,11 @@ export function MiniPlayerView() {
           <button
             type="button"
             onClick={() => void dispatch({ type: "TogglePause" })}
-            disabled={!currentTrack && snapshot.queue.length === 0}
-            aria-label={snapshot.paused ? t.play : t.pause}
+            disabled={!currentTrack && queue.length === 0}
+            aria-label={paused ? t.play : t.pause}
             className="matte-btn flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--ink-primary)] text-[var(--bg-surface)] shadow-sm disabled:opacity-40"
           >
-            {snapshot.paused ? (
+            {paused ? (
               <Play className="size-3.5 fill-current translate-x-[0.5px]" />
             ) : (
               <Pause className="size-3.5 fill-current" />

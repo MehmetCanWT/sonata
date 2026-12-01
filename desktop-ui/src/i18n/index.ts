@@ -27,6 +27,16 @@ export function getLanguageLabel(lang: AppLanguage): string {
   return SUPPORTED_LANGUAGES.find((entry) => entry.code === lang)?.label ?? "English";
 }
 
+const INTL_LOCALE_BY_LANGUAGE: Record<AppLanguage, string> = {
+  en: "en-US",
+  tr: "tr-TR",
+  ru: "ru-RU",
+};
+
+export function getIntlLocale(lang: AppLanguage): string {
+  return INTL_LOCALE_BY_LANGUAGE[lang] ?? "en-US";
+}
+
 export function formatMixingLoopBars(lang: AppLanguage, bars: number): string {
   return getStrings(lang).mixingLoopBars.replace("{bars}", String(bars));
 }

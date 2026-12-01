@@ -19,13 +19,27 @@ use std::io::{Read as _, Write as _};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DOWNLOADS_DB_FILENAME: &str = "downloads.db";
-const DOWNLOADS_SCHEMA_VERSION: i64 = 1;
+const DOWNLOADS_SCHEMA_VERSION: i64 = 3;
 const AUDIO_SUBDIR: &str = "audio";
 const ARTWORK_SUBDIR: &str = "artwork";
+
+/// Canonical YouTube Music collection ID for Liked Music.
+pub const LIKED_MUSIC_COLLECTION_ID: &str = "VLLM";
+
+/// Normalizes playlist IDs so `"LM"` maps to canonical `"VLLM"`.
+pub fn normalize_collection_ownership_id(collection_id: &str) -> &str {
+    let trimmed = collection_id.trim();
+    if trimmed == "LM" {
+        LIKED_MUSIC_COLLECTION_ID
+    } else {
+        trimmed
+    }
+}
 
 /// Returns the default shared XDG offline downloads directory (`$XDG_DATA_HOME/sonata/downloads`).
 pub fn default_downloads_dir() -> PathBuf {
@@ -179,6 +193,8 @@ fn open_private_new_file(path: &Path) -> Result<fs::File> {
 }
 
 fn unique_tmp_path(target_path: &Path) -> PathBuf {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
@@ -187,7 +203,10 @@ fn unique_tmp_path(target_path: &Path) -> PathBuf {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("download");
-    target_path.with_file_name(format!("{file_name}.{}.{nanos}.tmp", std::process::id()))
+    target_path.with_file_name(format!(
+        "{file_name}.{}.{nanos}.{seq}.tmp",
+        std::process::id()
+    ))
 }
 
 fn sanitize_id(id: &str) -> String {
@@ -200,11 +219,13 @@ fn sanitize_id(id: &str) -> String {
                 '_'
             }
         })
+        .take(64)
         .collect();
+    let suffix = sonata_core::media::short_sha256_hex(id);
     if cleaned.is_empty() {
-        "track".to_string()
+        format!("track_{suffix}")
     } else {
-        cleaned
+        format!("{cleaned}_{suffix}")
     }
 }
 
@@ -428,6 +449,7 @@ impl DownloadStore {
                  artwork_relative_path TEXT,
                  collection_id TEXT,
                  collection_title TEXT,
+                 manual_download INTEGER NOT NULL DEFAULT 1,
                  downloaded_at INTEGER NOT NULL,
                  last_played_at INTEGER NOT NULL
              );
@@ -446,14 +468,61 @@ impl DownloadStore {
                  FOREIGN KEY (collection_id) REFERENCES downloaded_collections(collection_id) ON DELETE CASCADE,
                  FOREIGN KEY (track_id) REFERENCES downloaded_tracks(track_id) ON DELETE CASCADE
              );
+             CREATE TABLE IF NOT EXISTS synced_collections (
+                 collection_id TEXT PRIMARY KEY,
+                 title TEXT NOT NULL,
+                 source TEXT NOT NULL,
+                 artwork_url TEXT,
+                 synced_at INTEGER NOT NULL
+             );
              CREATE INDEX IF NOT EXISTS downloaded_tracks_lru_idx
                  ON downloaded_tracks(last_played_at, downloaded_at);
              CREATE INDEX IF NOT EXISTS collection_tracks_track_idx
                  ON collection_tracks(track_id);
-             PRAGMA user_version = 1;
              COMMIT;",
         )
         .with_context(|| format!("failed to initialize downloads schema at {}", db_path.display()))?;
+
+        if schema_version < 2 {
+            let has_manual_download: bool = {
+                let mut stmt = conn.prepare("PRAGMA table_info(downloaded_tracks)")?;
+                let cols = stmt
+                    .query_map([], |row| row.get::<_, String>(1))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                cols.iter().any(|col| col == "manual_download")
+            };
+            if !has_manual_download {
+                conn.execute_batch(
+                    "ALTER TABLE downloaded_tracks ADD COLUMN manual_download INTEGER NOT NULL DEFAULT 1;",
+                )
+                .with_context(|| {
+                    format!(
+                        "failed to migrate downloads schema v1->v2 at {}",
+                        db_path.display()
+                    )
+                })?;
+            }
+        }
+        if schema_version < 3 {
+            conn.execute_batch(
+                "INSERT OR IGNORE INTO synced_collections (collection_id, title, source, artwork_url, synced_at)
+                 SELECT collection_id, title, source, artwork_url, updated_at
+                 FROM downloaded_collections;",
+            )
+            .with_context(|| {
+                format!(
+                    "failed to migrate downloads schema v2->v3 at {}",
+                    db_path.display()
+                )
+            })?;
+        }
+        conn.execute_batch("PRAGMA user_version = 3;")
+            .with_context(|| {
+                format!(
+                    "failed to update downloads schema version at {}",
+                    db_path.display()
+                )
+            })?;
 
         Ok(Self {
             root,
@@ -543,6 +612,58 @@ impl DownloadStore {
         .context("download save_track_from_file task panicked")?
     }
 
+    /// Moves a staged `source_audio_path` atomically into the store via `fs::rename` (avoiding a
+    /// duplicate full disk write when on the same filesystem), falling back to atomic copy + delete
+    /// across filesystems, and records the track in `downloads.db`.
+    pub fn adopt_track_from_file(
+        &self,
+        input: &DownloadTrackInput,
+        source_audio_path: &Path,
+        artwork_bytes: Option<&[u8]>,
+    ) -> Result<DownloadedTrack> {
+        let meta = fs::metadata(source_audio_path).with_context(|| {
+            format!("missing source audio file {}", source_audio_path.display())
+        })?;
+        let source_len = meta.len();
+        if source_len == 0 {
+            return Err(anyhow!(
+                "source audio file is empty: {}",
+                source_audio_path.display()
+            ));
+        }
+        self.save_track_with_writer(input, artwork_bytes, |target| {
+            if let Some(parent) = target.parent() {
+                ensure_private_dir(parent)?;
+            }
+            if fs::rename(source_audio_path, target).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    let _ = fs::set_permissions(target, fs::Permissions::from_mode(0o600));
+                }
+                return Ok(source_len);
+            }
+            let copied = copy_atomic_file(source_audio_path, target)?;
+            let _ = fs::remove_file(source_audio_path);
+            Ok(copied)
+        })
+    }
+
+    /// Async counterpart to [`Self::adopt_track_from_file`] executed on `tokio::task::spawn_blocking`.
+    pub async fn adopt_track_from_file_async(
+        &self,
+        input: DownloadTrackInput,
+        source_audio_path: PathBuf,
+        artwork_bytes: Option<Vec<u8>>,
+    ) -> Result<DownloadedTrack> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            store.adopt_track_from_file(&input, &source_audio_path, artwork_bytes.as_deref())
+        })
+        .await
+        .context("download adopt_track_from_file task panicked")?
+    }
+
     fn save_track_with_writer<F>(
         &self,
         input: &DownloadTrackInput,
@@ -604,10 +725,20 @@ impl DownloadStore {
                     )
                     .optional()?;
 
-                let (col_id, col_title) = match &input.collection {
-                    Some(col) => (Some(col.collection_id.clone()), Some(col.title.clone())),
+                let normalized_collection = input.collection.as_ref().map(|col| {
+                    (
+                        normalize_collection_ownership_id(&col.collection_id).to_string(),
+                        col.title.clone(),
+                        col.source,
+                        col.artwork_url.as_deref(),
+                        col.position,
+                    )
+                });
+                let (col_id, col_title) = match &normalized_collection {
+                    Some((id, title, ..)) => (Some(id.clone()), Some(title.clone())),
                     None => existing_col.unwrap_or((None, None)),
                 };
+                let manual_download_flag: i64 = if input.collection.is_none() { 1 } else { 0 };
 
                 let effective_art_rel = artwork_rel
                     .as_deref()
@@ -618,8 +749,9 @@ impl DownloadStore {
                          track_id, source, title, artist, album, duration_secs,
                          relative_path, file_size_bytes, audio_badge, bitrate_kbps,
                          container, artwork_url, artwork_relative_path,
-                         collection_id, collection_title, downloaded_at, last_played_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                         collection_id, collection_title, manual_download,
+                         downloaded_at, last_played_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
                      ON CONFLICT(track_id) DO UPDATE SET
                          source = excluded.source,
                          title = excluded.title,
@@ -635,6 +767,7 @@ impl DownloadStore {
                          artwork_relative_path = COALESCE(excluded.artwork_relative_path, downloaded_tracks.artwork_relative_path),
                          collection_id = COALESCE(excluded.collection_id, downloaded_tracks.collection_id),
                          collection_title = COALESCE(excluded.collection_title, downloaded_tracks.collection_title),
+                         manual_download = MAX(downloaded_tracks.manual_download, excluded.manual_download),
                          downloaded_at = excluded.downloaded_at,
                          last_played_at = excluded.last_played_at",
                     params![
@@ -653,12 +786,15 @@ impl DownloadStore {
                         effective_art_rel,
                         col_id.as_deref(),
                         col_title.as_deref(),
+                        manual_download_flag,
                         now,
                         now,
                     ],
                 )?;
 
-                if let Some(col) = &input.collection {
+                if let Some((col_id, col_title, col_source, col_artwork, col_position)) =
+                    &normalized_collection
+                {
                     tx.execute(
                         "INSERT INTO downloaded_collections (collection_id, title, source, artwork_url, updated_at)
                          VALUES (?1, ?2, ?3, ?4, ?5)
@@ -668,10 +804,10 @@ impl DownloadStore {
                              artwork_url = COALESCE(excluded.artwork_url, downloaded_collections.artwork_url),
                              updated_at = excluded.updated_at",
                         params![
-                            &col.collection_id,
-                            &col.title,
-                            source_to_str(col.source),
-                            col.artwork_url.as_deref(),
+                            col_id,
+                            col_title,
+                            source_to_str(*col_source),
+                            *col_artwork,
                             now,
                         ],
                     )?;
@@ -680,7 +816,7 @@ impl DownloadStore {
                          VALUES (?1, ?2, ?3)
                          ON CONFLICT(collection_id, track_id) DO UPDATE SET
                              position = excluded.position",
-                        params![&col.collection_id, &input.track.id, col.position as i64],
+                        params![col_id, &input.track.id, *col_position as i64],
                     )?;
                 }
 
@@ -721,6 +857,7 @@ impl DownloadStore {
         track_id: &str,
         collection: &DownloadCollectionRef,
     ) -> Result<()> {
+        let collection_id = normalize_collection_ownership_id(&collection.collection_id);
         let now = now_unix_secs();
         let conn = self.lock_conn();
         let tx = conn.unchecked_transaction()?;
@@ -733,7 +870,7 @@ impl DownloadStore {
                  artwork_url = COALESCE(excluded.artwork_url, downloaded_collections.artwork_url),
                  updated_at = excluded.updated_at",
             params![
-                &collection.collection_id,
+                collection_id,
                 &collection.title,
                 source_to_str(collection.source),
                 collection.artwork_url.as_deref(),
@@ -745,18 +882,14 @@ impl DownloadStore {
              VALUES (?1, ?2, ?3)
              ON CONFLICT(collection_id, track_id) DO UPDATE SET
                  position = excluded.position",
-            params![
-                &collection.collection_id,
-                track_id,
-                collection.position as i64
-            ],
+            params![collection_id, track_id, collection.position as i64],
         )?;
         tx.execute(
             "UPDATE downloaded_tracks
              SET collection_id = COALESCE(collection_id, ?2),
                  collection_title = COALESCE(collection_title, ?3)
              WHERE track_id = ?1",
-            params![track_id, &collection.collection_id, &collection.title],
+            params![track_id, collection_id, &collection.title],
         )?;
         tx.commit()?;
         Ok(())
@@ -774,6 +907,264 @@ impl DownloadStore {
         })
         .await
         .context("download attach_track_to_collection task panicked")?
+    }
+
+    /// Marks `collection_id` as offline-synced and ensures its collection row exists.
+    pub fn mark_collection_synced(&self, collection: &DownloadCollectionRef) -> Result<()> {
+        let collection_id = normalize_collection_ownership_id(&collection.collection_id);
+        if collection_id.is_empty() {
+            return Ok(());
+        }
+        let now = now_unix_secs();
+        let conn = self.lock_conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO synced_collections (collection_id, title, source, artwork_url, synced_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(collection_id) DO UPDATE SET
+                 title = excluded.title,
+                 source = excluded.source,
+                 artwork_url = COALESCE(excluded.artwork_url, synced_collections.artwork_url),
+                 synced_at = excluded.synced_at",
+            params![
+                collection_id,
+                &collection.title,
+                source_to_str(collection.source),
+                collection.artwork_url.as_deref(),
+                now,
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO downloaded_collections (collection_id, title, source, artwork_url, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(collection_id) DO UPDATE SET
+                 title = excluded.title,
+                 source = excluded.source,
+                 artwork_url = COALESCE(excluded.artwork_url, downloaded_collections.artwork_url),
+                 updated_at = excluded.updated_at",
+            params![
+                collection_id,
+                &collection.title,
+                source_to_str(collection.source),
+                collection.artwork_url.as_deref(),
+                now,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Async counterpart to [`Self::mark_collection_synced`] executed on `tokio::task::spawn_blocking`.
+    pub async fn mark_collection_synced_async(
+        &self,
+        collection: DownloadCollectionRef,
+    ) -> Result<()> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.mark_collection_synced(&collection))
+            .await
+            .context("download mark_collection_synced task panicked")?
+    }
+
+    /// Unmarks `collection_id` as synced and deletes its orphaned non-manual tracks.
+    pub fn unmark_collection_synced_and_prune(&self, collection_id: &str) -> Result<usize> {
+        let norm_id = normalize_collection_ownership_id(collection_id);
+        {
+            let conn = self.lock_conn();
+            conn.execute(
+                "DELETE FROM synced_collections WHERE collection_id = ?1",
+                params![norm_id],
+            )?;
+        }
+        self.delete_collection(norm_id, true)
+    }
+
+    /// Async counterpart to [`Self::unmark_collection_synced_and_prune`] executed on `tokio::task::spawn_blocking`.
+    pub async fn unmark_collection_synced_and_prune_async(
+        &self,
+        collection_id: String,
+    ) -> Result<usize> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            store.unmark_collection_synced_and_prune(&collection_id)
+        })
+        .await
+        .context("download unmark_collection_synced_and_prune task panicked")?
+    }
+
+    /// Returns all currently synced collection IDs.
+    pub fn list_synced_collection_ids(&self) -> Result<Vec<String>> {
+        let conn = self.lock_conn();
+        let mut stmt =
+            conn.prepare("SELECT collection_id FROM synced_collections ORDER BY synced_at DESC")?;
+        let rows = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<std::result::Result<Vec<String>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Async counterpart to [`Self::list_synced_collection_ids`] executed on `tokio::task::spawn_blocking`.
+    pub async fn list_synced_collection_ids_async(&self) -> Result<Vec<String>> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.list_synced_collection_ids())
+            .await
+            .context("download list_synced_collection_ids task panicked")?
+    }
+
+    /// Returns whether `collection_id` is currently marked synced for offline playback.
+    pub fn is_collection_synced(&self, collection_id: &str) -> Result<bool> {
+        let norm_id = normalize_collection_ownership_id(collection_id);
+        let conn = self.lock_conn();
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM synced_collections WHERE collection_id = ?1 LIMIT 1",
+                params![norm_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(exists.is_some())
+    }
+
+    /// Promotes an existing downloaded track to `manual_download = 1` so collection pruning keeps it.
+    pub fn mark_manual_download(&self, track_id: &str) -> Result<bool> {
+        let conn = self.lock_conn();
+        let updated = conn.execute(
+            "UPDATE downloaded_tracks SET manual_download = 1 WHERE track_id = ?1",
+            params![track_id],
+        )?;
+        Ok(updated > 0)
+    }
+
+    /// Async counterpart to [`Self::mark_manual_download`] executed on `tokio::task::spawn_blocking`.
+    pub async fn mark_manual_download_async(&self, track_id: String) -> Result<bool> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.mark_manual_download(&track_id))
+            .await
+            .context("download mark_manual_download task panicked")?
+    }
+
+    /// Lists track IDs currently synced under `collection_id` (normalizing `"LM"` to `"VLLM"`).
+    pub fn list_collection_track_ids(&self, collection_id: &str) -> Result<Vec<String>> {
+        let norm_col_id = normalize_collection_ownership_id(collection_id);
+        let conn = self.lock_conn();
+        let mut stmt = conn.prepare(
+            "SELECT track_id FROM collection_tracks
+             WHERE collection_id = ?1
+             ORDER BY position ASC, rowid ASC",
+        )?;
+        let rows = stmt.query_map(params![norm_col_id], |row| row.get::<_, String>(0))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Async counterpart to [`Self::list_collection_track_ids`] executed on `tokio::task::spawn_blocking`.
+    pub async fn list_collection_track_ids_async(
+        &self,
+        collection_id: String,
+    ) -> Result<Vec<String>> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.list_collection_track_ids(&collection_id))
+            .await
+            .context("download list_collection_track_ids task panicked")?
+    }
+
+    /// Detaches `track_id` from `collection_id` and deletes its files only when `manual_download == 0`
+    /// and no other collection still references the track.
+    pub fn detach_collection_and_prune_if_orphaned(
+        &self,
+        track_id: &str,
+        collection_id: &str,
+    ) -> Result<bool> {
+        let norm_col_id = normalize_collection_ownership_id(collection_id);
+        let orphaned_files: Option<(String, Option<String>)> = {
+            let conn = self.lock_conn();
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
+                "DELETE FROM collection_tracks WHERE collection_id = ?1 AND track_id = ?2",
+                params![norm_col_id, track_id],
+            )?;
+
+            let track_meta: Option<(i64, String, Option<String>, Option<String>)> = tx
+                .query_row(
+                    "SELECT manual_download, relative_path, artwork_relative_path, collection_id
+                     FROM downloaded_tracks
+                     WHERE track_id = ?1",
+                    params![track_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()?;
+
+            let to_delete = if let Some((manual_flag, audio_rel, art_rel, primary_col)) = track_meta
+            {
+                let remaining_refs: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM collection_tracks WHERE track_id = ?1",
+                    params![track_id],
+                    |row| row.get(0),
+                )?;
+
+                if manual_flag == 0 && remaining_refs == 0 {
+                    tx.execute(
+                        "DELETE FROM downloaded_tracks WHERE track_id = ?1",
+                        params![track_id],
+                    )?;
+                    Some((audio_rel, art_rel))
+                } else {
+                    if primary_col.as_deref() == Some(norm_col_id) {
+                        let next_col: Option<(String, String)> = tx
+                            .query_row(
+                                "SELECT c.collection_id, c.title
+                                 FROM collection_tracks ct
+                                 INNER JOIN downloaded_collections c ON c.collection_id = ct.collection_id
+                                 WHERE ct.track_id = ?1
+                                 ORDER BY ct.rowid ASC
+                                 LIMIT 1",
+                                params![track_id],
+                                |row| Ok((row.get(0)?, row.get(1)?)),
+                            )
+                            .optional()?;
+                        let (next_id, next_title) = match next_col {
+                            Some((id, title)) => (Some(id), Some(title)),
+                            None => (None, None),
+                        };
+                        tx.execute(
+                            "UPDATE downloaded_tracks
+                             SET collection_id = ?2, collection_title = ?3
+                             WHERE track_id = ?1",
+                            params![track_id, next_id.as_deref(), next_title.as_deref()],
+                        )?;
+                    }
+                    None
+                }
+            } else {
+                None
+            };
+
+            cleanup_empty_collections_tx(&tx)?;
+            tx.commit()?;
+            to_delete
+        };
+
+        let Some((audio_rel, art_rel)) = orphaned_files else {
+            return Ok(false);
+        };
+        let _ = fs::remove_file(self.root.join(audio_rel));
+        if let Some(art_rel) = art_rel {
+            let _ = fs::remove_file(self.root.join(art_rel));
+        }
+        Ok(true)
+    }
+
+    /// Async counterpart to [`Self::detach_collection_and_prune_if_orphaned`] executed on `tokio::task::spawn_blocking`.
+    pub async fn detach_collection_and_prune_if_orphaned_async(
+        &self,
+        track_id: String,
+        collection_id: String,
+    ) -> Result<bool> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            store.detach_collection_and_prune_if_orphaned(&track_id, &collection_id)
+        })
+        .await
+        .context("download detach_collection_and_prune_if_orphaned task panicked")?
     }
 
     /// Looks up a downloaded track by `track_id`, returning `None` if missing or absent on disk.
@@ -898,6 +1289,7 @@ impl DownloadStore {
 
     /// Lists all downloaded tracks belonging to `collection_id` in collection order.
     pub fn list_collection_tracks(&self, collection_id: &str) -> Result<Vec<DownloadedTrack>> {
+        let norm_col_id = normalize_collection_ownership_id(collection_id);
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
             "SELECT t.track_id, t.source, t.title, t.artist, t.album, t.duration_secs,
@@ -910,7 +1302,7 @@ impl DownloadStore {
              WHERE ct.collection_id = ?1
              ORDER BY ct.position ASC, t.downloaded_at ASC",
         )?;
-        let rows = stmt.query_map(params![collection_id], |row| {
+        let rows = stmt.query_map(params![norm_col_id], |row| {
             self.row_to_downloaded_track(row)
         })?;
         let mut tracks = Vec::new();
@@ -1000,6 +1392,7 @@ impl DownloadStore {
         collection_id: &str,
         delete_orphan_tracks: bool,
     ) -> Result<usize> {
+        let collection_id = normalize_collection_ownership_id(collection_id);
         let orphan_files: Vec<(String, Option<String>)> = {
             let conn = self.lock_conn();
             let tx = conn.unchecked_transaction()?;
@@ -1014,6 +1407,10 @@ impl DownloadStore {
                 Vec::new()
             };
 
+            tx.execute(
+                "DELETE FROM collection_tracks WHERE collection_id = ?1",
+                params![collection_id],
+            )?;
             tx.execute(
                 "DELETE FROM downloaded_collections WHERE collection_id = ?1",
                 params![collection_id],
@@ -1033,7 +1430,7 @@ impl DownloadStore {
                 if still_referenced == 0 {
                     if let Some(paths) = tx
                         .query_row(
-                            "SELECT relative_path, artwork_relative_path FROM downloaded_tracks WHERE track_id = ?1",
+                            "SELECT relative_path, artwork_relative_path FROM downloaded_tracks WHERE track_id = ?1 AND manual_download = 0",
                             params![&track_id],
                             |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
                         )
@@ -1563,5 +1960,355 @@ mod tests {
             .await
             .unwrap());
         assert_eq!(store.total_bytes_async().await.unwrap(), 0);
+    }
+
+    #[test]
+    fn sanitize_id_avoids_punctuation_collisions() {
+        let a = sanitize_id("local:a/b");
+        let b = sanitize_id("local:a:b");
+        assert_ne!(a, b);
+    }
+
+    #[tokio::test]
+    async fn adopt_track_from_file_async_moves_staged_file_atomically() {
+        let dir = TempTestDir::new("dl_adopt");
+        let store = DownloadStore::open_async(dir.path()).await.unwrap();
+        let staged = dir.path().join("staged_download.m4a");
+        std::fs::write(&staged, vec![7_u8; 32]).unwrap();
+
+        let input = DownloadTrackInput {
+            track: sample_track("adopt_1", "Adopted Song", ProviderSource::YouTubeMusic),
+            audio_badge: "AAC 256kbps".to_string(),
+            bitrate_kbps: Some(256),
+            container: "m4a".to_string(),
+            artwork_url: None,
+            collection: None,
+        };
+        let saved = store
+            .adopt_track_from_file_async(input, staged.clone(), None)
+            .await
+            .expect("adopt staged file");
+        assert!(!staged.exists());
+        assert_eq!(std::fs::read(&saved.audio_path).unwrap(), vec![7_u8; 32]);
+        assert_eq!(store.total_bytes_async().await.unwrap(), 32);
+    }
+
+    #[test]
+    fn detach_collection_prunes_orphan_track_but_preserves_multi_playlist_and_manual_downloads() {
+        let dir = TempTestDir::new("dl_ownership");
+        let store = DownloadStore::open(dir.path()).expect("open download store");
+
+        let make_col_input = |id: &str, col_id: &str, col_title: &str| DownloadTrackInput {
+            track: sample_track(id, id, ProviderSource::YouTubeMusic),
+            audio_badge: "OPUS 160kbps · HQ".to_string(),
+            bitrate_kbps: Some(160),
+            container: "opus".to_string(),
+            artwork_url: None,
+            collection: Some(DownloadCollectionRef {
+                collection_id: col_id.to_string(),
+                title: col_title.to_string(),
+                source: ProviderSource::YouTubeMusic,
+                artwork_url: None,
+                position: 0,
+            }),
+        };
+
+        let orphan = store
+            .save_track_bytes(
+                &make_col_input("test-orphan", "VLLM", "Liked Music"),
+                &[1_u8; 24],
+                None,
+            )
+            .unwrap();
+        let shared = store
+            .save_track_bytes(
+                &make_col_input("test-shared", "VLLM", "Liked Music"),
+                &[2_u8; 24],
+                None,
+            )
+            .unwrap();
+        store
+            .attach_track_to_collection(
+                "test-shared",
+                &DownloadCollectionRef {
+                    collection_id: "PL_other".to_string(),
+                    title: "Other Mix".to_string(),
+                    source: ProviderSource::YouTubeMusic,
+                    artwork_url: None,
+                    position: 0,
+                },
+            )
+            .unwrap();
+        let manual = store
+            .save_track_bytes(
+                &make_col_input("test-manual", "VLLM", "Liked Music"),
+                &[3_u8; 24],
+                None,
+            )
+            .unwrap();
+        assert!(store.mark_manual_download("test-manual").unwrap());
+
+        assert_eq!(
+            store.list_collection_track_ids("VLLM").unwrap(),
+            vec![
+                "test-orphan".to_string(),
+                "test-shared".to_string(),
+                "test-manual".to_string()
+            ]
+        );
+
+        assert!(store
+            .detach_collection_and_prune_if_orphaned("test-orphan", "VLLM")
+            .unwrap());
+        assert!(!orphan.audio_path.exists());
+        assert!(store.get_track("test-orphan").unwrap().is_none());
+
+        assert!(!store
+            .detach_collection_and_prune_if_orphaned("test-shared", "VLLM")
+            .unwrap());
+        assert!(shared.audio_path.is_file());
+        let shared_meta = store.get_track("test-shared").unwrap().unwrap();
+        assert_eq!(shared_meta.collection_id.as_deref(), Some("PL_other"));
+
+        assert!(!store
+            .detach_collection_and_prune_if_orphaned("test-manual", "VLLM")
+            .unwrap());
+        assert!(manual.audio_path.is_file());
+        let manual_meta = store.get_track("test-manual").unwrap().unwrap();
+        assert_eq!(manual_meta.collection_id, None);
+    }
+
+    #[test]
+    fn redownloading_collection_track_standalone_promotes_manual_download() {
+        let dir = TempTestDir::new("dl_promote");
+        let store = DownloadStore::open(dir.path()).expect("open download store");
+
+        let liked_input = DownloadTrackInput {
+            track: sample_track("test-promote", "Promote", ProviderSource::YouTubeMusic),
+            audio_badge: "OPUS 160kbps · HQ".to_string(),
+            bitrate_kbps: Some(160),
+            container: "opus".to_string(),
+            artwork_url: None,
+            collection: Some(DownloadCollectionRef {
+                collection_id: "VLLM".to_string(),
+                title: "Liked Music".to_string(),
+                source: ProviderSource::YouTubeMusic,
+                artwork_url: None,
+                position: 0,
+            }),
+        };
+        let _ = store
+            .save_track_bytes(&liked_input, &[4_u8; 16], None)
+            .unwrap();
+
+        let standalone_input = DownloadTrackInput {
+            track: sample_track("test-promote", "Promote", ProviderSource::YouTubeMusic),
+            audio_badge: "OPUS 160kbps · HQ".to_string(),
+            bitrate_kbps: Some(160),
+            container: "opus".to_string(),
+            artwork_url: None,
+            collection: None,
+        };
+        let saved = store
+            .save_track_bytes(&standalone_input, &[4_u8; 16], None)
+            .unwrap();
+
+        assert!(!store
+            .detach_collection_and_prune_if_orphaned("test-promote", "LM")
+            .unwrap());
+        assert!(saved.audio_path.is_file());
+        assert!(store.get_track("test-promote").unwrap().is_some());
+    }
+
+    #[test]
+    fn v1_database_migrates_to_v2_and_preserves_existing_tracks_as_manual() {
+        let dir = TempTestDir::new("dl_v1_migrate");
+        let db_path = dir.path().join(DOWNLOADS_DB_FILENAME);
+        let audio_dir = dir.path().join(AUDIO_SUBDIR);
+        fs::create_dir_all(&audio_dir).unwrap();
+        let rel_path = format!("{AUDIO_SUBDIR}/legacy_1.opus");
+        fs::write(dir.path().join(&rel_path), [5_u8; 16]).unwrap();
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE downloaded_tracks (
+                     track_id TEXT PRIMARY KEY,
+                     source TEXT NOT NULL,
+                     title TEXT NOT NULL,
+                     artist TEXT NOT NULL,
+                     album TEXT NOT NULL,
+                     duration_secs INTEGER,
+                     relative_path TEXT NOT NULL,
+                     file_size_bytes INTEGER NOT NULL,
+                     audio_badge TEXT NOT NULL,
+                     bitrate_kbps INTEGER,
+                     container TEXT NOT NULL,
+                     artwork_url TEXT,
+                     artwork_relative_path TEXT,
+                     collection_id TEXT,
+                     collection_title TEXT,
+                     downloaded_at INTEGER NOT NULL,
+                     last_played_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE downloaded_collections (
+                     collection_id TEXT PRIMARY KEY,
+                     title TEXT NOT NULL,
+                     source TEXT NOT NULL,
+                     artwork_url TEXT,
+                     updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE collection_tracks (
+                     collection_id TEXT NOT NULL,
+                     track_id TEXT NOT NULL,
+                     position INTEGER NOT NULL DEFAULT 0,
+                     PRIMARY KEY (collection_id, track_id)
+                 );
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO downloaded_tracks (
+                     track_id, source, title, artist, album, duration_secs,
+                     relative_path, file_size_bytes, audio_badge, bitrate_kbps,
+                     container, artwork_url, artwork_relative_path,
+                     collection_id, collection_title, downloaded_at, last_played_at
+                 ) VALUES ('legacy_1', 'ytmusic', 'Legacy', 'Test Artist', '', 120, ?1, 16, 'OPUS', 160, 'opus', NULL, NULL, 'VLLM', 'Liked Music', 100, 100)",
+                params![rel_path],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO downloaded_collections (collection_id, title, source, artwork_url, updated_at)
+                 VALUES ('VLLM', 'Liked Music', 'ytmusic', NULL, 100)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO collection_tracks (collection_id, track_id, position)
+                 VALUES ('VLLM', 'legacy_1', 0)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let store = DownloadStore::open(dir.path()).expect("migrate v1 to v2");
+        assert!(!store
+            .detach_collection_and_prune_if_orphaned("legacy_1", "VLLM")
+            .unwrap());
+        assert!(store.get_track("legacy_1").unwrap().is_some());
+    }
+
+    #[test]
+    fn v2_to_v3_migrates_synced_collections_and_unmark_prunes_safely() {
+        let dir = TempTestDir::new("dl_v3_sync");
+        let db_path = dir.path().join(DOWNLOADS_DB_FILENAME);
+        let audio_dir = dir.path().join(AUDIO_SUBDIR);
+        fs::create_dir_all(&audio_dir).unwrap();
+        let rel_path = format!("{AUDIO_SUBDIR}/legacy_v2.opus");
+        fs::write(dir.path().join(&rel_path), [7_u8; 16]).unwrap();
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE downloaded_tracks (
+                     track_id TEXT PRIMARY KEY,
+                     source TEXT NOT NULL,
+                     title TEXT NOT NULL,
+                     artist TEXT NOT NULL,
+                     album TEXT NOT NULL,
+                     duration_secs INTEGER,
+                     relative_path TEXT NOT NULL,
+                     file_size_bytes INTEGER NOT NULL,
+                     audio_badge TEXT NOT NULL,
+                     bitrate_kbps INTEGER,
+                     container TEXT NOT NULL,
+                     artwork_url TEXT,
+                     artwork_relative_path TEXT,
+                     collection_id TEXT,
+                     collection_title TEXT,
+                     manual_download INTEGER NOT NULL DEFAULT 0,
+                     downloaded_at INTEGER NOT NULL,
+                     last_played_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE downloaded_collections (
+                     collection_id TEXT PRIMARY KEY,
+                     title TEXT NOT NULL,
+                     source TEXT NOT NULL,
+                     artwork_url TEXT,
+                     updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE collection_tracks (
+                     collection_id TEXT NOT NULL,
+                     track_id TEXT NOT NULL,
+                     position INTEGER NOT NULL DEFAULT 0,
+                     PRIMARY KEY (collection_id, track_id)
+                 );
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO downloaded_collections (collection_id, title, source, artwork_url, updated_at)
+                 VALUES ('PL_V2', 'Saved List', 'ytmusic', NULL, 200)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let store = DownloadStore::open(dir.path()).expect("migrate v2 to v3");
+        assert!(store.is_collection_synced("PL_V2").unwrap());
+        assert_eq!(
+            store.list_synced_collection_ids().unwrap(),
+            vec!["PL_V2".to_string()]
+        );
+
+        let col_a = DownloadCollectionRef {
+            collection_id: "PL_A".to_string(),
+            title: "Playlist A".to_string(),
+            source: ProviderSource::YouTubeMusic,
+            artwork_url: None,
+            position: 0,
+        };
+        let col_b = DownloadCollectionRef {
+            collection_id: "PL_B".to_string(),
+            title: "Playlist B".to_string(),
+            source: ProviderSource::YouTubeMusic,
+            artwork_url: None,
+            position: 0,
+        };
+        store.mark_collection_synced(&col_a).unwrap();
+        store.mark_collection_synced(&col_b).unwrap();
+
+        let only_a = DownloadTrackInput {
+            track: sample_track("t-only-a", "Only A", ProviderSource::YouTubeMusic),
+            audio_badge: "OPUS".to_string(),
+            bitrate_kbps: Some(160),
+            container: "opus".to_string(),
+            artwork_url: None,
+            collection: Some(col_a.clone()),
+        };
+        let shared = DownloadTrackInput {
+            track: sample_track("t-shared", "Shared", ProviderSource::YouTubeMusic),
+            audio_badge: "OPUS".to_string(),
+            bitrate_kbps: Some(160),
+            container: "opus".to_string(),
+            artwork_url: None,
+            collection: Some(col_a.clone()),
+        };
+        store.save_track_bytes(&only_a, &[1_u8; 16], None).unwrap();
+        store.save_track_bytes(&shared, &[2_u8; 16], None).unwrap();
+        store
+            .attach_track_to_collection("t-shared", &col_b)
+            .unwrap();
+
+        let removed_a = store.unmark_collection_synced_and_prune("PL_A").unwrap();
+        assert_eq!(removed_a, 1);
+        assert!(!store.is_collection_synced("PL_A").unwrap());
+        assert!(store.is_collection_synced("PL_B").unwrap());
+        assert!(store.get_track("t-only-a").unwrap().is_none());
+        assert!(store.get_track("t-shared").unwrap().is_some());
+
+        let removed_b = store.unmark_collection_synced_and_prune("PL_B").unwrap();
+        assert_eq!(removed_b, 1);
+        assert!(store.get_track("t-shared").unwrap().is_none());
     }
 }

@@ -10,6 +10,7 @@
 //!    intro/outro bounds, and track RMS loudness in dBFS.
 
 use std::f64::consts::PI;
+use std::sync::OnceLock;
 
 /// Sample rate expected by `CPJKU/beat_this`.
 pub const BEAT_THIS_SAMPLE_RATE: u32 = 22_050;
@@ -243,6 +244,54 @@ pub fn build_mel_filterbank(
     bank
 }
 
+struct BeatThisTables {
+    window: Vec<f32>,
+    twiddles: Vec<Complex>,
+    sparse_mel: Vec<(usize, Vec<f32>)>,
+}
+
+struct UmxhqTables {
+    window: Vec<f32>,
+    twiddles: Vec<Complex>,
+}
+
+fn beat_this_tables() -> &'static BeatThisTables {
+    static TABLES: OnceLock<BeatThisTables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let n_freqs = BEAT_THIS_N_FFT / 2 + 1;
+        let dense = build_mel_filterbank(
+            BEAT_THIS_SAMPLE_RATE,
+            BEAT_THIS_N_FFT,
+            BEAT_THIS_N_MELS,
+            BEAT_THIS_F_MIN_HZ,
+            BEAT_THIS_F_MAX_HZ,
+        );
+        let mut sparse_mel = Vec::with_capacity(BEAT_THIS_N_MELS);
+        for m in 0..BEAT_THIS_N_MELS {
+            let row = &dense[m * n_freqs..(m + 1) * n_freqs];
+            let first = row.iter().position(|&w| w != 0.0);
+            let last = row.iter().rposition(|&w| w != 0.0);
+            match (first, last) {
+                (Some(s), Some(e)) => sparse_mel.push((s, row[s..=e].to_vec())),
+                _ => sparse_mel.push((0, Vec::new())),
+            }
+        }
+        BeatThisTables {
+            window: hann_window(BEAT_THIS_N_FFT),
+            twiddles: build_twiddles(BEAT_THIS_N_FFT),
+            sparse_mel,
+        }
+    })
+}
+
+fn umxhq_tables() -> &'static UmxhqTables {
+    static TABLES: OnceLock<UmxhqTables> = OnceLock::new();
+    TABLES.get_or_init(|| UmxhqTables {
+        window: hann_window(UMXHQ_N_FFT),
+        twiddles: build_twiddles(UMXHQ_N_FFT),
+    })
+}
+
 /// Computes Beat This log-Mel spectrogram (`22050 Hz`, `n_fft=1024`, `hop=441`, `128` Mel bins,
 /// `ln(1 + 1000 * mel)`), returning `(row_major_mel, num_frames)`.
 pub fn compute_beat_this_mel(mono_22050: &[f32]) -> (Vec<f32>, usize) {
@@ -257,15 +306,7 @@ pub fn compute_beat_this_mel(mono_22050: &[f32]) -> (Vec<f32>, usize) {
 
     let num_frames = (padded_len - BEAT_THIS_N_FFT) / BEAT_THIS_HOP_LENGTH + 1;
     let n_freqs = BEAT_THIS_N_FFT / 2 + 1;
-    let window = hann_window(BEAT_THIS_N_FFT);
-    let twiddles = build_twiddles(BEAT_THIS_N_FFT);
-    let mel_bank = build_mel_filterbank(
-        BEAT_THIS_SAMPLE_RATE,
-        BEAT_THIS_N_FFT,
-        BEAT_THIS_N_MELS,
-        BEAT_THIS_F_MIN_HZ,
-        BEAT_THIS_F_MAX_HZ,
-    );
+    let tables = beat_this_tables();
 
     let mut scratch = vec![Complex::default(); BEAT_THIS_N_FFT];
     let mut mag_frame = vec![0.0f32; n_freqs];
@@ -274,12 +315,20 @@ pub fn compute_beat_this_mel(mono_22050: &[f32]) -> (Vec<f32>, usize) {
     for frame_idx in 0..num_frames {
         let start = frame_idx * BEAT_THIS_HOP_LENGTH;
         let frame = &padded[start..start + BEAT_THIS_N_FFT];
-        rfft_magnitudes_into(frame, &window, &twiddles, &mut scratch, &mut mag_frame);
+        rfft_magnitudes_into(
+            frame,
+            &tables.window,
+            &tables.twiddles,
+            &mut scratch,
+            &mut mag_frame,
+        );
 
-        for m in 0..BEAT_THIS_N_MELS {
-            let weights = &mel_bank[m * n_freqs..(m + 1) * n_freqs];
+        for (start_bin, weights) in &tables.sparse_mel {
             let mut acc = 0.0f64;
-            for (&mag, &w) in mag_frame.iter().zip(weights.iter()) {
+            for (&mag, &w) in mag_frame[*start_bin..*start_bin + weights.len()]
+                .iter()
+                .zip(weights.iter())
+            {
                 acc += f64::from(mag) * f64::from(w);
             }
             let log_mel = (1.0 + 1_000.0 * acc.max(0.0)).ln() as f32;
@@ -308,8 +357,7 @@ pub fn compute_umxhq_stft_mag(stereo_44100: &[f32]) -> (Vec<f32>, usize) {
     }
 
     let num_frames = (padded_len - UMXHQ_N_FFT) / UMXHQ_HOP_LENGTH + 1;
-    let window = hann_window(UMXHQ_N_FFT);
-    let twiddles = build_twiddles(UMXHQ_N_FFT);
+    let tables = umxhq_tables();
     let mut scratch = vec![Complex::default(); UMXHQ_N_FFT];
     let mut mag_out = vec![0.0f32; num_frames * 2 * UMXHQ_FREQ_BINS];
 
@@ -318,15 +366,15 @@ pub fn compute_umxhq_stft_mag(stereo_44100: &[f32]) -> (Vec<f32>, usize) {
         let base_out = frame_idx * 2 * UMXHQ_FREQ_BINS;
         rfft_magnitudes_into(
             &left[start..start + UMXHQ_N_FFT],
-            &window,
-            &twiddles,
+            &tables.window,
+            &tables.twiddles,
             &mut scratch,
             &mut mag_out[base_out..base_out + UMXHQ_FREQ_BINS],
         );
         rfft_magnitudes_into(
             &right[start..start + UMXHQ_N_FFT],
-            &window,
-            &twiddles,
+            &tables.window,
+            &tables.twiddles,
             &mut scratch,
             &mut mag_out[base_out + UMXHQ_FREQ_BINS..base_out + 2 * UMXHQ_FREQ_BINS],
         );
@@ -488,11 +536,16 @@ pub fn compute_vocal_activity_envelope(
         || sample_rate == 0
         || hop_length == 0
         || !hop_secs.is_finite()
-        || hop_secs <= 0.0
+        || hop_secs < 0.005
     {
         return Vec::new();
     }
-    let expected_len = frames * 2 * UMXHQ_FREQ_BINS;
+    let Some(expected_len) = frames
+        .checked_mul(2)
+        .and_then(|n| n.checked_mul(UMXHQ_FREQ_BINS))
+    else {
+        return Vec::new();
+    };
     if mix_mag.len() < expected_len || vocals_mag.len() < expected_len {
         return Vec::new();
     }
@@ -507,7 +560,11 @@ pub fn compute_vocal_activity_envelope(
 
     let frame_secs = (hop_length as f64) / f64::from(sample_rate);
     let total_secs = (frames as f64) * frame_secs;
-    let num_bins = ((total_secs / hop_secs).ceil() as usize).max(1);
+    let raw_bins = (total_secs / hop_secs).ceil();
+    if !raw_bins.is_finite() || raw_bins < 0.0 || raw_bins > 65_536.0 {
+        return Vec::new();
+    }
+    let num_bins = (raw_bins as usize).clamp(1, 65_536);
 
     let mut mix_sq = vec![0.0f64; num_bins];
     let mut vocal_sq = vec![0.0f64; num_bins];
@@ -947,5 +1004,63 @@ mod tests {
         assert_eq!(compute_rms_db(&[0.0; 64]), -100.0);
         assert!((compute_rms_db(&[1.0; 64]) - 0.0).abs() < 1e-6);
         assert!((compute_rms_db(&[0.5; 64]) - (-6.0205999)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn vocal_activity_envelope_rejects_excessive_bins_and_overflow() {
+        let tiny_hop =
+            compute_vocal_activity_envelope(&[0.0; 1024], &[0.0; 1024], 1, 44100, 512, 1e-12);
+        assert!(tiny_hop.is_empty());
+
+        let huge_frames = compute_vocal_activity_envelope(&[], &[], usize::MAX, 44100, 512, 0.5);
+        assert!(huge_frames.is_empty());
+    }
+
+    #[test]
+    fn sparse_beat_this_mel_matches_dense_filterbank() {
+        let pcm: Vec<f32> = (0..BEAT_THIS_SAMPLE_RATE)
+            .map(|i| {
+                (2.0 * PI * 440.0 * (i as f64) / f64::from(BEAT_THIS_SAMPLE_RATE)).sin() as f32
+            })
+            .collect();
+        let (sparse_mel, num_frames) = compute_beat_this_mel(&pcm);
+        assert_eq!(sparse_mel.len(), num_frames * BEAT_THIS_N_MELS);
+
+        let dense_bank = build_mel_filterbank(
+            BEAT_THIS_SAMPLE_RATE,
+            BEAT_THIS_N_FFT,
+            BEAT_THIS_N_MELS,
+            BEAT_THIS_F_MIN_HZ,
+            BEAT_THIS_F_MAX_HZ,
+        );
+        let pad = BEAT_THIS_N_FFT / 2;
+        let mut padded = vec![0.0f32; pcm.len() + 2 * pad];
+        padded[pad..pad + pcm.len()].copy_from_slice(&pcm);
+        let n_freqs = BEAT_THIS_N_FFT / 2 + 1;
+        let window = hann_window(BEAT_THIS_N_FFT);
+        let twiddles = build_twiddles(BEAT_THIS_N_FFT);
+        let mut scratch = vec![Complex::default(); BEAT_THIS_N_FFT];
+        let mut mag = vec![0.0f32; n_freqs];
+
+        for frame_idx in 0..num_frames {
+            let start = frame_idx * BEAT_THIS_HOP_LENGTH;
+            rfft_magnitudes_into(
+                &padded[start..start + BEAT_THIS_N_FFT],
+                &window,
+                &twiddles,
+                &mut scratch,
+                &mut mag,
+            );
+            for m in 0..BEAT_THIS_N_MELS {
+                let row = &dense_bank[m * n_freqs..(m + 1) * n_freqs];
+                let mut acc = 0.0f64;
+                for (&v, &w) in mag.iter().zip(row.iter()) {
+                    acc += f64::from(v) * f64::from(w);
+                }
+                let expected = (1.0 + 1_000.0 * acc.max(0.0)).ln() as f32;
+                let got = sparse_mel[frame_idx * BEAT_THIS_N_MELS + m];
+                assert!((got - expected).abs() < 1e-5);
+            }
+        }
     }
 }

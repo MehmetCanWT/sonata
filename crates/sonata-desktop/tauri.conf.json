@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Sonata",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "identifier": "dev.sonata.Desktop",
   "build": {
     "beforeDevCommand": "npm --prefix ../desktop-ui run dev",
@@ -27,10 +27,11 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' asset: http://asset.localhost https://asset.localhost; img-src 'self' data: blob: asset: http://asset.localhost https://asset.localhost https:; media-src 'self' blob: asset: http://asset.localhost https://asset.localhost https:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost asset: http://asset.localhost https://asset.localhost https: http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*",
+      "csp": "default-src 'self' asset: http://asset.localhost https://asset.localhost; img-src 'self' data: blob: asset: http://asset.localhost https://asset.localhost https:; media-src 'self' blob: asset: http://asset.localhost https://asset.localhost https:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost asset: http://asset.localhost https://asset.localhost https:",
+      "devCsp": "default-src 'self' asset: http://asset.localhost https://asset.localhost; img-src 'self' data: blob: asset: http://asset.localhost https://asset.localhost https:; media-src 'self' blob: asset: http://asset.localhost https://asset.localhost https:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost asset: http://asset.localhost https://asset.localhost https: http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*",
       "assetProtocol": {
         "enable": true,
-        "scope": ["$CACHE/sonata/art/**", "$APPCACHE/art/**"]
+        "scope": ["$CACHE/sonata/art/**", "$APPCACHE/art/**", "$LOCALDATA/sonata/downloads/artwork/**"]
       }
     }
   },

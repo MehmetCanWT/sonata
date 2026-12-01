@@ -550,6 +550,10 @@ pub struct UiStrings {
     pub badge_radio: &'static str,
     pub badge_finished: &'static str,
     pub badge_stopped: &'static str,
+    pub badge_stream_error: &'static str,
+    pub badge_error: &'static str,
+    pub badge_audio: &'static str,
+    pub badge_video: &'static str,
     pub loading_prefix: &'static str,
     pub starting_prefix: &'static str,
     pub caching_next_track: &'static str,
@@ -584,6 +588,9 @@ pub struct UiStrings {
     pub playlist_cover_updated_ytm: &'static str,
     pub playlist_updated_ytm: &'static str,
     pub updating_playlist_ytm: &'static str,
+    pub reordering_playlist_ytm: &'static str,
+    pub playlist_order_updated_ytm: &'static str,
+    pub playlist_reorder_failed: &'static str,
     pub created_ytm_playlist: &'static str,
     pub create_playlist_failed: &'static str,
     pub create_personal_playlist_failed: &'static str,
@@ -774,10 +781,84 @@ pub struct UiStrings {
     pub automix_models_download_failed: &'static str,
     pub automix_models_delete_failed: &'static str,
     pub automix_models_downloading_notice: &'static str,
+    pub automix_models_release_missing: &'static str,
     pub mixing_label: &'static str,
     pub mixing_loop_bars: &'static str,
     pub mixing_beat_sync: &'static str,
     pub mixing_crossfade: &'static str,
+
+    // Playback Session Notices & Engine Errors
+    pub queue_playing_next_prefix: &'static str,
+    pub queue_added_prefix: &'static str,
+    pub queue_cleared_upcoming: &'static str,
+    pub queue_shuffled: &'static str,
+    pub mpv_playback_error: &'static str,
+    pub mpv_exited_unexpectedly: &'static str,
+    pub mpv_respawn_failed_prefix: &'static str,
+    pub prepare_next_failed_prefix: &'static str,
+    pub shelf_signature_mixes: &'static str,
+    pub shelf_your_mixes: &'static str,
+    pub shelf_mood_mixes: &'static str,
+
+    // Auto-Download Liked Music & Synced Playlists
+    pub auto_download_liked: &'static str,
+    pub auto_download_liked_desc: &'static str,
+    pub remove_playlist_downloads: &'static str,
+    pub playlist_synced_offline: &'static str,
+}
+
+/// Formats a localized queue mutation notice emitted by [`crate::player::PlaybackSession`].
+pub fn format_queue_status(lang: AppLanguage, notice: &crate::player::QueueStatusNotice) -> String {
+    let s = strings(lang);
+    match notice {
+        crate::player::QueueStatusNotice::PlayingNext(title) => {
+            format!("{}: {title}", s.queue_playing_next_prefix)
+        }
+        crate::player::QueueStatusNotice::AddedToQueue(title) => {
+            format!("{}: {title}", s.queue_added_prefix)
+        }
+        crate::player::QueueStatusNotice::ClearedUpcoming => s.queue_cleared_upcoming.to_string(),
+        crate::player::QueueStatusNotice::ShuffledQueue => s.queue_shuffled.to_string(),
+    }
+}
+
+/// Formats a localized stream badge for [`crate::player::PlaybackErrorBadge`].
+pub fn format_error_badge(
+    lang: AppLanguage,
+    badge: crate::player::PlaybackErrorBadge,
+) -> &'static str {
+    let s = strings(lang);
+    match badge {
+        crate::player::PlaybackErrorBadge::StreamError => s.badge_stream_error,
+        crate::player::PlaybackErrorBadge::Error => s.badge_error,
+    }
+}
+
+/// Localizes typed error keys emitted by `mpv` and `PlaybackSession` while preserving external
+/// error messages verbatim.
+pub fn localize_playback_error(lang: AppLanguage, raw: &str) -> String {
+    let s = strings(lang);
+    if raw == "mpv_playback_error" {
+        return s.mpv_playback_error.to_string();
+    }
+    if raw == "mpv_exited_unexpectedly" {
+        return s.mpv_exited_unexpectedly.to_string();
+    }
+    if let Some(detail) = raw.strip_prefix("mpv_respawn_failed:") {
+        return format!("{}: {detail}", s.mpv_respawn_failed_prefix);
+    }
+    if let Some(detail) = raw.strip_prefix("prepare_next_failed:") {
+        return format!("{}: {detail}", s.prepare_next_failed_prefix);
+    }
+    raw.to_string()
+}
+
+/// Localizes stable typed error codes emitted during Automix ONNX model downloads.
+pub fn localize_automix_error(lang: AppLanguage, raw: &str) -> String {
+    if raw.trim() == sonata_core::automix::AUTOMIX_MODELS_RELEASE_MISSING_CODE {
+        return strings(lang).automix_models_release_missing.to_string();
+    }
+    raw.to_string()
 }
 
 /// Formats a localized LoopMix bar-count label (e.g. `4-bar LoopMix`).
@@ -842,14 +923,21 @@ pub fn localize_mood_title(lang: AppLanguage, raw: &str) -> Cow<'_, str> {
     }
 }
 
-/// Translates common YouTube Music shelf headings into `Tr` / `Ru` while keeping unknown
-/// or dynamic headings intact.
+/// Translates common YouTube Music shelf headings and typed shelf keys into `En` / `Tr` / `Ru`
+/// while keeping unknown or dynamic headings intact.
 pub fn localize_shelf_title(lang: AppLanguage, raw: &str) -> Cow<'_, str> {
+    let trimmed = raw.trim();
+    let key = trimmed.to_ascii_lowercase();
+    let s = strings(lang);
+    match key.as_str() {
+        "shelf_signature_mixes" => return Cow::Borrowed(s.shelf_signature_mixes),
+        "shelf_your_mixes" => return Cow::Borrowed(s.shelf_your_mixes),
+        "shelf_mood_mixes" => return Cow::Borrowed(s.shelf_mood_mixes),
+        _ => {}
+    }
     if lang == AppLanguage::En {
         return Cow::Borrowed(raw);
     }
-    let trimmed = raw.trim();
-    let key = trimmed.to_ascii_lowercase();
 
     if trimmed.len() > 11
         && trimmed.is_char_boundary(11)
@@ -1897,14 +1985,46 @@ mod tests {
             assert!(!s.automix_models_download_failed.is_empty());
             assert!(!s.automix_models_delete_failed.is_empty());
             assert!(!s.automix_models_downloading_notice.is_empty());
+            assert!(!s.automix_models_release_missing.is_empty());
             assert!(!s.mixing_label.is_empty());
             assert!(!s.mixing_loop_bars.is_empty());
             assert!(!s.mixing_beat_sync.is_empty());
             assert!(!s.mixing_crossfade.is_empty());
             assert!(super::format_mixing_loop_bars(lang, 4).contains('4'));
+            assert!(!s.badge_stream_error.is_empty());
+            assert!(!s.badge_error.is_empty());
+            assert!(!s.badge_audio.is_empty());
+            assert!(!s.badge_video.is_empty());
+            assert!(!s.queue_playing_next_prefix.is_empty());
+            assert!(!s.queue_added_prefix.is_empty());
+            assert!(!s.queue_cleared_upcoming.is_empty());
+            assert!(!s.queue_shuffled.is_empty());
+            assert!(!s.mpv_playback_error.is_empty());
+            assert!(!s.mpv_exited_unexpectedly.is_empty());
+            assert!(!s.mpv_respawn_failed_prefix.is_empty());
+            assert!(!s.prepare_next_failed_prefix.is_empty());
         }
         assert_eq!(strings(AppLanguage::En).mixing_label, "Mixing");
         assert_eq!(strings(AppLanguage::Tr).mixing_label, "Karıştırılıyor");
         assert_eq!(strings(AppLanguage::Ru).mixing_label, "Сведение");
+        assert_ne!(
+            super::localize_playback_error(AppLanguage::Tr, "mpv_playback_error"),
+            "mpv_playback_error"
+        );
+        assert_eq!(
+            super::localize_playback_error(AppLanguage::En, "raw error"),
+            "raw error"
+        );
+        assert_ne!(
+            super::localize_automix_error(
+                AppLanguage::Tr,
+                sonata_core::automix::AUTOMIX_MODELS_RELEASE_MISSING_CODE
+            ),
+            sonata_core::automix::AUTOMIX_MODELS_RELEASE_MISSING_CODE
+        );
+        assert_eq!(
+            super::localize_automix_error(AppLanguage::En, "other error"),
+            "other error"
+        );
     }
 }

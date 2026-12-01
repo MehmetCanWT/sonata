@@ -22,7 +22,7 @@ mod media;
 
 pub use media::{
     enforce_media_cache_limit_async, enforce_media_cache_limit_in, prune_media_cache_async,
-    prune_media_cache_in, start_media_cache_maintenance,
+    prune_media_cache_in, start_media_cache_maintenance, MediaCacheMaintenanceHandle,
 };
 
 pub const DEFAULT_CACHE_LIMIT_GB: u8 = 1;
@@ -33,10 +33,13 @@ pub const MIN_LYRIC_OFFSET_MS: i32 = -5_000;
 pub const MAX_LYRIC_OFFSET_MS: i32 = 5_000;
 pub const LYRIC_OFFSET_STEP_MS: i32 = 100;
 
-const CACHE_SCHEMA_VERSION: i64 = 4;
+const CACHE_SCHEMA_VERSION: i64 = 5;
 const MAX_CACHE_DB_PAGES: i64 = 32_768;
 const MAX_CACHED_STREAMS: i64 = 2_048;
 const MAX_CACHED_PLAYLISTS: i64 = 500;
+const MAX_CACHED_LIBRARIES: i64 = 64;
+const MAX_CACHED_ENRICHMENTS: i64 = 4_000;
+const MAX_CACHED_ANALYSES: i64 = 1_000;
 const MAX_PLAYLIST_JSON_BYTES: usize = 16 * 1024 * 1024;
 const PRUNE_WRITE_INTERVAL: usize = 32;
 
@@ -191,8 +194,11 @@ impl CacheDb {
              );
              CREATE INDEX IF NOT EXISTS stream_cache_expiry_idx ON stream_cache(expires_at);
              CREATE INDEX IF NOT EXISTS playlist_cache_updated_idx ON playlist_cache(updated_at);
+             CREATE INDEX IF NOT EXISTS library_cache_updated_idx ON library_cache(updated_at);
              CREATE INDEX IF NOT EXISTS track_enrichment_lyrics_idx ON track_enrichment(lyrics_status, updated_at);
-             PRAGMA user_version = 4;
+             CREATE INDEX IF NOT EXISTS track_enrichment_updated_idx ON track_enrichment(updated_at);
+             CREATE INDEX IF NOT EXISTS track_analysis_analyzed_idx ON track_analysis(analyzed_at);
+             PRAGMA user_version = 5;
              COMMIT;",
         ) {
             tracing::warn!(
@@ -216,22 +222,28 @@ impl CacheDb {
         ) {
             tracing::warn!("[sonata:cache] stream-expiry-cleanup failed error={error}");
         }
-        if let Err(error) = conn.execute(
-            "DELETE FROM stream_cache WHERE lower(url) LIKE '%googlevideo.com%'",
-            [],
-        ) {
-            tracing::warn!("[sonata:cache] volatile-stream-cleanup failed error={error}");
+        if prev_user_version > 0 && prev_user_version < CACHE_SCHEMA_VERSION {
+            // One-time legacy cover & volatile stream cleanup gated by persisted schema version.
+            if let Err(error) = conn.execute(
+                "DELETE FROM stream_cache WHERE lower(url) LIKE '%googlevideo.com%'",
+                [],
+            ) {
+                tracing::warn!("[sonata:cache] volatile-stream-cleanup failed error={error}");
+            }
+            if let Err(error) = conn.execute(
+                "UPDATE track_enrichment SET cover_url = NULL, cover_source = 'none'
+                 WHERE track_id NOT LIKE 'jiosaavn:%'
+                   AND (lower(COALESCE(cover_url, '')) LIKE '%saavncdn%'
+                     OR lower(COALESCE(cover_url, '')) LIKE '%jiosaavn%')",
+                [],
+            ) {
+                tracing::warn!("[sonata:cache] legacy-cover-invalidation failed error={error}");
+            }
+            invalidate_legacy_covers(&conn);
         }
-        if let Err(error) = conn.execute(
-            "UPDATE track_enrichment SET cover_url = NULL, cover_source = 'none'
-             WHERE track_id NOT LIKE 'jiosaavn:%'
-               AND (lower(COALESCE(cover_url, '')) LIKE '%saavncdn%'
-                 OR lower(COALESCE(cover_url, '')) LIKE '%jiosaavn%')",
-            [],
-        ) {
-            tracing::warn!("[sonata:cache] legacy-cover-invalidation failed error={error}");
-        }
-        invalidate_legacy_covers(&conn);
+        prune_library_cache_to(&conn, MAX_CACHED_LIBRARIES);
+        prune_track_enrichment_to(&conn, MAX_CACHED_ENRICHMENTS);
+        prune_track_analysis_to(&conn, MAX_CACHED_ANALYSES);
         Some(Self {
             conn: Arc::new(Mutex::new(conn)),
             enabled: Arc::new(AtomicBool::new(true)),
@@ -242,13 +254,16 @@ impl CacheDb {
 
     /// Disable cache reads and writes, and discard retained database records when turned off.
     pub fn set_enabled(&self, enabled: bool) {
-        let was_enabled = self.enabled.swap(enabled, Ordering::Relaxed);
+        let was_enabled = self.enabled.swap(enabled, Ordering::SeqCst);
         if !enabled && was_enabled {
             let conn = Arc::clone(&self.conn);
+            let enabled_flag = Arc::clone(&self.enabled);
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                runtime.spawn_blocking(move || Self::clear_cached_records(&conn));
+                runtime.spawn_blocking(move || {
+                    Self::clear_cached_records_if_disabled(&conn, &enabled_flag)
+                });
             } else {
-                Self::clear_cached_records(&conn);
+                Self::clear_cached_records_if_disabled(&conn, &enabled_flag);
             }
         }
     }
@@ -267,8 +282,11 @@ impl CacheDb {
         Self::lock_mutex(&self.conn)
     }
 
-    fn clear_cached_records(conn: &Mutex<Connection>) {
+    fn clear_cached_records_if_disabled(conn: &Mutex<Connection>, enabled: &AtomicBool) {
         let conn = Self::lock_mutex(conn);
+        if enabled.load(Ordering::SeqCst) {
+            return;
+        }
         if let Err(error) = conn.execute_batch(
             "BEGIN IMMEDIATE;
              DELETE FROM stream_cache;
@@ -357,7 +375,7 @@ impl CacheDb {
 
     pub fn set_track_cover(&self, track_id: &str, url: &str, source: &str) {
         if !self.enabled.load(Ordering::Relaxed)
-            || !matches!(source, "deezer" | "apple" | "ytm" | "spotify")
+            || !matches!(source, "deezer" | "apple" | "ytm" | "spotify" | "jiosaavn")
         {
             return;
         }
@@ -371,6 +389,12 @@ impl CacheDb {
             .and_then(|mut stmt| stmt.execute(params![track_id, url, source]))
         {
             tracing::warn!("[sonata:cache] cover-write failed track_id={track_id} error={error}");
+        } else if self
+            .write_ops
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(PRUNE_WRITE_INTERVAL)
+        {
+            prune_track_enrichment_to(&conn, MAX_CACHED_ENRICHMENTS);
         }
     }
 
@@ -397,6 +421,12 @@ impl CacheDb {
             .and_then(|mut stmt| stmt.execute(params![track_id, synced, plain, status, updated_at]))
         {
             tracing::warn!("[sonata:cache] lyrics-write failed track_id={track_id} error={error}");
+        } else if self
+            .write_ops
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(PRUNE_WRITE_INTERVAL)
+        {
+            prune_track_enrichment_to(&conn, MAX_CACHED_ENRICHMENTS);
         }
     }
 
@@ -414,6 +444,12 @@ impl CacheDb {
             .and_then(|mut stmt| stmt.execute(params![track_id, bitrate]))
         {
             tracing::warn!("[sonata:cache] bitrate-write failed track_id={track_id} error={error}");
+        } else if self
+            .write_ops
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(PRUNE_WRITE_INTERVAL)
+        {
+            prune_track_enrichment_to(&conn, MAX_CACHED_ENRICHMENTS);
         }
     }
 
@@ -573,13 +609,15 @@ impl CacheDb {
             .ok()?
             .query_row(params![key], |row| row.get(0))
             .ok()?;
+        drop(guard);
         match serde_json::from_str(&json) {
             Ok(playlists) => Some(playlists),
             Err(error) => {
                 tracing::warn!(
                     "[sonata:cache] library-discarded key={key} reason=invalid-json error={error}"
                 );
-                let _ = guard.execute(
+                let conn = self.lock_conn();
+                let _ = conn.execute(
                     "DELETE FROM library_cache WHERE library_key = ?1",
                     params![key],
                 );
@@ -609,6 +647,12 @@ impl CacheDb {
             .and_then(|mut stmt| stmt.execute(params![key, json, now]))
         {
             tracing::warn!("[sonata:cache] library-write failed key={key} error={error}");
+        } else if self
+            .write_ops
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(PRUNE_WRITE_INTERVAL)
+        {
+            prune_library_cache_to(&guard, MAX_CACHED_LIBRARIES);
         }
     }
 
@@ -709,16 +753,19 @@ impl CacheDb {
                 })
             })
             .ok()?;
+        drop(guard);
 
         let Ok(beats) = serde_json::from_str::<Vec<f64>>(&row_data.beats_json) else {
-            let _ = guard.execute(
+            let conn = self.lock_conn();
+            let _ = conn.execute(
                 "DELETE FROM track_analysis WHERE track_id = ?1",
                 params![track_id],
             );
             return None;
         };
         let Ok(downbeats) = serde_json::from_str::<Vec<f64>>(&row_data.downbeats_json) else {
-            let _ = guard.execute(
+            let conn = self.lock_conn();
+            let _ = conn.execute(
                 "DELETE FROM track_analysis WHERE track_id = ?1",
                 params![track_id],
             );
@@ -726,7 +773,8 @@ impl CacheDb {
         };
         let Ok(vocal_activity) = serde_json::from_str::<Vec<f32>>(&row_data.vocal_activity_json)
         else {
-            let _ = guard.execute(
+            let conn = self.lock_conn();
+            let _ = conn.execute(
                 "DELETE FROM track_analysis WHERE track_id = ?1",
                 params![track_id],
             );
@@ -801,6 +849,12 @@ impl CacheDb {
                 "[sonata:cache] track-analysis-write failed track_id={} error={error}",
                 analysis.track_id
             );
+        } else if self
+            .write_ops
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(PRUNE_WRITE_INTERVAL)
+        {
+            prune_track_analysis_to(&guard, MAX_CACHED_ANALYSES);
         }
     }
 
@@ -848,6 +902,42 @@ pub fn lyric_offset_storage_key(track_id: &str, video_mode: bool) -> String {
         format!("{track_id}:video")
     } else {
         track_id.to_string()
+    }
+}
+
+fn prune_library_cache_to(conn: &Connection, limit: i64) {
+    if let Err(error) = conn
+        .prepare_cached(
+            "DELETE FROM library_cache WHERE library_key IN
+             (SELECT library_key FROM library_cache ORDER BY updated_at DESC, rowid DESC LIMIT -1 OFFSET ?1)",
+        )
+        .and_then(|mut stmt| stmt.execute(params![limit]))
+    {
+        tracing::warn!("[sonata:cache] library-prune failed error={error}");
+    }
+}
+
+fn prune_track_enrichment_to(conn: &Connection, limit: i64) {
+    if let Err(error) = conn
+        .prepare_cached(
+            "DELETE FROM track_enrichment WHERE track_id IN
+             (SELECT track_id FROM track_enrichment ORDER BY updated_at DESC, rowid DESC LIMIT -1 OFFSET ?1)",
+        )
+        .and_then(|mut stmt| stmt.execute(params![limit]))
+    {
+        tracing::warn!("[sonata:cache] track-enrichment-prune failed error={error}");
+    }
+}
+
+fn prune_track_analysis_to(conn: &Connection, limit: i64) {
+    if let Err(error) = conn
+        .prepare_cached(
+            "DELETE FROM track_analysis WHERE track_id IN
+             (SELECT track_id FROM track_analysis ORDER BY analyzed_at DESC, rowid DESC LIMIT -1 OFFSET ?1)",
+        )
+        .and_then(|mut stmt| stmt.execute(params![limit]))
+    {
+        tracing::warn!("[sonata:cache] track-analysis-prune failed error={error}");
     }
 }
 
@@ -959,6 +1049,18 @@ pub fn is_stream_url_fresh(url: &str) -> bool {
     if !url.starts_with("http") {
         return std::path::Path::new(url).exists();
     }
+    is_remote_stream_url_fresh(url)
+}
+
+/// Async-safe freshness check that avoids blocking `Path::exists()` on local stream paths.
+pub async fn is_stream_url_fresh_async(url: &str) -> bool {
+    if !url.starts_with("http") {
+        return tokio::fs::try_exists(url).await.unwrap_or(false);
+    }
+    is_remote_stream_url_fresh(url)
+}
+
+fn is_remote_stream_url_fresh(url: &str) -> bool {
     if let Some(exp) = extract_url_expire(url) {
         exp > now_secs().saturating_add(180)
     } else {
@@ -1307,6 +1409,147 @@ mod tests {
         db.invalidate_stream("jio:test-track-2");
         assert!(db.get_stream("jio:test-track-2").is_none());
         assert!(db.get_stream("yt:other-track").is_some());
+
+        cleanup_test_db(&tmp);
+    }
+
+    #[test]
+    fn clear_cached_records_if_disabled_skips_when_re_enabled() {
+        let tmp = unique_test_db_path("clear_when_re_enabled");
+        let db = CacheDb::open_at(&tmp).expect("open sqlite cache");
+        db.put_stream("test-track-1", "https://example.test/raw", "RAW");
+
+        // Re-enabled flag protects existing records from a delayed background wipe.
+        CacheDb::clear_cached_records_if_disabled(&db.conn, &db.enabled);
+        assert!(db.get_stream("test-track-1").is_some());
+
+        db.set_enabled(false);
+        assert!(db.get_stream("test-track-1").is_none());
+        db.set_enabled(true);
+        assert!(db.get_stream("test-track-1").is_none());
+
+        cleanup_test_db(&tmp);
+    }
+
+    #[test]
+    fn prune_helpers_evict_oldest_entries_and_preserve_lyrics_offsets() {
+        let tmp = unique_test_db_path("prune_bounded_tables");
+        let db = CacheDb::open_at(&tmp).expect("open sqlite cache");
+
+        db.set_lyric_offset_ms("offset-track-1", 250);
+        db.put_library("lib-old", &[]);
+        {
+            let conn = db.lock_conn();
+            conn.execute(
+                "UPDATE library_cache SET updated_at = 10 WHERE library_key = 'lib-old'",
+                [],
+            )
+            .expect("backdate lib-old");
+        }
+        db.put_library("lib-new", &[]);
+        {
+            let conn = db.lock_conn();
+            conn.execute(
+                "UPDATE library_cache SET updated_at = 20 WHERE library_key = 'lib-new'",
+                [],
+            )
+            .expect("update lib-new");
+            prune_library_cache_to(&conn, 1);
+        }
+        assert!(db.get_library("lib-old").is_none());
+        assert!(db.get_library("lib-new").is_some());
+
+        db.set_track_cover("enr-cover-only", "https://example.test/c.jpg", "deezer");
+        db.set_track_lyrics("enr-old-lyrics", Some("[00:01.00]old"), None, "FOUND", 100);
+        db.set_track_lyrics("enr-new-lyrics", Some("[00:01.00]new"), None, "FOUND", 200);
+        {
+            let conn = db.lock_conn();
+            prune_track_enrichment_to(&conn, 1);
+        }
+        assert!(db.get_track_enrichment("enr-cover-only").is_none());
+        assert!(db.get_track_enrichment("enr-old-lyrics").is_none());
+        assert!(db.get_track_enrichment("enr-new-lyrics").is_some());
+
+        let old_analysis = crate::automix::TrackAnalysis {
+            track_id: "an-old".to_string(),
+            analysis_version: crate::automix::AUTOMIX_ANALYSIS_VERSION,
+            duration_secs: 180.0,
+            bpm: Some(120.0),
+            beats: vec![1.0],
+            downbeats: vec![1.0],
+            vocal_activity: vec![0.1],
+            intro_end_secs: None,
+            outro_start_secs: None,
+            loudness_rms_db: -10.0,
+            analyzed_at: 100,
+        };
+        let mut new_analysis = old_analysis.clone();
+        new_analysis.track_id = "an-new".to_string();
+        new_analysis.analyzed_at = 200;
+        db.set_track_analysis(&old_analysis);
+        db.set_track_analysis(&new_analysis);
+        {
+            let conn = db.lock_conn();
+            prune_track_analysis_to(&conn, 1);
+        }
+        assert!(db.get_track_analysis("an-old").is_none());
+        assert!(db.get_track_analysis("an-new").is_some());
+        assert_eq!(db.get_lyric_offset_ms("offset-track-1"), 250);
+
+        cleanup_test_db(&tmp);
+    }
+
+    #[test]
+    fn v4_to_v5_migration_clears_legacy_covers_once_and_skips_v5_reopen() {
+        let tmp = unique_test_db_path("migrate_v4_v5_once");
+        {
+            let conn = Connection::open(&tmp).expect("create raw v4 sqlite");
+            conn.execute_batch(
+                "CREATE TABLE stream_cache (cache_key TEXT PRIMARY KEY, url TEXT NOT NULL, badge TEXT NOT NULL, expires_at INTEGER NOT NULL);
+                 CREATE TABLE playlist_cache (playlist_key TEXT PRIMARY KEY, name TEXT NOT NULL, tracks_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+                 CREATE TABLE library_cache (library_key TEXT PRIMARY KEY, playlists_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+                 CREATE TABLE track_enrichment (track_id TEXT PRIMARY KEY, cover_url TEXT, cover_source TEXT NOT NULL DEFAULT 'none', synced_lyrics TEXT, plain_lyrics TEXT, lyrics_status TEXT NOT NULL DEFAULT 'NONE', average_bitrate INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE lyrics_offsets (track_id TEXT PRIMARY KEY, offset_ms INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 CREATE TABLE track_analysis (track_id TEXT PRIMARY KEY, analysis_version INTEGER NOT NULL, duration_secs REAL NOT NULL, bpm REAL, beats_json TEXT NOT NULL, downbeats_json TEXT NOT NULL, vocal_activity_json TEXT NOT NULL, intro_end_secs REAL, outro_start_secs REAL, loudness_rms_db REAL NOT NULL, analyzed_at INTEGER NOT NULL);
+                 PRAGMA user_version = 4;",
+            )
+            .expect("init v4 schema");
+            conn.execute(
+                "INSERT INTO track_enrichment (track_id, cover_url, cover_source, updated_at) VALUES (?1, ?2, ?3, ?4)",
+                params!["test-track-1", "https://c.saavncdn.com/legacy.jpg", "deezer", 1_700_000_000],
+            )
+            .expect("insert legacy cover");
+        }
+
+        // First open upgrades v4 -> v5 and executes one-time legacy cleanup.
+        {
+            let db = CacheDb::open_at(&tmp).expect("upgrade v4 -> v5");
+            let enr = db
+                .get_track_enrichment("test-track-1")
+                .expect("row retained");
+            assert!(enr.cover_url.is_none());
+            assert_eq!(enr.cover_source, "none");
+        }
+
+        // Insert a probe row with v5 already set and reopen: the v5 startup path must skip the legacy scan.
+        {
+            let conn = Connection::open(&tmp).expect("reopen raw v5 sqlite");
+            conn.execute(
+                "INSERT INTO track_enrichment (track_id, cover_url, cover_source, updated_at) VALUES (?1, ?2, ?3, ?4)",
+                params!["probe-track-v5", "https://example.test/saavncdn-probe.jpg", "deezer", 1_700_000_000],
+            )
+            .expect("insert v5 probe row");
+        }
+        {
+            let db = CacheDb::open_at(&tmp).expect("reopen v5");
+            let probe = db
+                .get_track_enrichment("probe-track-v5")
+                .expect("probe row untouched");
+            assert_eq!(
+                probe.cover_url.as_deref(),
+                Some("https://example.test/saavncdn-probe.jpg")
+            );
+        }
 
         cleanup_test_db(&tmp);
     }

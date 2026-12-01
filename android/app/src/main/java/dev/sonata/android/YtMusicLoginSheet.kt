@@ -205,11 +205,12 @@ fun YtMusicLoginScreen(
                             val targetUrl = if (freshSignIn) YTM_LOGIN_URL else "$YTM_ORIGIN/"
 
                             webView.apply {
-                                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
                                 settings.allowFileAccess = false
                                 settings.allowContentAccess = false
+                                settings.javaScriptCanOpenWindowsAutomatically = false
+                                settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 settings.userAgentString = settings.userAgentString
                                     .replace("; wv)", ")")
                                     .replace(" wv)", ")")

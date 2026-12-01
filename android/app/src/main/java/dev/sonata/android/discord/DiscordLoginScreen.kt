@@ -691,6 +691,7 @@ fun DiscordLoginScreen(
                                 settings.javaScriptCanOpenWindowsAutomatically = false
                                 settings.allowFileAccess = false
                                 settings.allowContentAccess = false
+                                settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 settings.userAgentString = sanitizeDiscordUserAgent(settings.userAgentString)
                                 cm.setAcceptThirdPartyCookies(this, true)
 

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { PlatformId } from "@/i18n";
+import { version as packageVersion } from "../../package.json";
 
 export interface ReleaseInfo {
   version: string;
@@ -14,17 +15,20 @@ export interface ReleaseInfo {
     linuxTarGz: string;
     macosDmg: string;
     macosTarGz: string;
+    macosTuiTarGz: string;
     windowsSetup: string;
     windowsMsi: string;
     windowsExe: string;
   };
 }
 
-const DEFAULT_VERSION = "1.1.1";
 const REPO_BASE = "https://github.com/MehmetCanWT/sonata";
+const SEMVER_TAG_RE = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
+const FALLBACK_VERSION = SEMVER_TAG_RE.exec(packageVersion.trim())?.[1] ?? "";
 
 export function buildReleaseInfo(rawVersion: string): ReleaseInfo {
-  const version = rawVersion.replace(/^v/, "").trim() || DEFAULT_VERSION;
+  const matched = SEMVER_TAG_RE.exec(rawVersion.trim());
+  const version = matched?.[1] || FALLBACK_VERSION;
   const tag = `v${version}`;
   const dl = `${REPO_BASE}/releases/download/${tag}`;
 
@@ -41,6 +45,7 @@ export function buildReleaseInfo(rawVersion: string): ReleaseInfo {
       linuxTarGz: `${dl}/sonata-${tag}-linux-x86_64.tar.gz`,
       macosDmg: `${dl}/Sonata-${tag}-macos-arm64.dmg`,
       macosTarGz: `${dl}/Sonata-${tag}-macos-arm64.app.tar.gz`,
+      macosTuiTarGz: `${dl}/sonata-${tag}-macos-arm64.tar.gz`,
       windowsSetup: `${dl}/Sonata-${tag}-windows-x64-setup.exe`,
       windowsMsi: `${dl}/Sonata-${tag}-windows-x64.msi`,
       windowsExe: `${dl}/Sonata-${tag}-windows-x64.exe`,
@@ -61,7 +66,7 @@ export function detectPlatform(): PlatformId {
 
 export function useLatestRelease(): ReleaseInfo {
   const [release, setRelease] = useState<ReleaseInfo>(() =>
-    buildReleaseInfo(DEFAULT_VERSION),
+    buildReleaseInfo(FALLBACK_VERSION),
   );
 
   useEffect(() => {
@@ -72,7 +77,7 @@ export function useLatestRelease(): ReleaseInfo {
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { tag_name?: string } | null) => {
-        if (data?.tag_name) {
+        if (typeof data?.tag_name === "string" && SEMVER_TAG_RE.test(data.tag_name.trim())) {
           setRelease(buildReleaseInfo(data.tag_name));
         }
       })

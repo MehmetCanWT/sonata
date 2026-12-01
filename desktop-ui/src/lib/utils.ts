@@ -26,14 +26,19 @@ export function formatRemainingDuration(remainingSecs: number): string {
   return `-${formatDuration(remainingSecs)}`;
 }
 
-export function formatQueueEta(totalRemainingSecs: number): { durationLabel: string; finishTimeLabel: string } {
+export function formatQueueEta(
+  totalRemainingSecs: number,
+  units: { hourUnit: string; minuteUnit: string } = { hourUnit: "h", minuteUnit: "m" },
+  locale?: string,
+): { durationLabel: string; finishTimeLabel: string } {
   const safeSecs = Math.max(0, Math.round(totalRemainingSecs));
   const minsTotal = Math.round(safeSecs / 60);
   const hrs = Math.floor(minsTotal / 60);
   const mins = minsTotal % 60;
-  const durationLabel = hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
+  const durationLabel =
+    hrs > 0 ? `${hrs}${units.hourUnit} ${mins}${units.minuteUnit}` : `${mins}${units.minuteUnit}`;
   const etaDate = new Date(Date.now() + safeSecs * 1000);
-  const finishTimeLabel = etaDate.toLocaleTimeString([], {
+  const finishTimeLabel = etaDate.toLocaleTimeString(locale || undefined, {
     hour: "numeric",
     minute: "2-digit",
   });

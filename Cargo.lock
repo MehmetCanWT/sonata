@@ -5141,7 +5141,7 @@ dependencies = [
 
 [[package]]
 name = "sonata-android"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "reqwest 0.12.28",
@@ -5155,7 +5155,7 @@ dependencies = [
 
 [[package]]
 name = "sonata-core"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5180,9 +5180,10 @@ dependencies = [
 
 [[package]]
 name = "sonata-desktop"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "dirs 6.0.0",
  "ksni",
  "libc",
@@ -5197,12 +5198,11 @@ dependencies = [
  "tauri-build",
  "tokio",
  "tracing",
- "urlencoding",
 ]
 
 [[package]]
 name = "sonata-runtime"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -5222,7 +5222,7 @@ dependencies = [
 
 [[package]]
 name = "sonata-tui"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5997,7 +5997,6 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",

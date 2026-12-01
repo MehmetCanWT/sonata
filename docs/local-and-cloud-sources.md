@@ -97,7 +97,7 @@ Jellyfin manages your library metadata on the server side:
 ### WebDAV
 - Browses directories with RFC 4918 `PROPFIND` (`Depth: 1`), and crawls albums/artists using `Depth: infinity` with automatic `Depth: 1` BFS fallback when servers forbid infinite depth.
 - Reads `.flac` headers using bounded HTTP `Range: bytes=0-131071` GET requests with configured `Basic` or `Bearer` auth headers to populate full tags (`TITLE`, `ARTIST`, `ALBUM`, `duration`, `bitrate_kbps`, `16-bit/44.1kHz`, embedded `LYRICS`).
-- Caches password-protected WebDAV artwork locally under `<cache_dir>/webdav_art/` with private `0o700`/`0o600` permissions so UI image loaders display covers securely without embedding credentials in URLs.
+- Caches password-protected WebDAV artwork locally under `<cache_dir>/art/webdav/` with private `0o700`/`0o600` permissions so UI image loaders display covers securely without embedding credentials in URLs.
 
 ### Local Music (Android Junk Exclusion & Folder Picker)
 - On Android, **Exclude Non-Music Audio** is enabled by default in **Settings -> Sources & Modules** to filter out voice notes, call recordings, ringtones, notifications, WhatsApp/Telegram audio, alarm tones, OEM sample tracks (`Over the Horizon`), and short clips (`< 30s`, configurable).

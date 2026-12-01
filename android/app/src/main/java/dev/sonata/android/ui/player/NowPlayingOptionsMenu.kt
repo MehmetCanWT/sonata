@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -70,7 +69,6 @@ import dev.sonata.android.data.ActiveDownload
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.isGlassSupported
 import dev.sonata.android.liquidGlass
-import dev.sonata.android.ui.SonataAccent
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.ecosystemStrings
 import dev.sonata.android.ui.theme.LocalLunariaColors

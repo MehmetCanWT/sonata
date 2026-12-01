@@ -22,17 +22,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -69,7 +66,6 @@ import dev.sonata.android.data.isPersonalTrackId
 import dev.sonata.android.ui.PAGE_GUTTER
 import dev.sonata.android.ui.ROW_ART_PX
 import dev.sonata.android.ui.SearchField
-import dev.sonata.android.ui.SonataAccent
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.i18n.sourcesStrings
@@ -326,11 +322,11 @@ fun AddToPlaylistSheet(
                 ),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                items(
+                itemsIndexed(
                     items = editablePlaylists,
-                    key = { it.id },
-                    contentType = { "playlist_picker_row" },
-                ) { playlist ->
+                    key = { idx, pl -> "picker_${idx}_${pl.id}" },
+                    contentType = { _, _ -> "playlist_picker_row" },
+                ) { _, playlist ->
                     val isSelected = playlist.id in selectedIds
                     val coverUrl = remember(playlist.thumbnailUrl) {
                         playlist.thumbnailUrl.artworkAt(ROW_ART_PX)

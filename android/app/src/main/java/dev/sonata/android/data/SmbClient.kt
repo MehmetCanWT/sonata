@@ -28,17 +28,16 @@ import com.hierynomus.smbj.share.DiskShare
 import com.hierynomus.smbj.share.File as SmbFile
 import dev.sonata.android.PlaybackService
 import dev.sonata.android.ServerSourceSummary
+import dev.sonata.android.ui.i18n.EnglishSonataStrings
+import dev.sonata.android.ui.i18n.SonataStrings
+import dev.sonata.android.ui.i18n.SonataStringsResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import org.w3c.dom.Element
-import org.w3c.dom.Node
-import org.xml.sax.InputSource
+import uniffi.sonata_android.AndroidFlacHeaderMetadata
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeCardKind
 import uniffi.sonata_android.AndroidLyricLine
-import uniffi.sonata_android.AndroidLyricWord
-import uniffi.sonata_android.AndroidPlaylist
 import uniffi.sonata_android.AndroidServerHealthReport
 import uniffi.sonata_android.AndroidServerKind
 import uniffi.sonata_android.AndroidServerLibrary
@@ -50,7 +49,6 @@ import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.File
 import java.io.IOException
-import java.io.StringReader
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -60,11 +58,7 @@ import java.util.EnumSet
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import javax.xml.XMLConstants
-import javax.xml.parsers.DocumentBuilderFactory
-import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 
 /**
  * Parsed SMB2/SMB3 connection target derived from an [AndroidServerProfile].
@@ -172,9 +166,27 @@ object SmbClient {
         val avatarUrl: String?,
     )
 
-    private val LRC_TAG_REGEX = Regex("""\[([^\]]+)]""")
-    private val LRC_TIMESTAMP_REGEX = Regex("""^(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?$""")
-    private val LRC_WORD_REGEX = Regex("""<(\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?)>""")
+    internal interface CoreParserBridge {
+        fun parseFlacHeader(bytes: ByteArray, extractPicture: Boolean): AndroidFlacHeaderMetadata?
+        fun parseTtmlLyrics(xml: String): List<AndroidLyricLine>
+        fun parseLyricsText(raw: String): List<AndroidLyricLine>
+    }
+
+    private object UniFfiCoreParserBridge : CoreParserBridge {
+        override fun parseFlacHeader(
+            bytes: ByteArray,
+            extractPicture: Boolean,
+        ): AndroidFlacHeaderMetadata? = uniffi.sonata_android.parseFlacHeader(bytes, extractPicture)
+
+        override fun parseTtmlLyrics(xml: String): List<AndroidLyricLine> =
+            uniffi.sonata_android.parseTtmlLyrics(xml)
+
+        override fun parseLyricsText(raw: String): List<AndroidLyricLine> =
+            uniffi.sonata_android.parseLyricsText(raw)
+    }
+
+    @Volatile
+    internal var coreParserBridge: CoreParserBridge = UniFfiCoreParserBridge
 
     fun initCacheDir(baseCacheDir: File) {
         val dir = File(baseCacheDir, "smb_art")
@@ -193,10 +205,32 @@ object SmbClient {
         if (serverId.isNullOrBlank()) {
             summaryCache.clear()
             artistMetaCache.clear()
+            measuredTrackBadges.clear()
         } else {
             summaryCache.remove(serverId)
             artistMetaCache.remove(serverId)
+            val prefix = "$serverId|"
+            measuredTrackBadges.keys.removeIf { it.startsWith(prefix) }
         }
+    }
+
+    private fun <K : Any, V : Any> putBounded(
+        map: ConcurrentHashMap<K, V>,
+        key: K,
+        value: V,
+        maxSize: Int,
+    ) {
+        if (map.size >= maxSize && !map.containsKey(key)) {
+            val evictCount = (maxSize / 8).coerceAtLeast(1)
+            val it = map.keys.iterator()
+            var removed = 0
+            while (it.hasNext() && removed < evictCount) {
+                it.next()
+                it.remove()
+                removed++
+            }
+        }
+        map[key] = value
     }
 
     fun clearArtworkCache() {
@@ -383,12 +417,26 @@ object SmbClient {
         .withSoTimeout(15_000L, TimeUnit.MILLISECONDS)
         .build()
 
-    private inline fun <T> withShare(profile: AndroidServerProfile, block: (SmbEndpoint, DiskShare) -> T): T {
+    private data class ConnectedSmbShare(
+        val client: SMBClient,
+        val connection: Connection,
+        val session: Session,
+        val share: DiskShare,
+    ) {
+        fun closeQuietly() {
+            runCatching { share.close() }
+            runCatching { session.close() }
+            runCatching { connection.close() }
+            runCatching { client.close() }
+        }
+    }
+
+    private fun connectDiskShare(profile: AndroidServerProfile): Pair<SmbEndpoint, ConnectedSmbShare> {
         val endpoint = parseEndpoint(profile).getOrThrow()
         val client = SMBClient(newConfig())
         var connection: Connection? = null
         var session: Session? = null
-        var share: DiskShare? = null
+        var diskShare: DiskShare? = null
         try {
             connection = client.connect(endpoint.host, endpoint.port)
             val domain = endpoint.domain.ifBlank { null }
@@ -408,16 +456,29 @@ object SmbClient {
                 }
             }
             val activeSession = session ?: throw (lastAuthErr ?: IOException("SMB authentication failed"))
-            val connectedShare = activeSession.connectShare(endpoint.share)
-            val diskShare = connectedShare as? DiskShare
+            diskShare = activeSession.connectShare(endpoint.share) as? DiskShare
                 ?: throw IOException("SMB share '${endpoint.share}' is not a disk share")
-            share = diskShare
-            return block(endpoint, diskShare)
-        } finally {
-            runCatching { share?.close() }
+            return endpoint to ConnectedSmbShare(
+                client = client,
+                connection = connection,
+                session = activeSession,
+                share = diskShare,
+            )
+        } catch (err: Throwable) {
+            runCatching { diskShare?.close() }
             runCatching { session?.close() }
             runCatching { connection?.close() }
             runCatching { client.close() }
+            throw err
+        }
+    }
+
+    private inline fun <T> withShare(profile: AndroidServerProfile, block: (SmbEndpoint, DiskShare) -> T): T {
+        val (endpoint, conn) = connectDiskShare(profile)
+        return try {
+            block(endpoint, conn.share)
+        } finally {
+            conn.closeQuietly()
         }
     }
 
@@ -538,6 +599,7 @@ object SmbClient {
                 }
             }
         }
+        val strings = SonataStringsResolver.current()
         val tracks = ArrayList<AndroidTrack>()
         val albumsMap = LinkedHashMap<String, MutableList<AndroidTrack>>()
         val artistsMap = LinkedHashMap<String, MutableList<AndroidTrack>>()
@@ -564,7 +626,7 @@ object SmbClient {
                     val albumKey = relDir.ifBlank { listing.tracks.first().album }
                     albumsMap.getOrPut(albumKey) { ArrayList() }.addAll(listing.tracks)
                     listing.tracks.forEach { t ->
-                        val artistName = t.artist.ifBlank { "Unknown Artist" }
+                        val artistName = t.artist.ifBlank { strings.unknownArtist }
                         artistsMap.getOrPut(artistName) { ArrayList() }.add(t)
                     }
                 }
@@ -576,15 +638,25 @@ object SmbClient {
             }
             walk("", 0)
         }
-        artistMetaCache[profile.id] = discoveredArtistMeta
+        putBounded(artistMetaCache, profile.id, ConcurrentHashMap(discoveredArtistMeta), MAX_ARTIST_META_SERVERS)
 
+        val isUnknownAlbum: (String) -> Boolean = { value ->
+            value.isBlank() ||
+                value.equals(strings.unknownAlbum, ignoreCase = true) ||
+                value.equals(EnglishSonataStrings.unknownAlbum, ignoreCase = true)
+        }
+        val isUnknownArtist: (String) -> Boolean = { value ->
+            value.isBlank() ||
+                value.equals(strings.unknownArtist, ignoreCase = true) ||
+                value.equals(EnglishSonataStrings.unknownArtist, ignoreCase = true)
+        }
         val albums = albumsMap.entries.map { (key, list) ->
             val firstTrack = list.firstOrNull()
             val title = firstTrack?.album
-                ?.takeIf { it.isNotBlank() && it != "Unknown Album" }
-                ?: key.substringAfterLast('/').ifBlank { "Unknown Album" }
-            val subtitle = firstTrack?.artist?.takeIf { it.isNotBlank() && it != "Unknown Artist" }
-                ?: "${list.size} tracks"
+                ?.takeUnless(isUnknownAlbum)
+                ?: key.substringAfterLast('/').ifBlank { strings.unknownAlbum }
+            val subtitle = firstTrack?.artist?.takeUnless(isUnknownArtist)
+                ?: strings.servers.serverTracksCount(list.size)
             val coverThumb = list.firstNotNullOfOrNull { it.thumbnailUrl }
             AndroidHomeCard(
                 kind = AndroidHomeCardKind.ALBUM,
@@ -601,7 +673,7 @@ object SmbClient {
                 kind = AndroidHomeCardKind.ARTIST,
                 id = "smb:${profile.id}:artist:$name",
                 title = meta?.metadata?.name ?: name,
-                subtitle = meta?.metadata?.subtitle ?: "${list.size} tracks",
+                subtitle = meta?.metadata?.subtitle ?: strings.servers.serverTracksCount(list.size),
                 thumbnailUrl = meta?.avatarUrl ?: list.firstNotNullOfOrNull { it.thumbnailUrl },
                 track = list.firstOrNull(),
             )
@@ -615,7 +687,7 @@ object SmbClient {
             loading = false,
             error = null,
         )
-        summaryCache[profile.id] = CachedSummary(summary, System.currentTimeMillis())
+        putBounded(summaryCache, profile.id, CachedSummary(summary, System.currentTimeMillis()), MAX_SUMMARY_CACHE_ENTRIES)
         summary
     }
 
@@ -747,7 +819,10 @@ object SmbClient {
                             readArtistFolderMetadata(profile, endpoint, diskShare, parentArtistDir)
                         }
                     }.getOrNull()?.also { fetched ->
-                        artistMetaCache.getOrPut(profile.id) { LinkedHashMap() }[metaKey] = fetched
+                        val map = artistMetaCache.getOrPut(profile.id) { ConcurrentHashMap() }
+                        if (map.size < MAX_ARTIST_META_PER_SERVER) {
+                            map[metaKey] = fetched
+                        }
                     }
                 }
             }
@@ -875,791 +950,44 @@ object SmbClient {
         val hasPictureBlock: Boolean = false,
     )
 
-    private fun readLeUInt32(bytes: ByteArray, pos: Int): Long =
-        (bytes[pos].toLong() and 0xFFL) or
-            ((bytes[pos + 1].toLong() and 0xFFL) shl 8) or
-            ((bytes[pos + 2].toLong() and 0xFFL) shl 16) or
-            ((bytes[pos + 3].toLong() and 0xFFL) shl 24)
-
-    private fun readBeUInt32(bytes: ByteArray, pos: Int): Long =
-        ((bytes[pos].toLong() and 0xFFL) shl 24) or
-            ((bytes[pos + 1].toLong() and 0xFFL) shl 16) or
-            ((bytes[pos + 2].toLong() and 0xFFL) shl 8) or
-            (bytes[pos + 3].toLong() and 0xFFL)
-
     /**
-     * Parses FLAC `STREAMINFO`, `VORBIS_COMMENT`, and `PICTURE` metadata blocks from an initial byte slice.
+     * Parses FLAC `STREAMINFO`, `VORBIS_COMMENT`, and optional bounded `PICTURE` metadata blocks
+     * via the shared `sonata-core` Rust parser over UniFFI.
      */
-    fun parseFlacHeader(bytes: ByteArray): FlacHeaderMetadata? {
+    fun parseFlacHeader(
+        bytes: ByteArray,
+        extractPicture: Boolean = true,
+    ): FlacHeaderMetadata? {
         if (bytes.size < 8) return null
-        if (bytes[0] != 0x66.toByte() ||
-            bytes[1] != 0x4C.toByte() ||
-            bytes[2] != 0x61.toByte() ||
-            bytes[3] != 0x43.toByte()
-        ) {
-            return null
-        }
-
-        var title: String? = null
-        var artist: String? = null
-        var albumArtist: String? = null
-        var album: String? = null
-        var durationSecs: Long? = null
-        var exactDurationSecs: Double? = null
-        var sampleRateHz = 0
-        var channels = 0
-        var bitsPerSample = 0
-        var lyrics: String? = null
-        var pictureMime: String? = null
-        var pictureBytes: ByteArray? = null
-        var hasPictureBlock = false
-
-        var offset = 4
-        while (offset + 4 <= bytes.size) {
-            val header0 = bytes[offset].toInt() and 0xFF
-            val isLast = (header0 and 0x80) != 0
-            val blockType = header0 and 0x7F
-            val blockLen = ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
-                ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
-                (bytes[offset + 3].toInt() and 0xFF)
-            val blockStart = offset + 4
-            if (blockType == 6) {
-                hasPictureBlock = true
-            }
-            if (blockLen < 0 || blockStart + blockLen > bytes.size) {
-                break
-            }
-            when (blockType) {
-                0 -> if (blockLen >= 18) {
-                    val b10 = bytes[blockStart + 10].toInt() and 0xFF
-                    val b11 = bytes[blockStart + 11].toInt() and 0xFF
-                    val b12 = bytes[blockStart + 12].toInt() and 0xFF
-                    val b13 = bytes[blockStart + 13].toInt() and 0xFF
-                    val b14 = bytes[blockStart + 14].toInt() and 0xFF
-                    val b15 = bytes[blockStart + 15].toInt() and 0xFF
-                    val b16 = bytes[blockStart + 16].toInt() and 0xFF
-                    val b17 = bytes[blockStart + 17].toInt() and 0xFF
-                    sampleRateHz = (b10 shl 12) or (b11 shl 4) or (b12 ushr 4)
-                    channels = ((b12 and 0x0E) ushr 1) + 1
-                    bitsPerSample = (((b12 and 0x01) shl 4) or (b13 ushr 4)) + 1
-                    val totalSamples = ((b13.toLong() and 0x0FL) shl 32) or
-                        (b14.toLong() shl 24) or
-                        (b15.toLong() shl 16) or
-                        (b16.toLong() shl 8) or
-                        b17.toLong()
-                    if (sampleRateHz > 0 && totalSamples > 0L) {
-                        exactDurationSecs = totalSamples.toDouble() / sampleRateHz.toDouble()
-                        durationSecs = totalSamples / sampleRateHz.toLong()
-                    }
-                }
-                4 -> if (blockLen >= 8) {
-                    var pos = blockStart
-                    val end = blockStart + blockLen
-                    val vendorLen = readLeUInt32(bytes, pos)
-                    pos += 4
-                    if (vendorLen >= 0L && pos + vendorLen <= end) {
-                        pos += vendorLen.toInt()
-                        if (pos + 4 <= end) {
-                            val commentCount = readLeUInt32(bytes, pos).coerceAtMost(512L).toInt()
-                            pos += 4
-                            for (i in 0 until commentCount) {
-                                if (pos + 4 > end) break
-                                val commentLen = readLeUInt32(bytes, pos)
-                                pos += 4
-                                if (commentLen < 0L || pos + commentLen > end) break
-                                val entryStr = String(bytes, pos, commentLen.toInt(), StandardCharsets.UTF_8)
-                                pos += commentLen.toInt()
-                                val eq = entryStr.indexOf('=')
-                                if (eq <= 0) continue
-                                val key = entryStr.substring(0, eq).trim().uppercase(Locale.ROOT)
-                                val value = entryStr.substring(eq + 1).trim()
-                                if (value.isEmpty()) continue
-                                when (key) {
-                                    "TITLE" -> if (title == null) title = value
-                                    "ARTIST" -> if (artist == null) artist = value
-                                    "ALBUMARTIST", "ALBUM_ARTIST", "ALBUM ARTIST" -> if (albumArtist == null) albumArtist = value
-                                    "ALBUM" -> if (album == null) album = value
-                                    "LYRICS", "UNSYNCEDLYRICS" -> if (lyrics == null) lyrics = value
-                                }
-                            }
-                        }
-                    }
-                }
-                6 -> if (blockLen >= 32 && pictureBytes == null) {
-                    var pos = blockStart
-                    val end = blockStart + blockLen
-                    pos += 4 // pictureType
-                    val mimeLen = readBeUInt32(bytes, pos)
-                    pos += 4
-                    if (mimeLen >= 0L && pos + mimeLen <= end) {
-                        pictureMime = String(bytes, pos, mimeLen.toInt(), StandardCharsets.US_ASCII)
-                        pos += mimeLen.toInt()
-                        if (pos + 4 <= end) {
-                            val descLen = readBeUInt32(bytes, pos)
-                            pos += 4
-                            if (descLen >= 0L && pos + descLen + 20 <= end) {
-                                pos += descLen.toInt() + 16
-                                val picLen = readBeUInt32(bytes, pos)
-                                pos += 4
-                                if (picLen in 1L..(end - pos).toLong()) {
-                                    pictureBytes = bytes.copyOfRange(pos, pos + picLen.toInt())
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            offset = blockStart + blockLen
-            if (isLast) break
-        }
+        val parsed = coreParserBridge.parseFlacHeader(bytes, extractPicture) ?: return null
         return FlacHeaderMetadata(
-            title = title,
-            artist = artist,
-            albumArtist = albumArtist,
-            album = album,
-            durationSecs = durationSecs,
-            exactDurationSecs = exactDurationSecs,
-            sampleRateHz = sampleRateHz,
-            channels = channels,
-            bitsPerSample = bitsPerSample,
-            lyrics = lyrics,
-            pictureMime = pictureMime,
-            pictureBytes = pictureBytes,
-            hasPictureBlock = hasPictureBlock,
+            title = parsed.title,
+            artist = parsed.artist,
+            albumArtist = parsed.albumArtist,
+            album = parsed.album,
+            durationSecs = parsed.durationSecs?.toLong(),
+            exactDurationSecs = parsed.exactDurationSecs,
+            sampleRateHz = parsed.sampleRateHz.toInt(),
+            channels = parsed.channels.toInt(),
+            bitsPerSample = parsed.bitsPerSample.toInt(),
+            lyrics = parsed.lyrics,
+            pictureMime = parsed.pictureMime,
+            pictureBytes = parsed.pictureBytes,
+            hasPictureBlock = parsed.hasPictureBlock,
         )
     }
 
-    private data class TtmlSpanChunk(
-        val startSecs: Double,
-        val endSecs: Double?,
-        var text: String,
-        val separatedFromPrev: Boolean,
-    )
-
-    private fun parseTtmlTimestampSecs(raw: String?): Double? {
-        val trimmed = raw?.trim().orEmpty()
-        if (trimmed.isEmpty()) return null
-        if (trimmed.endsWith("ms")) {
-            val millis = trimmed.removeSuffix("ms").trim().toDoubleOrNull() ?: return null
-            return if (millis.isFinite() && millis >= 0.0) millis / 1000.0 else null
-        }
-        val clean = trimmed.removeSuffix("s").trim()
-        val parts = clean.split(':')
-        if (parts.isEmpty() || parts.size > 3) return null
-        var seconds = 0.0
-        for (part in parts) {
-            val v = part.trim().toDoubleOrNull() ?: return null
-            if (!v.isFinite() || v < 0.0) return null
-            seconds = seconds * 60.0 + v
-        }
-        return if (seconds.isFinite()) seconds else null
-    }
-
-    private fun ttmlAttr(elem: Element, ns: String, prefixName: String, localName: String): String =
-        elem.getAttributeNS(ns, localName).ifBlank {
-            elem.getAttribute(prefixName).ifBlank { elem.getAttribute(localName) }
-        }
+    /**
+     * Parses Apple-style TTML XML lyrics via the shared `sonata-core` Rust parser over UniFFI.
+     */
+    fun parseTtmlLyrics(xml: String): List<AndroidLyricLine> =
+        coreParserBridge.parseTtmlLyrics(xml)
 
     /**
-     * Parses Apple-style TTML XML lyrics (including word-level karaoke spans, `x-bg` background
-     * vocals, and counter-voice agents) into sorted [AndroidLyricLine] entries.
+     * Parses TTML XML, enhanced/standard LRC, or plain lyrics text via `sonata-core` over UniFFI.
      */
-    fun parseTtmlLyrics(xml: String): List<AndroidLyricLine> {
-        val cleaned = xml.trim().removePrefix("\uFEFF").trim()
-        if (cleaned.isEmpty() || !cleaned.startsWith("<")) return emptyList()
-
-        val doc = runCatching {
-            val factory = DocumentBuilderFactory.newInstance().apply {
-                isNamespaceAware = true
-                isExpandEntityReferences = false
-                runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
-                runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
-                runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
-                runCatching { setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
-            }
-            factory.newDocumentBuilder().parse(InputSource(StringReader(cleaned)))
-        }.getOrNull() ?: return emptyList()
-
-        val ttmNs = "http://www.w3.org/ns/ttml#metadata"
-        val xmlNs = "http://www.w3.org/XML/1998/namespace"
-        val skipRoles = setOf("x-translation", "x-roman")
-
-        val personAgents = HashMap<String, Boolean>()
-        val agentNodes = doc.getElementsByTagNameNS("*", "agent")
-        for (i in 0 until agentNodes.length) {
-            val el = agentNodes.item(i) as? Element ?: continue
-            val id = ttmlAttr(el, xmlNs, "xml:id", "id")
-            if (id.isNotBlank()) {
-                personAgents[id] = el.getAttribute("type") == "person"
-            }
-        }
-        if (personAgents.isEmpty()) {
-            val fallbackAgents = doc.getElementsByTagName("ttm:agent")
-            for (i in 0 until fallbackAgents.length) {
-                val el = fallbackAgents.item(i) as? Element ?: continue
-                val id = ttmlAttr(el, xmlNs, "xml:id", "id")
-                if (id.isNotBlank()) {
-                    personAgents[id] = el.getAttribute("type") == "person"
-                }
-            }
-        }
-
-        val pNodes = ArrayList<Element>()
-        val rawParagraphs = doc.getElementsByTagNameNS("*", "p")
-        for (i in 0 until rawParagraphs.length) {
-            (rawParagraphs.item(i) as? Element)?.let { pNodes += it }
-        }
-        if (pNodes.isEmpty()) {
-            val fallbackParagraphs = doc.getElementsByTagName("p")
-            for (i in 0 until fallbackParagraphs.length) {
-                (fallbackParagraphs.item(i) as? Element)?.let { pNodes += it }
-            }
-        }
-        if (pNodes.isEmpty()) return emptyList()
-
-        val leadAgent = pNodes
-            .map { ttmlAttr(it, ttmNs, "ttm:agent", "agent") }
-            .firstOrNull { it.isNotBlank() && personAgents[it] == true }
-
-        fun elemRole(el: Element): String = ttmlAttr(el, ttmNs, "ttm:role", "role")
-
-        fun hasSkippedAncestor(node: Node): Boolean {
-            var cur = node.parentNode
-            while (cur != null) {
-                if (cur is Element && elemRole(cur) in skipRoles) return true
-                cur = cur.parentNode
-            }
-            return false
-        }
-
-        fun collectPlainText(node: Node, excludeBg: Boolean): String {
-            val sb = StringBuilder()
-            fun walk(cur: Node) {
-                if (cur is Element) {
-                    val r = elemRole(cur)
-                    if ((excludeBg && r == "x-bg") || r in skipRoles) return
-                }
-                if (cur.nodeType == Node.TEXT_NODE || cur.nodeType == Node.CDATA_SECTION_NODE) {
-                    sb.append(cur.nodeValue.orEmpty())
-                }
-                var ch = cur.firstChild
-                while (ch != null) {
-                    walk(ch)
-                    ch = ch.nextSibling
-                }
-            }
-            walk(node)
-            return sb.toString().trim().replace(Regex("\\s+"), " ")
-        }
-
-        fun hasTimedChild(el: Element): Boolean {
-            var ch = el.firstChild
-            while (ch != null) {
-                if (ch is Element) {
-                    val r = elemRole(ch)
-                    if (r != "x-bg" && r !in skipRoles) {
-                        if (ch.hasAttribute("begin") && ch.getAttribute("begin").isNotBlank()) return true
-                        if (hasTimedChild(ch)) return true
-                    }
-                }
-                ch = ch.nextSibling
-            }
-            return false
-        }
-
-        fun mergeChunks(chunks: List<TtmlSpanChunk>): List<AndroidLyricWord> {
-            val words = ArrayList<AndroidLyricWord>(chunks.size)
-            for (chunk in chunks) {
-                if (!chunk.separatedFromPrev && words.isNotEmpty()) {
-                    val prev = words.removeAt(words.lastIndex)
-                    val prevEnd = prev.endSecs
-                    val chunkEnd = chunk.endSecs
-                    val mergedEnd = when {
-                        chunkEnd != null && prevEnd != null -> max(prevEnd, chunkEnd)
-                        chunkEnd != null -> chunkEnd
-                        else -> prevEnd
-                    }
-                    words += prev.copy(text = prev.text + chunk.text, endSecs = mergedEnd)
-                } else {
-                    words += AndroidLyricWord(
-                        startSecs = chunk.startSecs,
-                        endSecs = chunk.endSecs,
-                        text = chunk.text,
-                    )
-                }
-            }
-            return words
-        }
-
-        fun collectSpans(
-            parent: Node,
-            chunks: MutableList<TtmlSpanChunk>,
-            bgLines: MutableList<AndroidLyricLine>,
-            pendingSpace: BooleanArray,
-            isCounter: Boolean,
-        ) {
-            var ch = parent.firstChild
-            while (ch != null) {
-                when (ch.nodeType) {
-                    Node.TEXT_NODE, Node.CDATA_SECTION_NODE -> {
-                        val raw = ch.nodeValue.orEmpty()
-                        if (raw.any { it.isWhitespace() }) {
-                            pendingSpace[0] = true
-                        }
-                        val trimmed = raw.trim()
-                        if (trimmed.isNotEmpty() && chunks.isNotEmpty()) {
-                            val last = chunks.last()
-                            if (pendingSpace[0] && last.text.lastOrNull()?.isWhitespace() != true) {
-                                last.text += " "
-                            }
-                            last.text += trimmed
-                            pendingSpace[0] = raw.lastOrNull()?.isWhitespace() == true
-                        }
-                    }
-                    Node.ELEMENT_NODE -> {
-                        val el = ch as Element
-                        val role = elemRole(el)
-                        when {
-                            role == "x-bg" -> {
-                                val bgChunks = ArrayList<TtmlSpanChunk>()
-                                val ignored = ArrayList<AndroidLyricLine>()
-                                val bgSpace = booleanArrayOf(true)
-                                collectSpans(el, bgChunks, ignored, bgSpace, isCounter)
-                                val bgWords = mergeChunks(bgChunks).toMutableList()
-                                var bgText = if (bgWords.isEmpty()) {
-                                    collectPlainText(el, excludeBg = false)
-                                } else {
-                                    bgWords.joinToString(" ") { it.text }
-                                }.trim()
-                                if (bgText.isNotEmpty()) {
-                                    if (!(bgText.startsWith("(") && bgText.endsWith(")"))) {
-                                        bgText = "($bgText)"
-                                        if (bgWords.isNotEmpty()) {
-                                            if (!bgWords[0].text.startsWith("(")) {
-                                                bgWords[0] = bgWords[0].copy(text = "(${bgWords[0].text}")
-                                            }
-                                            val lastIdx = bgWords.lastIndex
-                                            if (!bgWords[lastIdx].text.endsWith(")")) {
-                                                bgWords[lastIdx] = bgWords[lastIdx].copy(text = "${bgWords[lastIdx].text})")
-                                            }
-                                        }
-                                    }
-                                    val bgStart = parseTtmlTimestampSecs(el.getAttribute("begin"))
-                                        ?: bgWords.firstOrNull()?.startSecs
-                                    if (bgStart != null) {
-                                        bgLines += AndroidLyricLine(
-                                            timeSecs = bgStart,
-                                            text = bgText,
-                                            words = bgWords,
-                                            isCounterVoice = isCounter,
-                                        )
-                                    }
-                                }
-                            }
-                            role in skipRoles -> Unit
-                            el.getAttribute("begin").isNotBlank() && !hasTimedChild(el) -> {
-                                val start = parseTtmlTimestampSecs(el.getAttribute("begin"))
-                                if (start != null) {
-                                    val end = parseTtmlTimestampSecs(el.getAttribute("end"))?.let { max(it, start) }
-                                    val rawSpanText = buildString {
-                                        fun textWalk(n: Node) {
-                                            if (n is Element && elemRole(n) in skipRoles) return
-                                            if ((n.nodeType == Node.TEXT_NODE || n.nodeType == Node.CDATA_SECTION_NODE) &&
-                                                !hasSkippedAncestor(n)
-                                            ) {
-                                                append(n.nodeValue.orEmpty())
-                                            }
-                                            var inner = n.firstChild
-                                            while (inner != null) {
-                                                textWalk(inner)
-                                                inner = inner.nextSibling
-                                            }
-                                        }
-                                        textWalk(el)
-                                    }
-                                    val startsWs = rawSpanText.firstOrNull()?.isWhitespace() == true
-                                    val endsWs = rawSpanText.lastOrNull()?.isWhitespace() == true
-                                    val normalized = rawSpanText.trim().replace(Regex("\\s+"), " ")
-                                    if (normalized.isNotEmpty()) {
-                                        chunks += TtmlSpanChunk(
-                                            startSecs = start,
-                                            endSecs = end,
-                                            text = normalized,
-                                            separatedFromPrev = pendingSpace[0] || startsWs || chunks.isEmpty(),
-                                        )
-                                        pendingSpace[0] = endsWs
-                                    } else if (endsWs || startsWs) {
-                                        pendingSpace[0] = true
-                                    }
-                                }
-                            }
-                            else -> collectSpans(el, chunks, bgLines, pendingSpace, isCounter)
-                        }
-                    }
-                }
-                ch = ch.nextSibling
-            }
-        }
-
-        val out = ArrayList<AndroidLyricLine>()
-        for (p in pNodes) {
-            val agent = ttmlAttr(p, ttmNs, "ttm:agent", "agent")
-            val isCounter = agent.isNotBlank() && personAgents[agent] == true && agent != leadAgent
-            val chunks = ArrayList<TtmlSpanChunk>()
-            val bgLines = ArrayList<AndroidLyricLine>()
-            collectSpans(p, chunks, bgLines, booleanArrayOf(true), isCounter)
-            val words = mergeChunks(chunks)
-            val text = if (words.isEmpty()) {
-                collectPlainText(p, excludeBg = true)
-            } else {
-                words.joinToString(" ") { it.text }
-            }
-            var leadStart: Double? = null
-            var leadEnd: Double? = null
-            val pBegin = parseTtmlTimestampSecs(p.getAttribute("begin"))
-            if (text.isNotEmpty() && (pBegin != null || words.isNotEmpty())) {
-                val timeSecs = pBegin ?: words.firstOrNull()?.startSecs ?: 0.0
-                leadStart = timeSecs
-                val lastWord = words.lastOrNull()
-                leadEnd = lastWord?.let { it.endSecs ?: (it.startSecs + 0.4) }
-                    ?: parseTtmlTimestampSecs(p.getAttribute("end"))
-                out += AndroidLyricLine(
-                    timeSecs = timeSecs,
-                    text = text,
-                    words = words,
-                    isCounterVoice = isCounter,
-                )
-            }
-            if (leadStart != null && leadEnd != null) {
-                for (bgIdx in bgLines.indices) {
-                    val bg = bgLines[bgIdx]
-                    if (bg.timeSecs < leadEnd && bg.timeSecs < leadStart + 0.05) {
-                        bgLines[bgIdx] = bg.copy(timeSecs = min(leadStart + 0.05, leadEnd))
-                    }
-                }
-            }
-            out += bgLines
-        }
-
-        val hasTiming = out.any { it.timeSecs > 0.0 || it.words.isNotEmpty() }
-        if (out.isEmpty() || !hasTiming) return emptyList()
-        return splitInlineBackgroundVocals(out)
-    }
-
-    private fun splitWordSyncedLine(line: AndroidLyricLine, out: MutableList<AndroidLyricLine>): Boolean {
-        if (line.words.size < 2) return false
-        var curWords = line.words.toList()
-        var curTime = line.timeSecs
-        var splitAny = false
-
-        if (curWords[0].text.trimStart().startsWith("(")) {
-            var depth = 0
-            var closeIdx = -1
-            for (j in curWords.indices) {
-                for (ch in curWords[j].text) {
-                    if (ch == '(') depth += 1 else if (ch == ')') depth -= 1
-                }
-                if (depth == 0) {
-                    if (j + 1 < curWords.size && curWords[j].text.trimEnd().endsWith(")")) {
-                        closeIdx = j
-                    }
-                    break
-                }
-                if (depth < 0) break
-            }
-            if (closeIdx >= 0) {
-                val bgWords = curWords.subList(0, closeIdx + 1).toList()
-                val leadWords = curWords.subList(closeIdx + 1, curWords.size).toList()
-                val bgText = bgWords.joinToString(" ") { it.text.trim() }
-                val nextStart = max(leadWords[0].startSecs, curTime + 0.05)
-                out += AndroidLyricLine(
-                    timeSecs = curTime,
-                    text = bgText,
-                    words = bgWords,
-                    isCounterVoice = line.isCounterVoice,
-                )
-                curWords = leadWords
-                curTime = nextStart
-                splitAny = true
-            }
-        }
-
-        if (curWords.size >= 2 && curWords.last().text.trimEnd().endsWith(")")) {
-            var depth = 0
-            var openIdx = -1
-            for (j in curWords.size - 1 downTo 0) {
-                val text = curWords[j].text
-                for (k in text.length - 1 downTo 0) {
-                    val ch = text[k]
-                    if (ch == ')') depth += 1 else if (ch == '(') depth -= 1
-                }
-                if (depth == 0) {
-                    if (j > 0 && text.trimStart().startsWith("(")) {
-                        openIdx = j
-                    }
-                    break
-                }
-                if (depth < 0) break
-            }
-            if (openIdx > 0) {
-                val leadWords = curWords.subList(0, openIdx).toList()
-                val bgWords = curWords.subList(openIdx, curWords.size).toList()
-                val leadText = leadWords.joinToString(" ") { it.text.trim() }
-                val bgText = bgWords.joinToString(" ") { it.text.trim() }
-                val bgTime = max(bgWords[0].startSecs, curTime + 0.05)
-                out += AndroidLyricLine(
-                    timeSecs = curTime,
-                    text = leadText,
-                    words = leadWords,
-                    isCounterVoice = line.isCounterVoice,
-                )
-                out += AndroidLyricLine(
-                    timeSecs = bgTime,
-                    text = bgText,
-                    words = bgWords,
-                    isCounterVoice = line.isCounterVoice,
-                )
-                return true
-            }
-        }
-
-        if (splitAny) {
-            out += AndroidLyricLine(
-                timeSecs = curTime,
-                text = curWords.joinToString(" ") { it.text.trim() },
-                words = curWords,
-                isCounterVoice = line.isCounterVoice,
-            )
-            return true
-        }
-        return false
-    }
-
-    /**
-     * Splits leading and trailing parenthesized background vocals (e.g. `Lead text (ad-lib)` or
-     * `(Ooh) Lead text`) from both word-synced and line-synced [AndroidLyricLine] entries.
-     */
-    fun splitInlineBackgroundVocals(lines: List<AndroidLyricLine>): List<AndroidLyricLine> {
-        if (lines.isEmpty()) return lines
-        val sorted = lines.sortedBy { it.timeSecs }
-        val out = ArrayList<AndroidLyricLine>(sorted.size + 8)
-        for (idx in sorted.indices) {
-            val line = sorted[idx]
-            if (line.words.isNotEmpty()) {
-                if (!splitWordSyncedLine(line, out)) {
-                    out += line
-                }
-                continue
-            }
-            var remaining = line.text.trim()
-            var curTime = line.timeSecs
-            val nextT = sorted.getOrNull(idx + 1)?.timeSecs
-            val totalSpan = nextT?.takeIf { it > curTime + 0.25 }?.let { it - curTime }
-
-            if (remaining.startsWith("(")) {
-                var depth = 0
-                var closeIdx = -1
-                for (pos in remaining.indices) {
-                    when (remaining[pos]) {
-                        '(' -> depth += 1
-                        ')' -> {
-                            depth -= 1
-                            if (depth == 0) {
-                                closeIdx = pos
-                                break
-                            }
-                        }
-                    }
-                }
-                if (closeIdx > 0 && closeIdx + 1 < remaining.length && remaining[closeIdx + 1].isWhitespace()) {
-                    val bgInner = remaining.substring(1, closeIdx).trim()
-                    val rest = remaining.substring(closeIdx + 1).trim()
-                    if (bgInner.isNotEmpty() && rest.isNotEmpty()) {
-                        val leadOffset = if (totalSpan != null) {
-                            val ratio = (bgInner.length.toDouble() / (bgInner.length + rest.length).coerceAtLeast(1))
-                                .coerceIn(0.25, 0.50)
-                            totalSpan * ratio
-                        } else {
-                            0.9
-                        }
-                        out += AndroidLyricLine(
-                            timeSecs = curTime,
-                            text = "($bgInner)",
-                            words = emptyList(),
-                            isCounterVoice = line.isCounterVoice,
-                        )
-                        curTime += leadOffset
-                        remaining = rest
-                    }
-                }
-            }
-
-            if (remaining.endsWith(")")) {
-                var depth = 0
-                var openIdx = -1
-                for (pos in remaining.length - 1 downTo 0) {
-                    when (remaining[pos]) {
-                        ')' -> depth += 1
-                        '(' -> {
-                            depth -= 1
-                            if (depth == 0) {
-                                openIdx = pos
-                                break
-                            }
-                        }
-                    }
-                }
-                if (openIdx > 0 && remaining[openIdx - 1].isWhitespace()) {
-                    val lead = remaining.substring(0, openIdx).trim()
-                    val inner = remaining.substring(openIdx + 1, remaining.length - 1).trim()
-                    if (lead.isNotEmpty() && inner.isNotEmpty()) {
-                        val remSpan = nextT?.takeIf { it > curTime + 0.25 }?.let { it - curTime }
-                        val bgTime = if (remSpan != null) {
-                            val ratio = (lead.length.toDouble() / (lead.length + inner.length).coerceAtLeast(1))
-                                .coerceIn(0.45, 0.72)
-                            curTime + remSpan * ratio
-                        } else {
-                            curTime + 1.2
-                        }
-                        out += AndroidLyricLine(
-                            timeSecs = curTime,
-                            text = lead,
-                            words = emptyList(),
-                            isCounterVoice = line.isCounterVoice,
-                        )
-                        out += AndroidLyricLine(
-                            timeSecs = bgTime,
-                            text = "($inner)",
-                            words = emptyList(),
-                            isCounterVoice = line.isCounterVoice,
-                        )
-                        continue
-                    }
-                }
-            }
-
-            out += AndroidLyricLine(
-                timeSecs = curTime,
-                text = remaining,
-                words = emptyList(),
-                isCounterVoice = line.isCounterVoice,
-            )
-        }
-        return out.sortedBy { it.timeSecs }
-    }
-
-    /**
-     * Parses TTML XML, LRC synced lyrics (including multi-timestamp lines, `[offset:ms]`, and
-     * enhanced `<mm:ss.xx>` karaoke word timestamps), or plain unsynced lyrics text into sorted
-     * [AndroidLyricLine] entries.
-     */
-    fun parseLyricsText(raw: String): List<AndroidLyricLine> {
-        val cleaned = raw.trim().removePrefix("\uFEFF")
-        if (cleaned.isEmpty()) return emptyList()
-        if (cleaned.startsWith("<") && cleaned.contains("<tt")) {
-            val ttmlLines = parseTtmlLyrics(cleaned)
-            if (ttmlLines.isNotEmpty()) return ttmlLines
-        }
-
-        var offsetMs = 0.0
-        val synced = ArrayList<AndroidLyricLine>()
-        val plain = ArrayList<AndroidLyricLine>()
-
-        fun parseTimestampSecs(ts: String): Double? {
-            val match = LRC_TIMESTAMP_REGEX.matchEntire(ts.trim()) ?: return null
-            val mins = match.groupValues[1].toLongOrNull() ?: return null
-            val secs = match.groupValues[2].toLongOrNull() ?: return null
-            val fracStr = match.groupValues.getOrNull(3).orEmpty()
-            val fracSecs = if (fracStr.isEmpty()) {
-                0.0
-            } else {
-                fracStr.toDouble() / 10.0.pow(fracStr.length.toDouble())
-            }
-            return mins * 60.0 + secs + fracSecs
-        }
-
-        for (rawLine in cleaned.lineSequence()) {
-            val line = rawLine.trim()
-            if (line.isEmpty()) continue
-            val tags = LRC_TAG_REGEX.findAll(line).toList()
-            if (tags.isNotEmpty()) {
-                var isMetaLine = false
-                val lineTimes = ArrayList<Double>()
-                for (tag in tags) {
-                    val inner = tag.groupValues[1].trim()
-                    if (inner.startsWith("offset:", ignoreCase = true)) {
-                        offsetMs = inner.substringAfter(':').trim().toDoubleOrNull() ?: offsetMs
-                        isMetaLine = true
-                    } else {
-                        val parsedTime = parseTimestampSecs(inner)
-                        if (parsedTime != null) {
-                            lineTimes += parsedTime
-                        } else if (inner.contains(':') &&
-                            inner.substringBefore(':').lowercase(Locale.ROOT) in setOf("ar", "ti", "al", "au", "by", "length", "re", "tool", "ve")
-                        ) {
-                            isMetaLine = true
-                        }
-                    }
-                }
-                if (lineTimes.isNotEmpty()) {
-                    var body = LRC_TAG_REGEX.replace(line, "").trim()
-                    val wordMatches = LRC_WORD_REGEX.findAll(body).toList()
-                    val words = if (wordMatches.isNotEmpty()) {
-                        val parsedWords = ArrayList<AndroidLyricWord>(wordMatches.size)
-                        for (idx in wordMatches.indices) {
-                            val wm = wordMatches[idx]
-                            val start = ((parseTimestampSecs(wm.groupValues[1]) ?: 0.0) - offsetMs / 1000.0)
-                                .coerceAtLeast(0.0)
-                            val end = wordMatches.getOrNull(idx + 1)?.let { nextWm ->
-                                ((parseTimestampSecs(nextWm.groupValues[1]) ?: start) - offsetMs / 1000.0)
-                                    .coerceAtLeast(start)
-                            }
-                            val textEnd = wordMatches.getOrNull(idx + 1)?.range?.first ?: body.length
-                            val token = body.substring(wm.range.last + 1, textEnd)
-                            if (token.isNotBlank()) {
-                                parsedWords += AndroidLyricWord(
-                                    startSecs = start,
-                                    endSecs = end,
-                                    text = token,
-                                )
-                            }
-                        }
-                        body = LRC_WORD_REGEX.replace(body, "").replace(Regex("\\s{2,}"), " ").trim()
-                        parsedWords
-                    } else {
-                        emptyList()
-                    }
-                    if (body.isNotEmpty()) {
-                        for (t in lineTimes) {
-                            val adjusted = max(0.0, t - offsetMs / 1000.0)
-                            synced += AndroidLyricLine(
-                                timeSecs = adjusted,
-                                text = body,
-                                words = words,
-                                isCounterVoice = false,
-                            )
-                        }
-                    }
-                    continue
-                }
-                if (isMetaLine && LRC_TAG_REGEX.replace(line, "").trim().isEmpty()) {
-                    continue
-                }
-            }
-            plain += AndroidLyricLine(
-                timeSecs = -1.0,
-                text = line,
-                words = emptyList(),
-                isCounterVoice = false,
-            )
-        }
-
-        return if (synced.isNotEmpty()) {
-            splitInlineBackgroundVocals(synced)
-        } else {
-            plain
-        }
-    }
+    fun parseLyricsText(raw: String): List<AndroidLyricLine> =
+        coreParserBridge.parseLyricsText(raw)
 
     /**
      * Fetches synced `.ttml` / `.lrc` / `.txt` sidecar lyrics from the track's SMB folder or
@@ -1722,7 +1050,7 @@ object SmbClient {
 
                     if (fileName.endsWith(".flac", ignoreCase = true)) {
                         val prefix = readFileBytes(diskShare, toSmbWinPath(endpoint.baseSubpath, cleanRel), FLAC_HEADER_READ_BYTES)
-                        val flacMeta = parseFlacHeader(prefix)
+                        val flacMeta = parseFlacHeader(prefix, extractPicture = false)
                         val embeddedLyrics = flacMeta?.lyrics?.let { parseLyricsText(it) }.orEmpty()
                         if (embeddedLyrics.isNotEmpty()) return@withShare embeddedLyrics
                     }
@@ -1896,10 +1224,10 @@ object SmbClient {
                 flacReads += 1
                 flacMeta = runCatching {
                     val headerBytes = readFileBytes(diskShare, toSmbWinPath(endpoint.baseSubpath, childRel), FLAC_HEADER_READ_BYTES)
-                    val initial = parseFlacHeader(headerBytes)
+                    val initial = parseFlacHeader(headerBytes, extractPicture = thumbnailUri == null)
                     if (thumbnailUri == null && initial?.hasPictureBlock == true && initial.pictureBytes == null) {
                         val bigger = readFileBytes(diskShare, toSmbWinPath(endpoint.baseSubpath, childRel), FLAC_PICTURE_READ_BYTES)
-                        parseFlacHeader(bigger) ?: initial
+                        parseFlacHeader(bigger, extractPicture = true) ?: initial
                     } else {
                         initial
                     }
@@ -1943,7 +1271,7 @@ object SmbClient {
                         bitDepthBits = flacMeta?.bitsPerSample ?: 0,
                     )
                     if (preBadge.isNotBlank()) {
-                        measuredTrackBadges["${profile.id}|$childRel"] = preBadge
+                        putBounded(measuredTrackBadges, "${profile.id}|$childRel", preBadge, MAX_MEASURED_BADGE_ENTRIES)
                     }
                 }
             }
@@ -1977,7 +1305,10 @@ object SmbClient {
      * Infers `(Artist, Album)` from an SMB folder path while skipping generic share/root folders
      * (e.g. `Music/Eminem/MMLP` -> `("Eminem", "MMLP")`, never falling back to a server name).
      */
-    internal fun inferArtistAndAlbum(relDir: String): Pair<String, String> {
+    internal fun inferArtistAndAlbum(
+        relDir: String,
+        strings: SonataStrings = SonataStringsResolver.current(),
+    ): Pair<String, String> {
         val parts = relDir.split('/', '\\')
             .map { it.trim() }
             .filter { it.isNotBlank() }
@@ -1988,8 +1319,8 @@ object SmbClient {
         }
         return when {
             parts.size >= 2 -> parts[parts.size - 2] to parts.last()
-            parts.size == 1 -> "Unknown Artist" to parts.first()
-            else -> "Unknown Artist" to "Unknown Album"
+            parts.size == 1 -> strings.unknownArtist to parts.first()
+            else -> strings.unknownArtist to strings.unknownAlbum
         }
     }
 
@@ -2009,35 +1340,11 @@ object SmbClient {
      * Opens an SMB file stream handle for Media3 [SmbDataSource].
      */
     internal fun openReadSession(profile: AndroidServerProfile, relativePath: String): OpenSmbFileHandle {
-        val endpoint = parseEndpoint(profile).getOrThrow()
-        val client = SMBClient(newConfig())
-        var connection: Connection? = null
-        var session: Session? = null
-        var diskShare: DiskShare? = null
+        val (endpoint, conn) = connectDiskShare(profile)
         var smbFile: SmbFile? = null
         try {
-            connection = client.connect(endpoint.host, endpoint.port)
-            val domain = endpoint.domain.ifBlank { null }
-            val authCandidates = if (endpoint.username.isBlank() && endpoint.password.isBlank()) {
-                listOf(AuthenticationContext.anonymous(), AuthenticationContext.guest())
-            } else {
-                listOf(AuthenticationContext(endpoint.username, endpoint.password.toCharArray(), domain))
-            }
-            var lastAuthErr: Throwable? = null
-            for (ctx in authCandidates) {
-                try {
-                    session = connection.authenticate(ctx)
-                    lastAuthErr = null
-                    break
-                } catch (err: Throwable) {
-                    lastAuthErr = err
-                }
-            }
-            val activeSession = session ?: throw (lastAuthErr ?: IOException("SMB authentication failed"))
-            diskShare = activeSession.connectShare(endpoint.share) as? DiskShare
-                ?: throw IOException("SMB share '${endpoint.share}' is not a disk share")
             val winPath = toSmbWinPath(endpoint.baseSubpath, relativePath)
-            smbFile = diskShare.openFile(
+            smbFile = conn.share.openFile(
                 winPath,
                 EnumSet.of(AccessMask.GENERIC_READ),
                 null,
@@ -2047,22 +1354,24 @@ object SmbClient {
             )
             val totalBytes = smbFile.fileInformation.standardInformation.endOfFile
             return OpenSmbFileHandle(
-                client = client,
-                connection = connection,
-                session = session,
-                share = diskShare,
+                client = conn.client,
+                connection = conn.connection,
+                session = conn.session,
+                share = conn.share,
                 file = smbFile,
                 length = totalBytes,
             )
         } catch (err: Throwable) {
             runCatching { smbFile?.close() }
-            runCatching { diskShare?.close() }
-            runCatching { session?.close() }
-            runCatching { connection?.close() }
-            runCatching { client.close() }
+            conn.closeQuietly()
             throw err
         }
     }
+
+    private const val MAX_SUMMARY_CACHE_ENTRIES = 64
+    private const val MAX_ARTIST_META_SERVERS = 32
+    private const val MAX_ARTIST_META_PER_SERVER = 256
+    private const val MAX_MEASURED_BADGE_ENTRIES = 2_048
 
     internal data class OpenSmbFileHandle(
         val client: SMBClient,

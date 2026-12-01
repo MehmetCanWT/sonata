@@ -10,21 +10,28 @@ import { AlbumView } from "@/views/AlbumView";
 import { ArtistView } from "@/views/ArtistView";
 import { ImmersiveLyricsView } from "@/views/ImmersiveLyricsView";
 import { LibraryView } from "@/views/LibraryView";
+import { SearchView } from "@/views/SearchView";
 import { isSafeReleaseUrl, SettingsView } from "@/views/SettingsView";
 import { getStrings } from "@/i18n";
 import {
   createEmptySnapshot,
+  fileUrlToLocalPath,
   formatPlaylistExport,
   MAX_PLAYLIST_IMPORT_BYTES,
+  resolveArtworkSrc,
 } from "@/lib/ipc";
 import {
   buildKaraokeTokens,
+  computeInstrumentalDotState,
+  computeTokenLiftPx,
   computeTokenProgress,
   isLyricLineActive,
   resolveActiveLineIndex,
 } from "@/lib/lyricsSync";
+import { createDebouncedCallback, createLeadingTrailingThrottle } from "@/lib/timing";
 import { sanitizeAccentRgb } from "@/lib/utils";
 import {
+  applySnapshotDelta,
   applySnapshotNavTransition,
   HOME_HISTORY_ENTRY,
   useInterpolatedPosition,
@@ -186,6 +193,19 @@ describe("Sonata Desktop UI", () => {
     expect(synthTokens[0].startMs).toBe(3500);
     expect(synthTokens[1].startMs).toBeGreaterThan(synthTokens[0].startMs);
     expect(synthTokens[2].endMs).toBeGreaterThan(synthTokens[1].endMs);
+
+    expect(computeTokenLiftPx(0)).toBe(0);
+    expect(computeTokenLiftPx(0.5)).toBeLessThan(-1.4);
+    expect(computeTokenLiftPx(1)).toBe(-0.4);
+
+    expect(computeInstrumentalDotState(900, 1000, 7000)).toEqual([0, 0, 0]);
+    expect(computeInstrumentalDotState(7000, 1000, 7000)).toEqual([0, 0, 0]);
+    const earlyDots = computeInstrumentalDotState(2200, 1000, 7000);
+    const lateDots = computeInstrumentalDotState(5800, 1000, 7000);
+    expect(earlyDots[0]).toBeGreaterThan(0);
+    expect(earlyDots[2]).toBe(0);
+    expect(lateDots[0]).toBe(1);
+    expect(lateDots[2]).toBeGreaterThan(0);
   });
 
   it("renders a single Lyrics toggle in PlayerDock without a duplicate Fullscreen button", () => {
@@ -2117,6 +2137,988 @@ describe("Sonata Desktop UI", () => {
       useSonataStore.setState({
         showWindowControls: originalState.showWindowControls,
         queueOpen: originalState.queueOpen,
+      });
+    }
+  });
+
+  it("strips and decodes file:// URLs in resolveArtworkSrc before calling convertFileSrc", () => {
+    expect(fileUrlToLocalPath("file:///home/user/.cache/sonata/art/webdav/a%20b.jpg")).toBe(
+      "/home/user/.cache/sonata/art/webdav/a b.jpg",
+    );
+    expect(fileUrlToLocalPath("file:///C:/Users/test/a%20b.jpg")).toBe("C:/Users/test/a b.jpg");
+
+    const originalTauriInternals = window.__TAURI_INTERNALS__;
+    const convertSpy = vi.fn(
+      (filePath: string) => `http://asset.localhost/${encodeURIComponent(filePath)}`,
+    );
+    window.__TAURI_INTERNALS__ = { invoke: vi.fn(), convertFileSrc: convertSpy };
+    try {
+      const converted = resolveArtworkSrc("file:///home/user/.cache/sonata/art/webdav/a%20b.jpg");
+      expect(convertSpy).toHaveBeenCalledWith(
+        "/home/user/.cache/sonata/art/webdav/a b.jpg",
+        "asset",
+      );
+      expect(converted).toBe(
+        "http://asset.localhost/%2Fhome%2Fuser%2F.cache%2Fsonata%2Fart%2Fwebdav%2Fa%20b.jpg",
+      );
+      expect(converted).not.toContain("file%3A");
+      expect(converted).not.toContain("file://");
+    } finally {
+      window.__TAURI_INTERNALS__ = originalTauriInternals;
+    }
+  });
+
+  it("opens pinned artists as Artist in non-English locales and via UC fallback", () => {
+    const originalState = useSonataStore.getState();
+    const dispatchSpy = vi.fn(async () => {});
+    const baseSnap = createEmptySnapshot();
+    useSonataStore.setState({
+      dispatch: dispatchSpy,
+      librarySection: "pins",
+      snapshot: {
+        ...baseSnap,
+        config: { ...baseSnap.config, language: "tr" },
+      },
+      settings: {
+        ...originalState.settings,
+        pinned_collections: [
+          {
+            id: "artist-custom-1",
+            title: "Test Artist Explicit",
+            subtitle: "Sanatçı",
+            thumbnail_url: null,
+            is_album: false,
+            is_artist: true,
+          },
+          {
+            id: "UClegacy123456",
+            title: "Test Artist Legacy",
+            subtitle: "Исполнитель",
+            thumbnail_url: null,
+            is_album: false,
+          },
+        ],
+      },
+    });
+
+    try {
+      render(<LibraryView />);
+      fireEvent.click(screen.getByText("Test Artist Explicit"));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "OpenArtist",
+        id: "artist-custom-1",
+      });
+
+      dispatchSpy.mockClear();
+      fireEvent.click(screen.getByText("Test Artist Legacy"));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "OpenArtist",
+        id: "UClegacy123456",
+      });
+    } finally {
+      useSonataStore.setState({
+        dispatch: originalState.dispatch,
+        librarySection: originalState.librarySection,
+        snapshot: originalState.snapshot,
+        settings: originalState.settings,
+      });
+    }
+  });
+
+  it("submits Jellyfin api_key and WebDAV bearer_token when username is blank in serverEditor", async () => {
+    const originalState = useSonataStore.getState();
+    const dispatchSpy = vi.fn(async () => {});
+    useSonataStore.setState({
+      dispatch: dispatchSpy,
+      activeModal: { type: "serverEditor" },
+    });
+
+    try {
+      render(<Modals />);
+      // Default serverKind is Jellyfin; fill name, url, secret with blank username.
+      fireEvent.change(screen.getByPlaceholderText("Display Name (e.g. Home Navidrome)"), {
+        target: { value: "My Jellyfin" },
+      });
+      fireEvent.change(screen.getByPlaceholderText("https://music.example.com"), {
+        target: { value: "https://jf.example.com" },
+      });
+      fireEvent.change(screen.getByPlaceholderText("Password / API token"), {
+        target: { value: "jf-api-token-1" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SaveServerProfile",
+        name: "My Jellyfin",
+        kind: "Jellyfin",
+        base_url: "https://jf.example.com",
+        username: null,
+        password: null,
+        api_key: "jf-api-token-1",
+        bearer_token: null,
+        allow_insecure_lan_http: false,
+      });
+
+      // Re-open for WebDAV bearer token and also verify username+password stays password.
+      dispatchSpy.mockClear();
+      useSonataStore.setState({ activeModal: { type: "serverEditor" } });
+      const combo = await screen.findByRole("combobox");
+      fireEvent.click(combo);
+      fireEvent.click(await screen.findByRole("option", { name: "WebDAV" }));
+      fireEvent.change(screen.getByPlaceholderText("Display Name (e.g. Home Navidrome)"), {
+        target: { value: "My WebDAV" },
+      });
+      fireEvent.change(screen.getByPlaceholderText("https://music.example.com"), {
+        target: { value: "https://dav.example.com" },
+      });
+      fireEvent.change(screen.getByPlaceholderText("Username (optional)"), {
+        target: { value: "" },
+      });
+      fireEvent.change(screen.getByPlaceholderText("Password / API token"), {
+        target: { value: "dav-bearer-1" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SaveServerProfile",
+        name: "My WebDAV",
+        kind: "WebDav",
+        base_url: "https://dav.example.com",
+        username: null,
+        password: null,
+        api_key: null,
+        bearer_token: "dav-bearer-1",
+        allow_insecure_lan_http: false,
+      });
+    } finally {
+      useSonataStore.setState({
+        dispatch: originalState.dispatch,
+        activeModal: originalState.activeModal,
+      });
+    }
+  });
+
+  it("dispatches a single DownloadCollection command for Download All in AlbumView and ArtistView", () => {
+    const originalState = useSonataStore.getState();
+    const dispatchSpy = vi.fn(async () => {});
+    const baseSnap = createEmptySnapshot();
+    const tracks = [
+      {
+        id: "test-track-1",
+        title: "Track One",
+        artist: "Test Artist",
+        album: "Test Album",
+        album_id: "alb-1",
+        duration_secs: 180,
+        thumbnail_url: "https://example.com/1.jpg",
+        source: "YouTubeMusic" as const,
+        liked: false,
+        is_explicit: false,
+        set_video_id: null,
+        audio_badge: null,
+      },
+      {
+        id: "test-track-2",
+        title: "Track Two",
+        artist: "Test Artist",
+        album: "Test Album",
+        album_id: "alb-1",
+        duration_secs: 200,
+        thumbnail_url: "https://example.com/2.jpg",
+        source: "YouTubeMusic" as const,
+        liked: false,
+        is_explicit: false,
+        set_video_id: null,
+        audio_badge: null,
+      },
+    ];
+
+    useSonataStore.setState({
+      dispatch: dispatchSpy,
+      snapshot: {
+        ...baseSnap,
+        artist_page: {
+          id: "art-1",
+          name: "Test Artist",
+          thumbnail_url: "https://example.com/art.jpg",
+          top_tracks: tracks,
+          albums: [],
+          singles: [],
+          playlists: [],
+          related_artists: [],
+        },
+        album_detail: {
+          id: "alb-1",
+          title: "Test Album",
+          artist: "Test Artist",
+          thumbnail_url: "https://example.com/alb.jpg",
+          tracks,
+          is_saved: false,
+        },
+      },
+    });
+
+    try {
+      const { unmount } = render(<ArtistView />);
+      fireEvent.click(screen.getByRole("button", { name: "Download All" }));
+      expect(dispatchSpy).toHaveBeenCalledTimes(1);
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "DownloadCollection",
+        collection_id: "art-1",
+        title: "Test Artist",
+        source: "YouTubeMusic",
+        artwork_url: "https://example.com/art.jpg",
+        tracks,
+      });
+      unmount();
+
+      dispatchSpy.mockClear();
+      render(<AlbumView mode="album" />);
+      // Open album options menu and click Download All
+      const allButtons = screen.getAllByRole("button");
+      const menuTrigger = allButtons.find((btn) => btn.getAttribute("aria-haspopup") === "menu");
+      expect(menuTrigger).toBeTruthy();
+      fireEvent.pointerDown(menuTrigger!);
+      fireEvent.click(screen.getByText("Download All"));
+      expect(dispatchSpy).toHaveBeenCalledTimes(1);
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "DownloadCollection",
+        collection_id: "alb-1",
+        title: "Test Album",
+        source: "YouTubeMusic",
+        artwork_url: "https://example.com/alb.jpg",
+        tracks,
+      });
+    } finally {
+      useSonataStore.setState({
+        dispatch: originalState.dispatch,
+        snapshot: originalState.snapshot,
+      });
+    }
+  });
+
+  it("recovers pendingNavKey after stale timeout and keeps O(1) track set helpers consistent", () => {
+    const baseSnap = createEmptySnapshot();
+    const pendingSince = 10_000;
+    const settled = useSonataStore.getState();
+
+    // Pending transition holds against quick stale snapshots within PENDING_NAV_STALE_MS.
+    const hold = applySnapshotNavTransition(
+      {
+        currentEntry: { key: "home", librarySection: "albums", cmd: { type: "Navigate", target: { kind: "Home" } } },
+        navBack: [],
+        navForward: [],
+        pendingNavKey: "search",
+        pendingNavSetAtMs: pendingSince,
+        librarySection: "albums",
+      },
+      { ...baseSnap, active_nav: { kind: "Explore" } },
+      pendingSince + 500,
+    );
+    expect(hold.pendingNavKey).toBe("search");
+    expect(hold.currentEntry.key).toBe("home");
+
+    // Once PENDING_NAV_STALE_MS expires, incoming navigation settles cleanly instead of deadlocking.
+    const expired = applySnapshotNavTransition(
+      {
+        currentEntry: { key: "home", librarySection: "albums", cmd: { type: "Navigate", target: { kind: "Home" } } },
+        navBack: [],
+        navForward: [],
+        pendingNavKey: "search",
+        pendingNavSetAtMs: pendingSince,
+        librarySection: "albums",
+      },
+      { ...baseSnap, active_nav: { kind: "Explore" } },
+      pendingSince + 4000,
+    );
+    expect(expired.pendingNavKey).toBeNull();
+    expect(expired.currentEntry.key).toBe("Explore");
+
+    // Direct setState snapshot fallback stays consistent with derived Set helpers.
+    const nextLiked = ["test-track-1"];
+    const nextDownloaded = ["test-track-2"];
+    useSonataStore.setState({
+      snapshot: { ...baseSnap, liked_track_ids: nextLiked, downloaded_track_ids: nextDownloaded },
+      likedTrackIdsRef: nextLiked,
+      likedTrackIdsSet: new Set(nextLiked),
+      downloadedTrackIdsRef: nextDownloaded,
+      downloadedTrackIdsSet: new Set(nextDownloaded),
+    });
+    const afterSet = useSonataStore.getState();
+    expect(afterSet.likedTrackIdsSet.has("test-track-1")).toBe(true);
+    expect(afterSet.downloadedTrackIdsSet.has("test-track-2")).toBe(true);
+    useSonataStore.setState({
+      snapshot: settled.snapshot,
+      likedTrackIdsRef: settled.likedTrackIdsRef,
+      likedTrackIdsSet: settled.likedTrackIdsSet,
+      downloadedTrackIdsRef: settled.downloadedTrackIdsRef,
+      downloadedTrackIdsSet: settled.downloadedTrackIdsSet,
+    });
+  });
+
+  it("short-circuits CommandPalette section generation while closed", () => {
+    const prevModal = useSonataStore.getState().activeModal;
+    useSonataStore.setState({ activeModal: null });
+    try {
+      render(<CommandPalette />);
+      expect(screen.queryByRole("listbox")).toBeNull();
+    } finally {
+      useSonataStore.setState({ activeModal: prevModal });
+    }
+  });
+
+  it("syncs SearchView input on external search_query changes and resets AlbumView filters between collections", () => {
+    const original = useSonataStore.getState().snapshot;
+    const baseSnap = createEmptySnapshot();
+
+    useSonataStore.setState({
+      snapshot: { ...baseSnap, search_query: "first query" },
+    });
+    const { rerender, unmount } = render(<SearchView />);
+    const input = screen.getByPlaceholderText("Search songs, albums, artists...") as HTMLInputElement;
+    expect(input.value).toBe("first query");
+
+    useSonataStore.setState({
+      snapshot: { ...baseSnap, search_query: "updated query" },
+    });
+    rerender(<SearchView />);
+    expect(input.value).toBe("updated query");
+    unmount();
+
+    const makeTrack = (id: string, title: string) => ({
+      id,
+      title,
+      artist: "Test Artist",
+      album: "Test Album",
+      duration_secs: 180,
+      liked: false,
+      is_explicit: false,
+      source: "YouTubeMusic" as const,
+    });
+
+    useSonataStore.setState({
+      snapshot: {
+        ...baseSnap,
+        active_nav: { kind: "Playlist", id: "pl-1" },
+        playlist_id: "pl-1",
+        playlist_heading: "Playlist One",
+        playlist_subtitle: "YouTube Music",
+        playlist_tracks: [makeTrack("test-track-1", "Alpha")],
+      },
+    });
+    const albumRender = render(<AlbumView mode="playlist" />);
+    const filterInput = screen.getByPlaceholderText("Filter tracks...") as HTMLInputElement;
+    fireEvent.change(filterInput, { target: { value: "Alpha" } });
+    expect(filterInput.value).toBe("Alpha");
+    // Playlist subtitle must not render as a dead interactive button.
+    expect(screen.queryByRole("button", { name: "YouTube Music" })).toBeNull();
+
+    useSonataStore.setState({
+      snapshot: {
+        ...baseSnap,
+        active_nav: { kind: "Playlist", id: "pl-2" },
+        playlist_id: "pl-2",
+        playlist_heading: "Playlist Two",
+        playlist_subtitle: "YouTube Music",
+        playlist_tracks: [makeTrack("test-track-2", "Beta")],
+      },
+    });
+    albumRender.rerender(<AlbumView mode="playlist" />);
+    expect(filterInput.value).toBe("");
+    expect(screen.getByText("Beta")).toBeTruthy();
+
+    useSonataStore.setState({ snapshot: original });
+  });
+
+  it("ignores global Space and arrow shortcuts when focus is inside interactive controls or sliders", () => {
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    const original = useSonataStore.getState();
+    const baseSnap = createEmptySnapshot();
+
+    useSonataStore.setState({
+      dispatch: dispatchSpy,
+      init: vi.fn().mockResolvedValue(() => {}),
+      snapshot: {
+        ...baseSnap,
+        queue: [
+          {
+            id: "test-track-1",
+            title: "Test Track",
+            artist: "Test Artist",
+            album: "Test Album",
+            duration_secs: 200,
+            liked: false,
+            is_explicit: false,
+            source: "YouTubeMusic",
+          },
+        ],
+        current_index: 0,
+      },
+    });
+
+    try {
+      render(<App />);
+      dispatchSpy.mockClear();
+
+      const sliderThumb = screen.getByLabelText("Playback position").querySelector('[role="slider"]') as HTMLElement;
+      expect(sliderThumb).toBeTruthy();
+      fireEvent.keyDown(sliderThumb, { key: "ArrowRight" });
+      expect(dispatchSpy).not.toHaveBeenCalledWith({ type: "SeekRelative", secs: 5 });
+
+      const playBtn = screen.getByRole("button", { name: "Play" });
+      fireEvent.keyDown(playBtn, { code: "Space", key: " " });
+      expect(dispatchSpy).not.toHaveBeenCalledWith({ type: "TogglePause" });
+    } finally {
+      useSonataStore.setState({
+        dispatch: original.dispatch,
+        init: original.init,
+        snapshot: original.snapshot,
+      });
+    }
+  });
+
+  it("renders editPlaylist and prefilled serverEditor modals with existing profile id", () => {
+    const original = useSonataStore.getState();
+    const dispatchSpy = vi.fn(async () => {});
+    useSonataStore.setState({
+      dispatch: dispatchSpy,
+      activeModal: {
+        type: "editPlaylist",
+        playlistId: "personal:test-pl-1",
+        currentTitle: "Original Mix",
+      },
+    });
+
+    try {
+      const { rerender } = render(<Modals />);
+      const titleInput = screen.getByDisplayValue("Original Mix") as HTMLInputElement;
+      fireEvent.change(titleInput, { target: { value: "Renamed Mix" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "EditPlaylist",
+        playlist_id: "personal:test-pl-1",
+        title: "Renamed Mix",
+      });
+
+      dispatchSpy.mockClear();
+      useSonataStore.setState({
+        activeModal: {
+          type: "serverEditor",
+          profile: {
+            id: "srv-test-1",
+            name: "Home Navidrome",
+            kind: "Subsonic",
+            base_url: "https://navidrome.example.com",
+            username: "tester",
+            library_ids: [],
+            enabled: true,
+          },
+        },
+      });
+      rerender(<Modals />);
+      expect(screen.getByDisplayValue("Home Navidrome")).toBeTruthy();
+      expect(screen.getByDisplayValue("https://navidrome.example.com")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        id: "srv-test-1",
+        type: "SaveServerProfile",
+        name: "Home Navidrome",
+        kind: "Subsonic",
+        base_url: "https://navidrome.example.com",
+        username: "tester",
+        password: null,
+        api_key: null,
+        bearer_token: null,
+        allow_insecure_lan_http: false,
+      });
+    } finally {
+      useSonataStore.setState({
+        dispatch: original.dispatch,
+        activeModal: original.activeModal,
+      });
+    }
+  });
+});
+
+describe("Delta snapshots and debounced/throttled IPC controls", () => {
+  it("applySnapshotDelta preserves untouched collection references across unrelated playback updates", () => {
+    const base = createEmptySnapshot();
+    base.liked_track_ids = ["test-track-1", "test-track-2"];
+    base.queue = [
+      {
+        id: "test-track-1",
+        title: "Test Track",
+        artist: "Test Artist",
+        album: "Test Album",
+        duration_secs: 200,
+        liked: true,
+        is_explicit: false,
+        source: "YouTubeMusic",
+      },
+    ];
+
+    const updated = applySnapshotDelta(base, {
+      snapshot_revision: 2,
+      revisions: {
+        config: 0,
+        status: 0,
+        auth: 0,
+        playlists: 0,
+        home: 0,
+        explore: 0,
+        radio: 0,
+        history: 0,
+        search: 0,
+        detail: 0,
+        liked: 0,
+        queue: 0,
+        playback: 1,
+        audio: 0,
+        lyrics: 0,
+        downloads: 0,
+        servers: 0,
+        local: 0,
+        stats: 0,
+        connect: 0,
+      },
+      playback: {
+        current_index: 0,
+        paused: false,
+        muted: false,
+        position_secs: 15,
+        duration_secs: 200,
+        volume: 85,
+        shuffle: false,
+        repeat: "Off",
+        autoplay: true,
+        stream_badge: "Opus 160k",
+        upgrading_quality: false,
+        loading_track: false,
+        playback_speed: 1.0,
+        skip_silence: false,
+        bit_transparent_dsp: true,
+        sleep_timer_remaining_secs: null,
+        video_mode: false,
+        video_loading: false,
+        has_music_video_candidate: false,
+        available_video_qualities: [],
+        art_path: null,
+        ambient_rgb: [28, 28, 34],
+        has_motion_cover: false,
+        motion_cover_path: null,
+        mixing_state: null,
+      },
+    });
+
+    expect(updated.paused).toBe(false);
+    expect(updated.position_secs).toBe(15);
+    expect(updated.liked_track_ids).toBe(base.liked_track_ids);
+    expect(updated.queue).toBe(base.queue);
+    expect(updated.ytm_playlists).toBe(base.ytm_playlists);
+  });
+
+  it("debounces FetchSearchSuggestions in SearchView until typing pauses", () => {
+    vi.useFakeTimers();
+    const original = useSonataStore.getState();
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    useSonataStore.setState({
+      snapshot: createEmptySnapshot(),
+      dispatch: dispatchSpy,
+    });
+
+    try {
+      render(<SearchView />);
+      const input = screen.getByPlaceholderText(getStrings("en").searchPlaceholder);
+      fireEvent.change(input, { target: { value: "te" } });
+      fireEvent.change(input, { target: { value: "tes" } });
+      fireEvent.change(input, { target: { value: "test" } });
+
+      expect(dispatchSpy).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(199);
+      expect(dispatchSpy).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(1);
+      expect(dispatchSpy).toHaveBeenCalledTimes(1);
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "FetchSearchSuggestions",
+        query: "test",
+      });
+    } finally {
+      vi.useRealTimers();
+      useSonataStore.setState({
+        snapshot: original.snapshot,
+        dispatch: original.dispatch,
+      });
+    }
+  });
+
+  it("coalesces rapid slider updates while firing leading and trailing commits", () => {
+    vi.useFakeTimers();
+    try {
+      const fn = vi.fn();
+      const throttle = createLeadingTrailingThrottle(fn, 60);
+
+      throttle.call(10);
+      expect(fn).toHaveBeenCalledTimes(1);
+      expect(fn).toHaveBeenLastCalledWith(10);
+
+      throttle.call(20);
+      throttle.call(30);
+      throttle.call(40);
+      expect(fn).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(60);
+      expect(fn).toHaveBeenCalledTimes(2);
+      expect(fn).toHaveBeenLastCalledWith(40);
+
+      throttle.flush(50);
+      expect(fn).toHaveBeenCalledTimes(3);
+      expect(fn).toHaveBeenLastCalledWith(50);
+
+      const debouncedFn = vi.fn();
+      const debounced = createDebouncedCallback(debouncedFn, 150);
+      debounced.call("a");
+      debounced.call("ab");
+      debounced.cancel();
+      vi.advanceTimersByTime(200);
+      expect(debouncedFn).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("exposes playlist edit, delete confirmation, track reordering, and auto-download liked toggle", () => {
+    const original = useSonataStore.getState();
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    const setModalSpy = vi.fn();
+    const base = createEmptySnapshot();
+    const testTracks = [
+      {
+        id: "test-track-1",
+        title: "First Track",
+        artist: "Test Artist",
+        album: "Test Album",
+        album_id: null,
+        duration_secs: 120,
+        thumbnail_url: null,
+        liked: false,
+        is_explicit: false,
+        source: "YouTubeMusic" as const,
+      },
+      {
+        id: "test-track-2",
+        title: "Second Track",
+        artist: "Test Artist",
+        album: "Test Album",
+        album_id: null,
+        duration_secs: 150,
+        thumbnail_url: null,
+        liked: false,
+        is_explicit: false,
+        source: "YouTubeMusic" as const,
+      },
+    ];
+    useSonataStore.setState({
+      snapshot: {
+        ...base,
+        active_nav: { kind: "Playlist", id: "personal:test-edit-1" },
+        playlist_id: "personal:test-edit-1",
+        playlist_heading: "Test Mix",
+        playlist_editable: true,
+        playlist_tracks: testTracks,
+      },
+      dispatch: dispatchSpy,
+      setModal: setModalSpy,
+    });
+
+    try {
+      render(<AlbumView mode="playlist" />);
+      const en = getStrings("en");
+      fireEvent.click(screen.getByRole("button", { name: en.editLabel }));
+      expect(setModalSpy).toHaveBeenCalledWith({
+        type: "editPlaylist",
+        playlistId: "personal:test-edit-1",
+        currentTitle: "Test Mix",
+        isPersonal: true,
+      });
+
+      const grip = screen.getAllByLabelText(en.dragToReorder)[1];
+      const targetRow = grip.closest("div");
+      const firstGrip = screen.getAllByLabelText(en.dragToReorder)[0];
+      const firstRow = firstGrip.closest("div");
+      expect(targetRow).toBeTruthy();
+      expect(firstRow).toBeTruthy();
+      fireEvent.dragStart(targetRow!);
+      fireEvent.dragOver(firstRow!);
+      fireEvent.drop(firstRow!);
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "ReorderPersonalPlaylistTrack",
+        playlist_id: "personal:test-edit-1",
+        from_index: 1,
+        to_index: 0,
+      });
+
+      // Reordering handles disappear while filter text is active
+      fireEvent.change(screen.getByPlaceholderText(en.filterTracks), {
+        target: { value: "First" },
+      });
+      expect(screen.queryByLabelText(en.dragToReorder)).toBeNull();
+
+      cleanup();
+      useSonataStore.setState({
+        dispatch: dispatchSpy,
+        setModal: original.setModal,
+        activeModal: {
+          type: "deletePlaylist",
+          playlistId: "personal:test-edit-1",
+          title: "Test Mix",
+        },
+      });
+      render(<Modals />);
+      fireEvent.click(screen.getByRole("button", { name: en.deletePlaylist }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "DeletePersonalPlaylist",
+        id: "personal:test-edit-1",
+      });
+
+      cleanup();
+      useSonataStore.setState({
+        snapshot: base,
+        dispatch: dispatchSpy,
+      });
+      render(<SettingsView />);
+      const likedSwitch = screen.getByRole("switch", { name: en.autoDownloadLiked });
+      fireEvent.click(likedSwitch);
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetAutoDownloadLiked",
+        enabled: true,
+      });
+    } finally {
+      useSonataStore.setState({
+        snapshot: original.snapshot,
+        dispatch: original.dispatch,
+        setModal: original.setModal,
+        activeModal: original.activeModal,
+      });
+    }
+  });
+
+  it("toggles synced playlist action in AlbumView from Download All to Remove downloaded playlist", () => {
+    const en = getStrings("en");
+    const original = useSonataStore.getState();
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    const tracks = [
+      {
+        id: "test-pl-track-1",
+        title: "Test Track 1",
+        artist: "Test Artist",
+        album: "Test Album",
+        duration_secs: 180,
+        thumbnail_url: null,
+        source: "YouTubeMusic" as const,
+        audio_badge: null,
+        set_video_id: null,
+        liked: false,
+        album_id: null,
+        is_explicit: false,
+      },
+    ];
+    const base = createEmptySnapshot();
+    useSonataStore.setState({
+      dispatch: dispatchSpy,
+      snapshot: {
+        ...base,
+        active_nav: { kind: "Playlist", id: "PL_SYNCED" },
+        playlist_id: "PL_SYNCED",
+        playlist_heading: "Offline Playlist",
+        playlist_tracks: tracks,
+        synced_collection_ids: ["PL_SYNCED"],
+      },
+    });
+    try {
+      render(<AlbumView mode="playlist" />);
+      const allButtons = screen.getAllByRole("button");
+      const menuTrigger = allButtons.find((btn) => btn.getAttribute("aria-haspopup") === "menu");
+      expect(menuTrigger).toBeTruthy();
+      fireEvent.pointerDown(menuTrigger!);
+      expect(screen.queryByText(en.downloadAll)).toBeNull();
+      fireEvent.click(screen.getByText(en.removePlaylistDownloads));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "RemoveDownloadedCollection",
+        collection_id: "PL_SYNCED",
+      });
+    } finally {
+      useSonataStore.setState({
+        snapshot: original.snapshot,
+        dispatch: original.dispatch,
+      });
+    }
+  });
+
+  it("submits YTM playlist cover image, description, and privacy from redesigned editPlaylist modal", async () => {
+    const en = getStrings("en");
+    const original = useSonataStore.getState();
+    const dispatchSpy = vi.fn(async () => {});
+    const base = createEmptySnapshot();
+    useSonataStore.setState({
+      dispatch: dispatchSpy,
+      snapshot: {
+        ...base,
+        active_nav: { kind: "Playlist", id: "VLPL_YTM_EDIT" },
+        playlist_id: "VLPL_YTM_EDIT",
+        playlist_heading: "My YTM Mix",
+        playlist_editable: true,
+        playlist_tracks: [
+          {
+            id: "test-ytm-1",
+            title: "Track One",
+            artist: "Test Artist",
+            album: "Test Album",
+            duration_secs: 180,
+            thumbnail_url: null,
+            source: "YouTubeMusic" as const,
+            audio_badge: null,
+            set_video_id: "set-1",
+            liked: false,
+            album_id: null,
+            is_explicit: false,
+          },
+          {
+            id: "test-ytm-2",
+            title: "Track Two",
+            artist: "Test Artist",
+            album: "Test Album",
+            duration_secs: 200,
+            thumbnail_url: null,
+            source: "YouTubeMusic" as const,
+            audio_badge: null,
+            set_video_id: "set-2",
+            liked: false,
+            album_id: null,
+            is_explicit: false,
+          },
+        ],
+      },
+      activeModal: {
+        type: "editPlaylist",
+        playlistId: "VLPL_YTM_EDIT",
+        currentTitle: "My YTM Mix",
+        isPersonal: false,
+      },
+    });
+
+    try {
+      render(<Modals />);
+
+      // Reorder second track up directly inside the editPlaylist modal
+      fireEvent.click(screen.getByRole("button", { name: `${en.moveTrackUp} Track Two` }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "ReorderPlaylistTrack",
+        playlist_id: "VLPL_YTM_EDIT",
+        from_index: 1,
+        to_index: 0,
+      });
+
+      const fileInput = screen.getByLabelText(en.playlistCoverLabel) as HTMLInputElement;
+      const samplePng = new File([new Uint8Array([137, 80, 78, 71])], "cover.png", {
+        type: "image/png",
+      });
+      fireEvent.change(fileInput, { target: { files: [samplePng] } });
+
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: en.clearCoverSelection })).toBeTruthy();
+      });
+
+      const titleInput = screen.getByLabelText(en.playlistTitleLabel) as HTMLInputElement;
+      fireEvent.change(titleInput, { target: { value: "Updated YTM Mix" } });
+      const descInput = screen.getByLabelText(en.playlistDescriptionLabel) as HTMLTextAreaElement;
+      fireEvent.change(descInput, { target: { value: "Late night rotation" } });
+      fireEvent.click(screen.getByRole("button", { name: en.playlistPrivacyUnlisted }));
+
+      fireEvent.click(screen.getByRole("button", { name: en.save }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "EditPlaylist",
+        playlist_id: "VLPL_YTM_EDIT",
+        title: "Updated YTM Mix",
+        description: "Late night rotation",
+        privacy: "UNLISTED",
+        cover_base64: "iVBORw==",
+        cover_mime: "image/png",
+      });
+    } finally {
+      useSonataStore.setState({
+        snapshot: original.snapshot,
+        dispatch: original.dispatch,
+        activeModal: original.activeModal,
+      });
+    }
+  });
+
+  it("dispatches ReorderPlaylistTrack when reordering an editable YTM playlist in AlbumView", () => {
+    const en = getStrings("en");
+    const original = useSonataStore.getState();
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    const base = createEmptySnapshot();
+    useSonataStore.setState({
+      dispatch: dispatchSpy,
+      snapshot: {
+        ...base,
+        active_nav: { kind: "Playlist", id: "VLPL_REORDER" },
+        playlist_id: "VLPL_REORDER",
+        playlist_heading: "Editable YTM Mix",
+        playlist_editable: true,
+        playlist_tracks: [
+          {
+            id: "test-ytm-a",
+            title: "First YTM",
+            artist: "Test Artist",
+            album: "Test Album",
+            duration_secs: 180,
+            thumbnail_url: null,
+            source: "YouTubeMusic" as const,
+            audio_badge: null,
+            set_video_id: "set-a",
+            liked: false,
+            album_id: null,
+            is_explicit: false,
+          },
+          {
+            id: "test-ytm-b",
+            title: "Second YTM",
+            artist: "Test Artist",
+            album: "Test Album",
+            duration_secs: 200,
+            thumbnail_url: null,
+            source: "YouTubeMusic" as const,
+            audio_badge: null,
+            set_video_id: "set-b",
+            liked: false,
+            album_id: null,
+            is_explicit: false,
+          },
+        ],
+      },
+    });
+
+    try {
+      render(<AlbumView mode="playlist" />);
+      const grips = screen.getAllByLabelText(en.dragToReorder);
+      expect(grips).toHaveLength(2);
+      const firstRow = grips[0].closest("div")!;
+      const secondRow = grips[1].closest("div")!;
+      fireEvent.dragStart(secondRow);
+      fireEvent.dragOver(firstRow);
+      fireEvent.drop(firstRow);
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "ReorderPlaylistTrack",
+        playlist_id: "VLPL_REORDER",
+        from_index: 1,
+        to_index: 0,
+      });
+    } finally {
+      useSonataStore.setState({
+        snapshot: original.snapshot,
+        dispatch: original.dispatch,
       });
     }
   });

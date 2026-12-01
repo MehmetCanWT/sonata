@@ -28,10 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -46,7 +43,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -69,7 +65,6 @@ import dev.sonata.android.ui.CARD_ART_PX
 import dev.sonata.android.ui.HEADER_ART_PX
 import dev.sonata.android.ui.PAGE_GUTTER
 import dev.sonata.android.ui.ROW_ART_PX
-import dev.sonata.android.ui.SonataAccent
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.rememberArtworkRequest
@@ -493,6 +488,7 @@ fun SonataSplitHeroHeader(
     onToggleShuffle: () -> Unit,
     onDownloadAll: (() -> Unit)? = null,
     isDownloading: Boolean = false,
+    isSynced: Boolean = false,
     allDownloaded: Boolean = false,
     onMoreOptions: (() -> Unit)? = null,
     onOpenArtist: (() -> Unit)? = null,
@@ -786,7 +782,7 @@ fun SonataSplitHeroHeader(
                                     shape = CircleShape,
                                     fallbackColor = themeTokens.eclipseSurface,
                                 )
-                                .clickable(enabled = !isDownloading, onClick = onDownloadAll),
+                                .clickable(onClick = onDownloadAll),
                             contentAlignment = Alignment.Center,
                         ) {
                             when {
@@ -795,9 +791,9 @@ fun SonataSplitHeroHeader(
                                     strokeWidth = 2.dp,
                                     color = buttonContentTint,
                                 )
-                                allDownloaded -> Icon(
+                                isSynced || allDownloaded -> Icon(
                                     imageVector = SonataIcons.DownloadDone,
-                                    contentDescription = strings.downloaded,
+                                    contentDescription = if (isSynced) strings.removePlaylistDownloads else strings.downloaded,
                                     tint = Color(0xFF34C759),
                                     modifier = Modifier.size(20.dp),
                                 )

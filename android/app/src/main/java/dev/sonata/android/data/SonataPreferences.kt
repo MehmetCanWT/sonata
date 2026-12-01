@@ -697,7 +697,7 @@ class SonataPreferences(
                 deviceEqProfiles = parsedDeviceProfiles,
                 autoplayEnabled = prefs.getBoolean(KEY_AUTOPLAY_ENABLED, defaults.autoplayEnabled),
                 shuffleEnabled = prefs.getBoolean(KEY_SHUFFLE_ENABLED, defaults.shuffleEnabled),
-                shuffledPlaylistIds = parseStringSet(prefs.getString(KEY_SHUFFLED_PLAYLIST_IDS, null)),
+                shuffledPlaylistIds = parseExactStringSet(prefs.getString(KEY_SHUFFLED_PLAYLIST_IDS, null)),
                 repeatMode = prefs.getInt(KEY_REPEAT_MODE, defaults.repeatMode),
 
                 lyricsBlurEnabled = prefs.getBoolean(KEY_LYRICS_BLUR_ENABLED, defaults.lyricsBlurEnabled),
@@ -854,7 +854,7 @@ class SonataPreferences(
             .putString(KEY_DEVICE_EQ_PROFILES, encodeDeviceEqProfiles(state.deviceEqProfiles))
             .putBoolean(KEY_AUTOPLAY_ENABLED, state.autoplayEnabled)
             .putBoolean(KEY_SHUFFLE_ENABLED, state.shuffleEnabled)
-            .putString(KEY_SHUFFLED_PLAYLIST_IDS, encodeStringSet(state.shuffledPlaylistIds))
+            .putString(KEY_SHUFFLED_PLAYLIST_IDS, encodeExactStringSet(state.shuffledPlaylistIds))
             .putInt(KEY_REPEAT_MODE, state.repeatMode)
             .putBoolean(KEY_LYRICS_BLUR_ENABLED, state.lyricsBlurEnabled)
             .putBoolean(KEY_LYRICS_TRANSLATION_ENABLED, state.lyricsTranslationEnabled)
@@ -1055,7 +1055,7 @@ class SonataPreferences(
                         deviceEqProfiles = parsedDeviceProfiles,
                         autoplayEnabled = settingsObj.optBoolean(KEY_AUTOPLAY_ENABLED, defaults.autoplayEnabled),
                         shuffleEnabled = settingsObj.optBoolean(KEY_SHUFFLE_ENABLED, defaults.shuffleEnabled),
-                        shuffledPlaylistIds = parseStringSet(settingsObj.optJSONArray(KEY_SHUFFLED_PLAYLIST_IDS)),
+                        shuffledPlaylistIds = parseExactStringSet(settingsObj.optJSONArray(KEY_SHUFFLED_PLAYLIST_IDS)),
                         repeatMode = settingsObj.optInt(KEY_REPEAT_MODE, defaults.repeatMode),
 
                         lyricsBlurEnabled = settingsObj.optBoolean(
@@ -1310,6 +1310,26 @@ class SonataPreferences(
 
         internal fun encodeStringSet(values: Set<String>): String =
             JSONArray().apply { normalizeLocalMusicFolders(values).forEach { put(it) } }.toString()
+
+        internal fun encodeExactStringSet(values: Set<String>): String =
+            JSONArray().apply {
+                values.map { it.trim() }.filter { it.isNotEmpty() }.distinct().forEach { put(it) }
+            }.toString()
+
+        internal fun parseExactStringSet(array: JSONArray?): Set<String> {
+            if (array == null) return emptySet()
+            val out = LinkedHashSet<String>()
+            for (i in 0 until array.length()) {
+                val item = array.optString(i, "").trim()
+                if (item.isNotEmpty()) out.add(item)
+            }
+            return out
+        }
+
+        internal fun parseExactStringSet(raw: String?): Set<String> {
+            if (raw.isNullOrBlank()) return emptySet()
+            return runCatching { parseExactStringSet(JSONArray(raw)) }.getOrDefault(emptySet())
+        }
 
         internal fun parseStringSet(array: JSONArray?): Set<String> {
             if (array == null) return emptySet()

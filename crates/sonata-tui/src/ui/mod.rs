@@ -100,6 +100,7 @@ pub fn mini_layout_tier(area: Rect) -> MiniLayoutTier {
 }
 
 pub fn render(frame: &mut Frame<'_>, app: &mut App) {
+    app.ui_rects = crate::app::UiRects::default();
     let area = frame.area();
     frame.render_widget(
         Block::default().style(Style::default().bg(app.theme.bg).fg(app.theme.fg)),
@@ -293,6 +294,19 @@ fn render_mini_player_bar(frame: &mut Frame<'_>, area: Rect, app: &mut App, allo
         Paragraph::new(top_line).alignment(Alignment::Center),
         rows[0],
     );
+    if rows[0].width >= 10 {
+        let mini_btn = Rect {
+            x: rows[0].x + rows[0].width.saturating_sub(3),
+            y: rows[0].y,
+            width: 3,
+            height: 1,
+        };
+        frame.render_widget(
+            Paragraph::new("[⊞]").style(Style::default().fg(app.theme.muted)),
+            mini_btn,
+        );
+        app.ui_rects.btn_mini = mini_btn;
+    }
 
     let (progress_row, ctrl_row) = if show_lyric {
         let lyric_line = now_playing::active_karaoke_line(app)
@@ -477,6 +491,71 @@ fn render_player_bar(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     app.ui_rects.ctrl_play = ctrl_cols[1];
     app.ui_rects.ctrl_next = ctrl_cols[2];
 
+    if ctrl_cols[3].width >= 12 {
+        let cur_liked = app
+            .playback
+            .current_track()
+            .is_some_and(|t| app.liked_track_ids.contains(&t.id));
+        let gap = if ctrl_cols[3].width >= 19 { "  " } else { " " };
+        let like_lbl = if cur_liked { "♥" } else { "♡" };
+        let like_style = if cur_liked {
+            Style::default()
+                .fg(app.theme.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(app.theme.muted)
+        };
+        let eq_style = if app.config.eq_enabled {
+            Style::default()
+                .fg(app.theme.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(app.theme.muted)
+        };
+        let muted = Style::default().fg(app.theme.muted);
+        let chips = [
+            (like_lbl, like_style, 0u8),
+            ("EQ", eq_style, 1u8),
+            ("W", muted, 2u8),
+            ("⚙", muted, 3u8),
+            ("?", muted, 4u8),
+            ("⊞", muted, 5u8),
+        ];
+        let mut spans: Vec<Span<'_>> = Vec::with_capacity(chips.len() * 2);
+        let mut x_off = ctrl_cols[3].x.saturating_add(1);
+        for (i, (txt, style, id)) in chips.into_iter().enumerate() {
+            if i > 0 {
+                let g = Span::styled(gap, muted);
+                x_off = x_off.saturating_add(g.width() as u16);
+                spans.push(g);
+            }
+            let sp = Span::styled(txt, style);
+            let w = sp.width() as u16;
+            if x_off < ctrl_cols[3].x + ctrl_cols[3].width {
+                let r = Rect {
+                    x: x_off,
+                    y: ctrl_cols[3].y,
+                    width: w.min((ctrl_cols[3].x + ctrl_cols[3].width).saturating_sub(x_off)),
+                    height: 1,
+                };
+                match id {
+                    0 => app.ui_rects.ctrl_like = r,
+                    1 => app.ui_rects.btn_eq = r,
+                    2 => app.ui_rects.btn_stats = r,
+                    3 => app.ui_rects.btn_settings = r,
+                    4 => app.ui_rects.btn_help = r,
+                    5 => app.ui_rects.btn_mini = r,
+                    _ => {}
+                }
+            }
+            x_off = x_off.saturating_add(w);
+            spans.push(sp);
+        }
+        let mut lead = vec![Span::raw(" ")];
+        lead.extend(spans);
+        frame.render_widget(Paragraph::new(Line::from(lead)), ctrl_cols[3]);
+    }
+
     frame.render_widget(
         Paragraph::new(" ⏮ ")
             .alignment(Alignment::Center)
@@ -549,6 +628,7 @@ fn render_player_bar(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         ])
         .split(bot_cols[0]);
     app.ui_rects.volume_bar = vol_cols[1];
+    app.ui_rects.ctrl_mute = vol_cols[0];
 
     frame.render_widget(
         Paragraph::new(Span::styled(vol_lbl, Style::default().fg(app.theme.muted))),
@@ -697,6 +777,27 @@ fn render_player_bar(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         ));
     }
     let modes_line = Line::from(mode_spans);
+    let total_mode_w = (modes_line.width() as u16).min(bot_cols[1].width);
+    let mut mode_x = bot_cols[1].x + bot_cols[1].width.saturating_sub(total_mode_w) / 2;
+    let mode_end = bot_cols[1].x + bot_cols[1].width;
+    for (idx, span) in modes_line.spans.iter().enumerate() {
+        let w = span.width() as u16;
+        if mode_x < mode_end {
+            let clipped = w.min(mode_end.saturating_sub(mode_x));
+            let r = Rect {
+                x: mode_x,
+                y: bot_cols[1].y,
+                width: clipped,
+                height: 1,
+            };
+            if idx == 0 {
+                app.ui_rects.ctrl_shuffle = r;
+            } else if idx == 2 {
+                app.ui_rects.ctrl_repeat = r;
+            }
+        }
+        mode_x = mode_x.saturating_add(w);
+    }
     frame.render_widget(
         Paragraph::new(modes_line).alignment(Alignment::Center),
         bot_cols[1],
@@ -761,6 +862,26 @@ fn render_player_bar(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         ]);
         Line::from(spans)
     };
+    let right_w = (right_footer.width() as u16).min(bot_cols[2].width);
+    if app.status_line.trim().is_empty() && bot_cols[2].width >= 10 {
+        let rx = bot_cols[2].x + bot_cols[2].width.saturating_sub(right_w);
+        if app.ui_rects.btn_help.width == 0 {
+            app.ui_rects.btn_help = Rect {
+                x: bot_cols[2].x + bot_cols[2].width.saturating_sub(4),
+                y: bot_cols[2].y,
+                width: 4,
+                height: 1,
+            };
+        }
+        if app.ui_rects.btn_settings.width == 0 {
+            app.ui_rects.btn_settings = Rect {
+                x: rx.saturating_add(right_w / 3),
+                y: bot_cols[2].y,
+                width: (right_w / 3).max(3),
+                height: 1,
+            };
+        }
+    }
     frame.render_widget(
         Paragraph::new(right_footer).alignment(Alignment::Right),
         bot_cols[2],

@@ -26,6 +26,7 @@ use sonata_core::redaction::{
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -886,9 +887,28 @@ pub struct MpvController {
     child: Arc<Mutex<Option<Child>>>,
     cmd_tx: std::sync::Mutex<mpsc::UnboundedSender<Value>>,
     sock_path: PathBuf,
+    tmp_sock_dir: Option<PathBuf>,
     event_tx: mpsc::Sender<MpvEvent>,
     runtime: Arc<std::sync::Mutex<MpvRuntimeState>>,
     ipc_tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    shutdown: Arc<AtomicBool>,
+}
+
+struct ChildKillGuard(Option<Child>);
+
+impl ChildKillGuard {
+    fn disarm(&mut self) -> Option<Child> {
+        self.0.take()
+    }
+}
+
+impl Drop for ChildKillGuard {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.0.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -984,7 +1004,8 @@ impl MpvController {
     ) -> Result<Self> {
         let pid = std::process::id();
         #[cfg(unix)]
-        let sock_path = {
+        let (sock_path, tmp_sock_dir) = {
+            use std::os::unix::fs::DirBuilderExt as _;
             let xdg = std::env::var_os("XDG_RUNTIME_DIR");
             let (sock_dir, sock_path, is_fallback) = resolve_unix_ipc_socket_path_with_suffix(
                 dirs::runtime_dir(),
@@ -993,19 +1014,57 @@ impl MpvController {
                 pid,
                 suffix,
             );
-            if is_fallback {
-                let _ = sonata_core::auth::ensure_private_dir(&sock_dir);
+            if is_fallback && sock_dir.starts_with("/tmp") {
+                let file_name = sock_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("sonata-mpv-{pid}{suffix}.sock"));
+                let mut created_dir: Option<PathBuf> = None;
+                for _ in 0..8 {
+                    let req = sonata_core::connect::generate_request_id();
+                    let short: String = req
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric())
+                        .take(8)
+                        .collect();
+                    let candidate = PathBuf::from(format!("/tmp/snt-{short}"));
+                    if candidate.join(&file_name).as_os_str().len() > MAX_UNIX_IPC_SOCKET_BYTES {
+                        continue;
+                    }
+                    let mut builder = std::fs::DirBuilder::new();
+                    builder.mode(0o700);
+                    match builder.create(&candidate) {
+                        Ok(()) => {
+                            let meta = std::fs::symlink_metadata(&candidate)?;
+                            if meta.file_type().is_symlink() || !meta.is_dir() {
+                                anyhow::bail!("refusing symlinked mpv IPC directory");
+                            }
+                            created_dir = Some(candidate);
+                            break;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+                let dir = created_dir
+                    .ok_or_else(|| anyhow!("failed to create private /tmp mpv IPC directory"))?;
+                let path = dir.join(&file_name);
+                (path, Some(dir))
             } else {
-                use std::os::unix::fs::DirBuilderExt as _;
-                let mut builder = std::fs::DirBuilder::new();
-                builder.recursive(true);
-                builder.mode(0o700);
-                let _ = builder.create(&sock_dir);
+                sonata_core::auth::ensure_private_dir(&sock_dir)?;
+                let meta = std::fs::symlink_metadata(&sock_dir)?;
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    anyhow::bail!("mpv IPC directory is a symlink or not a directory");
+                }
+                (sock_path, None)
             }
-            sock_path
         };
         #[cfg(windows)]
-        let sock_path = PathBuf::from(format!(r"\\.\pipe\sonata-mpv-{pid}{suffix}"));
+        let (sock_path, tmp_sock_dir): (PathBuf, Option<PathBuf>) = (
+            PathBuf::from(format!(r"\\.\pipe\sonata-mpv-{pid}{suffix}")),
+            None,
+        );
         let runtime = Arc::new(std::sync::Mutex::new(MpvRuntimeState {
             volume: volume.min(100),
             speed: 1.0,
@@ -1025,6 +1084,7 @@ impl MpvController {
         }));
         let child_slot = Arc::new(Mutex::new(None));
         let ipc_tasks = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let shutdown = Arc::new(AtomicBool::new(false));
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<Value>();
 
         let spawned_child = Self::spawn_process_with_channel(
@@ -1043,9 +1103,11 @@ impl MpvController {
             child: child_slot,
             cmd_tx: std::sync::Mutex::new(cmd_tx),
             sock_path,
+            tmp_sock_dir,
             event_tx,
             runtime,
             ipc_tasks,
+            shutdown,
         })
     }
 
@@ -1115,10 +1177,11 @@ impl MpvController {
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| anyhow!("Failed to start mpv (is mpv installed?): {e}"))?;
-        let mpv_pid = child.id();
+        let mut child_guard =
+            ChildKillGuard(Some(cmd.spawn().map_err(|e| {
+                anyhow!("Failed to start mpv (is mpv installed?): {e}")
+            })?));
+        let mpv_pid = child_guard.0.as_ref().map_or(0, |c| c.id());
         tracing::info!(
             event = "mpv_started",
             pid = mpv_pid,
@@ -1126,7 +1189,7 @@ impl MpvController {
             ipc_path = %sock_path.display(),
             "mpv process started"
         );
-        if let Some(stderr) = child.stderr.take() {
+        if let Some(stderr) = child_guard.0.as_mut().and_then(|c| c.stderr.take()) {
             std::thread::spawn(move || {
                 use std::io::{BufRead, BufReader};
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
@@ -1157,11 +1220,9 @@ impl MpvController {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let Some(stream) = stream_opt else {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = child.kill();
-                let _ = child.wait();
-            })
-            .await;
+            if let Some(child) = child_guard.disarm() {
+                let _ = tokio::task::spawn_blocking(move || reap_child_process(child)).await;
+            }
             remove_ipc_endpoint(sock_path);
             return Err(anyhow!("Timed out waiting for mpv IPC socket"));
         };
@@ -1218,7 +1279,7 @@ impl MpvController {
                             .map(|v| serde_json::to_string(v)
                                 .unwrap_or_else(|_| "[invalid]".to_string()))
                             .unwrap_or_else(|| "[invalid]".to_string())
-                            .replace(&json!(null).to_string(), "[null]"),
+                            .replace("null", "[null]"),
                         "sending mpv command"
                     );
                 }
@@ -1254,6 +1315,9 @@ impl MpvController {
             guard.push(reader_handle);
         }
 
+        let child = child_guard
+            .disarm()
+            .ok_or_else(|| anyhow!("mpv child missing after IPC handshake"))?;
         Ok(child)
     }
 
@@ -1304,10 +1368,13 @@ impl MpvController {
                 let runtime = Arc::clone(&self.runtime);
                 let child_slot = Arc::clone(&self.child);
                 let ipc_tasks = Arc::clone(&self.ipc_tasks);
+                let shutdown = Arc::clone(&self.shutdown);
                 let event_tx = self.event_tx.clone();
                 handle.spawn(async move {
                     let mut child_guard = child_slot.lock().await;
-                    if runtime.lock().is_ok_and(|g| g.ipc_generation != next_gen) {
+                    if shutdown.load(Ordering::Acquire)
+                        || runtime.lock().is_ok_and(|g| g.ipc_generation != next_gen)
+                    {
                         return;
                     }
                     if let Some(old_child) = child_guard.take() {
@@ -1326,6 +1393,13 @@ impl MpvController {
                     .await
                     {
                         Ok(new_child) => {
+                            if shutdown.load(Ordering::Acquire) {
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    reap_child_process(new_child)
+                                })
+                                .await;
+                                return;
+                            }
                             *child_guard = Some(new_child);
                         }
                         Err(err) => {
@@ -1338,7 +1412,7 @@ impl MpvController {
                             };
                             let _ = event_tx
                                 .send(MpvEvent::PlaybackError {
-                                    error: format!("Failed to respawn mpv: {err}"),
+                                    error: format!("mpv_respawn_failed:{err}"),
                                     file: last_url,
                                 })
                                 .await;
@@ -1595,6 +1669,7 @@ impl MpvController {
     }
 
     pub async fn shutdown(&self) {
+        self.shutdown.store(true, Ordering::Release);
         if let Ok(mut guard) = self.runtime.lock() {
             guard.ipc_generation = guard.ipc_generation.wrapping_add(1);
             guard.alive = false;
@@ -1812,7 +1887,7 @@ async fn run_ipc_reader<R: tokio::io::AsyncRead + Unpin>(
                         let msg = val
                             .get("file_error")
                             .and_then(|e| e.as_str())
-                            .unwrap_or("mpv playback error")
+                            .unwrap_or("mpv_playback_error")
                             .to_string();
                         let file = val
                             .pointer("/playlist_entry/filename")
@@ -1861,7 +1936,7 @@ async fn run_ipc_reader<R: tokio::io::AsyncRead + Unpin>(
             );
             let _ = event_tx
                 .send(MpvEvent::PlaybackError {
-                    error: "mpv process exited unexpectedly".to_string(),
+                    error: "mpv_exited_unexpectedly".to_string(),
                     file: last_url,
                 })
                 .await;
@@ -1871,6 +1946,7 @@ async fn run_ipc_reader<R: tokio::io::AsyncRead + Unpin>(
 
 impl Drop for MpvController {
     fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
         if let Ok(mut guard) = self.ipc_tasks.lock() {
             for handle in guard.drain(..) {
                 handle.abort();
@@ -1879,10 +1955,22 @@ impl Drop for MpvController {
         if let Ok(mut guard) = self.child.try_lock() {
             if let Some(mut c) = guard.take() {
                 let _ = c.kill();
-                let _ = c.wait();
+                if c.try_wait().ok().flatten().is_none()
+                    && std::thread::Builder::new()
+                        .name("mpv-reap".into())
+                        .spawn(move || {
+                            let _ = c.wait();
+                        })
+                        .is_err()
+                {
+                    // Spawn failed; best-effort reap skipped to avoid blocking caller.
+                }
             }
         }
         remove_ipc_endpoint(&self.sock_path);
+        if let Some(ref dir) = self.tmp_sock_dir {
+            let _ = std::fs::remove_dir(dir);
+        }
     }
 }
 

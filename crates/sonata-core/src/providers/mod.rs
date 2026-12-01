@@ -118,6 +118,64 @@ pub fn build_http_client() -> reqwest::Client {
         .unwrap_or_else(|_| reqwest::Client::new())
 }
 
+/// Streams a `reqwest::Response` body up to `max_bytes`, failing if the server declares or sends more.
+pub async fn read_response_bytes_limited(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    provider_tag: &str,
+) -> Result<Vec<u8>, crate::error::CoreError> {
+    if resp
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        return Err(crate::error::CoreError::invalid_response(
+            provider_tag,
+            format!("response exceeded {max_bytes}-byte limit"),
+        ));
+    }
+    let initial = resp
+        .content_length()
+        .and_then(|len| usize::try_from(len).ok())
+        .map_or(0, |len| len.min(max_bytes));
+    let mut buf = Vec::with_capacity(initial);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|err| crate::error::CoreError::from_reqwest(provider_tag, &err))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(crate::error::CoreError::invalid_response(
+                provider_tag,
+                format!("response exceeded {max_bytes}-byte limit"),
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+/// Streams a UTF-8 text response body up to `max_bytes`.
+pub async fn read_response_text_limited(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    provider_tag: &str,
+) -> Result<String, crate::error::CoreError> {
+    let bytes = read_response_bytes_limited(resp, max_bytes, provider_tag).await?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Streams a JSON response body up to `max_bytes` and deserializes it as `T`.
+pub async fn read_response_json_limited<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    provider_tag: &str,
+) -> Result<T, crate::error::CoreError> {
+    let bytes = read_response_bytes_limited(resp, max_bytes, provider_tag).await?;
+    serde_json::from_slice(&bytes).map_err(|err| {
+        crate::error::CoreError::invalid_response(provider_tag, format!("malformed JSON: {err}"))
+    })
+}
+
 pub fn format_duration(secs: Option<u64>) -> String {
     match secs {
         Some(s) => format!("{}:{:02}", s / 60, s % 60),

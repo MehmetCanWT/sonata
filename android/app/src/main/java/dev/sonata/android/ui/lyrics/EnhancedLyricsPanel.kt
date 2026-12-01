@@ -44,7 +44,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
@@ -82,14 +82,38 @@ import dev.sonata.android.PlaybackClockState
 import dev.sonata.android.data.LyricsTranslator
 import dev.sonata.android.ui.LYRIC_SYNC_LEAD_MS
 import dev.sonata.android.ui.LyricsSkeleton
-import dev.sonata.android.ui.SonataAccent
 import dev.sonata.android.ui.SweptKaraokeLyricText
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import uniffi.sonata_android.AndroidLyricLine
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
 
 private const val INSTRUMENTAL_BREAK_MIN_GAP_MS = 5_000L
+
+private fun easedDotWindow(t: Float, winStart: Float, winEnd: Float): Float {
+    if (t <= winStart) return 0f
+    if (t >= winEnd) return 1f
+    val local = (t - winStart) / (winEnd - winStart).coerceAtLeast(0.001f)
+    return (0.5f - 0.5f * cos(PI.toFloat() * local)).coerceIn(0f, 1f)
+}
+
+internal fun instrumentalDotAlphas(
+    posMs: Long,
+    gapStartMs: Long,
+    gapEndMs: Long,
+): Triple<Float, Float, Float> {
+    if (gapEndMs <= gapStartMs || posMs < gapStartMs || posMs >= gapEndMs) {
+        return Triple(0f, 0f, 0f)
+    }
+    val t = ((posMs - gapStartMs).toFloat() / (gapEndMs - gapStartMs).toFloat()).coerceIn(0f, 1f)
+    return Triple(
+        easedDotWindow(t, 0f, 0.42f),
+        easedDotWindow(t, 0.28f, 0.72f),
+        easedDotWindow(t, 0.58f, 1.0f),
+    )
+}
 
 internal fun effectiveLyricsPositionMs(positionMs: Long, offsetMs: Long): Long =
     (positionMs - offsetMs).coerceAtLeast(0L)
@@ -214,11 +238,21 @@ fun EnhancedLyricsPanel(
         }
     }
 
+    val introGapEndMs = remember(lyrics, isSyncedLyrics) {
+        if (!isSyncedLyrics || lyrics.isEmpty()) {
+            null
+        } else {
+            val firstStartMs = (lyrics[0].timeSecs * 1000.0).toLong()
+            if (firstStartMs >= INSTRUMENTAL_BREAK_MIN_GAP_MS) firstStartMs else null
+        }
+    }
+    val introItemOffset = if (introGapEndMs != null) 1 else 0
+
     val gapAfterIndices = remember(lyrics, cleanedLines, isSyncedLyrics) {
         if (!isSyncedLyrics || lyrics.size < 2) {
-            emptySet()
+            emptyMap()
         } else {
-            val gaps = HashSet<Int>()
+            val gaps = HashMap<Int, Pair<Long, Long>>()
             var runningMaxEndMs = 0L
             for (i in 0 until lyrics.size - 1) {
                 val cur = lyrics[i]
@@ -244,7 +278,7 @@ fun EnhancedLyricsPanel(
                 runningMaxEndMs = maxOf(runningMaxEndMs, curEndMs)
                 val nextStartMs = (lyrics[i + 1].timeSecs * 1000.0).toLong()
                 if (nextStartMs - runningMaxEndMs >= INSTRUMENTAL_BREAK_MIN_GAP_MS) {
-                    gaps.add(i)
+                    gaps[i] = runningMaxEndMs to nextStartMs
                 }
             }
             gaps
@@ -265,7 +299,15 @@ fun EnhancedLyricsPanel(
         }
     }
 
-    LaunchedEffect(activeIndex, lyrics.size, panelHeightPx, isSyncedLyrics, autoFollow, isUserDragging) {
+    LaunchedEffect(
+        activeIndex,
+        lyrics.size,
+        panelHeightPx,
+        isSyncedLyrics,
+        autoFollow,
+        isUserDragging,
+        introItemOffset,
+    ) {
         if (!isSyncedLyrics ||
             !autoFollow ||
             isUserDragging ||
@@ -273,20 +315,21 @@ fun EnhancedLyricsPanel(
         ) {
             return@LaunchedEffect
         }
+        val targetListIndex = activeIndex + introItemOffset
         val info = listState.layoutInfo
         val span = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
         val anchor = info.viewportStartOffset + (span * 0.38f).roundToInt()
-        val visible = info.visibleItemsInfo.firstOrNull { it.index == activeIndex }
+        val visible = info.visibleItemsInfo.firstOrNull { it.index == targetListIndex }
         if (visible != null) {
             val delta = (visible.offset + visible.size / 2 - anchor).toFloat()
             if (abs(delta) > 3f) {
                 listState.animateScrollBy(delta, tween(340, easing = FastOutSlowInEasing))
             }
         } else {
-            listState.scrollToItem(activeIndex, -(span * 0.32f).roundToInt())
+            listState.scrollToItem(targetListIndex, -(span * 0.32f).roundToInt())
             withFrameNanos { }
             val updated = listState.layoutInfo
-            val target = updated.visibleItemsInfo.firstOrNull { it.index == activeIndex }
+            val target = updated.visibleItemsInfo.firstOrNull { it.index == targetListIndex }
             if (target != null) {
                 val delta = (target.offset + target.size / 2 - anchor).toFloat()
                 if (abs(delta) > 3f) {
@@ -350,6 +393,16 @@ fun EnhancedLyricsPanel(
                     ),
                     verticalArrangement = Arrangement.spacedBy(if (isWidePane) 22.dp else 18.dp),
                 ) {
+                    if (introGapEndMs != null) {
+                        item(key = "intro_gap", contentType = "instrumental_gap") {
+                            InstrumentalBreakDots(
+                                gapStartMs = 0L,
+                                gapEndMs = introGapEndMs,
+                                clockMs = adjustedClockMs,
+                                isCounter = false,
+                            )
+                        }
+                    }
                     itemsIndexed(
                         items = lyrics,
                         key = { idx, line -> "${idx}_${line.timeSecs}" },
@@ -503,9 +556,15 @@ fun EnhancedLyricsPanel(
                                     scaleY = rowScale
                                     alpha = rowAlpha
                                     transformOrigin = TransformOrigin(if (isCounter) 1f else 0f, 0.5f)
+                                    clip = false
                                 }
-                                .then(if (blurDp >= 0.5.dp && !reduceBlur) Modifier.blur(blurDp) else Modifier)
-                                .clip(RoundedCornerShape(12.dp))
+                                .then(
+                                    if (blurDp >= 0.5.dp && !reduceBlur) {
+                                        Modifier.blur(blurDp, BlurredEdgeTreatment.Unbounded)
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .then(
                                     if (isSyncedLyrics) {
                                         Modifier.clickable(
@@ -594,16 +653,13 @@ fun EnhancedLyricsPanel(
                                     )
                                 }
                             }
-                            if (index in gapAfterIndices) {
+                            gapAfterIndices[index]?.let { (gapStartMs, gapEndMs) ->
                                 Spacer(Modifier.height(10.dp))
-                                Text(
-                                    text = "• • •",
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        letterSpacing = 6.sp,
-                                    ),
-                                    color = Color.White.copy(alpha = 0.34f),
-                                    textAlign = if (isCounter) TextAlign.End else TextAlign.Start,
-                                    modifier = Modifier.fillMaxWidth(),
+                                InstrumentalBreakDots(
+                                    gapStartMs = gapStartMs,
+                                    gapEndMs = gapEndMs,
+                                    clockMs = adjustedClockMs,
+                                    isCounter = isCounter,
                                 )
                             }
                         }
@@ -646,6 +702,49 @@ fun EnhancedLyricsPanel(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun InstrumentalBreakDots(
+    gapStartMs: Long,
+    gapEndMs: Long,
+    clockMs: State<Long>,
+    isCounter: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        horizontalArrangement = if (isCounter) {
+            Arrangement.spacedBy(8.dp, Alignment.End)
+        } else {
+            Arrangement.spacedBy(8.dp, Alignment.Start)
+        },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (dotIndex in 0 until 3) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .graphicsLayer {
+                        val (a0, a1, a2) = instrumentalDotAlphas(clockMs.value, gapStartMs, gapEndMs)
+                        val level = when (dotIndex) {
+                            0 -> a0
+                            1 -> a1
+                            else -> a2
+                        }
+                        val active = clockMs.value in gapStartMs until gapEndMs
+                        alpha = if (active) 0.20f + 0.74f * level else 0.16f
+                        val s = if (active) 0.78f + 0.34f * level else 0.75f
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .clip(CircleShape)
+                    .background(Color.White),
+            )
         }
     }
 }

@@ -7,13 +7,16 @@ import {
   FileDown,
   MoreHorizontal,
   Music2,
+  Pencil,
   Pin,
   Play,
   Plus,
   Search,
   Shuffle,
+  Trash2,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { ArtworkImage } from "@/components/ArtworkImage";
 import { TrackRow } from "@/components/TrackRow";
 import { Badge } from "@/components/ui/badge";
@@ -22,6 +25,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { getStrings } from "@/lib/i18n";
@@ -38,37 +42,80 @@ interface AlbumViewProps {
 }
 
 export function AlbumView({ mode }: AlbumViewProps) {
-  const snapshot = useSonataStore((s) => s.snapshot);
-  const settings = useSonataStore((s) => s.settings);
+  const {
+    language,
+    albumDetail,
+    playlistLoading,
+    albumLoading,
+    activeNav,
+    playlistId,
+    playlistHeading,
+    playlistSubtitle,
+    playlistCoverUrl,
+    playlistTracks,
+    playlistEditable,
+    syncedCollectionIds,
+    ambientRgb,
+  } = useSonataStore(
+    useShallow((s) => ({
+      language: s.snapshot.config.language,
+      albumDetail: s.snapshot.album_detail,
+      playlistLoading: s.snapshot.playlist_loading,
+      albumLoading: s.snapshot.album_loading,
+      activeNav: s.snapshot.active_nav,
+      playlistId: s.snapshot.playlist_id,
+      playlistHeading: s.snapshot.playlist_heading,
+      playlistSubtitle: s.snapshot.playlist_subtitle,
+      playlistCoverUrl: s.snapshot.playlist_cover_url,
+      playlistTracks: s.snapshot.playlist_tracks,
+      playlistEditable: s.snapshot.playlist_editable,
+      syncedCollectionIds: s.snapshot.synced_collection_ids ?? [],
+      ambientRgb: s.snapshot.ambient_rgb,
+    })),
+  );
+  const pinnedCollections = useSonataStore((s) => s.settings.pinned_collections);
+  const adaptiveArtColor = useSonataStore((s) => s.settings.adaptive_art_color);
   const dispatch = useSonataStore((s) => s.dispatch);
+  const setModal = useSonataStore((s) => s.setModal);
   const togglePin = useSonataStore((s) => s.togglePinCollection);
 
   const [filterText, setFilterText] = useState("");
   const [sortBy, setSortBy] = useState<"default" | "title" | "duration">("default");
   const [exportingFormat, setExportingFormat] = useState<"m3u8" | "json" | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null);
 
-  const t = getStrings(snapshot.config.language);
+  const t = getStrings(language);
 
-  const album = snapshot.album_detail;
+  const album = albumDetail;
   const isPlaylist = mode === "playlist";
-  const loading = isPlaylist ? snapshot.playlist_loading : snapshot.album_loading;
+  const loading = isPlaylist ? playlistLoading : albumLoading;
 
-  const navPlaylistId = snapshot.active_nav.kind === "Playlist" ? snapshot.active_nav.id : "";
-  const id = isPlaylist ? (snapshot.playlist_id || navPlaylistId) : (album?.id ?? "");
+  const navPlaylistId = activeNav.kind === "Playlist" ? activeNav.id : "";
+  const id = isPlaylist ? (playlistId || navPlaylistId) : (album?.id ?? "");
   const isPersonalPlaylist = isPlaylist && id.startsWith("personal:");
-  const title = isPlaylist ? snapshot.playlist_heading : (album?.title ?? t.albumLabel);
-  const subtitle = isPlaylist ? snapshot.playlist_subtitle : (album?.artist ?? "");
+  const isSystemPlaylist = id === "VLLM" || id === "LM" || id === "SONATA:DOWNLOADS";
+  const canEditPlaylist = isPlaylist && playlistEditable && Boolean(id) && !isSystemPlaylist;
+  const canReorderTracks = canEditPlaylist && sortBy === "default" && filterText.trim() === "";
+  const title = isPlaylist ? playlistHeading : (album?.title ?? t.albumLabel);
+  const subtitle = isPlaylist ? playlistSubtitle : (album?.artist ?? "");
   const coverUrl = isPlaylist
-    ? snapshot.playlist_cover_url || snapshot.playlist_tracks[0]?.thumbnail_url
+    ? playlistCoverUrl || playlistTracks[0]?.thumbnail_url
     : album?.thumbnail_url;
-  const tracks = isPlaylist ? snapshot.playlist_tracks : (album?.tracks ?? []);
+  const tracks = isPlaylist ? playlistTracks : (album?.tracks ?? []);
   const year = isPlaylist ? null : album?.year;
   const isSaved = album?.is_saved ?? false;
-  const isPinned = settings.pinned_collections.some((p) => p.id === id);
+  const isPinned = pinnedCollections.some((p) => p.id === id);
+  const collectionId = id || `${isPlaylist ? "playlist" : "album"}:${title}`;
+  const normalizedCollectionId = collectionId === "LM" ? "VLLM" : collectionId;
+  const isCollectionSynced =
+    id !== "SONATA:DOWNLOADS" && syncedCollectionIds.includes(normalizedCollectionId);
 
   useEffect(() => {
     setExportNotice(null);
+    setFilterText("");
+    setSortBy("default");
   }, [id, mode]);
 
   const handleExport = async (format: "m3u8" | "json") => {
@@ -85,6 +132,9 @@ export function AlbumView({ mode }: AlbumViewProps) {
       triggerTextFileDownload(`${safeBase}.${format}`, content, mimeType);
       await dispatch({ type: "ExportPlaylist", name: playlistName, tracks, format });
       setExportNotice(`${t.playlistExported} (${safeBase}.${format})`);
+    } catch (err) {
+      console.error("playlist export failed", err);
+      setExportNotice(null);
     } finally {
       setExportingFormat(null);
     }
@@ -115,10 +165,10 @@ export function AlbumView({ mode }: AlbumViewProps) {
   );
 
   const [ar, ag, ab] = sanitizeAmbientBgRgb(
-    settings.adaptive_art_color ? snapshot.ambient_rgb : null,
+    adaptiveArtColor ? ambientRgb : null,
   );
   const [br, bg, bb] = sanitizeAccentRgb(
-    settings.adaptive_art_color ? snapshot.ambient_rgb : null,
+    adaptiveArtColor ? ambientRgb : null,
   );
 
   if (loading && tracks.length === 0) {
@@ -151,22 +201,27 @@ export function AlbumView({ mode }: AlbumViewProps) {
               {title || t.collectionLabel}
             </h1>
 
-            {subtitle && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (!isPlaylist && album?.artist_id) {
-                    void dispatch({ type: "OpenArtist", id: album.artist_id });
-                  } else if (!isPlaylist && album?.artist) {
-                    void dispatch({ type: "OpenArtistByName", name: album.artist });
-                  }
-                }}
-                className="inline-flex items-center gap-2 text-sm font-medium text-[var(--ink-primary)]/90 hover:underline"
-              >
-                <span>{subtitle}</span>
-                {!isPlaylist && <BadgeCheck className="h-4 w-4 text-[var(--ink-secondary)]" />}
-              </button>
-            )}
+            {subtitle &&
+              (isPlaylist ? (
+                <div className="inline-flex items-center gap-2 text-sm font-medium text-[var(--ink-primary)]/90">
+                  <span>{subtitle}</span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (album?.artist_id) {
+                      void dispatch({ type: "OpenArtist", id: album.artist_id });
+                    } else if (album?.artist) {
+                      void dispatch({ type: "OpenArtistByName", name: album.artist });
+                    }
+                  }}
+                  className="inline-flex items-center gap-2 text-sm font-medium text-[var(--ink-primary)]/90 hover:underline"
+                >
+                  <span>{subtitle}</span>
+                  <BadgeCheck className="h-4 w-4 text-[var(--ink-secondary)]" />
+                </button>
+              ))}
 
             <div className="flex flex-wrap items-center gap-2">
               {year && <Badge>{year}</Badge>}
@@ -269,6 +324,24 @@ export function AlbumView({ mode }: AlbumViewProps) {
                         {t.removeDuplicates}
                       </Button>
                     )}
+                    {canEditPlaylist && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() =>
+                          setModal({
+                            type: "editPlaylist",
+                            playlistId: id,
+                            currentTitle: title,
+                            isPersonal: isPersonalPlaylist,
+                            ...(coverUrl ? { currentCoverUrl: coverUrl } : {}),
+                          })
+                        }
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        {t.editLabel}
+                      </Button>
+                    )}
                   </>
                 )}
 
@@ -279,6 +352,22 @@ export function AlbumView({ mode }: AlbumViewProps) {
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
+                    {canEditPlaylist && (
+                      <DropdownMenuItem
+                        onSelect={() =>
+                          setModal({
+                            type: "editPlaylist",
+                            playlistId: id,
+                            currentTitle: title,
+                            isPersonal: isPersonalPlaylist,
+                            ...(coverUrl ? { currentCoverUrl: coverUrl } : {}),
+                          })
+                        }
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        {t.editPlaylist}
+                      </DropdownMenuItem>
+                    )}
                     {id && (
                       <DropdownMenuItem
                         onSelect={() =>
@@ -288,6 +377,7 @@ export function AlbumView({ mode }: AlbumViewProps) {
                             subtitle,
                             thumbnail_url: coverUrl,
                             is_album: !isPlaylist,
+                            is_artist: false,
                           })
                         }
                       >
@@ -295,22 +385,50 @@ export function AlbumView({ mode }: AlbumViewProps) {
                         {isPinned ? t.unpinFromSidebar : t.pinToSidebar}
                       </DropdownMenuItem>
                     )}
-                    {tracks.length > 0 && (
+                    {id !== "SONATA:DOWNLOADS" && (tracks.length > 0 || isCollectionSynced) && (
                       <DropdownMenuItem
                         onSelect={() => {
-                          tracks.forEach((tr) => {
+                          if (isCollectionSynced) {
                             void dispatch({
-                              type: "DownloadTrack",
-                              track: tr,
-                              collection_id: id || null,
-                              collection_title: title || null,
+                              type: "RemoveDownloadedCollection",
+                              collection_id: normalizedCollectionId,
                             });
-                          });
+                          } else {
+                            void dispatch({
+                              type: "DownloadCollection",
+                              collection_id: collectionId,
+                              title: title || (isPlaylist ? t.playlistLabel : t.albumLabel),
+                              source: tracks[0]?.source ?? "YouTubeMusic",
+                              artwork_url: coverUrl ?? tracks[0]?.thumbnail_url ?? null,
+                              tracks,
+                            });
+                          }
                         }}
                       >
-                        <Download className="h-3.5 w-3.5" />
-                        {t.downloadAll}
+                        {isCollectionSynced ? (
+                          <Trash2 className="h-3.5 w-3.5 text-red-400" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5" />
+                        )}
+                        {isCollectionSynced ? t.removePlaylistDownloads : t.downloadAll}
                       </DropdownMenuItem>
+                    )}
+                    {isPersonalPlaylist && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          onSelect={() =>
+                            setModal({
+                              type: "deletePlaylist",
+                              playlistId: id,
+                              title,
+                            })
+                          }
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-red-400" />
+                          {t.deletePlaylist}
+                        </DropdownMenuItem>
+                      </>
                     )}
                   </DropdownMenuContent>
                 </DropdownMenu>
@@ -374,7 +492,57 @@ export function AlbumView({ mode }: AlbumViewProps) {
               allTracks={filteredTracks}
               showCover={isPlaylist}
               showAlbum={isPlaylist}
-              removableFromPlaylist={isPlaylist && snapshot.playlist_editable}
+              removableFromPlaylist={isPlaylist && playlistEditable}
+              draggable={canReorderTracks && tracks.length > 1}
+              isDropTarget={
+                canReorderTracks &&
+                dragIndex !== null &&
+                dropTargetIndex === originalIndex &&
+                dragIndex !== originalIndex
+              }
+              canMoveUp={canReorderTracks && originalIndex > 0}
+              canMoveDown={canReorderTracks && originalIndex + 1 < tracks.length}
+              onMoveUp={() =>
+                void dispatch({
+                  type: isPersonalPlaylist ? "ReorderPersonalPlaylistTrack" : "ReorderPlaylistTrack",
+                  playlist_id: id,
+                  from_index: originalIndex,
+                  to_index: originalIndex - 1,
+                })
+              }
+              onMoveDown={() =>
+                void dispatch({
+                  type: isPersonalPlaylist ? "ReorderPersonalPlaylistTrack" : "ReorderPlaylistTrack",
+                  playlist_id: id,
+                  from_index: originalIndex,
+                  to_index: originalIndex + 1,
+                })
+              }
+              onDragStart={() => {
+                setDragIndex(originalIndex);
+                setDropTargetIndex(originalIndex);
+              }}
+              onDragOver={(e) => {
+                if (!canReorderTracks) return;
+                e.preventDefault();
+                setDropTargetIndex(originalIndex);
+              }}
+              onDrop={() => {
+                if (canReorderTracks && dragIndex !== null && dragIndex !== originalIndex) {
+                  void dispatch({
+                    type: isPersonalPlaylist ? "ReorderPersonalPlaylistTrack" : "ReorderPlaylistTrack",
+                    playlist_id: id,
+                    from_index: dragIndex,
+                    to_index: originalIndex,
+                  });
+                }
+                setDragIndex(null);
+                setDropTargetIndex(null);
+              }}
+              onDragEnd={() => {
+                setDragIndex(null);
+                setDropTargetIndex(null);
+              }}
             />
           ))
         )}

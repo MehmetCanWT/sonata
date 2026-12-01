@@ -3,7 +3,6 @@ package dev.sonata.android.ui.player
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +21,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
@@ -35,9 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -50,22 +46,6 @@ import dev.sonata.android.ui.sonataThemeAccent
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import java.util.Locale
 import kotlin.math.roundToInt
-
-private data class EqPresetSpec(
-    val name: String,
-    val bandsDb: List<Float>,
-)
-
-private val SONATA_EQ_PRESETS = listOf(
-    EqPresetSpec("Flat", listOf(0f, 0f, 0f, 0f, 0f)),
-    EqPresetSpec("Bass Boost", listOf(4.5f, 2.5f, 0f, 0.5f, 1.0f)),
-    EqPresetSpec("Vocal", listOf(-1.5f, 1.0f, 3.5f, 2.5f, 0.5f)),
-    EqPresetSpec("Acoustic", listOf(2.0f, 1.0f, 1.5f, 2.0f, 2.5f)),
-    EqPresetSpec("Electronic", listOf(4.0f, 2.0f, -0.5f, 2.0f, 3.5f)),
-    EqPresetSpec("Late Night", listOf(2.5f, 1.0f, 0f, -1.0f, -2.5f)),
-)
-
-private val EQ_BAND_LABELS = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -594,6 +574,7 @@ private fun ToggleRow(
 
 private fun localizePipelineSourceLabel(raw: String, strings: SonataStrings): String = when (raw) {
     "Offline Download" -> strings.pipelineSourceOfflineDownload
+    "Local Music" -> strings.pipelineSourceLocalMusic
     "YouTube Music" -> "YouTube Music"
     "Audio Stream" -> strings.pipelineSourceAudioStream
     "Idle" -> strings.pipelineSourceIdle

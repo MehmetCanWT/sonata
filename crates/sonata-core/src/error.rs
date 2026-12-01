@@ -194,17 +194,23 @@ impl CoreError {
 
         let raw = err.to_string();
         let lower = raw.to_ascii_lowercase();
-        if lower.contains("429")
+        if Self::has_http_status_token(&lower, "429")
             || lower.contains("too many requests")
             || lower.contains("rate limit")
         {
             return Self::rate_limited(None, raw);
         }
-        if lower.contains("401")
-            || lower.contains("403")
+        if Self::has_http_status_token(&lower, "401")
+            || Self::has_http_status_token(&lower, "403")
             || lower.contains("not signed in")
             || lower.contains("login_required")
-            || lower.contains("auth")
+            || lower.contains("unauthorized")
+            || lower.contains("unauthenticated")
+            || lower.contains("authentication")
+            || lower.contains("auth required")
+            || lower.contains("auth_required")
+            || lower.contains("invalid auth")
+            || lower.contains("forbidden")
             || lower.contains("cookie")
         {
             return Self::auth_required(raw);
@@ -236,6 +242,19 @@ impl CoreError {
             return Self::invalid_response("provider", raw);
         }
         Self::internal(raw)
+    }
+
+    fn has_http_status_token(lower: &str, code: &str) -> bool {
+        lower == code
+            || lower.starts_with(&format!("{code} "))
+            || lower.contains(&format!("http {code}"))
+            || lower.contains(&format!("http/{code}"))
+            || lower.contains(&format!("status {code}"))
+            || lower.contains(&format!("status: {code}"))
+            || lower.contains(&format!("code {code}"))
+            || lower.contains(&format!("code: {code}"))
+            || lower.contains(&format!("error {code}"))
+            || lower.contains(&format!("({code})"))
     }
 }
 
@@ -306,6 +325,12 @@ mod tests {
         assert!(matches!(
             CoreError::classify_anyhow(&anyhow::anyhow!("request cancelled by caller")),
             CoreError::Cancelled { .. }
+        ));
+        assert!(matches!(
+            CoreError::classify_anyhow(&anyhow::anyhow!(
+                "Failed to resolve stream for \"Highway 401 by Author\""
+            )),
+            CoreError::NotFound { .. }
         ));
     }
 }

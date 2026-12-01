@@ -305,6 +305,19 @@ class CustomEqAndDeviceAutoEqTest {
         val fallback = classifyActiveOutputDevice(emptyList())
         assertEquals(OutputDeviceKind.SPEAKER, fallback.kind)
         assertEquals("speaker", fallback.id)
+
+        val trSpeaker = classifyActiveOutputDevice(emptyList(), TurkishSonataStrings)
+        assertEquals(TurkishSonataStrings.eqDeviceKindSpeaker, trSpeaker.label)
+        val ruBt = classifyActiveOutputDevice(
+            listOf(RawOutputDevice(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, "", "")),
+            RussianSonataStrings,
+        )
+        assertEquals(RussianSonataStrings.eqDeviceLabelBluetoothAudio, ruBt.label)
+        val trWired = classifyActiveOutputDevice(
+            listOf(RawOutputDevice(AudioDeviceInfo.TYPE_WIRED_HEADPHONES, "", "")),
+            TurkishSonataStrings,
+        )
+        assertEquals(TurkishSonataStrings.eqDeviceLabelWiredHeadphones, trWired.label)
     }
 
     @Test
@@ -330,6 +343,12 @@ class CustomEqAndDeviceAutoEqTest {
             assertTrue(strings.eqDeviceKindWired.isNotBlank())
             assertTrue(strings.eqDeviceKindSpeaker.isNotBlank())
             assertTrue(strings.eqDeviceKindOther.isNotBlank())
+            assertTrue(strings.eqDeviceLabelBluetoothAudio.isNotBlank())
+            assertTrue(strings.eqDeviceLabelUsbAudio.isNotBlank())
+            assertTrue(strings.eqDeviceLabelWiredHeadphones.isNotBlank())
+            assertTrue(strings.unknownArtist.isNotBlank())
+            assertTrue(strings.unknownAlbum.isNotBlank())
+            assertTrue(strings.unknownTrack.isNotBlank())
         }
     }
 }

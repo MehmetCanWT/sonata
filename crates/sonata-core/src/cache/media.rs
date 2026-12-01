@@ -54,9 +54,11 @@ fn prune_media_cache_inner(paths: &CorePaths, limit_bytes: u64, force: bool) -> 
     last_sweep.insert(paths.cache_dir.clone(), Instant::now());
 
     let mut grouped = HashMap::new();
+    let webdav_art_dir = paths.art_cache_dir().join("webdav");
     for (kind, directory) in [
         ("audio", paths.audio_cache_dir()),
         ("art", paths.art_cache_dir()),
+        ("art", webdav_art_dir),
         ("lyrics", paths.lyrics_cache_dir()),
     ] {
         let Ok(entries) = std::fs::read_dir(&directory) else {
@@ -85,9 +87,18 @@ fn prune_media_cache_inner(paths: &CorePaths, limit_bytes: u64, force: bool) -> 
                 continue;
             }
             let group = match (kind, extension.as_str()) {
-                ("audio", "audio") => path.file_stem().and_then(|name| name.to_str()),
-                ("art", "png") => path.file_name().and_then(|name| name.to_str()),
-                ("lyrics", "lrc" | "txt") => path.file_stem().and_then(|name| name.to_str()),
+                ("audio", "audio") => path
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_string),
+                ("art", "png" | "jpg" | "jpeg" | "webp") => path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| format!("art:{name}")),
+                ("lyrics", "lrc" | "txt" | "json" | "wordcheck2") => path
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_string),
                 ("audio", "badge") => {
                     if !path.with_extension("audio").exists() {
                         let _ = std::fs::remove_file(path);
@@ -99,13 +110,14 @@ fn prune_media_cache_inner(paths: &CorePaths, limit_bytes: u64, force: bool) -> 
             let Some(group) = group else {
                 continue;
             };
-            let cache_entry = grouped
-                .entry((kind.to_string(), group.to_string()))
-                .or_insert_with(|| MediaCacheEntry {
-                    paths: Vec::new(),
-                    bytes: 0,
-                    last_used: metadata.modified().unwrap_or(UNIX_EPOCH),
-                });
+            let cache_entry =
+                grouped
+                    .entry((kind.to_string(), group))
+                    .or_insert_with(|| MediaCacheEntry {
+                        paths: Vec::new(),
+                        bytes: 0,
+                        last_used: metadata.modified().unwrap_or(UNIX_EPOCH),
+                    });
             cache_entry.bytes = cache_entry.bytes.saturating_add(metadata.len());
             cache_entry.last_used = cache_entry
                 .last_used
@@ -171,9 +183,31 @@ pub async fn enforce_media_cache_limit_async(paths: CorePaths, limit_bytes: u64)
         .unwrap_or_default()
 }
 
+/// Handle to the background media-cache maintenance loop that aborts the task on drop.
+#[must_use]
+pub struct MediaCacheMaintenanceHandle {
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl MediaCacheMaintenanceHandle {
+    /// Cancels the periodic media-cache maintenance loop immediately.
+    pub fn abort(&self) {
+        self.task.abort();
+    }
+}
+
+impl Drop for MediaCacheMaintenanceHandle {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 /// Periodically reconcile shared media files with an instance-owned quota handle.
-pub fn start_media_cache_maintenance(paths: CorePaths, limit_bytes: Arc<AtomicU64>) {
-    tokio::spawn(async move {
+pub fn start_media_cache_maintenance(
+    paths: CorePaths,
+    limit_bytes: Arc<AtomicU64>,
+) -> MediaCacheMaintenanceHandle {
+    let task = tokio::spawn(async move {
         let mut sweep = tokio::time::interval(Duration::from_secs(60));
         sweep.tick().await;
         loop {
@@ -182,4 +216,57 @@ pub fn start_media_cache_maintenance(paths: CorePaths, limit_bytes: Arc<AtomicU6
             enforce_media_cache_limit_async(paths.clone(), limit).await;
         }
     });
+    MediaCacheMaintenanceHandle { task }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn prunes_webdav_artwork_and_translated_lyrics_files() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "sonata_media_cache_prune_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let paths = CorePaths::for_app_roots(root.join("cfg"), root.join("cache"));
+        let webdav_dir = paths.art_cache_dir().join("webdav");
+        let lyrics_dir = paths.lyrics_cache_dir();
+        fs::create_dir_all(&webdav_dir).unwrap();
+        fs::create_dir_all(&lyrics_dir).unwrap();
+
+        let webdav_art = webdav_dir.join("cover1.jpg");
+        let translated_json = lyrics_dir.join("tr_track1.json");
+        let wordcheck = lyrics_dir.join("track1.wordcheck2");
+        fs::write(&webdav_art, vec![1u8; 64]).unwrap();
+        fs::write(&translated_json, b"{}").unwrap();
+        fs::write(&wordcheck, b"ok").unwrap();
+
+        let removed = enforce_media_cache_limit_in(&paths, 0);
+        assert!(removed >= 68);
+        assert!(!webdav_art.exists());
+        assert!(!translated_json.exists());
+        assert!(!wordcheck.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn maintenance_handle_aborts_background_task_on_drop() {
+        let root =
+            std::env::temp_dir().join(format!("sonata_media_cache_abort_{}", std::process::id()));
+        let paths = CorePaths::for_app_roots(root.join("cfg"), root.join("cache"));
+        let limit = Arc::new(AtomicU64::new(crate::cache::DEFAULT_CACHE_LIMIT_BYTES));
+        let handle = start_media_cache_maintenance(paths, limit);
+        assert!(!handle.task.is_finished());
+        handle.abort();
+        tokio::task::yield_now().await;
+        assert!(handle.task.is_finished());
+        drop(handle);
+    }
 }

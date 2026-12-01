@@ -1,5 +1,7 @@
 package dev.sonata.android
 
+import android.app.PendingIntent
+import android.content.Intent
 import androidx.media3.common.Player
 import dev.sonata.android.playback.EndedStateTransitionGuard
 import dev.sonata.android.playback.PlaybackOrchestrationController
@@ -621,5 +623,59 @@ class PlaybackOrchestrationTest {
         assertEquals("PL123", capturedPlaylistId)
         assertEquals(listOf("E1"), capturedExcludes)
         assertEquals(listOf("Artist A", "Artist B"), capturedPreferredArtists)
+    }
+
+    @Test
+    fun explicitCounterpartMatch_cancelsBaseStreamDeferredWithoutStalling() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val gateway = FakeSonataEngineGateway()
+        val player = FakeSwapPlayer()
+        val cleanTrack = track("clean_1", "Clean Song").copy(isExplicit = false)
+        val explicitTrack = track("explicit_1", "Explicit Song").copy(isExplicit = true)
+        var baseCancelled = false
+
+        gateway.resolveStreamHandler = { t ->
+            if (t.id == cleanTrack.id) {
+                try {
+                    kotlinx.coroutines.awaitCancellation()
+                } finally {
+                    baseCancelled = true
+                }
+            } else {
+                stream("https://stream.test/explicit_1", "OPUS 160kbps · HQ")
+            }
+        }
+        gateway.resolveExplicitCounterpartHandler = { explicitTrack }
+
+        val orchestrator = PlaybackOrchestrationController(
+            scope = this,
+            gateway = gateway,
+            player = player,
+            ioDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+        )
+
+        orchestrator.playTrack(cleanTrack, listOf(cleanTrack), attemptHifiUpgrade = false)
+        advanceUntilIdle()
+
+        assertTrue("Base stream resolution must be cancelled on explicit upgrade", baseCancelled)
+        assertEquals(explicitTrack.id, orchestrator.state.value.activeTrack?.id)
+        assertEquals("https://stream.test/explicit_1", player.swapHistory.last().url)
+    }
+
+    @Test
+    fun playbackService_sessionActivityAndNotificationContract_usesImmutableLauncherAndMoonIcon() {
+        assertEquals(R.drawable.ic_sonata_moon, PlaybackService.NOTIFICATION_SMALL_ICON_RES)
+        assertEquals(
+            Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP,
+            PlaybackService.SESSION_ACTIVITY_INTENT_FLAGS,
+        )
+        assertTrue((PlaybackService.SESSION_ACTIVITY_INTENT_FLAGS and Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0)
+        assertTrue((PlaybackService.SESSION_ACTIVITY_INTENT_FLAGS and Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0)
+        assertEquals(
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            PlaybackService.SESSION_ACTIVITY_PENDING_INTENT_FLAGS,
+        )
+        assertTrue((PlaybackService.SESSION_ACTIVITY_PENDING_INTENT_FLAGS and PendingIntent.FLAG_IMMUTABLE) != 0)
     }
 }

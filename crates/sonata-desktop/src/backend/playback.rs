@@ -214,7 +214,7 @@ impl BackendEngine {
             scrobble_track.clone(),
             now_unix,
         ));
-        self.active_listen_session = Some(super::ActiveListenSession {
+        self.active_listen_session = Some(super::state::ActiveListenSession {
             play_seq,
             track: track.clone(),
             started_at_unix: now_unix,
@@ -383,12 +383,14 @@ impl BackendEngine {
                 }
                 self.playback.queue = queue;
                 self.playback.current_index = current_index;
+                self.revisions.queue = self.revisions.queue.wrapping_add(1);
                 let next_track_id = self.playback.current_track().map(|t| t.id.clone());
                 if next_track_id != prev_track_id {
                     self.sync_lyrics_offset_for_active_track().await;
                 }
-                if let Some(msg) = status {
-                    self.status_line = msg;
+                if let Some(notice) = status {
+                    self.status_line =
+                        sonata_runtime::i18n::format_queue_status(self.ytm_language, &notice);
                 }
                 self.maybe_prefetch_endless_autoplay();
             }
@@ -416,6 +418,7 @@ impl BackendEngine {
                 self.audio_stream_badge_backup = None;
                 self.translated_lyrics = None;
                 self.romanized_lyrics = None;
+                self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
                 if self.video_mode {
                     self.video_mode = false;
                     self.skip_silence = self.config.skip_silence;
@@ -434,7 +437,8 @@ impl BackendEngine {
                 self.status_line =
                     format!("{}: {} — {}", s.loading_prefix, track.title, track.artist);
                 self.record_played_track(track.clone());
-                self.start_client_media_for_track(generation.value(), track);
+                self.start_client_media_for_track(generation.value(), track)
+                    .await;
                 self.maybe_prefetch_endless_autoplay();
                 self.sync_discord_rpc();
             }
@@ -615,6 +619,7 @@ impl BackendEngine {
                         .is_none_or(|prev| prev.abs_diff(dur_u64) > 3)
                     {
                         track.duration_secs = Some(dur_u64);
+                        self.revisions.queue = self.revisions.queue.wrapping_add(1);
                     }
                 }
                 self.sync_discord_rpc();
@@ -790,6 +795,7 @@ impl BackendEngine {
                 self.audio_stream_badge_backup = None;
                 self.translated_lyrics = None;
                 self.romanized_lyrics = None;
+                self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
                 self.lyrics_offset_ms = 0;
                 self.last_lyrics_export_key = None;
                 self.playback.position_secs = 0.0;
@@ -810,8 +816,11 @@ impl BackendEngine {
                 self.playback.loading_track = false;
                 self.upgrading_quality = false;
                 self.playback.paused = true;
-                self.playback.stream_badge = badge;
-                self.status_line = format!("{}: {error}", s.playback_failed);
+                self.playback.stream_badge =
+                    sonata_runtime::i18n::format_error_badge(self.ytm_language, badge).to_string();
+                let localized =
+                    sonata_runtime::i18n::localize_playback_error(self.ytm_language, &error);
+                self.status_line = format!("{}: {localized}", s.playback_failed);
                 self.sync_discord_rpc();
             }
             SessionEvent::ModeChanged {
@@ -839,9 +848,12 @@ impl BackendEngine {
                 if video_changed {
                     self.sync_lyrics_offset_for_active_track().await;
                 }
-                self.sleep_timer_deadline = sleep_timer_remaining_secs
-                    .filter(|&s| s > 0)
-                    .map(|secs| Instant::now() + Duration::from_secs(secs));
+                self.sleep_timer_deadline =
+                    sleep_timer_remaining_secs
+                        .filter(|&s| s > 0)
+                        .and_then(|secs| {
+                            Instant::now().checked_add(Duration::from_secs(secs.min(86_400)))
+                        });
                 self.sync_discord_rpc();
             }
             SessionEvent::PrecacheUpdated { .. } => {}
@@ -854,12 +866,14 @@ impl BackendEngine {
                 self.audio_devices = devices;
                 self.audio_pipeline.active_device = active_device;
                 self.audio_pipeline.device_fallback_active = fallback_active;
+                self.revisions.audio = self.revisions.audio.wrapping_add(1);
                 self.notify_audio_fallback_if_new(prev_fallback);
             }
             SessionEvent::AudioPipelineUpdated(telemetry) => {
                 let prev_fallback = self.audio_pipeline.device_fallback_active;
                 let active_device = telemetry.active_device.clone();
                 self.audio_pipeline = telemetry;
+                self.revisions.audio = self.revisions.audio.wrapping_add(1);
                 self.notify_audio_fallback_if_new(prev_fallback);
                 self.maybe_apply_auto_eq_for_device(&active_device).await;
             }
@@ -883,7 +897,10 @@ impl BackendEngine {
             .map(|t| t.id.clone())
             .filter(|id| !id.trim().is_empty())
         else {
-            self.lyrics_offset_ms = 0;
+            if self.lyrics_offset_ms != 0 {
+                self.lyrics_offset_ms = 0;
+                self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
+            }
             self.last_lyrics_export_key = None;
             return;
         };
@@ -895,7 +912,10 @@ impl BackendEngine {
         } else {
             0
         };
-        self.lyrics_offset_ms = offset;
+        if self.lyrics_offset_ms != offset {
+            self.lyrics_offset_ms = offset;
+            self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
+        }
         self.last_lyrics_export_key = None;
     }
 
@@ -1117,7 +1137,8 @@ impl BackendEngine {
         } else {
             stream.quality_label.clone()
         };
-        self.playback.stream_badge = format!("{q_label} · Video");
+        let s = sonata_runtime::i18n::strings(self.ytm_language);
+        self.playback.stream_badge = format!("{q_label} · {}", s.badge_video);
         let _ = self
             .session
             .send(SessionCommand::SetVideoMode {
@@ -1127,7 +1148,6 @@ impl BackendEngine {
                 seek_secs: Some(seek_secs),
             })
             .await;
-        let s = sonata_runtime::i18n::strings(self.ytm_language);
         self.status_line = format!("{} ({q_label})", s.video_mode_label);
     }
 
@@ -1139,6 +1159,7 @@ impl BackendEngine {
             .unwrap_or("Auto")
             .to_string();
         self.config.video_quality = normalized.clone();
+        self.revisions.config = self.revisions.config.wrapping_add(1);
         self.save_config_async();
         if self.video_mode {
             if let Some(resolved) = self.resolved_music_video.clone() {
@@ -1284,64 +1305,79 @@ impl BackendEngine {
             self.motion_cover_path = None;
             return;
         }
-        if self.cover_started_play_seq == Some(self.play_seq) {
-            return;
-        }
         let Some(track) = self.playback.current_track().cloned() else {
             return;
         };
-
         let play_seq = self.play_seq;
-        self.cover_started_play_seq = Some(play_seq);
-        let http = self.http.clone();
-        let cache_db = self.cache_db.clone();
-        let paths = self.paths.clone();
-        let cache_limit = self.config.cache_limit_bytes();
-        let int_tx = self.int_tx.clone();
+
+        if self.cover_started_play_seq != Some(play_seq) {
+            self.cover_started_play_seq = Some(play_seq);
+            let http = self.http.clone();
+            let cache_db = self.cache_db.clone();
+            let paths = self.paths.clone();
+            let cache_limit = self.config.cache_limit_bytes();
+            let int_tx = self.int_tx.clone();
+            let track_clone = track.clone();
+            self.media_tasks.spawn(async move {
+                let Some((url, _source)) =
+                    media::resolve_track_cover(&http, cache_db.as_ref(), &track_clone).await
+                else {
+                    return;
+                };
+                let Some((image, _)) =
+                    media::fetch_and_decode_art(&http, &url, &paths, cache_limit).await
+                else {
+                    return;
+                };
+                let ambient_rgb = media::extract_ambient_rgb(&image);
+                let path = media::art_cache_path_in(&paths, &url);
+                let art_path = tokio::fs::try_exists(&path)
+                    .await
+                    .unwrap_or(false)
+                    .then_some(path);
+                let _ = int_tx.send(InternalEvent::ArtworkEnhanced {
+                    play_seq,
+                    track_id: track_clone.id,
+                    url,
+                    art_path,
+                    ambient_rgb,
+                });
+            });
+        }
+
+        self.start_motion_cover_for_track(play_seq, &track);
+    }
+
+    fn start_motion_cover_for_track(&mut self, play_seq: u64, track: &Track) {
+        if self.config.personal_only_mode
+            || !self.config.motion_covers
+            || self.motion_cover_path.is_some()
+            || self.motion_cover_attempted_play_seq == Some(play_seq)
+            || self.missing_motion_covers.contains(&track.id)
+        {
+            return;
+        }
+        self.motion_cover_attempted_play_seq = Some(play_seq);
         let anim_http = self.http.clone();
         let anim_paths = self.paths.clone();
-        let anim_enabled = self.config.motion_covers;
         let anim_tx = self.int_tx.clone();
         let anim_track = track.clone();
         self.media_tasks.spawn(async move {
-            let Some((url, _source)) =
-                media::resolve_track_cover(&http, cache_db.as_ref(), &track).await
-            else {
-                return;
-            };
-            let Some((image, _)) =
-                media::fetch_and_decode_art(&http, &url, &paths, cache_limit).await
-            else {
-                return;
-            };
-            let ambient_rgb = media::extract_ambient_rgb(&image);
-            let path = media::art_cache_path_in(&paths, &url);
-            let _ = int_tx.send(InternalEvent::ArtworkEnhanced {
-                play_seq,
-                track_id: track.id,
-                url,
-                art_path: path.exists().then_some(path),
-                ambient_rgb,
-            });
+            if let Some(path) =
+                motion::resolve_motion_cover_path(&anim_http, &anim_track, &anim_paths, true).await
+            {
+                let _ = anim_tx.send(InternalEvent::AnimatedArtworkReady {
+                    play_seq,
+                    track_id: anim_track.id,
+                    path,
+                });
+            } else {
+                let _ = anim_tx.send(InternalEvent::AnimatedArtworkMissing {
+                    play_seq,
+                    track_id: anim_track.id,
+                });
+            }
         });
-        if anim_enabled {
-            self.media_tasks.spawn(async move {
-                if let Some(path) = motion::resolve_motion_cover_path(
-                    &anim_http,
-                    &anim_track,
-                    &anim_paths,
-                    anim_enabled,
-                )
-                .await
-                {
-                    let _ = anim_tx.send(InternalEvent::AnimatedArtworkReady {
-                        play_seq,
-                        track_id: anim_track.id,
-                        path,
-                    });
-                }
-            });
-        }
     }
 
     /// Catches up UI-deferred music video candidates when the window wakes from tray/taskbar.
@@ -1357,14 +1393,16 @@ impl BackendEngine {
             self.deferred_media_play_seq = None;
             self.spawn_foreground_media_for_track(play_seq, &track);
         }
-        if !self.playback.loading_track
-            && (self.cover_started_play_seq != Some(play_seq)
-                || (!self.config.personal_only_mode
-                    && self.config.motion_covers
-                    && self.motion_cover_path.is_none()))
-        {
-            self.cover_started_play_seq = None;
-            self.start_cover_enrichment();
+        if !self.playback.loading_track {
+            let needs_cover = self.cover_started_play_seq != Some(play_seq);
+            let needs_motion = !self.config.personal_only_mode
+                && self.config.motion_covers
+                && self.motion_cover_path.is_none()
+                && self.motion_cover_attempted_play_seq != Some(play_seq)
+                && !self.missing_motion_covers.contains(&track.id);
+            if needs_cover || needs_motion {
+                self.start_cover_enrichment();
+            }
         }
     }
 
@@ -1392,29 +1430,68 @@ impl BackendEngine {
         }
     }
 
-    fn start_client_media_for_track(&mut self, play_seq: u64, track: Track) {
+    fn parse_local_cover_candidate(raw: &str) -> Option<PathBuf> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("file://"))
+        {
+            return reqwest::Url::parse(trimmed)
+                .ok()
+                .and_then(|u| u.to_file_path().ok());
+        }
+        if trimmed.starts_with("http://")
+            || trimmed.starts_with("https://")
+            || trimmed.starts_with("data:")
+        {
+            return None;
+        }
+        Some(PathBuf::from(trimmed))
+    }
+
+    async fn resolve_local_cover_path_async(raw: &str) -> Option<PathBuf> {
+        let candidate = Self::parse_local_cover_candidate(raw)?;
+        tokio::fs::metadata(&candidate)
+            .await
+            .is_ok_and(|m| m.is_file())
+            .then_some(candidate)
+    }
+
+    #[cfg(test)]
+    fn resolve_local_cover_path(raw: &str) -> Option<PathBuf> {
+        let candidate = Self::parse_local_cover_candidate(raw)?;
+        candidate.is_file().then_some(candidate)
+    }
+
+    async fn start_client_media_for_track(&mut self, play_seq: u64, track: Track) {
         self.media_tasks.restart();
         self.cover_started_play_seq = None;
+        self.motion_cover_attempted_play_seq = None;
         self.motion_cover_path = None;
 
-        if let Some(url) = track.thumbnail_url.as_deref() {
-            let local_cover = url
-                .strip_prefix("file://")
-                .map(PathBuf::from)
-                .or_else(|| url.starts_with('/').then(|| PathBuf::from(url)));
-            if let Some(path) = local_cover.filter(|p| p.exists()) {
-                self.art_path = Some(path);
-            } else {
-                let upscaled = media::upscale_artwork_url(url);
-                let cached = media::art_cache_path(&upscaled);
-                self.art_path = cached.exists().then_some(cached);
-            }
+        let local_cover = match track.thumbnail_url.as_deref() {
+            Some(raw) => Self::resolve_local_cover_path_async(raw).await,
+            None => None,
+        };
+        if let Some(ref path) = local_cover {
+            self.art_path = Some(path.clone());
+        } else if let Some(url) = track.thumbnail_url.as_deref() {
+            let upscaled = media::upscale_artwork_url(url);
+            let cached = media::art_cache_path_in(&self.paths, &upscaled);
+            self.art_path = tokio::fs::try_exists(&cached)
+                .await
+                .unwrap_or(false)
+                .then_some(cached);
         } else {
             self.art_path = None;
         }
 
         // Always resolve lyrics even while hidden/compact so now_playing.json and lyrics.json stay live.
         self.lyrics = LyricsState::Loading;
+        self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
         let lyrics_track = track.clone();
         let lyrics_http = self.http.clone();
         let lyrics_ytm = self.ytm.clone();
@@ -1439,7 +1516,23 @@ impl BackendEngine {
             });
         });
 
-        if let Some(url) = track
+        if let Some(local_path) = local_cover {
+            if let Some(raw_url) = track.thumbnail_url.clone() {
+                let art_tx = self.int_tx.clone();
+                let track_id = track.id.clone();
+                self.media_tasks.spawn(async move {
+                    if let Some(ambient) = media::cached_art_ambient_rgb(local_path.clone()).await {
+                        let _ = art_tx.send(InternalEvent::ArtworkReady {
+                            play_seq,
+                            track_id,
+                            url: raw_url,
+                            art_path: Some(local_path),
+                            ambient_rgb: ambient,
+                        });
+                    }
+                });
+            }
+        } else if let Some(url) = track
             .thumbnail_url
             .as_deref()
             .map(media::upscale_artwork_url)
@@ -1449,18 +1542,20 @@ impl BackendEngine {
             let art_paths = self.paths.clone();
             let art_limit = self.config.cache_limit_bytes();
             let track_id = track.id.clone();
-            let server_art_ctx =
-                if track.is_self_hosted() && super::library::needs_backend_art_proxy(&url) {
-                    sonata_core::providers::servers::parse_server_item_id(&track.id).and_then(|r| {
-                        self.server_profiles
-                            .iter()
-                            .find(|p| p.id == r.server_id)
-                            .cloned()
-                            .map(|p| (self.server_client.clone(), p))
-                    })
-                } else {
-                    None
-                };
+            let server_art_ctx = if track.is_self_hosted() {
+                sonata_core::providers::servers::parse_server_item_id(&track.id).and_then(|r| {
+                    self.server_profiles
+                        .iter()
+                        .find(|p| {
+                            p.id == r.server_id
+                                && super::library::profile_needs_backend_art_proxy(p, &url)
+                        })
+                        .cloned()
+                        .map(|p| (self.server_client.clone(), p))
+                })
+            } else {
+                None
+            };
             self.media_tasks.spawn(async move {
                 if let Some((client, profile)) = server_art_ctx {
                     if let Some((ambient, path)) = super::library::cache_self_hosted_art_url(
@@ -1468,11 +1563,15 @@ impl BackendEngine {
                     )
                     .await
                     {
+                        let art_path = tokio::fs::try_exists(&path)
+                            .await
+                            .unwrap_or(false)
+                            .then_some(path);
                         let _ = art_tx.send(InternalEvent::ArtworkReady {
                             play_seq,
                             track_id,
                             url,
-                            art_path: path.exists().then_some(path),
+                            art_path,
                             ambient_rgb: ambient,
                         });
                     }
@@ -1486,11 +1585,15 @@ impl BackendEngine {
                 {
                     let ambient = media::extract_ambient_rgb(&img);
                     let path = media::art_cache_path_in(&art_paths, &url);
+                    let art_path = tokio::fs::try_exists(&path)
+                        .await
+                        .unwrap_or(false)
+                        .then_some(path);
                     let _ = art_tx.send(InternalEvent::ArtworkReady {
                         play_seq,
                         track_id,
                         url: url.clone(),
-                        art_path: path.exists().then_some(path),
+                        art_path,
                         ambient_rgb: ambient,
                     });
                 }
@@ -1568,13 +1671,12 @@ impl BackendEngine {
         };
         let lyric_pos = apply_lyric_offset_secs(base_lyric_pos, self.lyrics_offset_ms);
 
-        let art_url = track.and_then(|t| t.thumbnail_url.clone());
+        let art_url = track.and_then(super::types::sanitize_external_art_fallback);
         let art_path_str = self
             .art_path
             .as_ref()
-            .filter(|p| p.exists())
             .map(|p| p.to_string_lossy().into_owned());
-        let motion_art_path = self.motion_cover_path.as_ref().filter(|p| p.exists());
+        let motion_art_path = self.motion_cover_path.as_ref();
         let motion_art_path_str = motion_art_path.map(|p| p.to_string_lossy().into_owned());
         let motion_art_url = motion_art_path.and_then(|p| media::path_to_file_url(p));
 
@@ -1908,5 +2010,30 @@ mod tests {
             None,
         );
         assert_eq!(delayed.active_index, Some(0));
+    }
+
+    #[test]
+    fn resolve_local_cover_path_decodes_file_urls_and_rejects_remote_urls() {
+        let dir = std::env::temp_dir().join(format!("sonata_cover_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let file = dir.join("cover art.png");
+        std::fs::write(&file, b"png").expect("write");
+
+        let file_url = reqwest::Url::from_file_path(&file)
+            .expect("file url")
+            .to_string();
+        assert_eq!(
+            BackendEngine::resolve_local_cover_path(&file_url),
+            Some(file.clone())
+        );
+        assert_eq!(
+            BackendEngine::resolve_local_cover_path(file.to_string_lossy().as_ref()),
+            Some(file.clone())
+        );
+        assert!(BackendEngine::resolve_local_cover_path("https://example.com/cover.jpg").is_none());
+        assert!(BackendEngine::resolve_local_cover_path("file:///nonexistent/path.png").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -187,3 +187,30 @@ export function resolveDeviceDisplayName(
   const found = devices.find((d) => d.name === normalized);
   return found?.description?.trim() || normalized;
 }
+
+export function buildOutputDevices(
+  configuredAudioDevice: string | null | undefined,
+  audioDevices: readonly AudioOutputDeviceDto[],
+  t: UiStrings,
+): AudioOutputDeviceDto[] {
+  const configuredDevice = (configuredAudioDevice || "auto").trim() || "auto";
+  const outputDevices: AudioOutputDeviceDto[] = [];
+  const seen = new Set<string>();
+
+  const pushDevice = (name: string, description: string) => {
+    const trimmed = name.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    outputDevices.push({ name: trimmed, description: description.trim() || trimmed });
+  };
+
+  pushDevice("auto", t.audioOutputAuto);
+  for (const dev of audioDevices) {
+    if (dev.name === "auto") continue;
+    pushDevice(dev.name, dev.description || dev.name);
+  }
+  if (configuredDevice !== "auto" && !seen.has(configuredDevice)) {
+    pushDevice(configuredDevice, configuredDevice);
+  }
+  return outputDevices;
+}

@@ -3,299 +3,87 @@
  */
 package dev.sonata.android
 
-import android.Manifest
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.os.Bundle
-import android.view.WindowManager
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.animateScrollBy
-import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import coil3.network.okhttp.OkHttpNetworkFetcherFactory
-import okhttp3.Dispatcher
-import okhttp3.OkHttpClient
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathFillType
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.ContentDrawScope
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.media3.common.Player
-import coil3.ImageLoader
-import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
-import coil3.disk.DiskCache
-import coil3.disk.directory
-import coil3.memory.MemoryCache
-import coil3.request.allowHardware
-import coil3.request.crossfade
-import coil3.size.Precision
-import dev.sonata.android.backdrop.backdrops.LayerBackdrop
-import dev.sonata.android.backdrop.backdrops.layerBackdrop
-import dev.sonata.android.backdrop.backdrops.rememberLayerBackdrop
-import dev.sonata.android.floatingtabbar.FloatingTabBar
-import dev.sonata.android.floatingtabbar.FloatingTabBarDefaults
-import dev.sonata.android.floatingtabbar.FloatingTabBarInlineBehavior
-import dev.sonata.android.floatingtabbar.FloatingTabBarScrollConnection
-import dev.sonata.android.floatingtabbar.rememberFloatingTabBarScrollConnection
-import dev.sonata.android.ui.ArtistCollageArt
-import dev.sonata.android.ui.BAR_GUTTER
-import dev.sonata.android.ui.BottomFadeScrim
 import dev.sonata.android.ui.CARD_ART_PX
-import dev.sonata.android.ui.CircleGlyph
-import dev.sonata.android.ui.DynamicMoonLogo
-import dev.sonata.android.ui.FLOATING_BAR_MAX_WIDTH
-import dev.sonata.android.ui.FullArtworkBlurBackdrop
 import dev.sonata.android.ui.HEADER_ART_PX
-import dev.sonata.android.ui.HERO_FADE_FRACTION
-import dev.sonata.android.ui.HERO_FADE_STOPS
-import dev.sonata.android.ui.LYRIC_SYNC_LEAD_MS
-import dev.sonata.android.ui.LosslessLabel
-import dev.sonata.android.ui.LyricsSkeleton
-import dev.sonata.android.ui.MarqueeText
-import dev.sonata.android.ui.MeshGradientBackground
-import dev.sonata.android.ui.MeshPalette
-import dev.sonata.android.ui.MoodGenreSleeve
-import dev.sonata.android.ui.MoodTile
 import dev.sonata.android.ui.PAGE_GUTTER
-import dev.sonata.android.ui.PLAYER_ART_PX
-import dev.sonata.android.ui.PillSegmentedControl
 import dev.sonata.android.ui.ROW_ART_PX
-import dev.sonata.android.ui.ReleaseArt
-import dev.sonata.android.ui.ReplayCreditCard
 import dev.sonata.android.ui.SHELF_CARD_WIDTH
-import dev.sonata.android.ui.SearchField
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.sonataThemeAccent
 import dev.sonata.android.ui.SonataShimmerHost
-import dev.sonata.android.ui.SonataTheme
-import dev.sonata.android.ui.theme.LunariaColors
 import dev.sonata.android.ui.theme.LocalLunariaColors
-import dev.sonata.android.ui.theme.drawThemeAtmosphericBackdrop
-import dev.sonata.android.ui.SweptKaraokeLyricText
-import dev.sonata.android.ui.SystemBarIcons
-import dev.sonata.android.ui.ThinSlider
-import dev.sonata.android.ui.TopFadeBlur
-import dev.sonata.android.ui.TopPickMood
 import dev.sonata.android.ui.artworkAt
-import dev.sonata.android.ui.artworkMemoryCacheKey
 import dev.sonata.android.ui.detailSkeleton
-import dev.sonata.android.ui.feedSkeleton
-import dev.sonata.android.ui.recentlyPlayedSkeleton
 import dev.sonata.android.ui.rememberArtworkPalette
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberLayoutBoundsHolder
-import dev.sonata.android.ui.rememberSmoothLyricClock
-import dev.sonata.android.ui.toMeshPalette
-import dev.sonata.android.ui.topPicksSkeleton
-import dev.sonata.android.data.ActiveDownload
-import dev.sonata.android.data.AudioPipelineInfo
-import dev.sonata.android.data.CanvasMedia
-import dev.sonata.android.data.CanvasResolver
-import dev.sonata.android.data.DesignTheme
-import dev.sonata.android.data.DownloadedTrackRecord
-import dev.sonata.android.data.PlayerBackdropMode
-import dev.sonata.android.data.SonataSettingsState
-import dev.sonata.android.data.SonataThumbnailInterceptor
-import dev.sonata.android.data.ThemeMode
-import dev.sonata.android.ui.components.AddToPlaylistSheet
-import dev.sonata.android.ui.components.HeldContextMenu
-import dev.sonata.android.ui.components.HeldContextTarget
-import dev.sonata.android.ui.components.ScrollActivityTracker
-import dev.sonata.android.ui.components.SonataArtistCircleCard
-import dev.sonata.android.ui.components.SonataDiscoveryStationArt
-import dev.sonata.android.ui.components.SonataEditorialCard
-import dev.sonata.android.ui.components.SonataLastPlayedSquareCard
-import dev.sonata.android.ui.components.SonataPersonalStationArt
 import dev.sonata.android.ui.components.SonataSplitHeroHeader
-import dev.sonata.android.ui.components.TrackOptionsMenu
-import dev.sonata.android.ui.components.UserMenuSheet
-import dev.sonata.android.ui.lyrics.EnhancedLyricsPanel
-import dev.sonata.android.ui.player.AudioControlsSheet
-import dev.sonata.android.ui.player.AudioPipelineModal
-import dev.sonata.android.ui.player.BakedArtworkMeshBackdrop
-import dev.sonata.android.ui.player.CanvasVideoSurface
-import dev.sonata.android.ui.player.NowPlayingOptionsMenu
-import dev.sonata.android.ui.player.SleepTimerSheet
-import dev.sonata.android.ui.screens.ArtistReleaseItem
-import dev.sonata.android.ui.screens.ArtistScreen
-import dev.sonata.android.ui.screens.ArtistScreenData
-import dev.sonata.android.ui.screens.ArtistSimilarItem
-import dev.sonata.android.ui.screens.ArtistTrackItem
-import dev.sonata.android.ui.screens.DownloadsManagerSheet
-import dev.sonata.android.ui.screens.RadioMixesScreen
-import dev.sonata.android.ui.screens.SonataSettingsScreen
-import dev.sonata.android.ui.theme.SonataRadioWavesIcon
-import dev.sonata.android.ui.theme.SonataTabIconSize
-import dev.sonata.android.ui.trackColumnWidth
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
-import uniffi.sonata_android.AndroidAccountProfile
-import uniffi.sonata_android.AndroidArtistPage
+import dev.sonata.android.viewmodel.CollectionDetailUiState
 import uniffi.sonata_android.AndroidHomeCard
-import uniffi.sonata_android.AndroidHomeCardKind
-import uniffi.sonata_android.AndroidHomeShelf
-import uniffi.sonata_android.AndroidLyricLine
-import uniffi.sonata_android.AndroidPlaylist
 import uniffi.sonata_android.AndroidTrack
-import uniffi.sonata_android.AndroidUpdateInfo
-import java.io.File
-import kotlin.math.roundToInt
 
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -607,11 +395,14 @@ internal fun VideoShelfCard(
 
 @Composable
 internal fun DetailScreen(
-    state: SonataUiState,
+    detailState: CollectionDetailUiState,
+    activeTrackId: String?,
+    isPlaying: Boolean,
     listState: LazyListState,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
     isDownloading: Boolean = false,
+    isSynced: Boolean = false,
     allDownloaded: Boolean = false,
     isPlaylistShuffleEnabled: Boolean = false,
     isReordering: Boolean = false,
@@ -630,14 +421,14 @@ internal fun DetailScreen(
     onExitReordering: () -> Unit = {},
 ) {
     val themeTokens = LocalLunariaColors.current
-    LaunchedEffect(isReordering, state.loading, state.collectionTracks.isEmpty()) {
-        if (isReordering && !state.loading && state.collectionTracks.isEmpty()) {
+    LaunchedEffect(isReordering, detailState.loading, detailState.collectionTracks.isEmpty()) {
+        if (isReordering && !detailState.loading && detailState.collectionTracks.isEmpty()) {
             onExitReordering()
         }
     }
     val useArtworkTint = artworkTintedPages && !themeTokens.isBasic
     val rawPalette = rememberArtworkPalette(
-        artworkUrl = if (useArtworkTint) state.collectionCoverUrl else null,
+        artworkUrl = if (useArtworkTint) detailState.collectionCoverUrl else null,
         dark = themeTokens.isDark,
         artPx = HEADER_ART_PX,
     )
@@ -728,25 +519,26 @@ internal fun DetailScreen(
             ) {
                 item(key = "detail_header", contentType = "detail_header") {
                     val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-                    val subtitleArtist = state.collectionSubtitle?.takeIf {
+                    val subtitleArtist = detailState.collectionSubtitle?.takeIf {
                         it.isNotBlank() &&
-                            state.collectionKindLabel != "Offline Library" &&
-                            state.collectionKindLabel != strings.offlineLibrary
+                            detailState.collectionKindLabel != "Offline Library" &&
+                            detailState.collectionKindLabel != strings.offlineLibrary
                     }
                     if (themeTokens.isBasic) {
                         dev.sonata.android.ui.screens.BasicDetailHeroHeader(
-                            title = state.collectionTitle.orEmpty(),
-                            subtitle = state.collectionSubtitle,
-                            kindLabel = state.collectionKindLabel,
-                            year = state.collectionYear,
-                            trackCount = state.collectionTracks.size,
-                            artworkUrl = state.collectionCoverUrl,
+                            title = detailState.collectionTitle.orEmpty(),
+                            subtitle = detailState.collectionSubtitle,
+                            kindLabel = detailState.collectionKindLabel,
+                            year = detailState.collectionYear,
+                            trackCount = detailState.collectionTracks.size,
+                            artworkUrl = detailState.collectionCoverUrl,
                             topInset = detailTopInset,
                             onPlayAll = onPlayAll,
                             isShuffleEnabled = isPlaylistShuffleEnabled,
                             onToggleShuffle = onTogglePlaylistShuffle,
-                            onDownloadAll = onDownloadAll?.takeIf { state.collectionTracks.isNotEmpty() },
+                            onDownloadAll = onDownloadAll?.takeIf { detailState.collectionTracks.isNotEmpty() || isSynced || isDownloading },
                             isDownloading = isDownloading,
+                            isSynced = isSynced,
                             allDownloaded = allDownloaded,
                             onMoreOptions = onMoreOptions,
                             onOpenArtist = subtitleArtist?.let { artist -> { onOpenArtist?.invoke(artist) } },
@@ -754,12 +546,12 @@ internal fun DetailScreen(
                         )
                     } else {
                         SonataSplitHeroHeader(
-                            title = state.collectionTitle.orEmpty(),
-                            subtitle = state.collectionSubtitle,
-                            kindLabel = state.collectionKindLabel,
-                            year = state.collectionYear,
-                            trackCount = state.collectionTracks.size,
-                            artworkUrl = state.collectionCoverUrl,
+                            title = detailState.collectionTitle.orEmpty(),
+                            subtitle = detailState.collectionSubtitle,
+                            kindLabel = detailState.collectionKindLabel,
+                            year = detailState.collectionYear,
+                            trackCount = detailState.collectionTracks.size,
+                            artworkUrl = detailState.collectionCoverUrl,
                             accentColor = palette.accent,
                             contentColor = palette.onBackground,
                             washColor = palette.wash,
@@ -767,8 +559,9 @@ internal fun DetailScreen(
                             onPlayAll = onPlayAll,
                             isShuffleEnabled = isPlaylistShuffleEnabled,
                             onToggleShuffle = onTogglePlaylistShuffle,
-                            onDownloadAll = onDownloadAll?.takeIf { state.collectionTracks.isNotEmpty() },
+                            onDownloadAll = onDownloadAll?.takeIf { detailState.collectionTracks.isNotEmpty() || isSynced || isDownloading },
                             isDownloading = isDownloading,
+                            isSynced = isSynced,
                             allDownloaded = allDownloaded,
                             onMoreOptions = onMoreOptions,
                             onOpenArtist = subtitleArtist?.let { artist -> { onOpenArtist?.invoke(artist) } },
@@ -776,7 +569,7 @@ internal fun DetailScreen(
                     }
                 }
 
-                if (isReordering && onMoveTrack != null && state.collectionTracks.isNotEmpty()) {
+                if (isReordering && onMoveTrack != null && detailState.collectionTracks.isNotEmpty()) {
                     item(key = "detail_reorder_banner", contentType = "reorder_banner") {
                         val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
                         Row(
@@ -821,9 +614,9 @@ internal fun DetailScreen(
                     }
                 }
 
-                if (state.loading && state.collectionTracks.isEmpty()) {
+                if (detailState.loading && detailState.collectionTracks.isEmpty()) {
                     detailSkeleton(trackRows = 8)
-                } else if (state.collectionTracks.isEmpty() && state.collectionBrowseId == SonataViewModel.DISLIKED_PLAYLIST_ID) {
+                } else if (detailState.collectionTracks.isEmpty() && detailState.collectionBrowseId == SonataViewModel.DISLIKED_PLAYLIST_ID) {
                     item(key = "detail_disliked_empty", contentType = "empty_message") {
                         val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
                         Column(
@@ -854,27 +647,27 @@ internal fun DetailScreen(
                         }
                     }
                 } else {
-                    val stableTrackKeys = buildList(state.collectionTracks.size) {
-                        val seen = HashMap<String, Int>(state.collectionTracks.size)
-                        for (t in state.collectionTracks) {
+                    val stableTrackKeys = buildList(detailState.collectionTracks.size) {
+                        val seen = HashMap<String, Int>(detailState.collectionTracks.size)
+                        for (t in detailState.collectionTracks) {
                             val occ = seen.getOrDefault(t.id, 0)
                             seen[t.id] = occ + 1
                             add(if (occ == 0) t.id else "${t.id}#$occ")
                         }
                     }
                     itemsIndexed(
-                        items = state.collectionTracks,
+                        items = detailState.collectionTracks,
                         key = { idx, _ -> stableTrackKeys[idx] },
                         contentType = { _, _ -> if (isReordering) "detail_track_reorder" else "detail_track" },
                     ) { idx, track ->
-                        val activeId = state.activeTrack?.id
+                        val activeId = activeTrackId
                         val current = activeId != null && track.id == activeId
                         if (isReordering && onMoveTrack != null) {
                             ReorderableDetailTrackRow(
                                 stableKey = stableTrackKeys[idx],
                                 track = track,
                                 index = idx,
-                                totalCount = state.collectionTracks.size,
+                                totalCount = detailState.collectionTracks.size,
                                 isCurrent = current,
                                 accentColor = palette.accent,
                                 primaryInk = if (themeTokens.isDark) Color.White else MaterialTheme.colorScheme.onBackground,
@@ -889,7 +682,7 @@ internal fun DetailScreen(
                                 CompactTrackRow(
                                     track = track,
                                     isCurrent = current,
-                                    isPlaying = current && state.isPlaying,
+                                    isPlaying = current && isPlaying,
                                     leadingIndex = idx + 1,
                                     onArtworkWash = themeTokens.isDark,
                                     accentColor = palette.accent,
@@ -908,15 +701,15 @@ internal fun DetailScreen(
                         }
                     }
 
-                    if (state.collectionTracks.isNotEmpty()) {
+                    if (detailState.collectionTracks.isNotEmpty()) {
                         item(key = "detail_footer", contentType = "detail_footer") {
-                            val totalMinutes = remember(state.collectionTracks) {
-                                val totalSecs = state.collectionTracks.sumOf { it.durationSecs?.toLong() ?: 0L }
+                            val totalMinutes = remember(detailState.collectionTracks) {
+                                val totalSecs = detailState.collectionTracks.sumOf { it.durationSecs?.toLong() ?: 0L }
                                 ((totalSecs + 30L) / 60L).coerceAtLeast(0L)
                             }
                             val detailStrings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-                            val summaryLine = remember(state.collectionTracks.size, totalMinutes, detailStrings) {
-                                detailStrings.tracksCountWithDuration(state.collectionTracks.size, totalMinutes)
+                            val summaryLine = remember(detailState.collectionTracks.size, totalMinutes, detailStrings) {
+                                detailStrings.tracksCountWithDuration(detailState.collectionTracks.size, totalMinutes)
                             }
                             Column(
                                 modifier = Modifier
@@ -924,7 +717,7 @@ internal fun DetailScreen(
                                     .padding(horizontal = PAGE_GUTTER, vertical = 20.dp),
                                 verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
-                                state.collectionYear?.takeIf { it.isNotBlank() }?.let { year ->
+                                detailState.collectionYear?.takeIf { it.isNotBlank() }?.let { year ->
                                     Text(
                                         text = year,
                                         style = MaterialTheme.typography.bodySmall,

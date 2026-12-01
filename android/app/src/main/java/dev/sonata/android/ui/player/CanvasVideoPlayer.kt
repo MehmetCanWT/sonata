@@ -51,6 +51,7 @@ import dev.sonata.android.data.CanvasMedia
 import dev.sonata.android.ui.components.ScrollActivityTracker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -58,11 +59,52 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
+import kotlin.coroutines.coroutineContext
 
 private const val TAG = "SonataCanvas"
+
+internal fun isSafePublicHttpsCanvasUrl(rawUrl: String): Boolean {
+    val parsed = runCatching { URL(rawUrl.trim()) }.getOrNull() ?: return false
+    if (!parsed.protocol.equals("https", ignoreCase = true)) return false
+    if (!parsed.userInfo.isNullOrEmpty()) return false
+    val host = parsed.host?.trim()?.removePrefix("[")?.removeSuffix("]")?.lowercase(Locale.ROOT).orEmpty()
+    if (host.isEmpty() || host == "localhost" || host.endsWith(".local")) return false
+    val ipv4Or6Literal = host.all { it in '0'..'9' || it == '.' } || host.contains(':')
+    if (ipv4Or6Literal) {
+        val addr = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return false
+        if (!isPublicRoutableAddress(addr)) return false
+    }
+    return true
+}
+
+private fun isPublicRoutableAddress(addr: InetAddress): Boolean {
+    if (addr.isAnyLocalAddress ||
+        addr.isLoopbackAddress ||
+        addr.isLinkLocalAddress ||
+        addr.isSiteLocalAddress ||
+        addr.isMulticastAddress
+    ) {
+        return false
+    }
+    val bytes = addr.address
+    if (bytes.size == 4) {
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        if (b0 == 0 || b0 == 127) return false
+        if (b0 == 100 && (b1 in 64..127)) return false
+        if (b0 == 169 && b1 == 254) return false
+        if (b0 == 192 && b1 == 0 && (bytes[2].toInt() and 0xFF) == 0) return false
+    } else if (bytes.size == 16) {
+        val first = bytes[0].toInt() and 0xFF
+        if ((first and 0xFE) == 0xFC) return false // ULA fc00::/7
+        if (first == 0xFE && ((bytes[1].toInt() and 0xC0) == 0x80)) return false // fe80::/10
+    }
+    return true
+}
 
 private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -103,7 +145,7 @@ object CanvasCache {
         val appContext = context.applicationContext
         val upstreamFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(CANVAS_PLAYER_UA)
-            .setAllowCrossProtocolRedirects(true)
+            .setAllowCrossProtocolRedirects(false)
             .setConnectTimeoutMs(6_000)
             .setReadTimeoutMs(10_000)
         val cacheFactory = CacheDataSource.Factory()
@@ -137,6 +179,7 @@ private object CanvasClipFileCache {
     private val downloadMutex = Mutex()
 
     suspend fun getOrDownloadMp4(context: Context, url: String): File? = withContext(Dispatchers.IO) {
+        if (!isSafePublicHttpsCanvasUrl(url)) return@withContext null
         val dir = File(context.applicationContext.cacheDir, DIR_NAME)
         if (!dir.exists() && !dir.mkdirs()) return@withContext null
 
@@ -157,20 +200,45 @@ private object CanvasClipFileCache {
             var conn: HttpURLConnection? = null
             try {
                 val started = System.currentTimeMillis()
-                conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 6_000
-                    readTimeout = 15_000
-                    instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", CANVAS_PLAYER_UA)
-                    setRequestProperty("Accept", "video/mp4,application/octet-stream,*/*")
+                var currentUrl = URL(url)
+                var redirects = 0
+                while (true) {
+                    coroutineContext.ensureActive()
+                    if (!isSafePublicHttpsCanvasUrl(currentUrl.toString())) {
+                        return@withLock null
+                    }
+                    val resolved = runCatching { InetAddress.getAllByName(currentUrl.host) }.getOrNull()
+                    if (resolved.isNullOrEmpty() || resolved.any { !isPublicRoutableAddress(it) }) {
+                        return@withLock null
+                    }
+                    conn = (currentUrl.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 6_000
+                        readTimeout = 15_000
+                        instanceFollowRedirects = false
+                        setRequestProperty("User-Agent", CANVAS_PLAYER_UA)
+                        setRequestProperty("Accept", "video/mp4,application/octet-stream,*/*")
+                    }
+                    val code = conn.responseCode
+                    if (code in 300..399) {
+                        val location = conn.getHeaderField("Location")
+                        conn.disconnect()
+                        conn = null
+                        if (location.isNullOrBlank() || redirects >= 5) {
+                            return@withLock null
+                        }
+                        currentUrl = URL(currentUrl, location)
+                        redirects++
+                        continue
+                    }
+                    if (code !in 200..299) {
+                        Log.w(TAG, "mp4 download HTTP $code")
+                        return@withLock null
+                    }
+                    break
                 }
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    Log.w(TAG, "mp4 download HTTP $code")
-                    return@withLock null
-                }
-                val declaredLen = conn.contentLengthLong
+                val activeConn = conn ?: return@withLock null
+                val declaredLen = activeConn.contentLengthLong
                 if (declaredLen > MAX_CLIP_BYTES) {
                     Log.w(TAG, "mp4 exceeds max clip size ($declaredLen bytes)")
                     return@withLock null
@@ -178,9 +246,10 @@ private object CanvasClipFileCache {
 
                 var total = 0L
                 val buf = ByteArray(16 * 1024)
-                conn.inputStream.use { input ->
+                activeConn.inputStream.use { input ->
                     FileOutputStream(tmp).use { output ->
                         while (true) {
+                            coroutineContext.ensureActive()
                             val read = input.read(buf)
                             if (read < 0) break
                             total += read
@@ -203,6 +272,9 @@ private object CanvasClipFileCache {
                 trimLru(dir)
                 Log.d(TAG, "mp4 cached ($total bytes in ${System.currentTimeMillis() - started}ms)")
                 target
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                tmp.delete()
+                throw ce
             } catch (e: Exception) {
                 tmp.delete()
                 Log.w(TAG, "mp4 download failed (${e.javaClass.simpleName})")
@@ -315,11 +387,12 @@ fun CanvasVideoSurface(
             if (!media.fallbackUrl.isNullOrBlank()) {
                 add(media.fallbackUrl)
             }
-        }.distinct()
+        }.filter(::isSafePublicHttpsCanvasUrl).distinct()
     }
+    if (candidateUrls.isEmpty()) return
 
     var candidateIndex by remember(candidateUrls) { mutableIntStateOf(0) }
-    val activeUrl = candidateUrls.getOrElse(candidateIndex) { media.url }
+    val activeUrl = candidateUrls.getOrElse(candidateIndex) { candidateUrls.first() }
     var retryAttempt by remember(activeUrl) { mutableIntStateOf(0) }
     var firstFrameRendered by remember(media) { mutableStateOf(false) }
     var videoAspect by remember(media) { mutableFloatStateOf(0f) }

@@ -228,22 +228,22 @@ interface SonataEngineGateway {
     suspend fun deleteAutomixModels(): AndroidAutomixModelsStatus
     suspend fun getCachedTrackAnalysis(trackId: String): AndroidTrackAnalysis?
     suspend fun saveTrackAnalysis(analysis: AndroidTrackAnalysis)
-    suspend fun computeBeatThisMel(monoPcm22050: List<Float>): AndroidBeatThisMel
+    suspend fun computeBeatThisMel(monoPcm22050Le: ByteArray): AndroidBeatThisMel
     suspend fun decodeBeatThisActivations(
         beatLogits: List<Float>,
         downbeatLogits: List<Float>,
     ): AndroidDecodedBeats
-    suspend fun computeUmxhqStftMag(stereoPcm44100: List<Float>): AndroidUmxhqStft
+    suspend fun computeUmxhqStftMag(stereoPcm44100Le: ByteArray): AndroidUmxhqStft
     suspend fun computeVocalActivityEnvelope(
-        mixMag: List<Float>,
-        vocalsMag: List<Float>,
+        mixMagLe: ByteArray,
+        vocalsMagLe: ByteArray,
         frames: UInt,
         channels: UInt,
         freqBins: UInt,
         hopSecs: Double,
     ): List<Float>
     suspend fun computeIntroOutroAndRms(
-        monoPcm22050: List<Float>,
+        monoPcm22050Le: ByteArray,
         vocalActivity: List<Float>,
         durationSecs: Double,
     ): AndroidIntroOutroAndRms
@@ -649,27 +649,27 @@ class NativeSonataEngineGateway(
     override suspend fun saveTrackAnalysis(analysis: AndroidTrackAnalysis) =
         engine.saveTrackAnalysis(analysis)
 
-    override suspend fun computeBeatThisMel(monoPcm22050: List<Float>): AndroidBeatThisMel =
-        engine.computeBeatThisMel(monoPcm22050)
+    override suspend fun computeBeatThisMel(monoPcm22050Le: ByteArray): AndroidBeatThisMel =
+        engine.computeBeatThisMel(monoPcm22050Le)
 
     override suspend fun decodeBeatThisActivations(
         beatLogits: List<Float>,
         downbeatLogits: List<Float>,
     ): AndroidDecodedBeats = engine.decodeBeatThisActivations(beatLogits, downbeatLogits)
 
-    override suspend fun computeUmxhqStftMag(stereoPcm44100: List<Float>): AndroidUmxhqStft =
-        engine.computeUmxhqStftMag(stereoPcm44100)
+    override suspend fun computeUmxhqStftMag(stereoPcm44100Le: ByteArray): AndroidUmxhqStft =
+        engine.computeUmxhqStftMag(stereoPcm44100Le)
 
     override suspend fun computeVocalActivityEnvelope(
-        mixMag: List<Float>,
-        vocalsMag: List<Float>,
+        mixMagLe: ByteArray,
+        vocalsMagLe: ByteArray,
         frames: UInt,
         channels: UInt,
         freqBins: UInt,
         hopSecs: Double,
     ): List<Float> = engine.computeVocalActivityEnvelope(
-        mixMag = mixMag,
-        vocalsMag = vocalsMag,
+        mixMagLe = mixMagLe,
+        vocalsMagLe = vocalsMagLe,
         frames = frames,
         channels = channels,
         freqBins = freqBins,
@@ -677,11 +677,11 @@ class NativeSonataEngineGateway(
     )
 
     override suspend fun computeIntroOutroAndRms(
-        monoPcm22050: List<Float>,
+        monoPcm22050Le: ByteArray,
         vocalActivity: List<Float>,
         durationSecs: Double,
     ): AndroidIntroOutroAndRms = engine.computeIntroOutroAndRms(
-        monoPcm22050 = monoPcm22050,
+        monoPcm22050Le = monoPcm22050Le,
         vocalActivity = vocalActivity,
         durationSecs = durationSecs,
     )

@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -849,7 +850,7 @@ private fun ServerBrowserContent(
                             modifier = Modifier.padding(vertical = 4.dp),
                         )
                     }
-                    items(tracks, key = { "srv_trk_${it.id}" }) { track ->
+                    itemsIndexed(tracks, key = { idx, tr -> "srv_trk_${idx}_${tr.id}" }) { _, track ->
                         ServerTrackRow(
                             track = track,
                             isCurrent = activeTrackId == track.id,
@@ -870,7 +871,7 @@ private fun ServerBrowserContent(
                             modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                         )
                     }
-                    items(albums, key = { "srv_alb_${it.id}" }) { album ->
+                    itemsIndexed(albums, key = { idx, alb -> "srv_alb_${idx}_${alb.id}" }) { _, album ->
                         ServerCardRow(
                             card = album,
                             cardBg = cardBg,
@@ -889,7 +890,7 @@ private fun ServerBrowserContent(
                             modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                         )
                     }
-                    items(playlists, key = { "srv_pl_${it.id}" }) { card ->
+                    itemsIndexed(playlists, key = { idx, pl -> "srv_pl_${idx}_${pl.id}" }) { _, card ->
                         ServerCardRow(
                             card = card,
                             cardBg = cardBg,
@@ -947,7 +948,7 @@ private fun ServerBrowserContent(
                         }
                     }
                 }
-                items(browserState.artistAlbums, key = { "srv_art_alb_${it.id}" }) { album ->
+                itemsIndexed(browserState.artistAlbums, key = { idx, alb -> "srv_art_alb_${idx}_${alb.id}" }) { _, album ->
                     ServerCardRow(
                         card = album,
                         cardBg = cardBg,
@@ -1010,7 +1011,7 @@ private fun ServerBrowserContent(
                                 )
                             }
                         }
-                        items(browserState.webdavFolders, key = { "smb_dir_${it.id}" }) { folder ->
+                        itemsIndexed(browserState.webdavFolders, key = { idx, f -> "smb_dir_${idx}_${f.id}" }) { _, folder ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1043,7 +1044,7 @@ private fun ServerBrowserContent(
                                 )
                             }
                         }
-                        items(browserState.webdavTracks, key = { "smb_trk_${it.id}" }) { track ->
+                        itemsIndexed(browserState.webdavTracks, key = { idx, tr -> "smb_trk_${idx}_${tr.id}" }) { _, track ->
                             ServerTrackRow(
                                 track = track,
                                 isCurrent = activeTrackId == track.id,
@@ -1075,7 +1076,7 @@ private fun ServerBrowserContent(
                                 Text(s.emptyServerSection, color = secondaryText, modifier = Modifier.padding(16.dp))
                             }
                         }
-                        items(albumRows, key = { row -> "smb_alb_row_${row.joinToString("_") { it.id }}" }) { pair ->
+                        itemsIndexed(albumRows, key = { idx, row -> "smb_alb_row_${idx}_${row.joinToString("_") { it.id }}" }) { _, pair ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1116,7 +1117,7 @@ private fun ServerBrowserContent(
                                 Text(s.emptyServerSection, color = secondaryText, modifier = Modifier.padding(16.dp))
                             }
                         }
-                        items(browserState.artists, key = { "smb_art_${it.id}" }) { artist ->
+                        itemsIndexed(browserState.artists, key = { idx, art -> "smb_art_${idx}_${art.id}" }) { _, artist ->
                             ServerCardRow(
                                 card = artist,
                                 cardBg = cardBg,
@@ -1195,7 +1196,7 @@ private fun ServerBrowserContent(
                             Text(s.emptyServerSection, color = secondaryText, modifier = Modifier.padding(16.dp))
                         }
                     }
-                    items(albumRows, key = { row -> "alb_row_${row.joinToString("_") { it.id }}" }) { pair ->
+                    itemsIndexed(albumRows, key = { idx, row -> "alb_row_${idx}_${row.joinToString("_") { it.id }}" }) { _, pair ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1224,7 +1225,7 @@ private fun ServerBrowserContent(
                             Text(s.emptyServerSection, color = secondaryText, modifier = Modifier.padding(16.dp))
                         }
                     }
-                    items(browserState.playlists, key = { "srv_pl_${it.id}" }) { pl ->
+                    itemsIndexed(browserState.playlists, key = { idx, pl -> "srv_pl_${idx}_${pl.id}" }) { _, pl ->
                         ServerCardRow(
                             card = AndroidHomeCard(
                                 kind = AndroidHomeCardKind.PLAYLIST,
@@ -1248,7 +1249,7 @@ private fun ServerBrowserContent(
                             Text(s.emptyServerSection, color = secondaryText, modifier = Modifier.padding(16.dp))
                         }
                     }
-                    items(browserState.artists, key = { "srv_art_${it.id}" }) { artist ->
+                    itemsIndexed(browserState.artists, key = { idx, art -> "srv_art_${idx}_${art.id}" }) { _, artist ->
                         ServerCardRow(
                             card = artist,
                             cardBg = cardBg,

@@ -14,11 +14,11 @@ export interface SiteStrings {
     github: string;
     openMenu: string;
     closeMenu: string;
+    primaryNavLabel: string;
+    mobileNavLabel: string;
     menuTitle: string;
     menuDescription: string;
     toggleTheme: string;
-    darkLabel: string;
-    lightLabel: string;
     switchLanguage: string;
   };
   hero: {
@@ -66,6 +66,14 @@ export interface SiteStrings {
     lead: string;
     diagramTitle: string;
     diagramSubtitle: string;
+    coreStackSummary: string;
+    diagramSvg: {
+      desktopTui: string;
+      androidApp: string;
+      runtime: string;
+      androidFfi: string;
+      core: string;
+    };
     diagramNodes: {
       tui: string;
       desktop: string;
@@ -110,6 +118,10 @@ export interface SiteStrings {
       tuiInstallLabel: string;
       packagesTitle: string;
       packagesNote: string;
+      appImageLabel: string;
+      debLabel: string;
+      rpmLabel: string;
+      tarballLabel: string;
       tuiFlagHint: string;
       distrosLabel: string;
       distrosItems: Array<{ label: string; detail: string; href: string }>;

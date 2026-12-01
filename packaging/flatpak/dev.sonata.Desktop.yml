@@ -26,7 +26,8 @@ finish-args:
   - --talk-name=org.freedesktop.Notifications
   - --talk-name=org.kde.StatusNotifierWatcher
 
-  # Local Discord Rich Presence IPC socket
+  # Local Discord Rich Presence IPC socket (host + Flatpak Discord)
+  - --filesystem=xdg-run/discord-ipc-0
   - --filesystem=xdg-run/app/com.discordapp.Discord:create
 
   # Read-only access to the user's Music folder for Local Music scanning
@@ -79,6 +80,25 @@ modules:
         url: https://github.com/mpv-player/mpv/archive/refs/tags/v0.39.0.tar.gz
         sha256: 2ca92437affb62c2b559b4419ea4785c70d023590500e8a52e95ea3ab4554683
 
+  - name: ffmpeg
+    cleanup:
+      - /include
+      - /lib/pkgconfig
+      - /lib/*.a
+      - /share/ffmpeg
+    config-opts:
+      - --disable-shared
+      - --enable-static
+      - --disable-programs
+      - --enable-ffmpeg
+      - --disable-doc
+      - --disable-x86asm
+      - --enable-gnutls
+    sources:
+      - type: archive
+        url: https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz
+        sha256: de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f
+
   - name: yt-dlp
     buildsystem: simple
     build-commands:
@@ -95,10 +115,13 @@ modules:
       append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/node22/bin
       env:
         CARGO_HOME: /run/build/sonata/cargo
+        npm_config_cache: /run/build/sonata/flatpak-node/npm-cache
+        npm_config_offline: "true"
     build-commands:
-      - npm --prefix desktop-ui ci --offline || npm --prefix desktop-ui run build
+      - npm --prefix desktop-ui ci --offline
       - npm --prefix desktop-ui run build
       - cargo --offline build --release --locked -p sonata-desktop -p sonata-tui
+      - install -Dm755 /usr/lib/sdk/node22/bin/node /app/bin/node
       - install -Dm755 target/release/sonata-desktop /app/bin/sonata-desktop
       - install -Dm755 target/release/sonata /app/bin/sonata
       - install -Dm644 assets/sonata-desktop.desktop /app/share/applications/dev.sonata.Desktop.desktop
@@ -110,5 +133,7 @@ modules:
     sources:
       - type: dir
         path: ../..
-      # For offline Flathub submissions, generate cargo-sources.json with flatpak-cargo-generator.py
-      # and include it here alongside the release tarball source.
+      # For offline Flathub submissions:
+      # 1. Generate cargo-sources.json with ./scripts/generate-flatpak-cargo-sources.sh
+      # 2. Generate node-sources.json with flatpak-node-generator npm desktop-ui/package-lock.json -o packaging/flatpak/node-sources.json
+      # 3. Replace the local type: dir source above with the tagged release archive + cargo-sources.json + node-sources.json.

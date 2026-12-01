@@ -12,8 +12,8 @@ pub mod session;
 pub use dual_deck::DualDeckMpvDriver;
 pub use mpv::{AudioOutputDevice, MpvAudioParams, MpvController, MpvEvent};
 pub use session::{
-    AudioPipelineTelemetry, MixingState, NoopAudioDriver, PlaybackAudioDriver, PlaybackProgress,
-    PlaybackSession, PlaybackSessionConfig, PlaybackSessionHandle, PlaybackStreamSource,
-    PrecacheNotice, SessionClosed, SessionCommand, SessionEvent, SessionPolicy, ShutdownReport,
-    SESSION_COMMAND_CAPACITY, SESSION_EVENT_CAPACITY,
+    AudioPipelineTelemetry, MixingState, NoopAudioDriver, PlaybackAudioDriver, PlaybackErrorBadge,
+    PlaybackProgress, PlaybackSession, PlaybackSessionConfig, PlaybackSessionHandle,
+    PlaybackStreamSource, PrecacheNotice, QueueStatusNotice, SessionClosed, SessionCommand,
+    SessionEvent, SessionPolicy, ShutdownReport, SESSION_COMMAND_CAPACITY, SESSION_EVENT_CAPACITY,
 };

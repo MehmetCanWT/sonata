@@ -23,11 +23,24 @@ use tokio::io::AsyncWriteExt as _;
 
 /// Static GitHub Release tag hosting verified Automix ONNX models and manifest JSON.
 pub const AUTOMIX_MODELS_RELEASE_TAG: &str = "automix-models-v1";
+/// Base HTTPS URL for the Automix ONNX GitHub Release assets.
+pub const AUTOMIX_MODELS_RELEASE_BASE_URL: &str =
+    "https://github.com/MehmetCanWT/sonata/releases/download/automix-models-v1";
 /// Manifest filename published alongside the quantized ONNX assets.
 pub const AUTOMIX_MODELS_MANIFEST_FILENAME: &str = "automix-models-manifest.json";
 /// Default HTTPS URL for the Automix ONNX release manifest.
 pub const AUTOMIX_MODELS_MANIFEST_URL: &str =
     "https://github.com/MehmetCanWT/sonata/releases/download/automix-models-v1/automix-models-manifest.json";
+/// Stable typed error code emitted when the Automix ONNX GitHub Release returns HTTP 404.
+pub const AUTOMIX_MODELS_RELEASE_MISSING_CODE: &str = "automix_models_release_missing";
+
+/// Builds the canonical GitHub Release download URL for an Automix ONNX asset filename.
+pub fn automix_model_download_url(filename: &str) -> String {
+    format!(
+        "{AUTOMIX_MODELS_RELEASE_BASE_URL}/{}",
+        filename.trim_start_matches('/')
+    )
+}
 
 /// Canonical filename for the quantized `CPJKU/beat_this` model.
 pub const BEAT_THIS_MODEL_FILENAME: &str = "beat_this_final0_q8.onnx";
@@ -37,6 +50,8 @@ pub const UMXHQ_VOCALS_MODEL_FILENAME: &str = "vocals_umxhq_int8.onnx";
 const STREAM_BUF_BYTES: usize = 64 * 1024;
 const MANIFEST_TIMEOUT_SECS: u64 = 15;
 const MODEL_DOWNLOAD_TIMEOUT_SECS: u64 = 300;
+const MAX_MANIFEST_BYTES: usize = 256 * 1024;
+const MAX_MODEL_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
 static STAGED_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 struct StagedPathGuard {
@@ -57,7 +72,14 @@ impl StagedPathGuard {
 impl Drop for StagedPathGuard {
     fn drop(&mut self) {
         if self.armed {
-            let _ = fs::remove_file(&self.path);
+            let path = std::mem::take(&mut self.path);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || {
+                    let _ = fs::remove_file(&path);
+                });
+            } else {
+                let _ = fs::remove_file(&path);
+            }
         }
     }
 }
@@ -333,17 +355,60 @@ pub fn verify_and_commit_staged_model(
     result
 }
 
+fn is_allowed_automix_url(parsed: &reqwest::Url) -> bool {
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed
+        .host_str()
+        .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+    else {
+        return false;
+    };
+    if host == "github.com" {
+        return parsed
+            .path()
+            .to_ascii_lowercase()
+            .starts_with("/mehmetcanwt/sonata/");
+    }
+    matches!(
+        host.as_str(),
+        "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+            | "github-releases.githubusercontent.com"
+            | "raw.githubusercontent.com"
+    )
+}
+
 fn validate_https_url(raw: &str) -> Result<reqwest::Url, CoreError> {
     let parsed = reqwest::Url::parse(raw.trim()).map_err(|err| {
         CoreError::invalid_response("automix-models", format!("invalid download URL: {err}"))
     })?;
-    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+    if !is_allowed_automix_url(&parsed) {
         return Err(CoreError::invalid_response(
             "automix-models",
-            "automix model and manifest URLs must use https://",
+            "automix model and manifest URLs must use official Sonata HTTPS release hosts without embedded credentials",
         ));
     }
     Ok(parsed)
+}
+
+fn automix_download_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 || !is_allowed_automix_url(attempt.url()) {
+                    attempt.stop()
+                } else {
+                    attempt.follow()
+                }
+            }))
+            .timeout(Duration::from_secs(MODEL_DOWNLOAD_TIMEOUT_SECS))
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
 }
 
 fn validate_manifest(manifest: &AutomixModelsManifest) -> Result<(), CoreError> {
@@ -386,7 +451,6 @@ fn validate_manifest(manifest: &AutomixModelsManifest) -> Result<(), CoreError> 
 /// Fetches the Automix model manifest over HTTPS, streams each model into a `0o600` temp file,
 /// verifies its SHA-256 digest and byte size, and atomically installs both ONNX models.
 pub async fn download_automix_models(
-    http: &reqwest::Client,
     models_dir: &Path,
     manifest_url: Option<&str>,
 ) -> Result<AutomixModelsStatus, CoreError> {
@@ -402,22 +466,45 @@ pub async fn download_automix_models(
             ))
         })?;
 
-    let user_agent = format!("sonata/{}", env!("CARGO_PKG_VERSION"));
-    let manifest_resp = http
+    let client = automix_download_client();
+    let user_agent = crate::SONATA_USER_AGENT;
+    let manifest_resp = client
         .get(url)
-        .header("User-Agent", &user_agent)
+        .header("User-Agent", user_agent)
         .timeout(Duration::from_secs(MANIFEST_TIMEOUT_SECS))
         .send()
         .await
-        .map_err(|err| CoreError::io(format!("automix manifest fetch failed: {err}")))?
-        .error_for_status()
         .map_err(|err| {
-            CoreError::invalid_response("automix-models", format!("manifest HTTP error: {err}"))
+            CoreError::io(format!(
+                "automix manifest fetch failed: {}",
+                err.without_url()
+            ))
         })?;
+    let manifest_status = manifest_resp.status();
+    if manifest_status == reqwest::StatusCode::NOT_FOUND {
+        return Err(CoreError::not_found(AUTOMIX_MODELS_RELEASE_MISSING_CODE));
+    }
+    if !manifest_status.is_success() {
+        return Err(CoreError::invalid_response(
+            "automix-models",
+            format!(
+                "manifest HTTP {} ({})",
+                manifest_status.as_u16(),
+                manifest_status.canonical_reason().unwrap_or("error")
+            ),
+        ));
+    }
 
-    let manifest: AutomixModelsManifest = manifest_resp.json().await.map_err(|err| {
-        CoreError::invalid_response("automix-models", format!("invalid manifest JSON: {err}"))
-    })?;
+    let manifest_bytes = crate::providers::read_response_bytes_limited(
+        manifest_resp,
+        MAX_MANIFEST_BYTES,
+        "automix-models",
+    )
+    .await?;
+    let manifest: AutomixModelsManifest =
+        serde_json::from_slice(&manifest_bytes).map_err(|err| {
+            CoreError::invalid_response("automix-models", format!("invalid manifest JSON: {err}"))
+        })?;
     validate_manifest(&manifest)?;
 
     for kind in AutomixModelKind::all() {
@@ -444,30 +531,64 @@ pub async fn download_automix_models(
         }
 
         let download_url = validate_https_url(&entry.url)?;
-        let mut response = match http
+        let max_allowed_bytes = if entry.size_bytes > 0 {
+            entry.size_bytes.min(MAX_MODEL_DOWNLOAD_BYTES)
+        } else {
+            MAX_MODEL_DOWNLOAD_BYTES
+        };
+        let mut response = client
             .get(download_url)
-            .header("User-Agent", &user_agent)
+            .header("User-Agent", user_agent)
             .timeout(Duration::from_secs(MODEL_DOWNLOAD_TIMEOUT_SECS))
             .send()
             .await
-            .and_then(|r| r.error_for_status())
+            .map_err(|err| {
+                CoreError::io(format!(
+                    "failed downloading {}: {}",
+                    kind.filename(),
+                    err.without_url()
+                ))
+            })?;
+        let download_status = response.status();
+        if download_status == reqwest::StatusCode::NOT_FOUND {
+            return Err(CoreError::not_found(AUTOMIX_MODELS_RELEASE_MISSING_CODE));
+        }
+        if !download_status.is_success() {
+            return Err(CoreError::invalid_response(
+                "automix-models",
+                format!(
+                    "{} HTTP {} ({})",
+                    kind.filename(),
+                    download_status.as_u16(),
+                    download_status.canonical_reason().unwrap_or("error")
+                ),
+            ));
+        }
+        if response
+            .content_length()
+            .is_some_and(|len| len > max_allowed_bytes)
         {
-            Ok(resp) => resp,
-            Err(err) => {
-                return Err(CoreError::io(format!(
-                    "failed downloading {}: {err}",
-                    kind.filename()
-                )));
-            }
-        };
+            return Err(CoreError::invalid_response(
+                "automix-models",
+                format!("{} exceeds maximum allowed size", kind.filename()),
+            ));
+        }
 
         let mut file = create_private_async(&staged_path).await?;
+        let mut written_bytes: u64 = 0;
 
         while let Some(chunk) = response
             .chunk()
             .await
             .map_err(|err| CoreError::io(format!("stream read error: {err}")))?
         {
+            written_bytes = written_bytes.saturating_add(chunk.len() as u64);
+            if written_bytes > max_allowed_bytes {
+                return Err(CoreError::invalid_response(
+                    "automix-models",
+                    format!("{} download exceeded byte limit", kind.filename()),
+                ));
+            }
             file.write_all(&chunk)
                 .await
                 .map_err(|err| CoreError::io(format!("staged write error: {err}")))?;
@@ -632,9 +753,7 @@ mod tests {
     #[tokio::test]
     async fn rejects_non_https_manifest_urls_and_validates_manifest_schema() {
         let dir = temp_models_dir("manifest_schema");
-        let client = reqwest::Client::new();
         let err = download_automix_models(
-            &client,
             &dir,
             Some("http://example.com/automix-models-manifest.json"),
         )
@@ -692,6 +811,10 @@ mod tests {
             assert!(dropped_part.is_file());
             let _ = &mut guard;
         }
+        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        while dropped_part.exists() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         assert!(
             !dropped_part.exists(),
             "armed StagedPathGuard must remove staged .part file on drop/cancellation"
@@ -714,5 +837,23 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn canonical_automix_urls_match_release_tag_and_missing_code_is_stable() {
+        assert_eq!(
+            automix_model_download_url(AUTOMIX_MODELS_MANIFEST_FILENAME),
+            AUTOMIX_MODELS_MANIFEST_URL
+        );
+        assert_eq!(
+            automix_model_download_url(BEAT_THIS_MODEL_FILENAME),
+            format!(
+                "https://github.com/MehmetCanWT/sonata/releases/download/{AUTOMIX_MODELS_RELEASE_TAG}/{BEAT_THIS_MODEL_FILENAME}"
+            )
+        );
+        assert_eq!(
+            AUTOMIX_MODELS_RELEASE_MISSING_CODE,
+            "automix_models_release_missing"
+        );
     }
 }

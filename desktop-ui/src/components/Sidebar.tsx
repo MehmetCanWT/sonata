@@ -20,9 +20,11 @@ import {
   TrendingUp,
   User,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { ArtworkImage } from "@/components/ArtworkImage";
 import { getStrings } from "@/lib/i18n";
+import { createDebouncedCallback } from "@/lib/timing";
 import { cn } from "@/lib/utils";
 import { type LibrarySection, useSonataStore } from "@/store/useSonataStore";
 import type { NavTargetDto } from "@/types/sonata";
@@ -32,8 +34,32 @@ function isActiveNav(active: NavTargetDto, kind: NavTargetDto["kind"]): boolean 
 }
 
 export function Sidebar() {
-  const snapshot = useSonataStore((s) => s.snapshot);
-  const settings = useSonataStore((s) => s.settings);
+  const {
+    language,
+    activeNav,
+    personalOnlyMode,
+    signedInBrowser,
+    playlistId,
+    ytmPlaylists,
+    personalPlaylists,
+    userAvatarPath,
+    userProfile,
+  } = useSonataStore(
+    useShallow((s) => ({
+      language: s.snapshot.config.language,
+      activeNav: s.snapshot.active_nav,
+      personalOnlyMode: s.snapshot.config.personal_only_mode,
+      signedInBrowser: s.snapshot.signed_in_browser,
+      playlistId: s.snapshot.playlist_id,
+      ytmPlaylists: s.snapshot.ytm_playlists,
+      personalPlaylists: s.snapshot.personal_playlists,
+      userAvatarPath: s.snapshot.user_avatar_path,
+      userProfile: s.snapshot.user_profile,
+    })),
+  );
+  const pinnedCollectionsCount = useSonataStore(
+    (s) => s.settings.pinned_collections.length,
+  );
   const platform = useSonataStore((s) => s.platform);
   const librarySection = useSonataStore((s) => s.librarySection);
   const navigate = useSonataStore((s) => s.navigate);
@@ -45,7 +71,17 @@ export function Sidebar() {
   const [playlistsExpanded, setPlaylistsExpanded] = useState(true);
   const [searchDraft, setSearchDraft] = useState("");
 
-  const t = getStrings(snapshot.config.language);
+  const t = getStrings(language);
+
+  const debouncedSuggest = useMemo(
+    () =>
+      createDebouncedCallback((q: string) => {
+        void dispatch({ type: "FetchSearchSuggestions", query: q });
+      }, 200),
+    [dispatch],
+  );
+
+  useEffect(() => () => debouncedSuggest.cancel(), [debouncedSuggest]);
 
   const openLibrarySection = (section: LibrarySection) => {
     setLibrarySection(section);
@@ -55,6 +91,7 @@ export function Sidebar() {
   const submitSearch = (e: React.FormEvent) => {
     e.preventDefault();
     const q = searchDraft.trim();
+    debouncedSuggest.cancel();
     if (!q) {
       void navigate({ kind: "Search" });
       return;
@@ -87,13 +124,16 @@ export function Sidebar() {
             type="text"
             value={searchDraft}
             onChange={(e) => {
-              setSearchDraft(e.target.value);
-              if (e.target.value.trim().length > 1) {
-                void dispatch({ type: "FetchSearchSuggestions", query: e.target.value });
+              const next = e.target.value;
+              setSearchDraft(next);
+              if (next.trim().length > 1) {
+                debouncedSuggest.call(next);
+              } else {
+                debouncedSuggest.cancel();
               }
             }}
             onFocus={() => {
-              if (snapshot.active_nav.kind !== "Search") {
+              if (activeNav.kind !== "Search") {
                 void navigate({ kind: "Search" });
               }
             }}
@@ -109,7 +149,7 @@ export function Sidebar() {
           <button
             type="button"
             onClick={() => void navigate({ kind: "Home" })}
-            className={navItemClass(isActiveNav(snapshot.active_nav, "Home"))}
+            className={navItemClass(isActiveNav(activeNav, "Home"))}
           >
             <Home className="h-4 w-4 text-[var(--accent)]" />
             <span>{t.home}</span>
@@ -117,7 +157,7 @@ export function Sidebar() {
           <button
             type="button"
             onClick={() => void navigate({ kind: "Explore" })}
-            className={navItemClass(isActiveNav(snapshot.active_nav, "Explore"))}
+            className={navItemClass(isActiveNav(activeNav, "Explore"))}
           >
             <LayoutGrid className="h-4 w-4" />
             <span>{t.explore}</span>
@@ -125,7 +165,7 @@ export function Sidebar() {
           <button
             type="button"
             onClick={() => void navigate({ kind: "Radio" })}
-            className={navItemClass(isActiveNav(snapshot.active_nav, "Radio"))}
+            className={navItemClass(isActiveNav(activeNav, "Radio"))}
           >
             <Radio className="h-4 w-4" />
             <span>{t.radio}</span>
@@ -133,7 +173,7 @@ export function Sidebar() {
           <button
             type="button"
             onClick={() => void navigate({ kind: "History" })}
-            className={navItemClass(isActiveNav(snapshot.active_nav, "History"))}
+            className={navItemClass(isActiveNav(activeNav, "History"))}
           >
             <Clock className="h-4 w-4" />
             <span>{t.history}</span>
@@ -141,7 +181,7 @@ export function Sidebar() {
           <button
             type="button"
             onClick={() => void navigate({ kind: "Stats" })}
-            className={navItemClass(isActiveNav(snapshot.active_nav, "Stats"))}
+            className={navItemClass(isActiveNav(activeNav, "Stats"))}
           >
             <TrendingUp className="h-4 w-4" />
             <span>{t.stats}</span>
@@ -168,14 +208,14 @@ export function Sidebar() {
                 type="button"
                 onClick={() => openLibrarySection("pins")}
                 className={navItemClass(
-                  snapshot.active_nav.kind === "Library" && librarySection === "pins",
+                  activeNav.kind === "Library" && librarySection === "pins",
                 )}
               >
                 <Pin className="h-3.5 w-3.5" />
                 <span className="truncate">{t.pins}</span>
-                {settings.pinned_collections.length > 0 && (
+                {pinnedCollectionsCount > 0 && (
                   <span className="ml-auto text-[11px] text-[var(--ink-muted)] tabular-nums">
-                    {settings.pinned_collections.length}
+                    {pinnedCollectionsCount}
                   </span>
                 )}
               </button>
@@ -183,7 +223,7 @@ export function Sidebar() {
                 type="button"
                 onClick={() => openLibrarySection("recent")}
                 className={navItemClass(
-                  snapshot.active_nav.kind === "Library" && librarySection === "recent",
+                  activeNav.kind === "Library" && librarySection === "recent",
                 )}
               >
                 <Compass className="h-3.5 w-3.5" />
@@ -193,7 +233,7 @@ export function Sidebar() {
                 type="button"
                 onClick={() => openLibrarySection("songs")}
                 className={navItemClass(
-                  snapshot.active_nav.kind === "Library" && librarySection === "songs",
+                  activeNav.kind === "Library" && librarySection === "songs",
                 )}
               >
                 <Music2 className="h-3.5 w-3.5" />
@@ -203,7 +243,7 @@ export function Sidebar() {
                 type="button"
                 onClick={() => openLibrarySection("albums")}
                 className={navItemClass(
-                  snapshot.active_nav.kind === "Library" && librarySection === "albums",
+                  activeNav.kind === "Library" && librarySection === "albums",
                 )}
               >
                 <Disc3 className="h-3.5 w-3.5" />
@@ -213,7 +253,7 @@ export function Sidebar() {
                 type="button"
                 onClick={() => openLibrarySection("artists")}
                 className={navItemClass(
-                  snapshot.active_nav.kind === "Library" && librarySection === "artists",
+                  activeNav.kind === "Library" && librarySection === "artists",
                 )}
               >
                 <Mic2 className="h-3.5 w-3.5" />
@@ -223,7 +263,7 @@ export function Sidebar() {
                 type="button"
                 onClick={() => openLibrarySection("downloads")}
                 className={navItemClass(
-                  snapshot.active_nav.kind === "Library" && librarySection === "downloads",
+                  activeNav.kind === "Library" && librarySection === "downloads",
                 )}
               >
                 <Download className="h-3.5 w-3.5" />
@@ -233,7 +273,7 @@ export function Sidebar() {
                 type="button"
                 onClick={() => openLibrarySection("local_servers")}
                 className={navItemClass(
-                  snapshot.active_nav.kind === "Library" && librarySection === "local_servers",
+                  activeNav.kind === "Library" && librarySection === "local_servers",
                 )}
               >
                 <FolderOpen className="h-3.5 w-3.5" />
@@ -264,7 +304,7 @@ export function Sidebar() {
                 onClick={() =>
                   setModal({
                     type: "createPlaylist",
-                    kind: snapshot.signed_in_browser && !snapshot.config.personal_only_mode
+                    kind: signedInBrowser && !personalOnlyMode
                       ? "ytm"
                       : "personal",
                   })
@@ -278,13 +318,13 @@ export function Sidebar() {
                 type="button"
                 onClick={() => openLibrarySection("all_playlists")}
                 className={navItemClass(
-                  snapshot.active_nav.kind === "Library" && librarySection === "all_playlists",
+                  activeNav.kind === "Library" && librarySection === "all_playlists",
                 )}
               >
                 <ListMusic className="h-3.5 w-3.5" />
                 <span className="truncate">{t.allPlaylists}</span>
               </button>
-              {snapshot.ytm_playlists
+              {ytmPlaylists
                 .filter((p) => p.id === "VLLM" || p.id === "LM")
                 .map((pl) => (
                   <button
@@ -301,7 +341,7 @@ export function Sidebar() {
                       })
                     }
                     className={navItemClass(
-                      snapshot.active_nav.kind === "Playlist" && snapshot.playlist_id === pl.id,
+                      activeNav.kind === "Playlist" && playlistId === pl.id,
                     )}
                   >
                     <Heart className="h-3.5 w-3.5 text-[var(--accent)]" />
@@ -309,7 +349,7 @@ export function Sidebar() {
                   </button>
                 ))}
 
-              {snapshot.personal_playlists.map((pl) => (
+              {personalPlaylists.map((pl) => (
                 <button
                   key={pl.id}
                   type="button"
@@ -323,7 +363,7 @@ export function Sidebar() {
                     })
                   }
                   className={navItemClass(
-                    snapshot.active_nav.kind === "Playlist" && snapshot.playlist_id === pl.id,
+                    activeNav.kind === "Playlist" && playlistId === pl.id,
                   )}
                 >
                   <ListMusic className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
@@ -331,7 +371,7 @@ export function Sidebar() {
                 </button>
               ))}
 
-              {snapshot.ytm_playlists
+              {ytmPlaylists
                 .filter((p) => p.id !== "VLLM" && p.id !== "LM")
                 .map((pl) => (
                   <button
@@ -348,7 +388,7 @@ export function Sidebar() {
                       })
                     }
                     className={navItemClass(
-                      snapshot.active_nav.kind === "Playlist" && snapshot.playlist_id === pl.id,
+                      activeNav.kind === "Playlist" && playlistId === pl.id,
                     )}
                   >
                     <ListMusic className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
@@ -366,15 +406,15 @@ export function Sidebar() {
           <button
             type="button"
             onClick={() =>
-              snapshot.signed_in_browser
+              signedInBrowser
                 ? void navigate({ kind: "Settings" })
                 : setModal({ type: "login" })
             }
             className="flex flex-1 min-w-0 items-center gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)] transition-colors"
           >
-            {snapshot.user_avatar_path || snapshot.user_profile?.avatar_url ? (
+            {userAvatarPath || userProfile?.avatar_url ? (
               <ArtworkImage
-                src={snapshot.user_avatar_path || snapshot.user_profile?.avatar_url}
+                src={userAvatarPath || userProfile?.avatar_url}
                 alt={t.accountAvatar}
                 className="h-6 w-6"
                 rounded="rounded-full"
@@ -385,8 +425,8 @@ export function Sidebar() {
               </div>
             )}
             <span className="truncate text-xs font-medium text-[var(--ink-primary)]">
-              {snapshot.user_profile?.name ||
-                (snapshot.signed_in_browser ? snapshot.signed_in_browser : t.signIn)}
+              {userProfile?.name ||
+                (signedInBrowser ? signedInBrowser : t.signIn)}
             </span>
           </button>
 
@@ -396,7 +436,7 @@ export function Sidebar() {
             aria-label={t.settings}
             className={cn(
               "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] transition-colors",
-              snapshot.active_nav.kind === "Settings" && "text-[var(--ink-primary)] bg-[var(--bg-hover)]",
+              activeNav.kind === "Settings" && "text-[var(--ink-primary)] bg-[var(--bg-hover)]",
             )}
           >
             <Settings className="h-4 w-4" />

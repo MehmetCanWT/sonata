@@ -54,11 +54,16 @@ jobs:
           IFS='.' read -r MAJOR MINOR PATCH <<< "${CORE}"
           AV_CODE="$(( ${MAJOR:-1} * 10000 + ${MINOR:-0} * 100 + ${PATCH:-0} ))"
 
-          DESKTOP_ASSET="${APP_NAME}-v${DV}-x86_64.AppImage"
+          DESKTOP_APPIMAGE="${APP_NAME}-v${DV}-x86_64.AppImage"
+          DESKTOP_WIN="${APP_NAME}-v${DV}-windows-x64.exe"
+          DESKTOP_MAC="${APP_NAME}-v${DV}-macos-arm64.dmg"
           ANDROID_ASSET="${APP_NAME}-v${AV}-arm64.apk"
 
+          DESKTOP_ASSETS="$(gh release view "v${DV}" --json assets --jq '.assets[].name' 2>/dev/null || true)"
           BUILD_DESKTOP="true"
-          if gh release view "v${DV}" --json assets --jq '.assets[].name' 2>/dev/null | grep -Fxq "${DESKTOP_ASSET}"; then
+          if printf '%s\n' "${DESKTOP_ASSETS}" | grep -Fxq "${DESKTOP_APPIMAGE}" \
+             && printf '%s\n' "${DESKTOP_ASSETS}" | grep -Fxq "${DESKTOP_WIN}" \
+             && printf '%s\n' "${DESKTOP_ASSETS}" | grep -Fxq "${DESKTOP_MAC}"; then
             BUILD_DESKTOP="false"
           fi
 
@@ -81,7 +86,7 @@ jobs:
             echo "any_build=${ANY_BUILD}"
           } >> "${GITHUB_OUTPUT}"
 
-          echo "Desktop v${DV} (${DESKTOP_ASSET}) -> build_desktop=${BUILD_DESKTOP}"
+          echo "Desktop v${DV} (${DESKTOP_APPIMAGE}, ${DESKTOP_WIN}, ${DESKTOP_MAC}) -> build_desktop=${BUILD_DESKTOP}"
           echo "Android v${AV} (code=${AV_CODE}, ${ANDROID_ASSET}) -> build_android=${BUILD_ANDROID}"
 
   desktop:
@@ -98,20 +103,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             appstream \
-            libasound2-dev \
             libayatana-appindicator3-dev \
             libdbus-1-dev \
-            libegl1-mesa-dev \
-            libfontconfig1-dev \
             libglib2.0-dev \
             libgtk-3-dev \
             librsvg2-bin \
             librsvg2-dev \
-            libwayland-dev \
             libwebkit2gtk-4.1-dev \
-            libxcb1-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
             pkg-config \
             file \
             rpm \
@@ -365,6 +363,7 @@ jobs:
             fi
             test -s "dist/${APP_NAME}-v${DV}-windows-x64.exe"
             test -s "dist/${APP_NAME}-v${DV}-windows-x64-setup.exe"
+            test -s "dist/${APP_NAME}-v${DV}-windows-x64.msi"
           else
             (cd crates/sonata-desktop && "${TAURI_CLI}" build --bundles app)
             APP_DIR="target/release/bundle/macos/Sonata.app"
@@ -552,6 +551,7 @@ jobs:
                 "dist/${APP_NAME}-${TAG}-x86_64.AppImage.zsync" \
                 "dist/${APP_NAME}-${TAG}-windows-x64.exe" \
                 "dist/${APP_NAME}-${TAG}-windows-x64-setup.exe" \
+                "dist/${APP_NAME}-${TAG}-windows-x64.msi" \
                 "dist/${APP_NAME}-${TAG}-macos-arm64.dmg" \
                 "dist/${APP_NAME}-${TAG}-macos-arm64.app.tar.gz" \
                 "dist/sonata-${TAG}-amd64.deb" \

@@ -276,9 +276,14 @@ mod tauri_tray {
     type TraySink = Box<dyn Fn(&TrayState) + Send + Sync>;
 
     static TRAY_SINK: OnceLock<RwLock<Option<Arc<TraySink>>>> = OnceLock::new();
+    static LAST_TRAY_STATE: OnceLock<RwLock<Option<TrayState>>> = OnceLock::new();
 
     fn sink_lock() -> &'static RwLock<Option<Arc<TraySink>>> {
         TRAY_SINK.get_or_init(|| RwLock::new(None))
+    }
+
+    fn last_state_lock() -> &'static RwLock<Option<TrayState>> {
+        LAST_TRAY_STATE.get_or_init(|| RwLock::new(None))
     }
 
     /// Registers the UI-side Tauri tray updater invoked whenever backend [`TrayState`] changes.
@@ -286,9 +291,15 @@ mod tauri_tray {
     where
         F: Fn(&TrayState) + Send + Sync + 'static,
     {
+        let cb: Arc<TraySink> = Arc::new(Box::new(updater));
         if let Ok(mut guard) = sink_lock().write() {
-            *guard = Some(Arc::new(Box::new(updater)));
+            *guard = Some(Arc::clone(&cb));
             TRAY_ACTIVE.store(true, Ordering::Relaxed);
+        }
+        if let Ok(guard) = last_state_lock().read() {
+            if let Some(ref state) = *guard {
+                cb(state);
+            }
         }
     }
 
@@ -296,6 +307,9 @@ mod tauri_tray {
     pub fn clear_tray_sink() {
         TRAY_ACTIVE.store(false, Ordering::Relaxed);
         if let Ok(mut guard) = sink_lock().write() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = last_state_lock().write() {
             *guard = None;
         }
     }
@@ -309,6 +323,9 @@ mod tauri_tray {
             {
                 let mut guard = self.state.lock().await;
                 *guard = state.clone();
+            }
+            if let Ok(mut guard) = last_state_lock().write() {
+                *guard = Some(state.clone());
             }
             let sink = sink_lock().read().ok().and_then(|g| g.clone());
             if let Some(cb) = sink {

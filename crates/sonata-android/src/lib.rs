@@ -16,14 +16,14 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sonata_core::auth::ExtractedCookies;
 use sonata_core::automix::{
-    self, dsp as automix_dsp, synthesize_loopmix_tail, AutomixModelKind, AutomixModelsManifest,
-    AutomixModelsStatus, SignalsmithTempoStretcher, TrackAnalysis, TransitionKind, TransitionPlan,
-    TransitionPlanner, TransitionPlannerInput, AUTOMIX_MODELS_MANIFEST_FILENAME,
-    AUTOMIX_MODELS_RELEASE_TAG, AUTOMIX_MODEL_SPECS,
+    self, automix_model_download_url, dsp as automix_dsp, synthesize_loopmix_tail,
+    AutomixModelKind, AutomixModelsManifest, AutomixModelsStatus, SignalsmithTempoStretcher,
+    TrackAnalysis, TransitionKind, TransitionPlan, TransitionPlanner, TransitionPlannerInput,
+    AUTOMIX_MODELS_MANIFEST_FILENAME, AUTOMIX_MODELS_RELEASE_TAG, AUTOMIX_MODEL_SPECS,
 };
 use sonata_core::cache::{CacheDb, DEFAULT_CACHE_LIMIT_BYTES};
 use sonata_core::error::CoreError;
-use sonata_core::lyrics::{lrclib, LyricsState};
+use sonata_core::lyrics::{self, lrclib, LyricsState};
 use sonata_core::motion::{MotionMedia, MotionMediaKind};
 use sonata_core::paths::CorePaths;
 use sonata_core::player::RepeatMode;
@@ -33,7 +33,10 @@ use sonata_core::providers::hifi::{
     SolvedCipherPair, StreamFallbackMode, StreamResolver, UpgradeDelivery, VideoQualityStream,
 };
 use sonata_core::providers::jiosaavn::{self, ResolvedJioSaavnStream};
-use sonata_core::providers::local::{parse_replaygain_tags, ReplayGainTags};
+use sonata_core::providers::local::{
+    parse_flac_header_bytes, parse_flac_header_bytes_with_picture, parse_replaygain_tags,
+    FlacHeaderTags, ReplayGainTags,
+};
 use sonata_core::providers::servers::{
     encode_server_item_id, jellyfin, load_server_profiles, parse_server_item_id,
     save_server_profiles, webdav, ServerClient, ServerHealthReport, ServerKind, ServerLibrary,
@@ -666,17 +669,36 @@ impl From<ArtistPage> for AndroidArtistPage {
     }
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Clone, uniffi::Record)]
 pub struct AndroidHeader {
     pub name: String,
     pub value: String,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+impl std::fmt::Debug for AndroidHeader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AndroidHeader")
+            .field("name", &self.name)
+            .field("value", &"[redacted]")
+            .finish()
+    }
+}
+
+#[derive(Clone, uniffi::Record)]
 pub struct AndroidResolvedStream {
     pub url: String,
     pub badge: String,
     pub headers: Vec<AndroidHeader>,
+}
+
+impl std::fmt::Debug for AndroidResolvedStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AndroidResolvedStream")
+            .field("url", &sonata_core::redaction::stream_url(&self.url))
+            .field("badge", &self.badge)
+            .field("headers", &self.headers)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -725,6 +747,109 @@ pub struct AndroidLyricLine {
     pub text: String,
     pub words: Vec<AndroidLyricWord>,
     pub is_counter_voice: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidFlacHeaderMetadata {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album_artist: Option<String>,
+    pub album: Option<String>,
+    pub duration_secs: Option<u64>,
+    pub exact_duration_secs: Option<f64>,
+    pub sample_rate_hz: u32,
+    pub channels: u32,
+    pub bits_per_sample: u32,
+    pub lyrics: Option<String>,
+    pub picture_mime: Option<String>,
+    pub picture_bytes: Option<Vec<u8>>,
+    pub has_picture_block: bool,
+}
+
+impl From<FlacHeaderTags> for AndroidFlacHeaderMetadata {
+    fn from(tags: FlacHeaderTags) -> Self {
+        Self {
+            title: tags.title,
+            artist: tags.artist,
+            album_artist: tags.album_artist,
+            album: tags.album,
+            duration_secs: tags.duration_secs,
+            exact_duration_secs: tags.exact_duration_secs,
+            sample_rate_hz: tags.sample_rate.unwrap_or(0),
+            channels: u32::from(tags.channels.unwrap_or(0)),
+            bits_per_sample: u32::from(tags.bits_per_sample.unwrap_or(0)),
+            lyrics: tags.lyrics,
+            picture_mime: tags.picture_mime,
+            picture_bytes: tags.picture_bytes,
+            has_picture_block: tags.has_picture_block,
+        }
+    }
+}
+
+fn lyric_lines_to_android(lines: Vec<lyrics::LyricLine>) -> Vec<AndroidLyricLine> {
+    lines
+        .into_iter()
+        .map(|l| AndroidLyricLine {
+            time_secs: l.time_secs,
+            text: l.text,
+            words: l
+                .words
+                .into_iter()
+                .map(|w| AndroidLyricWord {
+                    start_secs: w.start_secs,
+                    end_secs: w.end_secs,
+                    text: w.text,
+                })
+                .collect(),
+            is_counter_voice: l.voice == lyrics::LyricVoice::Counter,
+        })
+        .collect()
+}
+
+fn lyrics_state_to_android(state: LyricsState) -> Vec<AndroidLyricLine> {
+    match state {
+        LyricsState::Synced(lines) => lyric_lines_to_android(lines),
+        LyricsState::Plain(lines) => lines
+            .into_iter()
+            .map(|text| AndroidLyricLine {
+                time_secs: -1.0,
+                text,
+                words: Vec::new(),
+                is_counter_voice: false,
+            })
+            .collect(),
+        LyricsState::Idle | LyricsState::Loading | LyricsState::NotFound => Vec::new(),
+    }
+}
+
+/// Parses TTML XML, enhanced/standard LRC (including `[offset:ms]` and word tags), or plain text lyrics.
+#[uniffi::export]
+pub fn parse_lyrics_text(raw: String) -> Vec<AndroidLyricLine> {
+    lyrics_state_to_android(lyrics::parse_lyrics_auto(&raw))
+}
+
+/// Parses Apple-style TTML XML lyrics (including word spans, `x-bg`, and counter-voice agents).
+#[uniffi::export]
+pub fn parse_ttml_lyrics(xml: String) -> Vec<AndroidLyricLine> {
+    let cleaned = xml.trim().trim_start_matches('\u{FEFF}').trim();
+    let Some(lines) = lyrics::ttml::parse_ttml(cleaned) else {
+        return Vec::new();
+    };
+    lyric_lines_to_android(lyrics::split_inline_background_vocals(lines))
+}
+
+/// Parses FLAC `STREAMINFO`, `VORBIS_COMMENT`, and optional bounded `PICTURE` metadata blocks.
+#[uniffi::export]
+pub fn parse_flac_header(
+    bytes: Vec<u8>,
+    extract_picture: bool,
+) -> Option<AndroidFlacHeaderMetadata> {
+    let parsed = if extract_picture {
+        parse_flac_header_bytes_with_picture(&bytes, None)
+    } else {
+        parse_flac_header_bytes(&bytes, None)
+    }?;
+    Some(AndroidFlacHeaderMetadata::from(parsed))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
@@ -1014,7 +1139,7 @@ impl From<ServerSearchResult> for AndroidServerSearchResult {
     }
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Clone, uniffi::Record)]
 pub struct AndroidServerStream {
     pub url: String,
     pub headers: Vec<AndroidHeader>,
@@ -1022,6 +1147,19 @@ pub struct AndroidServerStream {
     pub bitrate_kbps: Option<u32>,
     pub codec: Option<String>,
     pub audio_badge: Option<String>,
+}
+
+impl std::fmt::Debug for AndroidServerStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AndroidServerStream")
+            .field("url", &sonata_core::redaction::stream_url(&self.url))
+            .field("headers", &self.headers)
+            .field("mime_type", &self.mime_type)
+            .field("bitrate_kbps", &self.bitrate_kbps)
+            .field("codec", &self.codec)
+            .field("audio_badge", &self.audio_badge)
+            .finish()
+    }
 }
 
 impl From<ServerStream> for AndroidServerStream {
@@ -1416,11 +1554,28 @@ impl From<AndroidTrackAnalysis> for TrackAnalysis {
     }
 }
 
+fn f32_slice_to_le_bytes(samples: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(samples.len().saturating_mul(4));
+    for &sample in samples {
+        out.extend_from_slice(&sample.to_le_bytes());
+    }
+    out
+}
+
+fn le_bytes_to_f32_vec(bytes: &[u8]) -> Vec<f32> {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&chunk| f32::from_le_bytes(chunk))
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct AndroidBeatThisMel {
     pub frames: u32,
     pub n_mels: u32,
-    pub data: Vec<f32>,
+    pub data: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -1428,7 +1583,7 @@ pub struct AndroidUmxhqStft {
     pub frames: u32,
     pub channels: u32,
     pub freq_bins: u32,
-    pub data: Vec<f32>,
+    pub data: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -1577,7 +1732,7 @@ impl SonataAndroidEngine {
     }
 
     fn server_client(&self) -> ServerClient {
-        ServerClient::new(self.http.clone()).with_cache_dir(self.paths.cache_dir.clone())
+        ServerClient::new().with_cache_dir(self.paths.cache_dir.clone())
     }
 
     async fn fetch_server_lyrics_internal(&self, track_id: &str) -> Vec<AndroidLyricLine> {
@@ -1588,11 +1743,11 @@ impl SonataAndroidEngine {
             return Vec::new();
         };
         let raw_opt = match item_ref.kind {
-            ServerKind::WebDav => webdav::fetch_lyrics(&self.http, &profile, &item_ref.item_id)
+            ServerKind::WebDav => webdav::fetch_lyrics(&profile, &item_ref.item_id)
                 .await
                 .ok()
                 .flatten(),
-            ServerKind::Jellyfin => jellyfin::fetch_lyrics(&self.http, &profile, &item_ref.item_id)
+            ServerKind::Jellyfin => jellyfin::fetch_lyrics(&profile, &item_ref.item_id)
                 .await
                 .ok()
                 .flatten(),
@@ -1601,35 +1756,7 @@ impl SonataAndroidEngine {
         let Some(raw) = raw_opt else {
             return Vec::new();
         };
-        match sonata_core::lyrics::parse_lyrics_auto(&raw) {
-            LyricsState::Synced(lines) => lines
-                .into_iter()
-                .map(|l| AndroidLyricLine {
-                    time_secs: l.time_secs,
-                    text: l.text,
-                    words: l
-                        .words
-                        .into_iter()
-                        .map(|w| AndroidLyricWord {
-                            start_secs: w.start_secs,
-                            end_secs: w.end_secs,
-                            text: w.text,
-                        })
-                        .collect(),
-                    is_counter_voice: l.voice == sonata_core::lyrics::LyricVoice::Counter,
-                })
-                .collect(),
-            LyricsState::Plain(lines) => lines
-                .into_iter()
-                .map(|text| AndroidLyricLine {
-                    time_secs: -1.0,
-                    text,
-                    words: Vec::new(),
-                    is_counter_voice: false,
-                })
-                .collect(),
-            LyricsState::Idle | LyricsState::Loading | LyricsState::NotFound => Vec::new(),
-        }
+        lyrics_state_to_android(lyrics::parse_lyrics_auto(&raw))
     }
 
     async fn load_servers_internal(&self) -> Result<Vec<ServerProfile>, SonataAndroidError> {
@@ -1728,7 +1855,6 @@ impl SonataAndroidEngine {
                 profile.id.clone()
             };
             let auth = jellyfin::authenticate_by_name_with_policy(
-                &self.http,
                 &profile.base_url,
                 user,
                 pass,
@@ -2048,8 +2174,20 @@ impl SonataAndroidEngine {
             Ok::<_, std::io::Error>(())
         })
         .await;
-        if !matches!(cleared, Ok(Ok(()))) {
-            return;
+        match cleared {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                eprintln!(
+                    "Android sign_out disk cleanup failed; clearing in-memory session anyway: {}",
+                    sonata_core::redaction::sensitive_text(&err.to_string()),
+                );
+            }
+            Err(err) => {
+                eprintln!(
+                    "Android sign_out disk cleanup task failed; clearing in-memory session anyway: {}",
+                    sonata_core::redaction::sensitive_text(&err.to_string()),
+                );
+            }
         }
 
         let bridge = self
@@ -2205,23 +2343,13 @@ impl SonataAndroidEngine {
             if item_ref.kind == ServerKind::WebDav {
                 let profile = self.find_server_profile(&item_ref.server_id).await?;
                 if let Some(art) = webdav::fetch_artist_profile(
-                    &self.http,
                     &profile,
                     &item_ref.item_id,
                     Some(&self.paths.cache_dir),
                 )
                 .await?
                 {
-                    let subtitle = art.subtitle.unwrap_or_else(|| {
-                        let mut parts = Vec::new();
-                        if !art.albums.is_empty() {
-                            parts.push(format!("{} albums", art.albums.len()));
-                        }
-                        if !art.tracks.is_empty() {
-                            parts.push(format!("{} tracks", art.tracks.len()));
-                        }
-                        parts.join(" · ")
-                    });
+                    let subtitle = art.subtitle.unwrap_or_default();
                     return Ok(AndroidArtistPage {
                         id: browse_id,
                         channel_id: None,
@@ -2650,35 +2778,7 @@ impl SonataAndroidEngine {
             DEFAULT_CACHE_LIMIT_BYTES,
         )
         .await;
-        match state {
-            LyricsState::Synced(lines) => lines
-                .into_iter()
-                .map(|l| AndroidLyricLine {
-                    time_secs: l.time_secs,
-                    text: l.text,
-                    words: l
-                        .words
-                        .into_iter()
-                        .map(|w| AndroidLyricWord {
-                            start_secs: w.start_secs,
-                            end_secs: w.end_secs,
-                            text: w.text,
-                        })
-                        .collect(),
-                    is_counter_voice: l.voice == sonata_core::lyrics::LyricVoice::Counter,
-                })
-                .collect(),
-            LyricsState::Plain(lines) => lines
-                .into_iter()
-                .map(|text| AndroidLyricLine {
-                    time_secs: -1.0,
-                    text,
-                    words: Vec::new(),
-                    is_counter_voice: false,
-                })
-                .collect(),
-            LyricsState::Idle | LyricsState::Loading | LyricsState::NotFound => Vec::new(),
-        }
+        lyrics_state_to_android(state)
     }
 
     /// Clears persisted lyrics from SQLite enrichment and on-disk `.lrc`/`.txt` cache files.
@@ -2930,8 +3030,7 @@ impl SonataAndroidEngine {
         device_id: String,
     ) -> Result<AndroidJellyfinAuth, SonataAndroidError> {
         let auth =
-            jellyfin::authenticate_by_name(&self.http, &base_url, &username, &password, &device_id)
-                .await?;
+            jellyfin::authenticate_by_name(&base_url, &username, &password, &device_id).await?;
         Ok(AndroidJellyfinAuth {
             access_token: auth.access_token,
             user_id: auth.user_id,
@@ -3043,7 +3142,6 @@ impl SonataAndroidEngine {
                 .map_or_else(|| raw.to_string(), |item| item.item_id)
         });
         let listing = webdav::browse_folder_enriched(
-            &self.http,
             &profile,
             target.as_deref(),
             Some(&self.paths.cache_dir),
@@ -3467,12 +3565,9 @@ impl SonataAndroidEngine {
                         kind: kind.to_string(),
                         filename: spec.filename.to_string(),
                         release_tag: AUTOMIX_MODELS_RELEASE_TAG.to_string(),
-                        download_url: entry.map(|e| e.url.clone()).unwrap_or_else(|| {
-                            format!(
-                                "https://github.com/MehmetCanWT/sonata/releases/download/{AUTOMIX_MODELS_RELEASE_TAG}/{}",
-                                spec.filename
-                            )
-                        }),
+                        download_url: entry
+                            .map(|e| e.url.clone())
+                            .unwrap_or_else(|| automix_model_download_url(spec.filename)),
                         sha256: entry.map(|e| e.sha256.clone()).unwrap_or_default(),
                         size_bytes: entry.map(|e| e.size_bytes).unwrap_or(0),
                     }
@@ -3541,7 +3636,7 @@ impl SonataAndroidEngine {
         }
 
         let models_dir = self.paths.automix_models_dir();
-        match automix::download_automix_models(&self.http, &models_dir, None).await {
+        match automix::download_automix_models(&models_dir, None).await {
             Ok(status) => {
                 self.automix_downloading.store(false, Ordering::Release);
                 let mut err_guard = self
@@ -3624,14 +3719,15 @@ impl SonataAndroidEngine {
         Ok(())
     }
 
-    /// Computes Beat This log-Mel spectrogram (`[1, frames, 128]`) from mono 22,050 Hz PCM.
-    pub async fn compute_beat_this_mel(&self, mono_pcm_22050: Vec<f32>) -> AndroidBeatThisMel {
+    /// Computes Beat This log-Mel spectrogram (`[1, frames, 128]`) from little-endian 22,050 Hz mono PCM bytes.
+    pub async fn compute_beat_this_mel(&self, mono_pcm_22050_le: Vec<u8>) -> AndroidBeatThisMel {
         tokio::task::spawn_blocking(move || {
-            let (data, frames) = automix_dsp::compute_beat_this_mel(&mono_pcm_22050);
+            let pcm = le_bytes_to_f32_vec(&mono_pcm_22050_le);
+            let (data, frames) = automix_dsp::compute_beat_this_mel(&pcm);
             AndroidBeatThisMel {
                 frames: u32::try_from(frames).unwrap_or(u32::MAX),
                 n_mels: u32::try_from(automix_dsp::BEAT_THIS_N_MELS).unwrap_or(128),
-                data,
+                data: f32_slice_to_le_bytes(&data),
             }
         })
         .await
@@ -3668,15 +3764,16 @@ impl SonataAndroidEngine {
         })
     }
 
-    /// Computes UMX-HQ stereo STFT magnitude (`[1, frames, 2, 2049]`) from stereo 44,100 Hz PCM.
-    pub async fn compute_umxhq_stft_mag(&self, stereo_pcm_44100: Vec<f32>) -> AndroidUmxhqStft {
+    /// Computes UMX-HQ stereo STFT magnitude (`[1, frames, 2, 2049]`) from little-endian 44,100 Hz stereo PCM bytes.
+    pub async fn compute_umxhq_stft_mag(&self, stereo_pcm_44100_le: Vec<u8>) -> AndroidUmxhqStft {
         tokio::task::spawn_blocking(move || {
-            let (data, frames) = automix_dsp::compute_umxhq_stft_mag(&stereo_pcm_44100);
+            let pcm = le_bytes_to_f32_vec(&stereo_pcm_44100_le);
+            let (data, frames) = automix_dsp::compute_umxhq_stft_mag(&pcm);
             AndroidUmxhqStft {
                 frames: u32::try_from(frames).unwrap_or(u32::MAX),
                 channels: 2,
                 freq_bins: u32::try_from(automix_dsp::UMXHQ_FREQ_BINS).unwrap_or(2049),
-                data,
+                data: f32_slice_to_le_bytes(&data),
             }
         })
         .await
@@ -3688,11 +3785,11 @@ impl SonataAndroidEngine {
         })
     }
 
-    /// Computes the `[0.0, 1.0]` vocal-activity envelope from mix and vocal STFT magnitudes.
+    /// Computes the `[0.0, 1.0]` vocal-activity envelope from little-endian mix and vocal STFT magnitude bytes.
     pub async fn compute_vocal_activity_envelope(
         &self,
-        mix_mag: Vec<f32>,
-        vocals_mag: Vec<f32>,
+        mix_mag_le: Vec<u8>,
+        vocals_mag_le: Vec<u8>,
         frames: u32,
         channels: u32,
         freq_bins: u32,
@@ -3702,6 +3799,8 @@ impl SonataAndroidEngine {
             return Vec::new();
         }
         tokio::task::spawn_blocking(move || {
+            let mix_mag = le_bytes_to_f32_vec(&mix_mag_le);
+            let vocals_mag = le_bytes_to_f32_vec(&vocals_mag_le);
             automix_dsp::compute_vocal_activity_envelope(
                 &mix_mag,
                 &vocals_mag,
@@ -3715,22 +3814,23 @@ impl SonataAndroidEngine {
         .unwrap_or_default()
     }
 
-    /// Computes intro/outro boundaries and RMS loudness in dBFS from mono 22,050 Hz PCM.
+    /// Computes intro/outro boundaries and RMS loudness in dBFS from little-endian 22,050 Hz mono PCM bytes.
     pub async fn compute_intro_outro_and_rms(
         &self,
-        mono_pcm_22050: Vec<f32>,
+        mono_pcm_22050_le: Vec<u8>,
         vocal_activity: Vec<f32>,
         duration_secs: f64,
     ) -> AndroidIntroOutroAndRms {
         tokio::task::spawn_blocking(move || {
+            let pcm = le_bytes_to_f32_vec(&mono_pcm_22050_le);
             let (intro_end_secs, outro_start_secs) = automix_dsp::detect_intro_outro_bounds(
-                &mono_pcm_22050,
+                &pcm,
                 automix_dsp::BEAT_THIS_SAMPLE_RATE,
                 &vocal_activity,
                 automix_dsp::VOCAL_ACTIVITY_HOP_SECS,
                 duration_secs,
             );
-            let loudness_rms_db = automix_dsp::compute_rms_db(&mono_pcm_22050);
+            let loudness_rms_db = automix_dsp::compute_rms_db(&pcm);
             AndroidIntroOutroAndRms {
                 intro_end_secs,
                 outro_start_secs,
@@ -5169,11 +5269,11 @@ mod tests {
             .expect("cached analysis exists");
         assert_eq!(loaded, analysis);
 
-        let mono = vec![0.2f32; 22_050];
-        let mel = engine.compute_beat_this_mel(mono.clone()).await;
+        let mono_le = f32_slice_to_le_bytes(&vec![0.2f32; 22_050]);
+        let mel = engine.compute_beat_this_mel(mono_le.clone()).await;
         assert!(mel.frames > 0);
         assert_eq!(mel.n_mels, 128);
-        assert_eq!(mel.data.len(), (mel.frames as usize) * 128);
+        assert_eq!(mel.data.len(), (mel.frames as usize) * 128 * 4);
 
         let mut beat_logits = vec![-6.0f32; 200];
         let mut downbeat_logits = vec![-6.0f32; 200];
@@ -5189,11 +5289,12 @@ mod tests {
         assert!((decoded.bpm.unwrap() - 120.0).abs() < 1e-3);
         assert!(!decoded.beats_secs.is_empty());
 
-        let stereo = vec![0.1f32; 44_100 * 2];
-        let stft = engine.compute_umxhq_stft_mag(stereo).await;
+        let stereo_le = f32_slice_to_le_bytes(&vec![0.1f32; 44_100 * 2]);
+        let stft = engine.compute_umxhq_stft_mag(stereo_le).await;
         assert!(stft.frames > 0);
         assert_eq!(stft.channels, 2);
         assert_eq!(stft.freq_bins, 2049);
+        assert_eq!(stft.data.len(), (stft.frames as usize) * 2 * 2049 * 4);
         let vocals_env = engine
             .compute_vocal_activity_envelope(
                 stft.data.clone(),
@@ -5207,7 +5308,7 @@ mod tests {
         assert!(!vocals_env.is_empty());
 
         let bounds = engine
-            .compute_intro_outro_and_rms(mono, vec![0.1; 10], 10.0)
+            .compute_intro_outro_and_rms(mono_le, vec![0.1; 10], 10.0)
             .await;
         assert!(bounds.loudness_rms_db > -20.0 && bounds.loudness_rms_db < 0.0);
 
@@ -5483,6 +5584,140 @@ mod tests {
             "invalidate_cached_playlists must remove stale android_playlists.json"
         );
 
+        engine
+            .set_ytm_cookie_header("SAPISID=test_sapisid_cookie".to_string())
+            .await
+            .unwrap();
+        assert!(engine.is_signed_in());
+        engine.sign_out().await;
+        assert!(!engine.is_signed_in());
+
         let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn ffi_flac_header_and_lyrics_parsers_delegate_to_core() {
+        let mut flac = Vec::new();
+        flac.extend_from_slice(b"fLaC");
+        // STREAMINFO (34 bytes, non-last): 44100 Hz, 2 ch, 16-bit, 8_820_000 samples (200s)
+        flac.extend_from_slice(&[0x00, 0x00, 0x00, 34]);
+        let mut streaminfo = [0u8; 34];
+        streaminfo[10] = 0x0A;
+        streaminfo[11] = 0xC4;
+        streaminfo[12] = 0x42;
+        streaminfo[13] = 0xF0;
+        let total_samples: u64 = 8_820_000;
+        streaminfo[14] = ((total_samples >> 24) & 0xFF) as u8;
+        streaminfo[15] = ((total_samples >> 16) & 0xFF) as u8;
+        streaminfo[16] = ((total_samples >> 8) & 0xFF) as u8;
+        streaminfo[17] = (total_samples & 0xFF) as u8;
+        flac.extend_from_slice(&streaminfo);
+
+        // VORBIS_COMMENT (non-last)
+        let mut vc = Vec::new();
+        vc.extend_from_slice(&4u32.to_le_bytes());
+        vc.extend_from_slice(b"Lavf");
+        let comments = [
+            "TITLE=Test Track",
+            "ARTIST=Test Artist",
+            "ALBUM=Test Album",
+            "LYRICS=[00:02.00] First line",
+        ];
+        vc.extend_from_slice(&(comments.len() as u32).to_le_bytes());
+        for c in comments {
+            vc.extend_from_slice(&(c.len() as u32).to_le_bytes());
+            vc.extend_from_slice(c.as_bytes());
+        }
+        flac.push(0x04);
+        flac.push(((vc.len() >> 16) & 0xFF) as u8);
+        flac.push(((vc.len() >> 8) & 0xFF) as u8);
+        flac.push((vc.len() & 0xFF) as u8);
+        flac.extend_from_slice(&vc);
+
+        // PICTURE (last)
+        let mut pic = Vec::new();
+        pic.extend_from_slice(&3u32.to_be_bytes());
+        pic.extend_from_slice(&9u32.to_be_bytes());
+        pic.extend_from_slice(b"image/png");
+        pic.extend_from_slice(&0u32.to_be_bytes()); // desc len
+        pic.extend_from_slice(&[0u8; 16]); // dimensions
+        let payload = [0x89u8, b'P', b'N', b'G'];
+        pic.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        pic.extend_from_slice(&payload);
+        flac.push(0x86);
+        flac.push(((pic.len() >> 16) & 0xFF) as u8);
+        flac.push(((pic.len() >> 8) & 0xFF) as u8);
+        flac.push((pic.len() & 0xFF) as u8);
+        flac.extend_from_slice(&pic);
+
+        let meta_no_pic =
+            parse_flac_header(flac.clone(), false).expect("FLAC header without picture");
+        assert_eq!(meta_no_pic.title.as_deref(), Some("Test Track"));
+        assert_eq!(meta_no_pic.artist.as_deref(), Some("Test Artist"));
+        assert_eq!(meta_no_pic.album.as_deref(), Some("Test Album"));
+        assert_eq!(meta_no_pic.duration_secs, Some(200));
+        assert_eq!(meta_no_pic.sample_rate_hz, 44_100);
+        assert_eq!(meta_no_pic.channels, 2);
+        assert_eq!(meta_no_pic.bits_per_sample, 16);
+        assert_eq!(meta_no_pic.lyrics.as_deref(), Some("[00:02.00] First line"));
+        assert!(meta_no_pic.has_picture_block);
+        assert!(meta_no_pic.picture_bytes.is_none());
+
+        let meta_with_pic = parse_flac_header(flac, true).expect("FLAC header with picture");
+        assert_eq!(meta_with_pic.picture_mime.as_deref(), Some("image/png"));
+        assert_eq!(meta_with_pic.picture_bytes.as_deref(), Some(&payload[..]));
+
+        // LRC with [offset:500], multi-timestamp, and word tags
+        let synced = parse_lyrics_text(
+            "[ar:Test Artist]\n[offset:500]\n[00:02.50][01:00.00] Hello <00:03.00>world <00:03.50>now"
+                .to_string(),
+        );
+        assert_eq!(synced.len(), 2);
+        assert!((synced[0].time_secs - 2.0).abs() < 0.02);
+        assert_eq!(synced[0].text, "Hello world now");
+        assert_eq!(synced[0].words.len(), 2);
+        assert!((synced[1].time_secs - 59.5).abs() < 0.02);
+
+        // Inline background vocals split
+        let inline = parse_lyrics_text(
+            "[00:04.50] Main lyric (echo line)\n[00:08.50] Next line word(s)".to_string(),
+        );
+        assert_eq!(inline.len(), 3);
+        assert_eq!(inline[0].text, "Main lyric");
+        assert_eq!(inline[1].text, "(echo line)");
+        assert_eq!(inline[2].text, "Next line word(s)");
+
+        // Plain fallback
+        let plain = parse_lyrics_text("Line one\nLine two".to_string());
+        assert_eq!(plain.len(), 2);
+        assert_eq!(plain[0].time_secs, -1.0);
+        assert_eq!(plain[0].text, "Line one");
+
+        // TTML karaoke + x-bg + counter-voice
+        let ttml = r#"
+            <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+              <head><metadata>
+                <ttm:agent type="person" xml:id="v1"/>
+                <ttm:agent type="person" xml:id="v2"/>
+              </metadata></head>
+              <body><div>
+                <p begin="2.10" end="4.60" ttm:agent="v1">
+                  <span begin="2.10" end="2.60">Hello</span> <span begin="2.60" end="4.60">world</span>
+                  <span ttm:role="x-bg"><span begin="3.80" end="4.50">(echo)</span></span>
+                </p>
+                <p begin="5.00" end="6.50" ttm:agent="v2">
+                  <span begin="5.00" end="6.50">Reply</span>
+                </p>
+              </div></body>
+            </tt>
+        "#;
+        let ttml_lines = parse_ttml_lyrics(ttml.to_string());
+        assert_eq!(ttml_lines.len(), 3);
+        assert_eq!(ttml_lines[0].text, "Hello world");
+        assert_eq!(ttml_lines[0].words.len(), 2);
+        assert!(!ttml_lines[0].is_counter_voice);
+        assert_eq!(ttml_lines[1].text, "(echo)");
+        assert_eq!(ttml_lines[2].text, "Reply");
+        assert!(ttml_lines[2].is_counter_voice);
     }
 }

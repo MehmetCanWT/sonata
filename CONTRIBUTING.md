@@ -58,7 +58,7 @@ cargo fmt --all -- --check
 cargo check --workspace --all-targets --message-format=short
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --offline -p sonata-core -p sonata-runtime -p sonata-desktop -p sonata-tui -p sonata-android
-cargo build --locked -p sonata-android --lib && cargo run --locked -p sonata-android --bin uniffi-bindgen -- generate --no-format --library target/debug/libsonata_android.so --language kotlin --out-dir /tmp/uniffi-check && diff -u android/app/src/main/java/uniffi/sonata_android/sonata_android.kt /tmp/uniffi-check/uniffi/sonata_android/sonata_android.kt
+cargo build --locked -p sonata-android --lib && cargo run --locked -p sonata-android --features bindgen-cli --bin uniffi-bindgen -- generate --no-format --library target/debug/libsonata_android.so --language kotlin --out-dir /tmp/uniffi-check && diff -u android/app/src/main/java/uniffi/sonata_android/sonata_android.kt /tmp/uniffi-check/uniffi/sonata_android/sonata_android.kt
 cd android && ./gradlew testDebugUnitTest --console=plain
 ```
 

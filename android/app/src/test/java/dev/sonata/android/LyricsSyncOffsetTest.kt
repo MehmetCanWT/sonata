@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.ui.lyrics.effectiveLyricsPositionMs
+import dev.sonata.android.ui.lyrics.instrumentalDotAlphas
 import dev.sonata.android.ui.lyrics.lyricSeekTargetMs
 import dev.sonata.android.ui.player.MAX_TRACK_LYRIC_OFFSET_MS
 import dev.sonata.android.ui.player.MIN_TRACK_LYRIC_OFFSET_MS
@@ -213,5 +214,21 @@ class LyricsSyncOffsetTest {
         // Both helpers clamp at 0ms rather than going negative.
         assertEquals(0L, effectiveLyricsPositionMs(positionMs = 50L, offsetMs = 300L))
         assertEquals(0L, lyricSeekTargetMs(lineStartMs = 100L, offsetMs = -500L))
+    }
+
+    @Test
+    fun instrumentalDotAlphasProgressSequentiallyAcrossGap() {
+        assertEquals(Triple(0f, 0f, 0f), instrumentalDotAlphas(posMs = 900L, gapStartMs = 1_000L, gapEndMs = 7_000L))
+        assertEquals(Triple(0f, 0f, 0f), instrumentalDotAlphas(posMs = 7_000L, gapStartMs = 1_000L, gapEndMs = 7_000L))
+        assertEquals(Triple(0f, 0f, 0f), instrumentalDotAlphas(posMs = 2_000L, gapStartMs = 5_000L, gapEndMs = 5_000L))
+
+        val early = instrumentalDotAlphas(posMs = 2_200L, gapStartMs = 1_000L, gapEndMs = 7_000L)
+        assertTrue(early.first > 0f)
+        assertEquals(0f, early.third)
+
+        val late = instrumentalDotAlphas(posMs = 5_800L, gapStartMs = 1_000L, gapEndMs = 7_000L)
+        assertEquals(1f, late.first)
+        assertEquals(1f, late.second)
+        assertTrue(late.third > 0f)
     }
 }

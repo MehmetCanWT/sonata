@@ -32,7 +32,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import {
   Dialog,
@@ -42,6 +42,7 @@ import {
 } from "@/components/ui/dialog";
 import {
   bandsMatch,
+  buildOutputDevices,
   detectEqPreset,
   EQ_PRESETS,
   NORMALIZATION_MODES,
@@ -52,7 +53,6 @@ import { readPlaylistImportFile } from "@/lib/ipc";
 import { cn } from "@/lib/utils";
 import { type ActiveModal, useSonataStore } from "@/store/useSonataStore";
 import type {
-  AudioOutputDeviceDto,
   BackendCmdDto,
   DesktopSettingsDto,
   NavTargetDto,
@@ -216,29 +216,6 @@ function collectDeduplicatedTracks(snapshot: UiSnapshotDto): {
   };
 }
 
-function buildOutputDevices(snapshot: UiSnapshotDto, t: UiStrings): AudioOutputDeviceDto[] {
-  const configuredDevice = (snapshot.config.audio_device || "auto").trim() || "auto";
-  const outputDevices: AudioOutputDeviceDto[] = [];
-  const seen = new Set<string>();
-
-  const pushDevice = (name: string, description: string) => {
-    const trimmed = name.trim();
-    if (!trimmed || seen.has(trimmed)) return;
-    seen.add(trimmed);
-    outputDevices.push({ name: trimmed, description: description.trim() || trimmed });
-  };
-
-  pushDevice("auto", t.audioOutputAuto);
-  for (const dev of snapshot.audio_devices) {
-    if (dev.name === "auto") continue;
-    pushDevice(dev.name, dev.description || dev.name);
-  }
-  if (configuredDevice !== "auto" && !seen.has(configuredDevice)) {
-    pushDevice(configuredDevice, configuredDevice);
-  }
-  return outputDevices;
-}
-
 export function buildCommandPaletteSections({
   snapshot,
   settings,
@@ -384,7 +361,7 @@ export function buildCommandPaletteSections({
   const detectedBuiltin = detectEqPreset(eqBands);
   const customPresets = snapshot.config.custom_eq_presets ?? [];
   const configuredDevice = (snapshot.config.audio_device || "auto").trim() || "auto";
-  const outputDevices = buildOutputDevices(snapshot, t);
+  const outputDevices = buildOutputDevices(snapshot.config.audio_device, snapshot.audio_devices, t);
 
   const audioItems: CommandPaletteItem[] = [
     {
@@ -849,9 +826,53 @@ function CommandItemIcon({
 }
 
 export function CommandPalette() {
+  const isOpen = useSonataStore((s) => s.activeModal?.type === "commandPalette");
+  const language = useSonataStore((s) => s.snapshot.config.language);
+  const dispatch = useSonataStore((s) => s.dispatch);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+  const t = getStrings(language);
+
+  const handleImportFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const result = await readPlaylistImportFile(file, t.importedPlaylistDefault);
+      if (result.ok) {
+        await dispatch({
+          type: "ImportPersonalPlaylist",
+          content: result.content,
+          fallback_name: result.fallback_name,
+        });
+      }
+    } finally {
+      input.value = "";
+    }
+  };
+
+  return (
+    <>
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".m3u8,.m3u,.json"
+        aria-label={t.importPlaylist}
+        data-testid="command-palette-import-input"
+        className="hidden"
+        onChange={(e) => void handleImportFileChange(e)}
+      />
+      {isOpen && <CommandPaletteDialog importInputRef={importInputRef} />}
+    </>
+  );
+}
+
+function CommandPaletteDialog({
+  importInputRef,
+}: {
+  importInputRef: RefObject<HTMLInputElement | null>;
+}) {
   const snapshot = useSonataStore((s) => s.snapshot);
   const settings = useSonataStore((s) => s.settings);
-  const activeModal = useSonataStore((s) => s.activeModal);
   const queueOpen = useSonataStore((s) => s.queueOpen);
   const miniMode = useSonataStore((s) => s.miniMode);
   const immersiveOpen = useSonataStore((s) => s.immersiveOpen);
@@ -866,19 +887,16 @@ export function CommandPalette() {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const importInputRef = useRef<HTMLInputElement | null>(null);
   const itemRefs = useRef(new Map<string, HTMLButtonElement>());
 
-  const isOpen = activeModal?.type === "commandPalette";
   const t = getStrings(snapshot.config.language);
 
   useEffect(() => {
-    if (!isOpen) return;
     setQuery("");
     setActiveIndex(0);
     void dispatch({ type: "RefreshAudioDevices" });
     inputRef.current?.focus();
-  }, [dispatch, isOpen]);
+  }, [dispatch]);
 
   const sections = useMemo(
     () =>
@@ -900,10 +918,10 @@ export function CommandPalette() {
   const selectedItem = flatItems[safeActiveIndex];
 
   useEffect(() => {
-    if (!isOpen || !selectedItem) return;
+    if (!selectedItem) return;
     const node = itemRefs.current.get(selectedItem.id);
     node?.scrollIntoView?.({ block: "nearest" });
-  }, [isOpen, selectedItem]);
+  }, [selectedItem]);
 
   const executeItem = (item: CommandPaletteItem) => {
     setModal(null);
@@ -940,24 +958,6 @@ export function CommandPalette() {
     }
   };
 
-  const handleImportFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const input = e.target;
-    const file = input.files?.[0];
-    if (!file) return;
-    try {
-      const result = await readPlaylistImportFile(file, t.importedPlaylistDefault);
-      if (result.ok) {
-        await dispatch({
-          type: "ImportPersonalPlaylist",
-          content: result.content,
-          fallback_name: result.fallback_name,
-        });
-      }
-    } finally {
-      input.value = "";
-    }
-  };
-
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -981,17 +981,7 @@ export function CommandPalette() {
   let runningIndex = 0;
 
   return (
-    <>
-      <input
-        ref={importInputRef}
-        type="file"
-        accept=".m3u8,.m3u,.json"
-        aria-label={t.importPlaylist}
-        data-testid="command-palette-import-input"
-        className="hidden"
-        onChange={(e) => void handleImportFileChange(e)}
-      />
-      <Dialog open={isOpen} onOpenChange={(open) => !open && setModal(null)}>
+    <Dialog open onOpenChange={(open) => !open && setModal(null)}>
       <DialogContent
         aria-label={t.cmdPaletteTitle}
         className="max-w-xl gap-0 overflow-hidden border-[var(--border-strong)] bg-[var(--bg-surface)] p-0 shadow-2xl"
@@ -1007,7 +997,7 @@ export function CommandPalette() {
             type="text"
             autoFocus
             role="combobox"
-            aria-expanded={isOpen}
+            aria-expanded={true}
             aria-controls="command-palette-list"
             aria-activedescendant={selectedItem ? `cmd-item-${selectedItem.id}` : undefined}
             aria-label={t.cmdPaletteTitle}
@@ -1129,6 +1119,5 @@ export function CommandPalette() {
         </div>
       </DialogContent>
     </Dialog>
-    </>
   );
 }

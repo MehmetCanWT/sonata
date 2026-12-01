@@ -1,0 +1,1008 @@
+/*
+ * Domain controller owning offline track & companion music video downloads,
+ * Smart Offline Sync coordination, storage stats, and media/image cache clearing.
+ */
+package dev.sonata.android.viewmodel
+
+import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.util.Log
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import dev.sonata.android.PlaybackService
+import dev.sonata.android.SonataViewModel
+import dev.sonata.android.data.ActiveDownload
+import dev.sonata.android.data.DownloadForegroundService
+import dev.sonata.android.data.DownloadNetworkState
+import dev.sonata.android.data.DownloadNotificationController
+import dev.sonata.android.data.DownloadQualityTier
+import dev.sonata.android.data.DownloadQueueCoordinator
+import dev.sonata.android.data.DownloadQueueItem
+import dev.sonata.android.data.DownloadResumeScheduler
+import dev.sonata.android.data.DownloadRuntimeBridge
+import dev.sonata.android.data.DownloadedTrackInput
+import dev.sonata.android.data.DownloadedTrackRecord
+import dev.sonata.android.data.MANUAL_DOWNLOAD_OWNER
+import dev.sonata.android.data.SmbClient
+import dev.sonata.android.data.SmbProfileRegistry
+import dev.sonata.android.data.SmartOfflineSyncCoordinator
+import dev.sonata.android.data.SmartSyncStatus
+import dev.sonata.android.data.SonataDownloadManager
+import dev.sonata.android.data.SonataEngineGateway
+import dev.sonata.android.data.SonataPreferences
+import dev.sonata.android.data.isLocalTrackId
+import dev.sonata.android.data.resolveYtmFallbackCoverUrl
+import dev.sonata.android.data.runSuspendCatching
+import dev.sonata.android.isSelfHostedId
+import dev.sonata.android.ui.i18n.SonataStrings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import uniffi.sonata_android.AndroidMusicVideoCandidate
+import uniffi.sonata_android.AndroidResolvedMusicVideo
+import uniffi.sonata_android.AndroidResolvedStream
+import uniffi.sonata_android.AndroidServerProfile
+import uniffi.sonata_android.AndroidTrack
+
+internal class DownloadsController(
+    private val application: Application,
+    private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val preferences: SonataPreferences,
+    private val engineProvider: suspend () -> SonataEngineGateway?,
+    private val engineUnavailableMessage: () -> String,
+    private val stringsProvider: () -> SonataStrings,
+    private val statusEmitter: (String) -> Unit,
+    private val addToPlaylistStatusEmitter: (String) -> Unit,
+    private val serversProvider: () -> List<AndroidServerProfile>,
+    private val signedInProvider: () -> Boolean,
+    private val likedTrackIdsProvider: () -> Set<String>,
+    private val getCachedStream: (String) -> AndroidResolvedStream?,
+    private val putCachedStream: (String, AndroidResolvedStream) -> Unit,
+    private val removeCachedStream: (String) -> AndroidResolvedStream?,
+    private val clearStreamCache: () -> Unit,
+    private val activeCacheKeyRemover: (String) -> String?,
+    private val activeTrackBadgeProvider: (String) -> String?,
+    private val clearLyricsCacheState: () -> Unit,
+    private val getCachedVideoCandidate: (String) -> AndroidMusicVideoCandidate?,
+    private val putCachedVideoCandidate: (String, AndroidMusicVideoCandidate?) -> Unit,
+    private val resolveOrFetchMusicVideo: suspend (String) -> AndroidResolvedMusicVideo?,
+    private val onRefreshOpenDownloadsDetail: () -> Unit,
+    private val onPlayTracks: (target: AndroidTrack, queue: List<AndroidTrack>) -> Unit,
+) {
+    val downloadManager = SonataDownloadManager(application)
+    internal val downloadNotifications = DownloadNotificationController(application) { stringsProvider() }
+
+    val downloads: StateFlow<List<DownloadedTrackRecord>> = downloadManager.downloads
+    val activeDownloads: StateFlow<Map<String, ActiveDownload>> = downloadManager.activeDownloads
+    val downloadsTotalBytes: StateFlow<Long> = downloadManager.totalBytes
+    val syncedCollectionIds: StateFlow<Set<String>> = downloadManager.syncedCollectionIds
+    val smartSyncStatus: StateFlow<SmartSyncStatus> = SmartOfflineSyncCoordinator.status
+
+    private val workerScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val queueCoordinator = DownloadQueueCoordinator(
+        onQueueChanged = { items ->
+            DownloadRuntimeBridge.writePersistedPendingQueue(application, items)
+        },
+    )
+    private val workerLock = Any()
+    private var workerJob: Job? = null
+    private val networkStateSignal = MutableStateFlow(DownloadNetworkState.AVAILABLE)
+    val queuedTrackIds: StateFlow<Set<String>> = queueCoordinator.queuedTrackIds
+    val activeDownloadCollectionIds: StateFlow<Set<String>> = queueCoordinator.activeCollectionIds
+
+    @Volatile
+    private var likedSyncJob: Job? = null
+
+    init {
+        DownloadRuntimeBridge.notificationBuilder = { downloadNotifications.buildForegroundNotification() }
+        DownloadRuntimeBridge.onResumeRequested = { ensureWorkerRunning() }
+        DownloadRuntimeBridge.hasPendingWork = { queueCoordinator.totalQueuedCount() > 0 }
+        DownloadRuntimeBridge.wifiOnlyProvider = { preferences.state.value.wifiOnlyDownloads }
+
+        workerScope.launch {
+            downloadManager.isDownloaded("")
+            val persisted = DownloadRuntimeBridge.readPersistedPendingQueue(application)
+            if (persisted.isNotEmpty()) {
+                val remaining = ArrayList<DownloadQueueItem>(persisted.size)
+                for (item in persisted) {
+                    val validOwners = item.owners.filterTo(LinkedHashSet()) { owner ->
+                        owner == MANUAL_DOWNLOAD_OWNER || downloadManager.isCollectionSynced(owner)
+                    }
+                    if (validOwners.isEmpty()) continue
+                    val hasAudio = downloadManager.isDownloaded(item.track.id)
+                    if (hasAudio) {
+                        if (MANUAL_DOWNLOAD_OWNER in validOwners) {
+                            downloadManager.markManualDownload(item.track.id)
+                        }
+                        validOwners
+                            .filter { it != MANUAL_DOWNLOAD_OWNER }
+                            .forEach { ownerCol ->
+                                downloadManager.attachCollectionMembership(item.track.id, ownerCol)
+                            }
+                        if (!needsCompanionVideo(item.track)) {
+                            continue
+                        }
+                    }
+                    remaining.add(
+                        item.copy(
+                            owners = validOwners,
+                            needsAudio = !hasAudio,
+                            needsCompanionVideo = needsCompanionVideo(item.track),
+                        ),
+                    )
+                }
+                val restored = queueCoordinator.restorePersistedItems(remaining)
+                if (restored > 0) {
+                    downloadNotifications.syncRemainingTotal(restored)
+                    ensureWorkerRunning()
+                } else {
+                    DownloadRuntimeBridge.writePersistedPendingQueue(application, emptyList())
+                }
+            }
+        }
+    }
+
+    fun downloadedRecordToAndroidTrack(record: DownloadedTrackRecord): AndroidTrack = AndroidTrack(
+        id = record.videoId,
+        title = record.title,
+        artist = record.artist,
+        album = record.album.orEmpty(),
+        durationSecs = record.durationSecs.takeIf { it > 0L }?.toULong(),
+        thumbnailUrl = record.coverUrl,
+        liked = record.videoId in likedTrackIdsProvider(),
+    )
+
+    internal fun resolvedDownloadCoverUrl(track: AndroidTrack): String? =
+        track.thumbnailUrl?.takeIf { it.isNotBlank() }
+            ?: resolveYtmFallbackCoverUrl(
+                trackId = track.id,
+                personalOnlyMode = preferences.state.value.personalOnlyMode,
+            )
+
+    suspend fun resolveBestDownloadStream(
+        engine: SonataEngineGateway,
+        track: AndroidTrack,
+    ): AndroidResolvedStream? {
+        val currentSettings = preferences.state.value
+        val quality = currentSettings.downloadQuality
+        val wantsHighOrHighest =
+            quality == DownloadQualityTier.HIGHEST || quality == DownloadQualityTier.HIGH
+
+        var stream = if (track.id.startsWith("jiosaavn:")) {
+            runSuspendCatching { engine.resolveJiosaavnById(track.id) }.getOrNull()?.let { js ->
+                AndroidResolvedStream(
+                    url = js.url,
+                    badge = js.badge,
+                    headers = emptyList(),
+                )
+            } ?: return null
+        } else if (track.id.startsWith("smb:")) {
+            val (srvId, relPath) = SmbClient.parseTrackId(track.id) ?: return null
+            serversProvider().firstOrNull { it.id == srvId }?.let { SmbProfileRegistry.put(it) }
+            AndroidResolvedStream(
+                url = SmbClient.buildStreamUri(srvId, relPath),
+                badge = SmbClient.initialBadgeForTrack(srvId, relPath),
+                headers = emptyList(),
+            )
+        } else {
+            getCachedStream(track.id) ?: runSuspendCatching { engine.resolveStream(track) }
+                .onSuccess { putCachedStream(track.id, it) }
+                .getOrNull() ?: return null
+        }
+
+        if (!track.id.startsWith("jiosaavn:") && !isSelfHostedId(track.id) && wantsHighOrHighest) {
+            if (SonataViewModel.shouldUpgradeStreamBadge(stream.badge, signedInProvider())) {
+                runSuspendCatching { engine.resolveHifiUpgrade(track, stream) }
+                    .getOrNull()
+                    ?.let { upgraded ->
+                        stream = upgraded
+                        putCachedStream(track.id, upgraded)
+                    }
+            }
+            if (currentSettings.downloadIncludeJioSaavn) {
+                val curKbps = SonataViewModel.parseBitrateKbps(stream.badge).coerceAtLeast(0)
+                if (quality == DownloadQualityTier.HIGHEST || curKbps < 256) {
+                    runSuspendCatching {
+                        engine.findJiosaavnUpgrade(track, curKbps.toUInt())
+                    }.getOrNull()?.let { js ->
+                        val jsKbps = js.bitrateKbps.toInt()
+                        if (jsKbps > curKbps) {
+                            stream = AndroidResolvedStream(
+                                url = js.url,
+                                badge = js.badge,
+                                headers = emptyList(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return stream
+    }
+
+    private fun needsCompanionVideo(track: AndroidTrack): Boolean =
+        preferences.state.value.downloadVideosIfAvailable &&
+            !track.id.startsWith("local:") &&
+            !isSelfHostedId(track.id) &&
+            downloadManager.localVideoFor(track.id) == null
+
+    fun downloadTrack(track: AndroidTrack, collectionId: String? = null) {
+        if (track.id.isBlank() || isLocalTrackId(track.id)) return
+        workerScope.launch {
+            val s = stringsProvider()
+            val wifiOnly = preferences.state.value.wifiOnlyDownloads
+            val ownerKey = collectionId
+                ?.takeIf { it.isNotBlank() }
+                ?.let(SonataDownloadManager::normalizeCollectionOwnershipId)
+                ?.takeIf { it.isNotEmpty() }
+                ?: MANUAL_DOWNLOAD_OWNER
+            val alreadyHasAudio = downloadManager.isDownloaded(track.id)
+            val wantsCompanionVideo = needsCompanionVideo(track)
+            if (alreadyHasAudio) {
+                if (ownerKey == MANUAL_DOWNLOAD_OWNER) {
+                    downloadManager.markManualDownload(track.id)
+                } else {
+                    downloadManager.attachCollectionMembership(track.id, ownerKey)
+                }
+                if (!wantsCompanionVideo) {
+                    emitDownloadStatus(s.alreadyDownloadedNamed(track.title), s.alreadyDownloadedShort)
+                    return@launch
+                }
+            }
+            val res = queueCoordinator.enqueueTracks(
+                tracks = listOf(track),
+                owner = ownerKey,
+                needsAudioPredicate = { !downloadManager.isDownloaded(it) },
+                needsVideoPredicate = ::needsCompanionVideo,
+            )
+            if (res.newlyQueuedCount > 0) {
+                downloadNotifications.onBatchEnqueued(res.newlyQueuedCount)
+            }
+            if (res.newlyQueuedCount > 0 || res.mergedIntoExistingCount > 0) {
+                val netState = downloadManager.evaluateNetworkState(wifiOnly)
+                val msg = when {
+                    netState == DownloadNetworkState.WAITING_FOR_WIFI -> s.wifiOnlyDownloadBlocked
+                    netState == DownloadNetworkState.WAITING_FOR_NETWORK -> s.downloadNotifWaitingNetwork
+                    alreadyHasAudio && wantsCompanionVideo -> s.downloadingVideoStatus
+                    else -> s.downloadingNamed(track.title)
+                }
+                emitDownloadStatus(msg, msg)
+                ensureWorkerRunning()
+            }
+        }
+    }
+
+    fun toggleCollectionOfflineSync(tracks: List<AndroidTrack>, collectionId: String) {
+        val normId = SonataDownloadManager.normalizeCollectionOwnershipId(collectionId)
+        if (normId.isEmpty()) return
+        if (downloadManager.isCollectionSynced(normId) || queueCoordinator.hasOwner(normId)) {
+            unsyncAndCancelCollection(normId)
+            return
+        }
+        if (tracks.isEmpty()) return
+        downloadManager.markCollectionSynced(normId)
+        scope.launch(ioDispatcher) {
+            enqueueCollectionTracks(
+                tracks = tracks,
+                normId = normId,
+                emitIfAlreadyDownloaded = true,
+            )
+        }
+    }
+
+    fun downloadCollection(tracks: List<AndroidTrack>, collectionId: String) {
+        toggleCollectionOfflineSync(tracks, collectionId)
+    }
+
+    private fun unsyncAndCancelCollection(normId: String) {
+        if (normId == SonataDownloadManager.LIKED_MUSIC_COLLECTION_ID) {
+            likedSyncJob?.cancel()
+            likedSyncJob = null
+            preferences.update { it.copy(autoDownloadLiked = false) }
+        }
+        downloadManager.unmarkCollectionSynced(normId)
+        val cancelRes = queueCoordinator.cancelOwner(normId)
+        if (cancelRes.removedPendingCount > 0) {
+            downloadNotifications.onRemainingCancelled(cancelRes.removedPendingCount)
+        }
+        cancelRes.trackIdsToCancelActive.forEach { downloadManager.cancelDownload(it) }
+        scope.launch(ioDispatcher) {
+            val detachedTrackIds = downloadManager.getTrackIdsSyncedByCollection(normId)
+            val removed = downloadManager.detachAllTracksFromCollectionAndPruneOrphans(normId)
+            if (removed > 0) {
+                detachedTrackIds.forEach { id ->
+                    if (!downloadManager.isDownloaded(id)) {
+                        evictPlaybackCaches(id)
+                    }
+                }
+                onRefreshOpenDownloadsDetail()
+            }
+            val msg = stringsProvider().removedPlaylistDownloads(removed)
+            emitDownloadStatus(msg, msg)
+        }
+    }
+
+    fun onTracksAddedToCollection(collectionId: String, tracks: List<AndroidTrack>) {
+        val normId = SonataDownloadManager.normalizeCollectionOwnershipId(collectionId)
+        if (normId.isEmpty() || !downloadManager.isCollectionSynced(normId)) return
+        val eligible = tracks.filter { !isLocalTrackId(it.id) }.distinctBy { it.id }
+        if (eligible.isNotEmpty()) {
+            scope.launch(ioDispatcher) {
+                enqueueCollectionTracks(
+                    tracks = eligible,
+                    normId = normId,
+                    emitIfAlreadyDownloaded = false,
+                )
+            }
+        }
+    }
+
+    fun onTrackRemovedFromCollection(collectionId: String, trackId: String) {
+        val normId = SonataDownloadManager.normalizeCollectionOwnershipId(collectionId)
+        if (normId.isEmpty() || trackId.isBlank() || !downloadManager.isCollectionSynced(normId)) return
+        val cancelRes = queueCoordinator.removeOwnerFromTrack(trackId, normId)
+        if (cancelRes.removedFromPending) {
+            downloadNotifications.onRemainingCancelled(1)
+        }
+        if (cancelRes.shouldCancelActive) {
+            downloadManager.cancelDownload(trackId)
+        }
+        scope.launch(ioDispatcher) {
+            if (downloadManager.detachCollectionAndPruneIfOrphaned(trackId, normId)) {
+                evictPlaybackCaches(trackId)
+                onRefreshOpenDownloadsDetail()
+            }
+        }
+    }
+
+    fun reconcileSyncedCollection(collectionId: String, currentTracks: List<AndroidTrack>) {
+        val normId = SonataDownloadManager.normalizeCollectionOwnershipId(collectionId)
+        if (normId.isEmpty() || !downloadManager.isCollectionSynced(normId)) return
+        val eligible = currentTracks.filter { !isLocalTrackId(it.id) }.distinctBy { it.id }
+        scope.launch(ioDispatcher) {
+            val currentIdSet = eligible.mapTo(HashSet()) { it.id }
+            val trackedIds = downloadManager.getTrackIdsSyncedByCollection(normId)
+            var prunedAny = false
+            for (id in trackedIds) {
+                if (id !in currentIdSet &&
+                    downloadManager.detachCollectionAndPruneIfOrphaned(id, normId)
+                ) {
+                    evictPlaybackCaches(id)
+                    prunedAny = true
+                }
+            }
+            if (prunedAny) {
+                onRefreshOpenDownloadsDetail()
+            }
+            if (eligible.isNotEmpty()) {
+                enqueueCollectionTracks(
+                    tracks = eligible,
+                    normId = normId,
+                    emitIfAlreadyDownloaded = false,
+                )
+            }
+        }
+    }
+
+    fun onAutoDownloadLikedDisabled() {
+        likedSyncJob?.cancel()
+        likedSyncJob = null
+        downloadManager.unmarkCollectionSynced(SonataDownloadManager.LIKED_MUSIC_COLLECTION_ID)
+        val cancelRes = queueCoordinator.cancelOwner(SonataDownloadManager.LIKED_MUSIC_COLLECTION_ID)
+        if (cancelRes.removedPendingCount > 0) {
+            downloadNotifications.onRemainingCancelled(cancelRes.removedPendingCount)
+        }
+        cancelRes.trackIdsToCancelActive.forEach { downloadManager.cancelDownload(it) }
+    }
+
+    fun syncLikedMusicAutoDownloads(
+        likedTracks: List<AndroidTrack>,
+        pruneRemoved: Boolean,
+    ) {
+        likedSyncJob?.cancel()
+        downloadManager.markCollectionSynced(SonataDownloadManager.LIKED_MUSIC_COLLECTION_ID)
+        likedSyncJob = scope.launch(ioDispatcher) {
+            if (!downloadManager.isCollectionSynced(SonataDownloadManager.LIKED_MUSIC_COLLECTION_ID)) {
+                return@launch
+            }
+            if (pruneRemoved) {
+                val likedIdSet = likedTracks.mapTo(HashSet()) { it.id }
+                val trackedLikedIds = downloadManager.getTrackIdsSyncedByCollection(
+                    SonataDownloadManager.LIKED_MUSIC_COLLECTION_ID,
+                )
+                var prunedAny = false
+                for (id in trackedLikedIds) {
+                    if (id !in likedIdSet &&
+                        downloadManager.detachCollectionAndPruneIfOrphaned(
+                            id,
+                            SonataDownloadManager.LIKED_MUSIC_COLLECTION_ID,
+                        )
+                    ) {
+                        evictPlaybackCaches(id)
+                        prunedAny = true
+                    }
+                }
+                if (prunedAny) {
+                    onRefreshOpenDownloadsDetail()
+                }
+            }
+            val eligible = likedTracks.filter { !isLocalTrackId(it.id) }.distinctBy { it.id }
+            if (eligible.isNotEmpty()) {
+                enqueueCollectionTracks(
+                    tracks = eligible,
+                    normId = SonataDownloadManager.LIKED_MUSIC_COLLECTION_ID,
+                    emitIfAlreadyDownloaded = false,
+                )
+            }
+        }
+    }
+
+    fun detachLikedTrackAndPruneIfOrphaned(trackId: String) {
+        if (trackId.isBlank()) return
+        val cancelRes = queueCoordinator.removeOwnerFromTrack(
+            trackId,
+            SonataDownloadManager.LIKED_MUSIC_COLLECTION_ID,
+        )
+        if (cancelRes.removedFromPending) {
+            downloadNotifications.onRemainingCancelled(1)
+        }
+        if (cancelRes.shouldCancelActive) {
+            downloadManager.cancelDownload(trackId)
+        }
+        scope.launch(ioDispatcher) {
+            if (downloadManager.detachCollectionAndPruneIfOrphaned(
+                    trackId,
+                    SonataDownloadManager.LIKED_MUSIC_COLLECTION_ID,
+                )
+            ) {
+                evictPlaybackCaches(trackId)
+                onRefreshOpenDownloadsDetail()
+            }
+        }
+    }
+
+    private fun enqueueCollectionTracks(
+        tracks: List<AndroidTrack>,
+        normId: String,
+        emitIfAlreadyDownloaded: Boolean,
+    ) {
+        if (tracks.isEmpty() || normId.isEmpty()) return
+        if (!downloadManager.isCollectionSynced(normId)) return
+        val s = stringsProvider()
+        val unique = tracks
+            .filter { it.id.isNotBlank() && !isLocalTrackId(it.id) }
+            .distinctBy { it.id }
+        if (unique.isEmpty()) return
+
+        unique.filter { downloadManager.isDownloaded(it.id) }.forEach { existing ->
+            downloadManager.attachCollectionMembership(existing.id, normId)
+        }
+
+        val hasMissing = unique.any { !downloadManager.isDownloaded(it.id) || needsCompanionVideo(it) }
+        if (!hasMissing) {
+            if (emitIfAlreadyDownloaded) {
+                emitDownloadStatus(s.allTracksAlreadyDownloaded(unique.size), s.allTracksAlreadyDownloadedShort)
+            }
+            return
+        }
+
+        val wifiOnly = preferences.state.value.wifiOnlyDownloads
+        val res = queueCoordinator.enqueueTracks(
+            tracks = unique,
+            owner = normId,
+            needsAudioPredicate = { !downloadManager.isDownloaded(it) },
+            needsVideoPredicate = ::needsCompanionVideo,
+        )
+        if (res.newlyQueuedCount == 0 && res.mergedIntoExistingCount == 0) {
+            if (emitIfAlreadyDownloaded) {
+                emitDownloadStatus(s.allTracksAlreadyDownloaded(unique.size), s.allTracksAlreadyDownloadedShort)
+            }
+            return
+        }
+        if (res.newlyQueuedCount > 0) {
+            downloadNotifications.onBatchEnqueued(res.newlyQueuedCount)
+        }
+        val netState = downloadManager.evaluateNetworkState(wifiOnly)
+        if (netState == DownloadNetworkState.WAITING_FOR_WIFI) {
+            emitDownloadStatus(s.wifiOnlyDownloadBlocked, s.wifiOnlyDownloadBlocked)
+        } else if (netState == DownloadNetworkState.WAITING_FOR_NETWORK) {
+            emitDownloadStatus(s.downloadNotifWaitingNetwork, s.downloadNotifWaitingNetwork)
+        } else if (emitIfAlreadyDownloaded) {
+            val batchMsg = s.downloadingTracksCount(res.newlyQueuedCount + res.mergedIntoExistingCount)
+            emitDownloadStatus(batchMsg, batchMsg)
+        }
+        ensureWorkerRunning()
+    }
+
+    private fun ensureWorkerRunning() {
+        if (queueCoordinator.totalQueuedCount() == 0) return
+        synchronized(workerLock) {
+            if (workerJob?.isActive == true) return
+            workerJob = workerScope.launch {
+                runQueueWorker()
+            }
+        }
+    }
+
+    private fun registerConnectivityCallback(): ConnectivityManager.NetworkCallback? {
+        val cm = application.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return null
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                networkStateSignal.value = downloadManager.evaluateNetworkState(
+                    preferences.state.value.wifiOnlyDownloads,
+                )
+            }
+
+            override fun onLost(network: android.net.Network) {
+                networkStateSignal.value = downloadManager.evaluateNetworkState(
+                    preferences.state.value.wifiOnlyDownloads,
+                )
+            }
+
+            override fun onCapabilitiesChanged(
+                network: android.net.Network,
+                networkCapabilities: NetworkCapabilities,
+            ) {
+                networkStateSignal.value = downloadManager.evaluateNetworkState(
+                    preferences.state.value.wifiOnlyDownloads,
+                )
+            }
+        }
+        return runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+            callback
+        }.getOrNull()
+    }
+
+    private fun unregisterConnectivityCallback(callback: ConnectivityManager.NetworkCallback?) {
+        if (callback == null) return
+        val cm = application.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return
+        runCatching { cm.unregisterNetworkCallback(callback) }
+    }
+
+    private suspend fun awaitAllowedNetwork(): Boolean {
+        while (currentCoroutineContext().isActive) {
+            if (queueCoordinator.totalQueuedCount() == 0) {
+                return false
+            }
+            val wifiOnly = preferences.state.value.wifiOnlyDownloads
+            val state = downloadManager.evaluateNetworkState(wifiOnly)
+            if (state == DownloadNetworkState.AVAILABLE) {
+                downloadNotifications.onResumedFromNetwork()
+                DownloadResumeScheduler.cancel(application)
+                return true
+            }
+            DownloadForegroundService.updateWakeLock(application, active = false)
+            downloadNotifications.onPausedForNetwork(state)
+            DownloadResumeScheduler.schedule(application, wifiOnly)
+            combine(
+                networkStateSignal,
+                preferences.state.map { it.wifiOnlyDownloads }.distinctUntilChanged(),
+                queueCoordinator.queuedTrackIds,
+            ) { _, prefWifiOnly, _ ->
+                downloadManager.evaluateNetworkState(prefWifiOnly) to queueCoordinator.totalQueuedCount()
+            }.first { (netState, remaining) ->
+                netState == DownloadNetworkState.AVAILABLE || remaining == 0
+            }
+        }
+        return false
+    }
+
+    private suspend fun resolveEngineWithRetry(): SonataEngineGateway? {
+        repeat(3) { attempt ->
+            engineProvider()?.let { return it }
+            if (attempt < 2) delay(1_000L)
+        }
+        return null
+    }
+
+    private suspend fun runQueueWorker() {
+        DownloadForegroundService.start(application)
+        val netCallback = registerConnectivityCallback()
+        val retryCounts = HashMap<String, Int>()
+        var stopServiceOnExit = false
+        try {
+            while (currentCoroutineContext().isActive) {
+                if (!awaitAllowedNetwork()) break
+                val item = queueCoordinator.pollNext() ?: break
+                val track = item.track
+                val wifiOnly = preferences.state.value.wifiOnlyDownloads
+                if (downloadManager.evaluateNetworkState(wifiOnly) != DownloadNetworkState.AVAILABLE) {
+                    queueCoordinator.requeueActiveAtFront(track.id)
+                    continue
+                }
+                val engine = resolveEngineWithRetry()
+                if (engine == null) {
+                    queueCoordinator.requeueActiveAtFront(track.id)
+                    val msg = engineUnavailableMessage()
+                    emitDownloadStatus(msg, msg)
+                    stopServiceOnExit = true
+                    break
+                }
+
+                DownloadForegroundService.updateWakeLock(application, active = true)
+                val s = stringsProvider()
+                val exportExternal = preferences.state.value.usesExternalDownloadStorage()
+                val alreadyHasAudio = downloadManager.isDownloaded(track.id)
+                val initialCollectionId = item.owners.firstOrNull {
+                    it != MANUAL_DOWNLOAD_OWNER && downloadManager.isCollectionSynced(it)
+                }
+                var audioReady = alreadyHasAudio
+                var trackCompleted = false
+                var blockedByWifi = false
+                var requeuedForRetryOrNetwork = false
+
+                try {
+                    if (!alreadyHasAudio) {
+                        val stream = resolveBestDownloadStream(engine, track)
+                        if (stream != null) {
+                            val input = DownloadedTrackInput(
+                                videoId = track.id,
+                                title = track.title,
+                                artist = track.artist,
+                                album = track.album.ifBlank { null },
+                                durationSecs = track.durationSecs?.toLong() ?: 0L,
+                                coverUrl = resolvedDownloadCoverUrl(track),
+                                codec = stream.badge.ifBlank { null },
+                            )
+                            var res = downloadManager.downloadTrack(
+                                track = input,
+                                streamUrl = SonataViewModel.stripRangeQueryParam(stream.url),
+                                exportToMusic = exportExternal,
+                                collectionId = initialCollectionId,
+                                wifiOnly = wifiOnly,
+                                headers = stream.headers.associate { it.name to it.value },
+                            )
+                            val firstErr = res.exceptionOrNull()
+                            if (firstErr is SonataDownloadManager.WifiOnlyNetworkException) {
+                                blockedByWifi = true
+                            } else if (res.isFailure &&
+                                firstErr !is SonataDownloadManager.DownloadAlreadyInProgressException &&
+                                !track.id.startsWith("jiosaavn:") &&
+                                !isSelfHostedId(track.id)
+                            ) {
+                                val recovered = runSuspendCatching { engine.resolveRecovery(track) }.getOrNull()
+                                if (recovered != null) {
+                                    putCachedStream(track.id, recovered)
+                                    res = downloadManager.downloadTrack(
+                                        track = input.copy(codec = recovered.badge.ifBlank { input.codec }),
+                                        streamUrl = SonataViewModel.stripRangeQueryParam(recovered.url),
+                                        exportToMusic = exportExternal,
+                                        collectionId = initialCollectionId,
+                                        wifiOnly = wifiOnly,
+                                        headers = recovered.headers.associate { it.name to it.value },
+                                    )
+                                }
+                                if (res.exceptionOrNull() is SonataDownloadManager.WifiOnlyNetworkException) {
+                                    blockedByWifi = true
+                                }
+                            }
+                            if (res.isSuccess) {
+                                audioReady = true
+                                trackCompleted = true
+                                retryCounts.remove(track.id)
+                            } else if (!blockedByWifi) {
+                                val err = res.exceptionOrNull()
+                                val liveWifiOnly = preferences.state.value.wifiOnlyDownloads
+                                val postNet = downloadManager.evaluateNetworkState(liveWifiOnly)
+                                if (postNet != DownloadNetworkState.AVAILABLE) {
+                                    requeuedForRetryOrNetwork = queueCoordinator.requeueActiveAtFront(track.id)
+                                } else {
+                                    val attempt = (retryCounts[track.id] ?: 0) + 1
+                                    if (attempt <= MAX_TRANSIENT_RETRIES) {
+                                        retryCounts[track.id] = attempt
+                                        removeCachedStream(track.id)
+                                        requeuedForRetryOrNetwork = queueCoordinator.requeueActiveAtFront(track.id)
+                                        if (requeuedForRetryOrNetwork) {
+                                            delay(attempt * RETRY_BACKOFF_BASE_MS)
+                                        }
+                                    } else {
+                                        retryCounts.remove(track.id)
+                                        Log.w("SonataDownload", "downloadTrack failed id=${track.id}: ${err?.message}")
+                                        if (item.owners.size == 1 && MANUAL_DOWNLOAD_OWNER in item.owners) {
+                                            emitDownloadStatus(
+                                                s.downloadFailedNamed(err?.message.orEmpty()),
+                                                s.downloadFailedShort,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            val liveWifiOnly = preferences.state.value.wifiOnlyDownloads
+                            val postNet = downloadManager.evaluateNetworkState(liveWifiOnly)
+                            if (postNet != DownloadNetworkState.AVAILABLE) {
+                                requeuedForRetryOrNetwork = queueCoordinator.requeueActiveAtFront(track.id)
+                            } else {
+                                val attempt = (retryCounts[track.id] ?: 0) + 1
+                                if (attempt <= MAX_TRANSIENT_RETRIES) {
+                                    retryCounts[track.id] = attempt
+                                    removeCachedStream(track.id)
+                                    requeuedForRetryOrNetwork = queueCoordinator.requeueActiveAtFront(track.id)
+                                    if (requeuedForRetryOrNetwork) {
+                                        delay(attempt * RETRY_BACKOFF_BASE_MS)
+                                    }
+                                } else {
+                                    retryCounts.remove(track.id)
+                                    if (item.owners.size == 1 && MANUAL_DOWNLOAD_OWNER in item.owners) {
+                                        emitDownloadStatus(s.downloadFailedStreamUnavailable, s.downloadFailedShort)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (!blockedByWifi &&
+                        !requeuedForRetryOrNetwork &&
+                        audioReady &&
+                        item.needsCompanionVideo &&
+                        needsCompanionVideo(track)
+                    ) {
+                        val videoOk = downloadCompanionMusicVideoIfEnabled(engine, track, wifiOnly)
+                        if (alreadyHasAudio && videoOk) {
+                            trackCompleted = true
+                        }
+                    }
+                } finally {
+                    if (blockedByWifi) {
+                        queueCoordinator.requeueActiveAtFront(track.id)
+                        emitDownloadStatus(s.wifiOnlyDownloadBlocked, s.wifiOnlyDownloadBlocked)
+                    } else if (!requeuedForRetryOrNetwork) {
+                        val finalOwners = queueCoordinator.completeActive(track.id)
+                        if (audioReady) {
+                            retryCounts.remove(track.id)
+                            if (MANUAL_DOWNLOAD_OWNER in finalOwners) {
+                                downloadManager.markManualDownload(track.id)
+                            }
+                            finalOwners
+                                .filter { it != MANUAL_DOWNLOAD_OWNER && downloadManager.isCollectionSynced(it) }
+                                .forEach { ownerCol ->
+                                    downloadManager.attachCollectionMembership(track.id, ownerCol)
+                                }
+                            if (initialCollectionId != null &&
+                                (initialCollectionId !in finalOwners || !downloadManager.isCollectionSynced(initialCollectionId))
+                            ) {
+                                if (downloadManager.detachCollectionAndPruneIfOrphaned(track.id, initialCollectionId)) {
+                                    evictPlaybackCaches(track.id)
+                                }
+                            }
+                            val validFinalOwners = finalOwners.filter {
+                                it == MANUAL_DOWNLOAD_OWNER || downloadManager.isCollectionSynced(it)
+                            }
+                            if (!alreadyHasAudio && validFinalOwners.isEmpty()) {
+                                downloadManager.removeDownload(track.id)
+                                evictPlaybackCaches(track.id)
+                            } else if (validFinalOwners.size == 1 && MANUAL_DOWNLOAD_OWNER in validFinalOwners && trackCompleted) {
+                                val doneMsg = s.downloadedNamed(track.title)
+                                emitDownloadStatus(doneMsg, doneMsg)
+                            }
+                            onRefreshOpenDownloadsDetail()
+                            if (trackCompleted) {
+                                downloadNotifications.onTrackCompleted()
+                            } else if (validFinalOwners.isEmpty()) {
+                                downloadNotifications.onRemainingCancelled(1)
+                            } else if (!alreadyHasAudio) {
+                                downloadNotifications.onTrackFailed()
+                            } else {
+                                downloadNotifications.onTrackCompleted()
+                            }
+                        } else {
+                            if (finalOwners.isEmpty()) {
+                                downloadNotifications.onRemainingCancelled(1)
+                            } else {
+                                downloadNotifications.onTrackFailed()
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            unregisterConnectivityCallback(netCallback)
+            DownloadForegroundService.updateWakeLock(application, active = false)
+            synchronized(workerLock) {
+                workerJob = null
+            }
+            if (queueCoordinator.totalQueuedCount() > 0 && workerScope.isActive && !stopServiceOnExit) {
+                ensureWorkerRunning()
+            } else if (queueCoordinator.totalQueuedCount() > 0 && workerScope.isActive) {
+                // Only stop service if we intentionally broke out (e.g. engine unavailable); otherwise keep running.
+                DownloadForegroundService.stop(application)
+            } else {
+                DownloadResumeScheduler.cancel(application)
+                DownloadForegroundService.stop(application)
+            }
+        }
+    }
+
+    private fun evictPlaybackCaches(videoId: String) {
+        val cached = removeCachedStream(videoId)
+        PlaybackService.evictCacheKey(videoId)
+        val rawCacheKey = activeCacheKeyRemover(videoId)
+        if (rawCacheKey != null) {
+            PlaybackService.evictCacheKey(rawCacheKey)
+        }
+        if (cached != null && cached.badge.isNotBlank()) {
+            PlaybackService.evictCacheKey("$videoId:${cached.badge}")
+        }
+        val activeBadge = activeTrackBadgeProvider(videoId)
+        if (!activeBadge.isNullOrBlank()) {
+            PlaybackService.evictCacheKey("$videoId:$activeBadge")
+        }
+    }
+
+    suspend fun downloadCompanionMusicVideoIfEnabled(
+        engine: SonataEngineGateway,
+        track: AndroidTrack,
+        wifiOnly: Boolean,
+    ): Boolean {
+        if (!preferences.state.value.downloadVideosIfAvailable || track.id.isBlank() || track.id.startsWith("local:")) {
+            return false
+        }
+        if (downloadManager.localVideoFor(track.id) != null) return true
+        return try {
+            val cachedCandidate = getCachedVideoCandidate(track.id)
+            val candidate = cachedCandidate
+                ?: runSuspendCatching { engine.resolveMusicVideoCandidate(track) }
+                    .getOrNull()
+                    ?.also { fetched -> putCachedVideoCandidate(track.id, fetched) }
+                ?: return false
+
+            val resolved = resolveOrFetchMusicVideo(candidate.videoId) ?: return false
+            if (resolved.qualities.isEmpty()) return false
+            val targetPref = preferences.state.value.videoDownloadQuality.toVideoQualityPreference()
+            val selected = SonataViewModel.selectVideoQualityStream(
+                qualities = resolved.qualities,
+                preference = targetPref,
+            ) ?: return false
+
+            val input = DownloadedTrackInput(
+                videoId = track.id,
+                title = track.title,
+                artist = track.artist,
+                album = track.album.ifBlank { null },
+                durationSecs = track.durationSecs?.toLong() ?: 0L,
+                coverUrl = resolvedDownloadCoverUrl(track),
+                codec = resolved.audioBadge.ifBlank { null },
+            )
+            val result = downloadManager.downloadCompanionVideo(
+                track = input,
+                videoUrl = selected.videoUrl,
+                videoMimeHint = selected.mimeType.ifBlank { null },
+                audioUrl = if (selected.isMuxed) null else resolved.audioUrl,
+                qualityLabel = selected.qualityLabel.ifBlank { "${selected.height}p" },
+                qualityHeight = selected.height.toInt(),
+                syncSegments = candidate.syncSegments,
+                wifiOnly = wifiOnly,
+            )
+            result.isSuccess
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.w("SonataDownload", "Companion video download skipped id=${track.id}: ${t.message}")
+            false
+        }
+    }
+
+    fun cancelDownload(videoId: String) {
+        val cancelRes = queueCoordinator.cancelTrack(videoId)
+        if (cancelRes.removedFromPending) {
+            downloadNotifications.onRemainingCancelled(1)
+        }
+        downloadManager.cancelDownload(videoId)
+    }
+
+    fun removeDownload(videoId: String) {
+        cancelDownload(videoId)
+        scope.launch(ioDispatcher) {
+            evictPlaybackCaches(videoId)
+            downloadManager.removeDownload(videoId)
+            onRefreshOpenDownloadsDetail()
+        }
+    }
+
+    fun clearAllDownloads() {
+        likedSyncJob?.cancel()
+        likedSyncJob = null
+        synchronized(workerLock) {
+            workerJob?.cancel()
+            workerJob = null
+        }
+        queueCoordinator.cancelAll()
+        DownloadResumeScheduler.cancel(application)
+        DownloadForegroundService.stop(application)
+        downloadNotifications.onAllCancelled()
+        workerScope.launch {
+            downloadManager.clearAllDownloads()
+            onRefreshOpenDownloadsDetail()
+            statusEmitter(stringsProvider().downloadsClearedStatus)
+        }
+    }
+
+    fun playDownloadedTrack(record: DownloadedTrackRecord) {
+        val queue = downloads.value.map { downloadedRecordToAndroidTrack(it) }
+        val target = queue.firstOrNull { it.id == record.videoId } ?: downloadedRecordToAndroidTrack(record)
+        onPlayTracks(target, queue.ifEmpty { listOf(target) })
+    }
+
+    fun triggerSmartOfflineSync(manual: Boolean = true) {
+        scope.launch(ioDispatcher) {
+            if (engineProvider() == null) {
+                if (manual) statusEmitter(engineUnavailableMessage())
+                return@launch
+            }
+            SmartOfflineSyncCoordinator.runSync(application, manual = manual)
+        }
+    }
+
+    fun cancelSmartOfflineSync() {
+        SmartOfflineSyncCoordinator.cancel()
+    }
+
+    fun queryDownloadStorageStats(): SonataDownloadManager.DownloadStorageStats =
+        downloadManager.queryStorageStats(preferences.state.value.downloadStorageLocation)
+
+    @OptIn(UnstableApi::class)
+    fun removeTrackFromCache(videoId: String) {
+        if (videoId.isBlank()) return
+        scope.launch(ioDispatcher) {
+            evictPlaybackCaches(videoId)
+            downloadManager.removeDownload(videoId)
+            onRefreshOpenDownloadsDetail()
+            statusEmitter(stringsProvider().removedFromCacheStatus)
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    fun clearMediaCache() {
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider()
+            clearStreamCache()
+            clearLyricsCacheState()
+            runCatching { PlaybackService.clearMediaCache(application) }
+            if (engine != null) {
+                runSuspendCatching { engine.clearLyricsCache() }
+            }
+            statusEmitter(stringsProvider().mediaCacheClearedStatus)
+        }
+    }
+
+    fun clearImageCache() {
+        scope.launch(ioDispatcher) {
+            runCatching {
+                val loader = coil3.SingletonImageLoader.get(application)
+                loader.memoryCache?.clear()
+                loader.diskCache?.clear()
+            }
+            statusEmitter(stringsProvider().imageCacheClearedStatus)
+        }
+    }
+
+    private fun emitDownloadStatus(status: String, shortStatus: String) {
+        statusEmitter(status)
+        addToPlaylistStatusEmitter(shortStatus)
+    }
+
+    private companion object {
+        const val MAX_TRANSIENT_RETRIES = 3
+        const val RETRY_BACKOFF_BASE_MS = 2_500L
+    }
+}

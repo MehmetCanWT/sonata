@@ -18,6 +18,31 @@ export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && typeof window.__TAURI_INTERNALS__ !== "undefined";
 }
 
+export function fileUrlToLocalPath(fileUrl: string): string | null {
+  try {
+    const parsed = new URL(fileUrl);
+    if (parsed.protocol !== "file:") return null;
+    const decodedPath = decodeURIComponent(parsed.pathname);
+    if (!decodedPath) return null;
+    if (parsed.hostname && parsed.hostname.toLowerCase() !== "localhost") {
+      return `//${parsed.hostname}${decodedPath}`;
+    }
+    if (/^\/[A-Za-z]:\//.test(decodedPath)) {
+      return decodedPath.slice(1);
+    }
+    return decodedPath;
+  } catch {
+    const stripped = fileUrl.replace(/^file:\/\//i, "");
+    if (!stripped) return null;
+    try {
+      const decoded = decodeURIComponent(stripped);
+      return /^\/[A-Za-z]:\//.test(decoded) ? decoded.slice(1) : decoded;
+    } catch {
+      return stripped;
+    }
+  }
+}
+
 export function resolveArtworkSrc(urlOrPath?: string | null): string | undefined {
   if (!urlOrPath) return undefined;
   const trimmed = urlOrPath.trim();
@@ -33,18 +58,23 @@ export function resolveArtworkSrc(urlOrPath?: string | null): string | undefined
   if (trimmed.startsWith("http://")) {
     return undefined;
   }
+  const localPath = trimmed.toLowerCase().startsWith("file://")
+    ? fileUrlToLocalPath(trimmed)
+    : trimmed;
+  if (!localPath) return undefined;
   if (isTauriRuntime()) {
     try {
-      return convertFileSrc(trimmed);
+      return convertFileSrc(localPath);
     } catch {
       return undefined;
     }
   }
-  return trimmed;
+  return localPath;
 }
 
 export async function subscribeBackendState(
   onEvent: (ev: BackendStreamEvent) => void,
+  generation?: number,
 ): Promise<() => void> {
   if (!isTauriRuntime()) {
     onEvent({ type: "Snapshot", data: createEmptySnapshot() });
@@ -52,7 +82,7 @@ export async function subscribeBackendState(
   }
   const channel = new Channel<BackendStreamEvent>();
   channel.onmessage = onEvent;
-  await invoke("subscribe_state", { onEvent: channel });
+  await invoke("subscribe_state", { onEvent: channel, generation });
   return () => {
     channel.onmessage = () => {};
   };
@@ -145,9 +175,9 @@ export async function windowStartDragging(): Promise<void> {
   await invoke("window_start_dragging");
 }
 
-export async function windowToggleFullscreen(): Promise<boolean> {
-  if (!isTauriRuntime()) return false;
-  return invoke<boolean>("window_toggle_fullscreen");
+export async function windowToggleFullscreen(enabled?: boolean): Promise<boolean> {
+  if (!isTauriRuntime()) return enabled ?? false;
+  return invoke<boolean>("window_toggle_fullscreen", { enabled: enabled ?? null });
 }
 
 export async function windowSetMiniMode(enabled: boolean): Promise<boolean> {
@@ -327,6 +357,7 @@ export function createEmptySnapshot(): UiSnapshotDto {
       video_quality: "Auto",
       scrobble_servers_to_ytm: false,
       personal_only_mode: false,
+      auto_download_liked: false,
       local_music_enabled: true,
       local_music_dirs: [],
       gapless_enabled: true,
@@ -426,6 +457,7 @@ export function createEmptySnapshot(): UiSnapshotDto {
     checking_updates: false,
     downloaded_tracks: [],
     downloaded_collections: [],
+    synced_collection_ids: [],
     downloaded_track_ids: [],
     downloading_track_ids: [],
     downloads_total_bytes: 0,

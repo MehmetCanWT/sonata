@@ -97,7 +97,6 @@ import dev.sonata.android.ui.screens.settings.StorageCategoryContent
 import dev.sonata.android.ui.screens.settings.YourDataCategoryContent
 import dev.sonata.android.ui.screens.settings.appLanguageLabel
 import dev.sonata.android.ui.screens.settings.audioQualityShortLabel
-import dev.sonata.android.ui.screens.settings.designThemeLabel
 import dev.sonata.android.ui.screens.settings.discordStatusLabel
 import dev.sonata.android.ui.screens.settings.downloadQualityShortLabel
 import dev.sonata.android.ui.screens.settings.formatStorageBytes

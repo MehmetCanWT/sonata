@@ -15,8 +15,8 @@ use regex::Regex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
-use std::sync::OnceLock;
+use std::collections::{HashSet, VecDeque};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 
@@ -32,6 +32,9 @@ const TIDAL_EMBED_TOKEN: &str = "vNVdglQOjFJJGG2U";
 
 const COMMUNITY_MANIFEST_URL: &str = "https://vivimusicanvas.mkmdevilmi.workers.dev/canvas.json";
 const COMMUNITY_TTL: Duration = Duration::from_secs(30 * 60);
+const COMMUNITY_RETRY_BACKOFF: Duration = Duration::from_secs(60);
+const MAX_MOTION_TEXT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_REJECTED_JWTS: usize = 16;
 
 pub const MAX_DOWNLOAD_BYTES: u64 = 16_000_000;
 pub const MIN_VALID_MP4_BYTES: u64 = 16_384;
@@ -124,25 +127,25 @@ struct AppleJwtState {
     token: Option<String>,
     expiry_epoch_ms: u64,
     retry_after: Option<Instant>,
-    rejected: HashSet<String>,
+    rejected: VecDeque<String>,
 }
 
-#[derive(Clone)]
 struct CommunityEntry {
-    song: String,
+    normalized_title: String,
     artist: String,
-    album: String,
+    normalized_album: String,
     url: String,
 }
 
 #[derive(Default)]
 struct CommunityManifestState {
-    entries: Vec<CommunityEntry>,
+    entries: Arc<Vec<CommunityEntry>>,
     fetched_at: Option<Instant>,
 }
 
 static APPLE_JWT_STATE: OnceLock<Mutex<AppleJwtState>> = OnceLock::new();
 static COMMUNITY_STATE: OnceLock<Mutex<CommunityManifestState>> = OnceLock::new();
+static COMMUNITY_REFRESH_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 fn apple_jwt_mutex() -> &'static Mutex<AppleJwtState> {
     APPLE_JWT_STATE.get_or_init(|| Mutex::new(AppleJwtState::default()))
@@ -150,6 +153,10 @@ fn apple_jwt_mutex() -> &'static Mutex<AppleJwtState> {
 
 fn community_mutex() -> &'static Mutex<CommunityManifestState> {
     COMMUNITY_STATE.get_or_init(|| Mutex::new(CommunityManifestState::default()))
+}
+
+fn community_refresh_mutex() -> &'static Mutex<()> {
+    COMMUNITY_REFRESH_LOCK.get_or_init(|| Mutex::new(()))
 }
 
 /// Resolves the best looping motion cover [`MotionMedia`] record (primary URL, optional portrait
@@ -253,10 +260,31 @@ pub async fn resolve_motion_media_url(http: &Client, track: &Track) -> Option<St
         .map(|media| media.url)
 }
 
+fn is_allowed_apple_music_url(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
+    host_lower == "music.apple.com"
+        || host_lower.ends_with(".music.apple.com")
+        || host_lower == "itunes.apple.com"
+        || host_lower.ends_with(".itunes.apple.com")
+}
+
 async fn resolve_apple_html_motion_url(http: &Client, track: &Track) -> Option<String> {
+    let safe_http = safe_public_motion_client();
     let album_urls = fetch_apple_album_urls(http, track).await;
     for album_url in album_urls {
-        let Ok(resp) = http
+        if !is_allowed_apple_music_url(&album_url) {
+            continue;
+        }
+        let Ok(resp) = safe_http
             .get(&album_url)
             .header("User-Agent", SAFARI_UA)
             .timeout(Duration::from_secs(4))
@@ -265,14 +293,19 @@ async fn resolve_apple_html_motion_url(http: &Client, track: &Track) -> Option<S
         else {
             continue;
         };
-        if !resp.status().is_success() {
+        if !resp.status().is_success() || !is_allowed_apple_music_url(resp.url().as_str()) {
             continue;
         }
-        let Ok(html) = resp.text().await else {
+        let Ok(html) =
+            crate::providers::read_response_text_limited(resp, MAX_MOTION_TEXT_BYTES, "motion")
+                .await
+        else {
             continue;
         };
         if let Some(found) = extract_apple_motion_video_url(&html) {
-            return Some(found);
+            if is_safe_public_https_url(&found) {
+                return Some(found);
+            }
         }
     }
     None
@@ -384,7 +417,9 @@ async fn obtain_apple_jwt(http: &Client) -> Option<String> {
     let rejected_snapshot = {
         let guard = apple_jwt_mutex().lock().await;
         if let Some(cached) = &guard.token {
-            if now_ms + 60_000 < guard.expiry_epoch_ms && !guard.rejected.contains(cached) {
+            if now_ms + 60_000 < guard.expiry_epoch_ms
+                && !guard.rejected.iter().any(|r| r == cached)
+            {
                 return Some(cached.clone());
             }
         }
@@ -403,7 +438,13 @@ async fn obtain_apple_jwt(http: &Client) -> Option<String> {
         .send()
         .await
     {
-        Ok(resp) => match resp.text().await {
+        Ok(resp) => match crate::providers::read_response_text_limited(
+            resp,
+            MAX_MOTION_TEXT_BYTES,
+            "motion",
+        )
+        .await
+        {
             Ok(text) => text,
             Err(_) => {
                 let mut guard = apple_jwt_mutex().lock().await;
@@ -450,14 +491,17 @@ async fn obtain_apple_jwt(http: &Client) -> Option<String> {
         if !resp.status().is_success() {
             continue;
         }
-        let Ok(js) = resp.text().await else {
+        let Ok(js) =
+            crate::providers::read_response_text_limited(resp, MAX_MOTION_TEXT_BYTES, "motion")
+                .await
+        else {
             continue;
         };
 
         let mut candidates: Vec<(String, u64)> = Vec::new();
         for m in jwt_re.find_iter(&js) {
             let tok = m.as_str();
-            if rejected_snapshot.contains(tok) {
+            if rejected_snapshot.iter().any(|r| r == tok) {
                 continue;
             }
             if let Some(exp) = parse_jwt_expiry_ms(tok) {
@@ -510,7 +554,12 @@ async fn apple_amp_get(http: &Client, url: &str, jwt: &str) -> Option<Value> {
         .ok()?;
     if resp.status().as_u16() == 401 {
         let mut guard = apple_jwt_mutex().lock().await;
-        guard.rejected.insert(jwt.to_string());
+        if !guard.rejected.iter().any(|r| r == jwt) {
+            if guard.rejected.len() >= MAX_REJECTED_JWTS {
+                guard.rejected.pop_front();
+            }
+            guard.rejected.push_back(jwt.to_string());
+        }
         if guard.token.as_deref() == Some(jwt) {
             guard.token = None;
             guard.expiry_epoch_ms = 0;
@@ -520,7 +569,9 @@ async fn apple_amp_get(http: &Client, url: &str, jwt: &str) -> Option<Value> {
     if !resp.status().is_success() {
         return None;
     }
-    resp.json::<Value>().await.ok()
+    crate::providers::read_response_json_limited(resp, MAX_MOTION_TEXT_BYTES, "motion")
+        .await
+        .ok()
 }
 
 /// Extracts square, portrait, and fallback Apple Music `editorialVideo` URLs into [`MotionMedia`].
@@ -532,7 +583,7 @@ pub fn extract_amp_editorial_video_media(video_obj: &Value) -> Option<MotionMedi
                 .get(field)
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|s| s.starts_with("http"))
+                .filter(|s| is_safe_public_https_url(s))
             {
                 return Some(u.to_string());
             }
@@ -827,7 +878,10 @@ async fn resolve_tidal_motion_url(
     if !resp.status().is_success() {
         return None;
     }
-    let root: Value = resp.json().await.ok()?;
+    let root: Value =
+        crate::providers::read_response_json_limited(resp, MAX_MOTION_TEXT_BYTES, "tidal")
+            .await
+            .ok()?;
     let items = root.pointer("/tracks/items")?.as_array()?;
     let want_title = normalize_text(title);
 
@@ -864,69 +918,88 @@ async fn resolve_tidal_motion_url(
     None
 }
 
-async fn load_community_manifest(http: &Client) -> Vec<CommunityEntry> {
-    let fallback_entries = {
-        let mut guard = community_mutex().lock().await;
+async fn load_community_manifest(http: &Client) -> Arc<Vec<CommunityEntry>> {
+    {
+        let guard = community_mutex().lock().await;
         if !guard.entries.is_empty()
             && guard
                 .fetched_at
                 .is_some_and(|t| t.elapsed() < COMMUNITY_TTL)
         {
-            return guard.entries.clone();
+            return Arc::clone(&guard.entries);
         }
-        guard.fetched_at = Some(Instant::now());
-        guard.entries.clone()
-    };
-
-    let Ok(resp) = http
-        .get(COMMUNITY_MANIFEST_URL)
-        .header("User-Agent", DESKTOP_UA)
-        .timeout(Duration::from_secs(5))
-        .send()
-        .await
-    else {
-        return fallback_entries;
-    };
-    if !resp.status().is_success() {
-        return fallback_entries;
     }
-    let Ok(root) = resp.json::<Value>().await else {
-        return fallback_entries;
-    };
-    let Some(items) = root.get("items").and_then(Value::as_array) else {
-        return fallback_entries;
+
+    let _refresh_guard = community_refresh_mutex().lock().await;
+    let fallback_entries = {
+        let guard = community_mutex().lock().await;
+        if !guard.entries.is_empty()
+            && guard
+                .fetched_at
+                .is_some_and(|t| t.elapsed() < COMMUNITY_TTL)
+        {
+            return Arc::clone(&guard.entries);
+        }
+        Arc::clone(&guard.entries)
     };
 
-    let parsed: Vec<CommunityEntry> = items
-        .iter()
-        .filter_map(|obj| {
-            let song = obj.get("song").and_then(Value::as_str)?.trim();
-            let artist = obj.get("artist").and_then(Value::as_str)?.trim();
-            let url = obj.get("url").and_then(Value::as_str)?.trim();
-            if song.is_empty() || artist.is_empty() || !is_safe_public_https_url(url) {
-                return None;
-            }
-            let album = obj
-                .get("album")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            Some(CommunityEntry {
-                song: song.to_string(),
-                artist: artist.to_string(),
-                album,
-                url: url.to_string(),
+    let fetch_result: Option<Arc<Vec<CommunityEntry>>> = async {
+        let resp = http
+            .get(COMMUNITY_MANIFEST_URL)
+            .header("User-Agent", DESKTOP_UA)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let body =
+            crate::providers::read_response_bytes_limited(resp, MAX_MOTION_TEXT_BYTES, "motion")
+                .await
+                .ok()?;
+        let root: Value = serde_json::from_slice(&body).ok()?;
+        let items = root.get("items").and_then(Value::as_array)?;
+        let parsed: Vec<CommunityEntry> = items
+            .iter()
+            .filter_map(|obj| {
+                let song = obj.get("song").and_then(Value::as_str)?.trim();
+                let artist = obj.get("artist").and_then(Value::as_str)?.trim();
+                let url = obj.get("url").and_then(Value::as_str)?.trim();
+                if song.is_empty() || artist.is_empty() || !is_safe_public_https_url(url) {
+                    return None;
+                }
+                let album = obj
+                    .get("album")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                Some(CommunityEntry {
+                    normalized_title: normalize_text(&clean_title_packaging(song)),
+                    artist: artist.to_string(),
+                    normalized_album: normalize_text(&clean_title_packaging(album)),
+                    url: url.to_string(),
+                })
             })
-        })
-        .collect();
+            .collect();
+        (!parsed.is_empty()).then(|| Arc::new(parsed))
+    }
+    .await;
 
     let mut guard = community_mutex().lock().await;
-    if !parsed.is_empty() {
+    if let Some(parsed) = fetch_result {
         guard.entries = parsed;
         guard.fetched_at = Some(Instant::now());
+    } else if !guard.entries.is_empty() {
+        // Short backoff on refresh failure instead of locking in stale entries for a full TTL.
+        guard.fetched_at =
+            Instant::now().checked_sub(COMMUNITY_TTL.saturating_sub(COMMUNITY_RETRY_BACKOFF));
     }
-    guard.entries.clone()
+    if guard.entries.is_empty() {
+        fallback_entries
+    } else {
+        Arc::clone(&guard.entries)
+    }
 }
 
 async fn resolve_community_motion_url(
@@ -945,10 +1018,10 @@ async fn resolve_community_motion_url(
     let matches: Vec<&CommunityEntry> = entries
         .iter()
         .filter(|entry| {
-            let got_title = normalize_text(&clean_title_packaging(&entry.song));
+            let got_title = entry.normalized_title.as_str();
             let title_ok = !got_title.is_empty()
                 && (got_title == want_title
-                    || want_title.contains(&got_title)
+                    || want_title.contains(got_title)
                     || got_title.contains(&want_title));
             title_ok && artists_match(artist, &entry.artist)
         })
@@ -961,7 +1034,7 @@ async fn resolve_community_motion_url(
     let hit = matches
         .iter()
         .find(|entry| {
-            let got_album = normalize_text(&clean_title_packaging(&entry.album));
+            let got_album = entry.normalized_album.as_str();
             !want_album.is_empty() && !got_album.is_empty() && got_album == want_album
         })
         .copied()
@@ -1057,12 +1130,14 @@ fn is_compilation_label(name: &str) -> bool {
 
 // --- HLS Parsing & Byte-Range Fetching ---
 
-pub async fn fetch_byte_range(http: &Client, url: &str, range: &ByteRange) -> Option<Vec<u8>> {
-    if range.length == 0 {
+pub async fn fetch_byte_range(url: &str, range: &ByteRange) -> Option<Vec<u8>> {
+    if range.length == 0 || !is_safe_public_https_url(url) {
         return None;
     }
+    let max_bytes = usize::try_from(range.length.min(MAX_DOWNLOAD_BYTES)).ok()?;
+    let client = safe_public_motion_client();
     let end = range.offset.saturating_add(range.length).saturating_sub(1);
-    let resp = http
+    let resp = client
         .get(url)
         .header("User-Agent", SAFARI_UA)
         .header("Range", format!("bytes={}-{end}", range.offset))
@@ -1070,22 +1145,56 @@ pub async fn fetch_byte_range(http: &Client, url: &str, range: &ByteRange) -> Op
         .send()
         .await
         .ok()?;
-    if !resp.status().is_success() {
+    let status = resp.status();
+    if status != reqwest::StatusCode::PARTIAL_CONTENT && !status.is_success() {
         return None;
     }
-    Some(resp.bytes().await.ok()?.to_vec())
+    if status != reqwest::StatusCode::PARTIAL_CONTENT
+        && resp
+            .content_length()
+            .is_some_and(|len| len > max_bytes as u64)
+    {
+        return None;
+    }
+    crate::providers::read_response_bytes_limited(resp, max_bytes, "motion")
+        .await
+        .ok()
+}
+
+fn safe_public_motion_client() -> &'static Client {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        Client::builder()
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5
+                    || !is_safe_public_https_url(attempt.url().as_str())
+                {
+                    attempt.stop()
+                } else {
+                    attempt.follow()
+                }
+            }))
+            .timeout(Duration::from_secs(8))
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    })
 }
 
 pub fn resolve_url_against(base_url: &str, relative: &str) -> String {
-    if relative.starts_with("https://") || relative.starts_with("http://") {
-        return relative.to_string();
+    let trimmed = relative.trim();
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        return trimmed.to_string();
+    }
+    if let Ok(joined) = reqwest::Url::parse(base_url.trim()).and_then(|base| base.join(trimmed)) {
+        return joined.to_string();
     }
     let clean_base = base_url.split(['?', '#']).next().unwrap_or(base_url);
     let dir = match clean_base.rfind('/') {
         Some(idx) => &clean_base[..=idx],
         None => clean_base,
     };
-    format!("{dir}{}", relative.trim_start_matches('/'))
+    format!("{dir}{}", trimmed.trim_start_matches('/'))
 }
 
 /// Selects the `768x768` `avc1` variant first (`tier 0`), then `486..=767` (`tier 1`),
@@ -1113,7 +1222,7 @@ pub fn select_motion_hls_variant_url(master_m3u8: &str) -> Option<String> {
         if line.ends_with("_iframes.m3u8") || !inf.contains("avc1") {
             continue;
         }
-        let res = parse_m3u8_resolution(inf);
+        let res = crate::media::parse_m3u8_resolution(inf);
         let bw = parse_m3u8_bandwidth(inf).unwrap_or(0);
         let tier = match res {
             Some((768, 768)) => 0u8,
@@ -1133,14 +1242,6 @@ fn parse_m3u8_bandwidth(inf: &str) -> Option<u64> {
     let after = &inf[idx + "BANDWIDTH=".len()..];
     let token = after.split([',', ' ']).next()?;
     token.trim().parse().ok()
-}
-
-fn parse_m3u8_resolution(inf: &str) -> Option<(u32, u32)> {
-    let idx = inf.find("RESOLUTION=")?;
-    let after = &inf[idx + "RESOLUTION=".len()..];
-    let token = after.split([',', ' ']).next()?;
-    let (w, h) = token.split_once('x')?;
-    Some((w.parse().ok()?, h.parse().ok()?))
 }
 
 fn parse_byterange_value(raw: &str) -> Option<ByteRange> {
@@ -1390,5 +1491,41 @@ mod tests {
                 "expected URL `{rejected}` to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn validates_apple_music_urls_and_resolves_hls_paths() {
+        assert!(is_allowed_apple_music_url(
+            "https://music.apple.com/us/album/test/12345"
+        ));
+        assert!(is_allowed_apple_music_url(
+            "https://itunes.apple.com/album/id12345"
+        ));
+        for bad in [
+            "http://music.apple.com/us/album/test/12345",
+            "https://evil.com/music.apple.com",
+            "https://music.apple.com.evil.com/us/album/1",
+            "https://user@music.apple.com/us/album/1",
+        ] {
+            assert!(!is_allowed_apple_music_url(bad), "rejected: {bad}");
+        }
+
+        let master = "https://mvod.itunes.apple.com/itunes-assets/v1/master.m3u8?a=1";
+        assert_eq!(
+            resolve_url_against(master, "sub/768x768.m3u8"),
+            "https://mvod.itunes.apple.com/itunes-assets/v1/sub/768x768.m3u8"
+        );
+        assert_eq!(
+            resolve_url_against(master, "/vod/768x768.m3u8"),
+            "https://mvod.itunes.apple.com/vod/768x768.m3u8"
+        );
+        assert_eq!(
+            resolve_url_against(master, "//cdn.example.com/v/768.m3u8"),
+            "https://cdn.example.com/v/768.m3u8"
+        );
+        assert_eq!(
+            resolve_url_against(master, "https://cdn.example.com/abs.m3u8"),
+            "https://cdn.example.com/abs.m3u8"
+        );
     }
 }

@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -137,12 +136,25 @@ private data class EncodedCoverImage(
     val mimeType: String,
 )
 
+private const val MAX_COVER_READ_BYTES = 12 * 1024 * 1024
+
 private suspend fun readAndPrepareCoverImage(
     context: Context,
     uri: Uri,
 ): EncodedCoverImage? = withContext(Dispatchers.IO) {
-    val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        ?: return@withContext null
+    val rawBytes = context.contentResolver.openInputStream(uri)?.use { input ->
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > MAX_COVER_READ_BYTES) return@withContext null
+            out.write(buf, 0, n)
+        }
+        out.toByteArray()
+    } ?: return@withContext null
     if (rawBytes.isEmpty()) return@withContext null
 
     val detectedMime = context.contentResolver.getType(uri)?.lowercase().orEmpty()

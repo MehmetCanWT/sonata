@@ -93,6 +93,41 @@ export function computeTokenProgress(posMs: number, startMs: number, endMs: numb
   return (effectiveMs - startMs) / Math.max(80, endMs - startMs);
 }
 
+/**
+ * Returns subtle vertical lift (`<= 0`) peaking smoothly mid-word for organic word-sync cadence.
+ */
+export function computeTokenLiftPx(progress: number): number {
+  if (progress <= 0) return 0;
+  if (progress >= 1) return -0.4;
+  return Number((-1.6 * Math.sin(progress * Math.PI)).toFixed(2));
+}
+
+function easedDotWindow(t: number, winStart: number, winEnd: number): number {
+  if (t <= winStart) return 0;
+  if (t >= winEnd) return 1;
+  const local = (t - winStart) / Math.max(0.001, winEnd - winStart);
+  return Number((0.5 - 0.5 * Math.cos(Math.PI * local)).toFixed(3));
+}
+
+/**
+ * Computes `[0..1]` activation levels for 3 sequential instrumental break indicator dots.
+ */
+export function computeInstrumentalDotState(
+  posMs: number,
+  startMs: number,
+  endMs: number,
+): [number, number, number] {
+  if (endMs <= startMs || posMs < startMs || posMs >= endMs) {
+    return [0, 0, 0];
+  }
+  const t = Math.min(1, Math.max(0, (posMs - startMs) / (endMs - startMs)));
+  return [
+    easedDotWindow(t, 0, 0.42),
+    easedDotWindow(t, 0.28, 0.72),
+    easedDotWindow(t, 0.58, 1.0),
+  ];
+}
+
 function charWeight(word: string): number {
   const trimmed = word.trim();
   const base = Math.max(1, trimmed.length);
@@ -115,11 +150,7 @@ export function buildKaraokeTokens(
     for (let i = 0; i < line.words.length; i++) {
       const w = line.words[i];
       const nextWord = line.words[i + 1];
-      const prevEnd = out.length > 0 ? out[out.length - 1].endMs : line.start_ms;
-      const startMs = Math.max(
-        w.start_ms,
-        out.length > 0 ? Math.min(w.start_ms, prevEnd) : w.start_ms,
-      );
+      const startMs = w.start_ms;
       let endMs = w.end_ms;
       if (endMs <= startMs + 40) {
         if (nextWord && nextWord.start_ms > startMs) {

@@ -117,6 +117,22 @@ pub fn format_sleep_countdown(secs: u64) -> String {
     }
 }
 
+async fn resolve_art_path_async(
+    url: &str,
+    paths: &sonata_core::paths::CorePaths,
+) -> Option<std::path::PathBuf> {
+    let candidate = url
+        .strip_prefix("file://")
+        .map(std::path::PathBuf::from)
+        .or_else(|| url.starts_with('/').then(|| std::path::PathBuf::from(url)))
+        .unwrap_or_else(|| media::art_cache_path_in(paths, url));
+    if tokio::fs::try_exists(&candidate).await.unwrap_or(false) {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
 impl App {
     fn now_unix_secs() -> u64 {
         SystemTime::now()
@@ -354,10 +370,9 @@ impl App {
         self.automix_error = None;
         self.status_line = s.automix_models_downloading_notice.to_string();
         let service = self.automix_service.clone();
-        let http = self.http.clone();
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            let res = service.download_models(&http).await;
+            let res = service.download_models().await;
             let _ = tx.send(AppEvent::AutomixModelsDownloadFinished(res));
         });
     }
@@ -513,6 +528,24 @@ impl App {
         self.set_equalizer(self.config.eq_enabled, bands, true);
         let s = sonata_runtime::i18n::strings(self.config.language);
         self.status_line = format!("{}: {}", s.equalizer, s.eq_preset_flat);
+    }
+
+    pub fn select_custom_eq_preset(&mut self, idx: usize) {
+        let Some(preset) = self.config.custom_eq_presets.get(idx).cloned() else {
+            return;
+        };
+        self.active_eq_preset = Some(preset.name.clone());
+        self.set_equalizer(
+            self.config.eq_enabled,
+            sanitize_eq_bands(preset.bands_db),
+            true,
+        );
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        self.status_line = format!(
+            "{}: {}",
+            s.equalizer,
+            self.display_eq_preset_name(&preset.name)
+        );
     }
 
     pub fn open_equalizer_modal(&mut self) {
@@ -743,7 +776,9 @@ impl App {
                 if prev_track_id != next_track_id {
                     self.reload_lyrics_offset();
                 }
-                if let Some(msg) = status {
+                if let Some(notice) = status {
+                    let msg =
+                        sonata_runtime::i18n::format_queue_status(self.config.language, &notice);
                     self.status_line = crate::ui::sanitize_tui_text(&msg);
                 }
             }
@@ -917,10 +952,12 @@ impl App {
                 self.sync_discord_rpc();
             }
             SessionEvent::Seeked { position_secs, .. } => {
-                self.playback.position_secs = position_secs;
-                let _ = self
-                    .mpris_tx
-                    .send(crate::mpris::MprisUpdate::Seeked(position_secs));
+                if !position_secs.is_finite() {
+                    return;
+                }
+                let pos = position_secs.max(0.0);
+                self.playback.position_secs = pos;
+                let _ = self.mpris_tx.send(crate::mpris::MprisUpdate::Seeked(pos));
                 self.sync_discord_rpc();
             }
             SessionEvent::DurationChanged {
@@ -929,7 +966,10 @@ impl App {
                 updated_track,
                 ..
             } => {
-                if generation.value() != self.play_seq {
+                if generation.value() != self.play_seq
+                    || !duration_secs.is_finite()
+                    || duration_secs <= 0.0
+                {
                     return;
                 }
                 self.playback.duration_secs = duration_secs;
@@ -1108,12 +1148,16 @@ impl App {
                 }
                 self.playback.loading_track = false;
                 self.playback.paused = true;
-                self.playback.stream_badge = badge;
+                self.playback.stream_badge =
+                    sonata_runtime::i18n::format_error_badge(self.config.language, badge)
+                        .to_string();
                 let s = sonata_runtime::i18n::strings(self.config.language);
+                let localized =
+                    sonata_runtime::i18n::localize_playback_error(self.config.language, &error);
                 self.status_line = format!(
                     "{}: {}",
                     s.playback_error,
-                    crate::ui::sanitize_tui_text(&error)
+                    crate::ui::sanitize_tui_text(&localized)
                 );
                 self.sync_discord_rpc();
             }
@@ -1121,11 +1165,19 @@ impl App {
                 shuffle,
                 repeat,
                 volume,
-                ..
+                muted,
             } => {
+                let changed = self.playback.shuffle != shuffle
+                    || self.playback.repeat != repeat
+                    || self.playback.volume != volume
+                    || self.muted != muted;
                 self.playback.shuffle = shuffle;
                 self.playback.repeat = repeat;
                 self.playback.volume = volume;
+                self.muted = muted;
+                if changed {
+                    self.sync_mpris(None);
+                }
             }
             SessionEvent::PlaybackOptionsChanged {
                 playback_speed,
@@ -1337,6 +1389,7 @@ impl App {
         self.save_config_async();
         if !self.config.lyrics_translate {
             self.translated_lyrics = None;
+            self.lyrics_cache_rev = self.lyrics_cache_rev.wrapping_add(1);
         } else {
             self.refresh_lyrics_transforms();
         }
@@ -1357,6 +1410,7 @@ impl App {
         self.save_config_async();
         if !self.config.lyrics_romanize {
             self.romanized_lyrics = None;
+            self.lyrics_cache_rev = self.lyrics_cache_rev.wrapping_add(1);
         } else {
             self.refresh_lyrics_transforms();
         }
@@ -1388,13 +1442,33 @@ impl App {
     }
 
     fn reload_lyrics_offset_for_track_id(&mut self, track_id: Option<&str>) {
-        self.lyrics_offset_ms = match (track_id, self.cache_db.as_ref()) {
+        match (track_id, self.cache_db.clone()) {
             (Some(id), Some(db)) if !id.trim().is_empty() => {
                 let key = sonata_core::cache::lyric_offset_storage_key(id, self.video_mode);
-                db.get_lyric_offset_ms(&key)
+                if let Some(&cached) = self.lyrics_offset_cache.get(&key) {
+                    self.lyrics_offset_ms = cached;
+                    return;
+                }
+                self.lyrics_offset_ms = 0;
+                let tx = self.tx.clone();
+                let track_id_owned = id.to_string();
+                let video_mode = self.video_mode;
+                tokio::spawn(async move {
+                    let offset_ms =
+                        tokio::task::spawn_blocking(move || db.get_lyric_offset_ms(&key))
+                            .await
+                            .unwrap_or(0);
+                    let _ = tx.send(AppEvent::LyricsOffsetLoaded {
+                        track_id: track_id_owned,
+                        video_mode,
+                        offset_ms,
+                    });
+                });
             }
-            _ => 0,
-        };
+            _ => {
+                self.lyrics_offset_ms = 0;
+            }
+        }
     }
 
     fn apply_lyrics_offset_update(&mut self, next_offset_ms: i32, reset: bool) {
@@ -1406,8 +1480,23 @@ impl App {
         }
         let clamped = sonata_core::cache::clamp_lyric_offset_ms(next_offset_ms);
         let key = sonata_core::cache::lyric_offset_storage_key(&track.id, self.video_mode);
-        if let Some(ref db) = self.cache_db {
-            db.set_lyric_offset_ms(&key, clamped);
+        self.lyrics_offset_cache.insert(key.clone(), clamped);
+        if let Some(db) = self.cache_db.clone() {
+            let seq = self
+                .lyrics_offset_write_seq
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+                + 1;
+            let latest_seq = std::sync::Arc::clone(&self.lyrics_offset_write_seq);
+            let write_lock = std::sync::Arc::clone(&self.lyrics_offset_write_lock);
+            tokio::spawn(async move {
+                let _guard = write_lock.lock().await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    if latest_seq.load(std::sync::atomic::Ordering::Acquire) == seq {
+                        db.set_lyric_offset_ms(&key, clamped);
+                    }
+                })
+                .await;
+            });
         }
         self.lyrics_offset_ms = clamped;
         self.last_lyrics_export_key = None;
@@ -1541,12 +1630,14 @@ impl App {
             else {
                 return;
             };
+            let art_path = resolve_art_path_async(&url, &paths).await;
             let _ = tx.send(AppEvent::ArtworkEnhanced {
                 play_seq,
                 track_id: track.id,
                 url,
                 image,
                 png_bytes,
+                art_path,
             });
         });
     }
@@ -1565,8 +1656,10 @@ impl App {
         self.lyrics_prev_active = None;
         self.lyrics_cur_active = None;
         self.album_art = None;
+        self.resolved_art_path = None;
         self.kitty_art_png = None;
         self.anim_art_frames.clear();
+        self.kitty_motion_b64.clear();
         self.motion_cover_path = None;
         self.anim_art_idx = 0;
         self.last_anim_step = Instant::now();
@@ -1608,12 +1701,20 @@ impl App {
                 if let Some((img, png_bytes)) =
                     media::fetch_and_decode_art(&art_http, &url, &art_paths, art_limit).await
                 {
+                    let art_path = resolve_art_path_async(&url, &art_paths).await;
                     let _ = art_tx.send(AppEvent::ArtworkReady {
                         play_seq,
                         track_id,
                         url,
                         image: img,
                         png_bytes,
+                        art_path,
+                    });
+                } else if let Some(art_path) = resolve_art_path_async(&url, &art_paths).await {
+                    let _ = art_tx.send(AppEvent::ArtPathReady {
+                        play_seq,
+                        track_id,
+                        art_path,
                     });
                 }
             });
@@ -1636,11 +1737,16 @@ impl App {
                     )
                     .await
                     {
-                        let _ = anim_tx.send(AppEvent::MotionPathReady {
-                            play_seq,
-                            track_id: anim_track.id,
-                            motion_path,
-                        });
+                        if tokio::fs::metadata(&motion_path)
+                            .await
+                            .is_ok_and(|m| m.is_file())
+                        {
+                            let _ = anim_tx.send(AppEvent::MotionPathReady {
+                                play_seq,
+                                track_id: anim_track.id,
+                                motion_path,
+                            });
+                        }
                     }
                 });
             } else {
@@ -1766,6 +1872,7 @@ impl App {
             let _ = out.flush();
             self.kitty_drawn_track = None;
             self.kitty_motion_uploaded_track = None;
+            self.kitty_motion_b64.clear();
             self.kitty_motion_count = 0;
             self.kitty_motion_last_drawn = None;
             self.kitty_motion_buf_slot = 0;
@@ -1801,8 +1908,20 @@ impl App {
             {
                 return;
             }
-            let png = &self.anim_art_frames[idx].1;
-            if png.is_empty() {
+            if self.kitty_motion_b64.len() != count
+                || self.kitty_motion_uploaded_track.as_deref() != Some(track_id.as_str())
+            {
+                self.kitty_motion_b64 = vec![String::new(); count];
+            }
+            if self.kitty_motion_b64[idx].is_empty() {
+                let png = &self.anim_art_frames[idx].1;
+                if png.is_empty() {
+                    return;
+                }
+                self.kitty_motion_b64[idx] = base64::engine::general_purpose::STANDARD.encode(png);
+            }
+            let b64_bytes = self.kitty_motion_b64[idx].as_bytes();
+            if b64_bytes.is_empty() {
                 return;
             }
 
@@ -1817,11 +1936,10 @@ impl App {
                 let _ = out.write_all(b"\x1b_Ga=d,d=i,i=1,q=2\x1b\\");
                 self.kitty_drawn_track = None;
             }
-            let b64 = base64::engine::general_purpose::STANDARD.encode(png);
-            let chunks: Vec<&[u8]> = b64.as_bytes().chunks(4096).collect();
+            let total_chunks = b64_bytes.len().div_ceil(4096);
             let _ = write!(out, "\x1b[s\x1b[{};{}H", rect.y + 1, rect.x + 1);
-            for (c_idx, chunk) in chunks.iter().enumerate() {
-                let more = usize::from(c_idx + 1 < chunks.len());
+            for (c_idx, chunk) in b64_bytes.chunks(4096).enumerate() {
+                let more = usize::from(c_idx + 1 < total_chunks);
                 if c_idx == 0 {
                     let _ = write!(
                         out,
@@ -1889,6 +2007,11 @@ impl App {
 
     pub fn toggle_pause(&mut self) {
         self.enqueue_session_cmd(SessionCommand::TogglePause);
+    }
+
+    pub fn toggle_mute(&mut self) {
+        self.muted = !self.muted;
+        self.enqueue_session_cmd(SessionCommand::ToggleMute);
     }
 
     pub fn set_volume(&mut self, vol: u8, save_now: bool) {
@@ -1986,29 +2109,35 @@ impl App {
         let pos_secs = cur_pos.floor() as u64;
         let dur_secs = dur_secs_f.floor() as u64;
 
-        let cached_art_path = self.last_exported_state.as_ref().and_then(|prev| {
-            if prev.track_id == track_id {
-                prev.art_path.clone()
-            } else {
-                None
-            }
-        });
-
-        let art_url = track.and_then(|t| t.thumbnail_url.as_deref());
-        let art_path = cached_art_path.or_else(|| {
-            art_url
-                .and_then(|u| {
-                    u.strip_prefix("file://")
-                        .map(std::path::PathBuf::from)
-                        .or_else(|| u.starts_with('/').then(|| std::path::PathBuf::from(u)))
-                        .filter(|p| p.exists())
+        let cached_art_path = self
+            .resolved_art_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .or_else(|| {
+                self.last_exported_state.as_ref().and_then(|prev| {
+                    if prev.track_id == track_id {
+                        prev.art_path.clone()
+                    } else {
+                        None
+                    }
                 })
-                .or_else(|| art_url.map(media::art_cache_path).filter(|p| p.exists()))
-                .map(|p| p.to_string_lossy().into_owned())
+            });
+
+        let art_path = cached_art_path;
+        let safe_art_url = track.and_then(|t| {
+            if t.is_local() || t.is_self_hosted() {
+                return None;
+            }
+            t.thumbnail_url.as_deref().and_then(|u| {
+                let trimmed = u.trim();
+                (!trimmed.starts_with("http://")
+                    && !sonata_core::redaction::url_has_sensitive_auth(trimmed))
+                .then_some(trimmed)
+            })
         });
-        let motion_art_path = self.motion_cover_path.as_ref().filter(|p| p.exists());
+        let motion_art_path = self.motion_cover_path.as_deref();
         let motion_art_path_str = motion_art_path.map(|p| p.to_string_lossy().into_owned());
-        let motion_art_url = motion_art_path.and_then(|p| media::path_to_file_url(p));
+        let motion_art_url = motion_art_path.and_then(media::path_to_file_url);
         let ambient_rgb = match self.base_theme.accent {
             crate::theme::RgbColor::Rgb(r, g, b) => Some((r, g, b)),
             _ => None,
@@ -2027,7 +2156,7 @@ impl App {
             translated_lyrics: self.translated_lyrics.as_deref(),
             romanized_lyrics: self.romanized_lyrics.as_deref(),
             art_path: art_path.as_deref(),
-            art_url,
+            art_url: safe_art_url,
             motion_art_path: motion_art_path_str.as_deref(),
             motion_art_url: motion_art_url.as_deref(),
             ambient_rgb,
@@ -2053,7 +2182,7 @@ impl App {
                 self.translated_lyrics.as_deref(),
                 self.romanized_lyrics.as_deref(),
             );
-            media::write_lyrics_export(&full_lyrics);
+            media::write_lyrics_export_bg(full_lyrics);
         }
 
         let fingerprint = ExportFingerprint {
@@ -2079,19 +2208,13 @@ impl App {
             return;
         }
         self.last_exported_state = Some(fingerprint);
-        media::write_now_playing(&export);
+        media::write_now_playing_bg(export);
         self.sync_mpris(art_path.as_deref().map(std::path::PathBuf::from));
     }
 
     pub fn sync_mpris(&self, art_path_override: Option<std::path::PathBuf>) {
         let track = self.playback.current_track().cloned();
-        let art_path = art_path_override.or_else(|| {
-            track
-                .as_ref()
-                .and_then(|t| t.thumbnail_url.as_deref())
-                .map(media::art_cache_path)
-                .filter(|p| p.exists())
-        });
+        let art_path = art_path_override.or_else(|| self.resolved_art_path.clone());
         let snap = crate::mpris::TuiMprisSnapshot {
             track,
             art_path,
@@ -2099,7 +2222,7 @@ impl App {
             position_secs: self.interpolated_position(),
             duration_secs: self.playback.duration_secs,
             paused: self.playback.paused,
-            muted: self.playback.volume == 0,
+            muted: self.muted || self.playback.volume == 0,
             volume: self.playback.volume,
             shuffle: self.playback.shuffle,
             repeat: self.playback.repeat,
@@ -2126,16 +2249,13 @@ impl App {
 
     fn discord_track_info(track: &Track) -> sonata_runtime::discord::DiscordTrackInfo {
         let mut info = sonata_runtime::discord::DiscordTrackInfo::from_track(track);
-        if sonata_core::playlists::is_personal_track_id(&track.id) {
+        if sonata_core::playlists::is_personal_track_id(&track.id)
+            || track.is_local()
+            || track.is_self_hosted()
+        {
             info.listen_url = None;
             info.buttons.clear();
-            if track
-                .thumbnail_url
-                .as_deref()
-                .is_none_or(|u| u.starts_with('/') || u.starts_with("file://"))
-            {
-                info.artwork_url = None;
-            }
+            info.artwork_url = None;
         }
         info
     }
@@ -2555,6 +2675,19 @@ mod tests {
         use sonata_core::lyrics::{LyricLine, LyricVoice};
         use sonata_core::player::PlaybackGeneration;
 
+        async fn wait_for_lyric_offset(db: &sonata_core::cache::CacheDb, key: &str, expected: i32) {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                if db.get_lyric_offset_ms(key) == expected
+                    || tokio::time::Instant::now() >= deadline
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            assert_eq!(db.get_lyric_offset_ms(key), expected);
+        }
+
         let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
         let s = sonata_runtime::i18n::strings(app.config.language);
 
@@ -2624,10 +2757,7 @@ mod tests {
         assert!(app.status_line.contains(s.lyrics_offset_updated));
         assert!(app.status_line.contains("+200ms"));
         let db = app.cache_db.clone().expect("cache db");
-        assert_eq!(
-            db.get_lyric_offset_ms(&lyric_offset_storage_key("test-track-1", false)),
-            200
-        );
+        wait_for_lyric_offset(&db, &lyric_offset_storage_key("test-track-1", false), 200).await;
         assert_eq!(
             app.last_lyrics_export_key.as_deref(),
             Some("test-track-1|Synced|2|Some(0)|false|false|200")
@@ -2644,16 +2774,20 @@ mod tests {
         // Clamping at +5000ms and -5000ms.
         app.step_lyrics_offset(10_000);
         assert_eq!(app.lyrics_offset_ms, MAX_LYRIC_OFFSET_MS);
-        assert_eq!(
-            db.get_lyric_offset_ms(&lyric_offset_storage_key("test-track-1", false)),
-            MAX_LYRIC_OFFSET_MS
-        );
+        wait_for_lyric_offset(
+            &db,
+            &lyric_offset_storage_key("test-track-1", false),
+            MAX_LYRIC_OFFSET_MS,
+        )
+        .await;
         app.step_lyrics_offset(-20_000);
         assert_eq!(app.lyrics_offset_ms, MIN_LYRIC_OFFSET_MS);
-        assert_eq!(
-            db.get_lyric_offset_ms(&lyric_offset_storage_key("test-track-1", false)),
-            MIN_LYRIC_OFFSET_MS
-        );
+        wait_for_lyric_offset(
+            &db,
+            &lyric_offset_storage_key("test-track-1", false),
+            MIN_LYRIC_OFFSET_MS,
+        )
+        .await;
 
         // Video mode uses an independent `:video` storage key.
         app.handle_session_event(SessionEvent::PlaybackOptionsChanged {
@@ -2666,10 +2800,7 @@ mod tests {
         assert_eq!(app.lyrics_offset_ms, 0);
         app.step_lyrics_offset(300);
         assert_eq!(app.lyrics_offset_ms, 300);
-        assert_eq!(
-            db.get_lyric_offset_ms(&lyric_offset_storage_key("test-track-1", true)),
-            300
-        );
+        wait_for_lyric_offset(&db, &lyric_offset_storage_key("test-track-1", true), 300).await;
         assert_eq!(
             db.get_lyric_offset_ms(&lyric_offset_storage_key("test-track-1", false)),
             MIN_LYRIC_OFFSET_MS
@@ -2686,10 +2817,7 @@ mod tests {
         app.reset_lyrics_offset();
         assert_eq!(app.lyrics_offset_ms, 0);
         assert!(app.status_line.contains(s.lyrics_offset_reset));
-        assert_eq!(
-            db.get_lyric_offset_ms(&lyric_offset_storage_key("test-track-1", false)),
-            0
-        );
+        wait_for_lyric_offset(&db, &lyric_offset_storage_key("test-track-1", false), 0).await;
 
         // Track transition loads per-track offset (`test-track-2` -> 0, back to `test-track-1` in video -> 300).
         app.handle_session_event(SessionEvent::PlaybackOptionsChanged {

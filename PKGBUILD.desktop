@@ -1,13 +1,13 @@
 # Maintainer: MehmetCanWT
 pkgname=sonata-desktop
-pkgver=1.1.1
+pkgver=1.1.2
 pkgrel=1
-pkgdesc="Native Wayland desktop music player for YouTube Music and Spotify"
+pkgdesc="Cross-platform Tauri v2 desktop music player for YouTube Music, Spotify, JioSaavn, and self-hosted servers"
 arch=('x86_64' 'aarch64')
 url="https://github.com/MehmetCanWT/sonata"
 license=('MIT')
-depends=('mpv' 'yt-dlp' 'ffmpeg' 'nodejs' 'wayland' 'vulkan-icd-loader' 'libxkbcommon' 'libxkbcommon-x11' 'libxcb' 'fontconfig' 'alsa-lib' 'dbus')
-makedepends=('cargo' 'pkgconf')
+depends=('mpv' 'yt-dlp' 'ffmpeg' 'nodejs' 'webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'librsvg' 'dbus')
+makedepends=('cargo' 'pkgconf' 'npm')
 optdepends=(
     'hyprland: dynamic window opacity and compositor blur'
     'xdg-utils: open GitHub releases and external links'
@@ -18,11 +18,13 @@ sha256sums=('SKIP')
 prepare() {
     cd "sonata-$pkgver"
     cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+    npm --prefix desktop-ui ci
 }
 
 build() {
     cd "sonata-$pkgver"
     export CARGO_TARGET_DIR=target
+    npm --prefix desktop-ui run build
     cargo build --frozen --release -p sonata-desktop
 }
 

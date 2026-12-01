@@ -289,6 +289,11 @@ impl StreamResolver {
             }
         }
         if track.is_jiosaavn() {
+            let jio_key = format!("jio:{}", track.id);
+            if let Some(stream) = self.get_cached_fresh(&jio_key).await {
+                self.cache_average_bitrate(&track.id, &stream.badge).await;
+                return Ok(stream);
+            }
             let js = crate::providers::jiosaavn::resolve_by_id(&self.http, &track.id)
                 .await
                 .ok_or_else(|| {
@@ -300,8 +305,7 @@ impl StreamResolver {
                 headers: Vec::new(),
             };
             self.cache_average_bitrate(&track.id, &stream.badge).await;
-            self.put_cached(format!("jio:{}", track.id), stream.clone())
-                .await;
+            self.put_cached(jio_key, stream.clone()).await;
             return Ok(stream);
         }
 

@@ -1,0 +1,118 @@
+name: Automix Models
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Export and verify ONNX models without publishing the GitHub Release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: automix-models-v1
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: automix-models-v1
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  export-and-publish:
+    name: Export & Publish Automix ONNX Models (${{ env.RELEASE_TAG }})
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+
+      - name: Install export dependencies
+        run: |
+          set -euo pipefail
+          python3 -m pip install --upgrade pip
+          python3 -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio
+          python3 -m pip install beat-this onnx onnxruntime einops rotary-embedding-torch soundfile scipy numpy
+
+      - name: Export and quantize Automix ONNX models
+        run: |
+          set -euo pipefail
+          python3 scripts/export_automix_models.py --output-dir dist/automix-models
+          ls -lh dist/automix-models
+
+      - name: Verify exported ONNX models and manifest
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          import numpy as np
+          import onnxruntime as ort
+
+          out_dir = Path("dist/automix-models")
+          manifest_path = out_dir / "automix-models-manifest.json"
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          assert manifest["version"] == 1, manifest
+          assert manifest["tag"] == "automix-models-v1", manifest
+          models = {m["kind"]: m for m in manifest["models"]}
+          assert set(models.keys()) == {"beat_this", "umxhq_vocals"}, models
+
+          for kind, entry in models.items():
+              p = out_dir / entry["filename"]
+              assert p.is_file() and p.stat().st_size == entry["size_bytes"] > 0, (kind, entry)
+              digest = hashlib.sha256(p.read_bytes()).hexdigest()
+              assert digest == entry["sha256"], f"sha256 mismatch for {kind}"
+
+          beat_sess = ort.InferenceSession(str(out_dir / "beat_this_final0_q8.onnx"), providers=["CPUExecutionProvider"])
+          beat_out = beat_sess.run(["beat", "downbeat"], {"mel": np.zeros((1, 16, 128), dtype=np.float32)})
+          assert len(beat_out) == 2 and beat_out[0].shape == (1, 16) and beat_out[1].shape == (1, 16)
+
+          umx_sess = ort.InferenceSession(str(out_dir / "vocals_umxhq_int8.onnx"), providers=["CPUExecutionProvider"])
+          umx_out = umx_sess.run(["vocals_mag"], {"mag": np.zeros((1, 8, 2, 2049), dtype=np.float32)})
+          assert len(umx_out) == 1 and umx_out[0].shape == (1, 8, 2, 2049)
+          print("Verified ONNX models, shapes, and SHA-256 digests successfully.")
+          PY
+          (
+            cd dist/automix-models
+            sha256sum beat_this_final0_q8.onnx vocals_umxhq_int8.onnx automix-models-manifest.json > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - name: Publish or update automix-models-v1 release
+        if: inputs.dry_run != true
+        run: |
+          set -euo pipefail
+          FILES=(
+            dist/automix-models/beat_this_final0_q8.onnx
+            dist/automix-models/vocals_umxhq_int8.onnx
+            dist/automix-models/automix-models-manifest.json
+            dist/automix-models/SHA256SUMS.txt
+          )
+          NOTES="Pre-quantized ONNX models for Sonata Automix (CPJKU/beat_this final0 INT8 & sigsep/open-unmix-pytorch umxhq vocals INT8). Licensed under MIT; see THIRD_PARTY_NOTICES.md."
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} exists; uploading assets with --clobber..."
+            gh release upload "${RELEASE_TAG}" "${FILES[@]}" --clobber
+          else
+            echo "Creating release ${RELEASE_TAG}..."
+            gh release create "${RELEASE_TAG}" "${FILES[@]}" \
+              --target "${GITHUB_SHA}" \
+              --title "Sonata Automix ONNX Models (v1)" \
+              --notes "${NOTES}" \
+              --latest=false
+          fi
+
+      - name: Verify published manifest download
+        if: inputs.dry_run != true
+        run: |
+          set -euo pipefail
+          gh release download "${RELEASE_TAG}" --pattern "automix-models-manifest.json" --dir /tmp/automix-verify
+          cat /tmp/automix-verify/automix-models-manifest.json

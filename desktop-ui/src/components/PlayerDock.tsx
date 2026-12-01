@@ -14,15 +14,18 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { useEffect, useMemo } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { ArtworkImage } from "@/components/ArtworkImage";
 import { Slider } from "@/components/ui/slider";
 import { formatMixingLoopBars, getStrings } from "@/i18n";
+import { createLeadingTrailingThrottle } from "@/lib/timing";
 import {
   cn,
   formatDuration,
   formatRemainingDuration,
 } from "@/lib/utils";
-import { useInterpolatedPosition, useSonataStore } from "@/store/useSonataStore";
+import { isTrackLikedInStore, useInterpolatedPosition, useSonataStore } from "@/store/useSonataStore";
 
 function PlayerScrubBar({
   durSecs,
@@ -35,6 +38,11 @@ function PlayerScrubBar({
 }) {
   const posSecs = useInterpolatedPosition({ intervalMs: 250 });
   const remainingSecs = Math.max(0, durSecs - posSecs);
+  const throttledSeek = useMemo(
+    () => createLeadingTrailingThrottle((secs: number) => onSeek(secs), 60),
+    [onSeek],
+  );
+  useEffect(() => () => throttledSeek.cancel(), [throttledSeek]);
 
   return (
     <div className="mb-2.5 flex items-center gap-3">
@@ -48,7 +56,12 @@ function PlayerScrubBar({
         step={0.5}
         onValueChange={([val]) => {
           if (durSecs > 0) {
-            onSeek(val);
+            throttledSeek.call(val);
+          }
+        }}
+        onValueCommit={([val]) => {
+          if (durSecs > 0) {
+            throttledSeek.flush(val);
           }
         }}
         trackClassName="h-[4px] group-hover:h-[6px] bg-[var(--border-strong)]"
@@ -67,21 +80,50 @@ interface PlayerDockProps {
 }
 
 export function PlayerDock({ compact = false }: PlayerDockProps) {
-  const snapshot = useSonataStore((s) => s.snapshot);
+  const {
+    language,
+    reduceMotion,
+    queue,
+    currentIndex,
+    durationSecs,
+    mixingState,
+    shuffle,
+    paused,
+    repeat,
+    artPath,
+    loadingTrack,
+    muted,
+    volume,
+  } = useSonataStore(
+    useShallow((s) => ({
+      language: s.snapshot.config.language,
+      reduceMotion: s.snapshot.config.reduce_motion,
+      queue: s.snapshot.queue,
+      currentIndex: s.snapshot.current_index,
+      durationSecs: s.snapshot.duration_secs,
+      mixingState: s.snapshot.mixing_state,
+      shuffle: s.snapshot.shuffle,
+      paused: s.snapshot.paused,
+      repeat: s.snapshot.repeat,
+      artPath: s.snapshot.art_path,
+      loadingTrack: s.snapshot.loading_track,
+      muted: s.snapshot.muted,
+      volume: s.snapshot.volume,
+    })),
+  );
   const queueOpen = useSonataStore((s) => s.queueOpen);
   const immersiveOpen = useSonataStore((s) => s.immersiveOpen);
   const toggleQueue = useSonataStore((s) => s.toggleQueue);
   const openImmersive = useSonataStore((s) => s.openImmersive);
   const dispatch = useSonataStore((s) => s.dispatch);
   const setVolumeOptimistic = useSonataStore((s) => s.setVolumeOptimistic);
-  const t = getStrings(snapshot.config.language);
+  const t = getStrings(language);
 
-  const currentTrack =
-    snapshot.current_index != null ? snapshot.queue[snapshot.current_index] : undefined;
-  const durSecs = Math.max(snapshot.duration_secs || currentTrack?.duration_secs || 0, 0);
-  const liked = currentTrack
-    ? snapshot.liked_track_ids.includes(currentTrack.id)
-    : false;
+  const currentTrack = currentIndex != null ? queue[currentIndex] : undefined;
+  const durSecs = Math.max(durationSecs || currentTrack?.duration_secs || 0, 0);
+  const liked = useSonataStore((s) =>
+    currentTrack ? isTrackLikedInStore(s, currentTrack.id) : false,
+  );
 
   const iconBtn =
     "flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-35";
@@ -94,7 +136,7 @@ export function PlayerDock({ compact = false }: PlayerDockProps) {
       )}
       style={{ boxShadow: "var(--dock-shadow)" }}
     >
-      {snapshot.mixing_state?.active && (
+      {mixingState?.active && (
         <div
           data-testid="mixing-indicator-pill"
           className="mb-2 flex items-center gap-2.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-capsule)] px-3 py-1 text-[11px] text-[var(--ink-secondary)]"
@@ -102,30 +144,30 @@ export function PlayerDock({ compact = false }: PlayerDockProps) {
           <span
             className={cn(
               "size-1.5 shrink-0 rounded-full bg-[var(--accent)]",
-              !snapshot.config.reduce_motion && "animate-pulse",
+              !reduceMotion && "animate-pulse",
             )}
           />
           <span className="font-semibold text-[var(--ink-primary)]">{t.mixingLabel}</span>
           <span className="text-[var(--ink-muted)]">
-            {snapshot.mixing_state.kind === "loop_mix" && snapshot.mixing_state.loop_bars != null
-              ? formatMixingLoopBars(snapshot.config.language, snapshot.mixing_state.loop_bars)
-              : snapshot.mixing_state.kind === "beat_sync"
+            {mixingState.kind === "loop_mix" && mixingState.loop_bars != null
+              ? formatMixingLoopBars(language, mixingState.loop_bars)
+              : mixingState.kind === "beat_sync"
                 ? t.mixingBeatSync
                 : t.mixingCrossfade}
           </span>
-          {snapshot.mixing_state.out_bpm != null && snapshot.mixing_state.in_bpm != null && (
+          {mixingState.out_bpm != null && mixingState.in_bpm != null && (
             <span className="tabular-nums text-[var(--ink-muted)]">
-              {`${Math.round(snapshot.mixing_state.out_bpm)} → ${Math.round(snapshot.mixing_state.in_bpm)} ${t.mixingBpmUnit}`}
+              {`${Math.round(mixingState.out_bpm)} → ${Math.round(mixingState.in_bpm)} ${t.mixingBpmUnit}`}
             </span>
           )}
           <div className="ml-auto h-1 w-16 overflow-hidden rounded-full bg-[var(--border-strong)]">
             <div
               className={cn(
                 "h-full rounded-full bg-[var(--accent)]",
-                !snapshot.config.reduce_motion && "transition-[width] duration-150 ease-linear",
+                !reduceMotion && "transition-[width] duration-150 ease-linear",
               )}
               style={{
-                width: `${Math.round(Math.max(0, Math.min(1, snapshot.mixing_state.progress)) * 100)}%`,
+                width: `${Math.round(Math.max(0, Math.min(1, mixingState.progress)) * 100)}%`,
               }}
             />
           </div>
@@ -147,7 +189,7 @@ export function PlayerDock({ compact = false }: PlayerDockProps) {
             type="button"
             onClick={() => void dispatch({ type: "ToggleShuffle" })}
             aria-label={t.shuffle}
-            className={cn(iconBtn, "hidden @[520px]:flex", snapshot.shuffle && "text-[var(--accent)]")}
+            className={cn(iconBtn, "hidden @[520px]:flex", shuffle && "text-[var(--accent)]")}
           >
             <Shuffle className="size-4" />
           </button>
@@ -163,11 +205,11 @@ export function PlayerDock({ compact = false }: PlayerDockProps) {
           <button
             type="button"
             onClick={() => void dispatch({ type: "TogglePause" })}
-            disabled={!currentTrack && snapshot.queue.length === 0}
-            aria-label={snapshot.paused ? t.play : t.pause}
+            disabled={!currentTrack && queue.length === 0}
+            aria-label={paused ? t.play : t.pause}
             className="matte-btn flex size-10 shrink-0 items-center justify-center rounded-full bg-[var(--ink-primary)] text-[var(--bg-surface)] shadow-sm disabled:opacity-40"
           >
-            {snapshot.paused ? (
+            {paused ? (
               <Play className="size-[18px] fill-current translate-x-[0.5px]" />
             ) : (
               <Pause className="size-[18px] fill-current" />
@@ -189,10 +231,10 @@ export function PlayerDock({ compact = false }: PlayerDockProps) {
             className={cn(
               iconBtn,
               "hidden @[520px]:flex",
-              snapshot.repeat !== "Off" && "text-[var(--accent)]",
+              repeat !== "Off" && "text-[var(--accent)]",
             )}
           >
-            {snapshot.repeat === "One" ? (
+            {repeat === "One" ? (
               <Repeat1 className="size-4" />
             ) : (
               <Repeat className="size-4" />
@@ -220,14 +262,14 @@ export function PlayerDock({ compact = false }: PlayerDockProps) {
             className="flex flex-1 min-w-0 items-center gap-3 text-left"
           >
             <ArtworkImage
-              src={snapshot.art_path || currentTrack?.thumbnail_url}
+              src={artPath || currentTrack?.thumbnail_url}
               alt={currentTrack?.title || t.noTrackPlaying}
               className="size-10 shrink-0"
               rounded="rounded-lg"
             />
             <div className="min-w-0 flex-1">
               <div className="truncate text-[13px] font-semibold text-[var(--ink-primary)]">
-                {snapshot.loading_track ? t.loadingStream : currentTrack?.title || "Sonata"}
+                {loadingTrack ? t.loadingStream : currentTrack?.title || "Sonata"}
               </div>
               <div className="truncate text-xs text-[var(--ink-secondary)]">
                 {currentTrack
@@ -263,9 +305,9 @@ export function PlayerDock({ compact = false }: PlayerDockProps) {
               aria-label={t.toggleMute}
               className={iconBtn}
             >
-              {snapshot.muted || snapshot.volume === 0 ? (
+              {muted || volume === 0 ? (
                 <VolumeX className="size-4" />
-              ) : snapshot.volume < 45 ? (
+              ) : volume < 45 ? (
                 <Volume1 className="size-4" />
               ) : (
                 <Volume2 className="size-4" />
@@ -273,7 +315,7 @@ export function PlayerDock({ compact = false }: PlayerDockProps) {
             </button>
             <Slider
               aria-label={t.volume}
-              value={[snapshot.muted ? 0 : snapshot.volume]}
+              value={[muted ? 0 : volume]}
               max={100}
               step={1}
               onValueChange={([v]) => setVolumeOptimistic(v)}

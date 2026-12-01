@@ -11,15 +11,22 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
 import java.net.URLEncoder
@@ -30,6 +37,8 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -1023,6 +1032,7 @@ class SonataConnectClient(
         senderHost: String,
         nowMs: Long = System.currentTimeMillis(),
     ): ConnectBeacon? {
+        if (!isSafeLanPeerHost(senderHost)) return null
         val beacon = ConnectBeacon.fromJson(rawJson, senderHost, nowMs) ?: return null
         if (beacon.deviceId == localDeviceIdProvider()) return null
         synchronized(beaconsLock) {
@@ -1056,9 +1066,9 @@ class SonataConnectClient(
 
     suspend fun fetchInfo(baseUrl: String): Result<ConnectDeviceInfo> = withContext(Dispatchers.IO) {
         runSuspendCatching {
-            val url = "${normalizeBaseUrl(baseUrl)}/connect/info"
+            val url = "${validateBaseUrl(baseUrl)}/connect/info"
             val request = Request.Builder().url(url).get().build()
-            httpClient.newCall(request).execute().use { response ->
+            httpClient.newCall(request).awaitResponse().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw ConnectClientException(ConnectError.CONNECTION_FAILED, response.code)
@@ -1074,15 +1084,16 @@ class SonataConnectClient(
         clientDeviceName: String,
     ): Result<PairApprovalInitAck> = withContext(Dispatchers.IO) {
         runSuspendCatching {
+            val validatedBase = validateBaseUrl(baseUrl)
             val payload = PairApprovalRequest(
                 clientDeviceId = localDeviceIdProvider(),
                 clientDeviceName = clientDeviceName.trim().ifEmpty { DEFAULT_DEVICE_NAME },
             ).toJson()
             val request = Request.Builder()
-                .url("${normalizeBaseUrl(baseUrl)}/connect/pair/request")
+                .url("$validatedBase/connect/pair/request")
                 .post(payload.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
-            httpClient.newCall(request).execute().use { response ->
+            httpClient.newCall(request).awaitResponse().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     val err = if (response.code == 401 || response.code == 403) {
@@ -1103,13 +1114,14 @@ class SonataConnectClient(
         requestId: String,
     ): Result<PairStatusAck> = withContext(Dispatchers.IO) {
         runSuspendCatching {
+            val validatedBase = validateBaseUrl(baseUrl)
             val encodedId = URLEncoder.encode(requestId.trim(), StandardCharsets.UTF_8.name())
             val request = Request.Builder()
-                .url("${normalizeBaseUrl(baseUrl)}/connect/pair/status?request_id=$encodedId")
+                .url("$validatedBase/connect/pair/status?request_id=$encodedId")
                 .header(HEADER_DEVICE_ID, localDeviceIdProvider())
                 .get()
                 .build()
-            httpClient.newCall(request).execute().use { response ->
+            httpClient.newCall(request).awaitResponse().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (response.code == 404 || response.code == 410) {
                     return@use PairStatusAck(
@@ -1141,6 +1153,7 @@ class SonataConnectClient(
             if (sharedSecret.isBlank()) {
                 throw ConnectClientException(ConnectError.DEVICE_NOT_PAIRED)
             }
+            val validatedBase = validateBaseUrl(baseUrl)
             val timestamp = (System.currentTimeMillis() / 1000L).toString()
             val nonce = SonataConnectCrypto.generateNonce()
             val signature = SonataConnectCrypto.signRequest(
@@ -1152,20 +1165,20 @@ class SonataConnectClient(
                 body = "",
             )
             val request = Request.Builder()
-                .url("${normalizeBaseUrl(baseUrl)}/connect/trust")
+                .url("$validatedBase/connect/trust")
                 .header(HEADER_DEVICE_ID, localDeviceIdProvider())
                 .header(HEADER_TIMESTAMP, timestamp)
                 .header(HEADER_NONCE, nonce)
                 .header(HEADER_SIGNATURE, signature)
                 .get()
                 .build()
-            httpClient.newCall(request).execute().use { response ->
+            httpClient.newCall(request).awaitResponse().use { response ->
                 when (response.code) {
                     401 -> false
-                    404 -> true
+                    404 -> false
                     in 200..299 -> {
                         val body = response.body?.string().orEmpty()
-                        runCatching { JSONObject(body).optBoolean("trusted", true) }.getOrDefault(true)
+                        runCatching { JSONObject(body).optBoolean("trusted", false) }.getOrDefault(false)
                     }
                     else -> throw ConnectClientException(ConnectError.CONNECTION_FAILED, response.code)
                 }
@@ -1179,6 +1192,7 @@ class SonataConnectClient(
         pin: String,
     ): Result<PairAck> = withContext(Dispatchers.IO) {
         runSuspendCatching {
+            val validatedBase = validateBaseUrl(baseUrl)
             val cleanPin = pin.trim()
             if (!SonataConnectCrypto.isValidPin(cleanPin)) {
                 throw ConnectClientException(ConnectError.INVALID_PIN)
@@ -1189,10 +1203,10 @@ class SonataConnectClient(
                 pin = cleanPin,
             ).toJson()
             val request = Request.Builder()
-                .url("${normalizeBaseUrl(baseUrl)}/connect/pair")
+                .url("$validatedBase/connect/pair")
                 .post(payload.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
-            httpClient.newCall(request).execute().use { response ->
+            httpClient.newCall(request).awaitResponse().use { response ->
                 val body = response.body?.string().orEmpty()
                 val parsed = PairAck.fromJson(body)
                 if (!response.isSuccessful) {
@@ -1213,7 +1227,7 @@ class SonataConnectClient(
         sharedSecret: String? = null,
     ): Result<ConnectStateSnapshot> = withContext(Dispatchers.IO) {
         runSuspendCatching {
-            val url = "${normalizeBaseUrl(baseUrl)}/connect/state"
+            val url = "${validateBaseUrl(baseUrl)}/connect/state"
             val builder = Request.Builder()
                 .url(url)
                 .header(HEADER_DEVICE_ID, localDeviceIdProvider())
@@ -1233,7 +1247,7 @@ class SonataConnectClient(
                 builder.header(HEADER_NONCE, nonce)
                 builder.header(HEADER_SIGNATURE, signature)
             }
-            httpClient.newCall(builder.build()).execute().use { response ->
+            httpClient.newCall(builder.build()).awaitResponse().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (response.code == 401) {
                     throw ConnectClientException(ConnectError.TRUST_REVOKED, 401)
@@ -1256,6 +1270,7 @@ class SonataConnectClient(
             if (sharedSecret.isBlank()) {
                 throw ConnectClientException(ConnectError.DEVICE_NOT_PAIRED)
             }
+            val validatedBase = validateBaseUrl(baseUrl)
             val bodyJson = command.toJson()
             val timestamp = (System.currentTimeMillis() / 1000L).toString()
             val nonce = SonataConnectCrypto.generateNonce()
@@ -1268,14 +1283,14 @@ class SonataConnectClient(
                 body = bodyJson,
             )
             val request = Request.Builder()
-                .url("${normalizeBaseUrl(baseUrl)}/connect/command")
+                .url("$validatedBase/connect/command")
                 .header(HEADER_DEVICE_ID, localDeviceIdProvider())
                 .header(HEADER_TIMESTAMP, timestamp)
                 .header(HEADER_NONCE, nonce)
                 .header(HEADER_SIGNATURE, signature)
                 .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
-            httpClient.newCall(request).execute().use { response ->
+            httpClient.newCall(request).awaitResponse().use { response ->
                 if (response.code == 401) {
                     throw ConnectClientException(ConnectError.TRUST_REVOKED, 401)
                 }
@@ -1284,6 +1299,28 @@ class SonataConnectClient(
                 }
             }
         }
+    }
+
+    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { runCatching { cancel() } }
+        enqueue(
+            object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    val cancelCause = e.suppressedExceptions.firstOrNull { it is CancellationException }
+                    if (cont.isActive) {
+                        cont.resumeWithException(cancelCause ?: e)
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isActive) {
+                        cont.resume(response)
+                    } else {
+                        runCatching { response.close() }
+                    }
+                }
+            },
+        )
     }
 
     companion object {
@@ -1298,9 +1335,60 @@ class SonataConnectClient(
         private const val BEACON_TTL_MS = 15_000L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
+        /**
+         * Validates that a discovery beacon sender is a numeric local/LAN IP address
+         * and rejects unspecified (`0.0.0.0`, `::`), cloud metadata (`169.254.169.254`),
+         * multicast, public routable IPs, and hostnames (avoids DNS resolution).
+         */
+        internal fun isSafeLanPeerHost(host: String): Boolean {
+            val trimmed = host.trim().removePrefix("[").removeSuffix("]").substringBefore('%')
+            if (trimmed.isEmpty()) return false
+            val isIpLiteral = trimmed.all { it in '0'..'9' || it == '.' } ||
+                (trimmed.contains(':') && trimmed.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' })
+            if (!isIpLiteral) return false
+            val addr = runCatching { InetAddress.getByName(trimmed) }.getOrNull() ?: return false
+            if (addr.isAnyLocalAddress || addr.isMulticastAddress) return false
+            val bytes = addr.address
+            if (bytes.size == 4) {
+                val b0 = bytes[0].toInt() and 0xFF
+                val b1 = bytes[1].toInt() and 0xFF
+                val b2 = bytes[2].toInt() and 0xFF
+                val b3 = bytes[3].toInt() and 0xFF
+                // Block cloud IMDS 169.254.169.254 explicitly
+                if (b0 == 169 && b1 == 254 && b2 == 169 && b3 == 254) return false
+                // Allow loopback (127.0.0.0/8), RFC1918 site-local, and non-IMDS link-local (169.254.0.0/16)
+                return addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress
+            }
+            if (bytes.size == 16) {
+                if (addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isSiteLocalAddress) {
+                    return true
+                }
+                // IPv6 ULA fc00::/7
+                val first = bytes[0].toInt() and 0xFF
+                return (first and 0xFE) == 0xFC
+            }
+            return false
+        }
+
         private fun normalizeBaseUrl(raw: String): String = raw.trim().trimEnd('/')
 
+        internal fun validateBaseUrl(raw: String): String {
+            val normalized = normalizeBaseUrl(raw)
+            val parsed = normalized.toHttpUrlOrNull()
+                ?: throw ConnectClientException(ConnectError.CONNECTION_FAILED)
+            if ((parsed.scheme != "http" && parsed.scheme != "https") ||
+                parsed.username.isNotEmpty() ||
+                parsed.password.isNotEmpty() ||
+                !isSafeLanPeerHost(parsed.host)
+            ) {
+                throw ConnectClientException(ConnectError.CONNECTION_FAILED)
+            }
+            return normalized
+        }
+
         private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(6, TimeUnit.SECONDS)
             .writeTimeout(6, TimeUnit.SECONDS)

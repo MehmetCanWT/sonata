@@ -50,7 +50,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TransformOrigin
@@ -144,6 +143,8 @@ fun HeldContextMenu(
     onOpenCollection: (HeldContextTarget.AlbumOrPlaylistCard) -> Unit = {},
     onShareCollection: (HeldContextTarget.AlbumOrPlaylistCard) -> Unit = {},
     isCollectionPinned: Boolean = false,
+    isCollectionSynced: Boolean = false,
+    canDownloadCollection: Boolean = true,
     isCollectionSavedToLibrary: Boolean = false,
     canSaveCollectionToLibrary: Boolean = false,
     onTogglePinCollection: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
@@ -267,6 +268,8 @@ fun HeldContextMenu(
                         onOpenCollection = onOpenCollection,
                         onShareCollection = onShareCollection,
                         isCollectionPinned = isCollectionPinned,
+                        isCollectionSynced = isCollectionSynced,
+                        canDownloadCollection = canDownloadCollection,
                         isCollectionSavedToLibrary = isCollectionSavedToLibrary,
                         canSaveCollectionToLibrary = canSaveCollectionToLibrary,
                         onTogglePinCollection = onTogglePinCollection,
@@ -310,6 +313,8 @@ fun HeldContextMenu(
                         onOpenCollection = onOpenCollection,
                         onShareCollection = onShareCollection,
                         isCollectionPinned = isCollectionPinned,
+                        isCollectionSynced = isCollectionSynced,
+                        canDownloadCollection = canDownloadCollection,
                         isCollectionSavedToLibrary = isCollectionSavedToLibrary,
                         canSaveCollectionToLibrary = canSaveCollectionToLibrary,
                         onTogglePinCollection = onTogglePinCollection,
@@ -618,6 +623,8 @@ private fun HeldActionMenuCard(
     onOpenCollection: (HeldContextTarget.AlbumOrPlaylistCard) -> Unit,
     onShareCollection: (HeldContextTarget.AlbumOrPlaylistCard) -> Unit,
     isCollectionPinned: Boolean = false,
+    isCollectionSynced: Boolean = false,
+    canDownloadCollection: Boolean = true,
     isCollectionSavedToLibrary: Boolean = false,
     canSaveCollectionToLibrary: Boolean = false,
     onTogglePinCollection: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
@@ -888,14 +895,17 @@ private fun HeldActionMenuCard(
                         onAddCollectionToQueue(target)
                     },
                 )
-                TrackMenuRow(
-                    icon = SonataIcons.Download,
-                    title = strings.downloadAll,
-                    onClick = {
-                        onDismiss()
-                        onDownloadCollection(target)
-                    },
-                )
+                if (canDownloadCollection) {
+                    TrackMenuRow(
+                        icon = if (isCollectionSynced) SonataIcons.DownloadDone else SonataIcons.Download,
+                        title = if (isCollectionSynced) strings.removePlaylistDownloads else strings.downloadAll,
+                        tint = if (isCollectionSynced && !themeTokens.isBasic) themeTokens.petalLavender else themeTokens.onSurfacePrimary,
+                        onClick = {
+                            onDismiss()
+                            onDownloadCollection(target)
+                        },
+                    )
+                }
                 TrackMenuRow(
                     icon = SonataIcons.ChevronRight,
                     title = if (target.isAlbum) strings.openAlbum else strings.openPlaylist,

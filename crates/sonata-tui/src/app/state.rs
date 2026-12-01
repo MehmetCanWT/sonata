@@ -39,13 +39,68 @@ pub enum SplitTarget {
     ArtLyrics,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+/// Clickable button actions inside active TUI modals and prompts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModalButtonAction {
+    ImageOkay,
+    ImageDontShow,
+    ImageExit,
+    LocalToggle,
+    LocalAdd,
+    LocalScan,
+    LocalRemove,
+    ServerAdd,
+    ServerEdit,
+    ServerTest,
+    ServerSpeedTest,
+    ServerBrowse,
+    ServerDelete,
+    FormSubmit,
+    FormFocusField(usize),
+    EqToggle,
+    EqNextPreset,
+    EqReset,
+    EqSave,
+    EqDeletePreset,
+    EqSelectCustomPreset(usize),
+    EqAutoToggle,
+    EqCycleBind,
+    EqNormCycle,
+    PipelineRefresh,
+    PipelineDevice,
+    PipelineEq,
+    StatsRefresh,
+    ConnectToggle,
+    ConnectRegenPin,
+    ConnectRename,
+    ConnectUnpair,
+    ConnectPairApprove,
+    ConnectPairReject,
+}
+
+/// Interactive hit regions populated each frame by the currently active modal.
+#[derive(Debug, Clone, Default)]
+pub struct ModalMouseRects {
+    pub popup: Rect,
+    pub close_btn: Rect,
+    pub rows: Vec<(Rect, usize)>,
+    pub tabs: Vec<(Rect, usize)>,
+    pub subtabs: Vec<(Rect, usize)>,
+    pub buttons: Vec<(Rect, ModalButtonAction)>,
+    pub eq_sliders: Vec<(Rect, usize)>,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct UiRects {
     pub search_bar: Rect,
     pub tracks_rows: Rect,
     pub sidebar_inner: Rect,
+    pub sidebar_source_tabs: Vec<(Rect, TuiLibrarySource)>,
     pub album_art_box: Rect,
     pub lyrics_box: Rect,
+    pub ctrl_lyrics_offset_minus: Rect,
+    pub ctrl_lyrics_offset_plus: Rect,
+    pub lyrics_rows: Vec<(Rect, f64)>,
     pub main_area: Rect,
     pub left_col_area: Rect,
     pub split_left_x: u16,
@@ -58,6 +113,16 @@ pub struct UiRects {
     pub ctrl_prev: Rect,
     pub ctrl_play: Rect,
     pub ctrl_next: Rect,
+    pub ctrl_shuffle: Rect,
+    pub ctrl_repeat: Rect,
+    pub ctrl_like: Rect,
+    pub ctrl_mute: Rect,
+    pub btn_settings: Rect,
+    pub btn_help: Rect,
+    pub btn_eq: Rect,
+    pub btn_stats: Rect,
+    pub btn_mini: Rect,
+    pub modal: ModalMouseRects,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +224,24 @@ pub fn resolve_tui_playlist_add_targets(
         }
     }
     targets
+}
+
+/// Counts available add-to-playlist targets without cloning playlists.
+pub fn count_tui_playlist_add_targets(
+    track_id: &str,
+    personal_playlists: &[PersonalPlaylist],
+    ytm_playlists: &[Playlist],
+    personal_only_mode: bool,
+    ytm_authenticated: bool,
+) -> usize {
+    let mut count = personal_playlists.len();
+    if !is_personal_track_id(track_id) && !personal_only_mode && ytm_authenticated {
+        count += ytm_playlists
+            .iter()
+            .filter(|pl| pl.source == ProviderSource::YouTubeMusic && pl.id != "VLLM")
+            .count();
+    }
+    count
 }
 
 /// Formats a compact server reachability badge from [`ServerHealthReport`].
@@ -601,6 +684,7 @@ pub enum AppEvent {
         url: String,
         image: DynamicImage,
         png_bytes: Vec<u8>,
+        art_path: Option<std::path::PathBuf>,
     },
     ArtworkEnhanced {
         play_seq: u64,
@@ -608,6 +692,21 @@ pub enum AppEvent {
         url: String,
         image: DynamicImage,
         png_bytes: Vec<u8>,
+        art_path: Option<std::path::PathBuf>,
+    },
+    ArtPathReady {
+        play_seq: u64,
+        track_id: String,
+        art_path: std::path::PathBuf,
+    },
+    LyricsOffsetLoaded {
+        track_id: String,
+        video_mode: bool,
+        offset_ms: i32,
+    },
+    ConnectTransferQueueReady {
+        result: Option<(Vec<Track>, usize)>,
+        position_secs: f64,
     },
     AnimatedArtworkReady {
         play_seq: u64,
@@ -631,15 +730,26 @@ pub enum AppEvent {
     UpdateChecked(UpdateCheckResult),
     StatusMessage(String),
     LikeMutationFinished {
+        track: Track,
         track_id: String,
         title: String,
         target_liked: bool,
         vllm_restore: Option<(usize, Track)>,
         error: Option<String>,
     },
+    LikedPlaylistFetched(Vec<Track>),
+    PlaylistTrackAddedToSynced {
+        playlist_id: String,
+        track: Track,
+    },
+    PlaylistTrackRemovedFromSynced {
+        playlist_id: String,
+        track_id: String,
+    },
     DownloadsLoaded {
         tracks: Vec<sonata_runtime::downloads::DownloadedTrack>,
         collections: Vec<sonata_runtime::downloads::DownloadedCollection>,
+        synced_collection_ids: std::collections::HashSet<String>,
         total_bytes: u64,
     },
     TrackDownloadFinished {
@@ -648,6 +758,7 @@ pub enum AppEvent {
         result: Result<(), String>,
     },
     CollectionDownloadFinished {
+        collection_id: Option<String>,
         title: String,
         track_ids: Vec<String>,
         saved: usize,
@@ -697,6 +808,43 @@ pub enum AppEvent {
     },
     ScrobbleError(Option<String>),
     AutomixModelsDownloadFinished(Result<sonata_core::automix::AutomixModelsStatus, String>),
+    HyprlandWindowReady(Option<String>),
+    DownloadsStoreOpened {
+        store: sonata_runtime::downloads::DownloadStore,
+        target_dir: std::path::PathBuf,
+    },
+    ConnectApprovalFinished {
+        result: Result<bool, String>,
+    },
+    ConnectUnpairFinished {
+        result: Result<bool, String>,
+    },
+}
+
+#[derive(Clone)]
+pub enum TuiVisualRow {
+    Gap,
+    Primary {
+        line_idx: usize,
+        start: usize,
+        end: usize,
+    },
+    Secondary {
+        line_idx: usize,
+        text: String,
+    },
+}
+
+pub struct TuiLyricsLayoutCache {
+    pub play_seq: u64,
+    pub lyrics_rev: u64,
+    pub inner_width: u16,
+    pub use_gaps: bool,
+    pub lines_ptr: usize,
+    pub lines_len: usize,
+    pub clean_texts: Vec<String>,
+    pub visual_rows: Vec<TuiVisualRow>,
+    pub focus_bounds: Vec<(usize, usize)>,
 }
 
 /// Maps a Sonata track to its canonical short source tag (`LOC`, `SMB`, `JFN`, `SUB`, `DAV`, `JIO`, `SPF`, `YTM`).
@@ -801,11 +949,17 @@ fn has_parent_traversal(path_str: &str) -> bool {
         .any(|seg| seg == ".." || seg.contains('\0'))
 }
 
-/// Validates a track ID received from a remote Sonata Connect `TransferQueue` request.
-pub fn is_safe_tui_transfer_track_id(
+fn canonicalize_local_roots(local_roots: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    local_roots
+        .iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .collect()
+}
+
+fn is_safe_tui_transfer_track_id_with_canon_roots(
     track_id: &str,
     personal_only_mode: bool,
-    local_roots: &[std::path::PathBuf],
+    canon_local_roots: &[std::path::PathBuf],
     server_profiles: &[ServerProfile],
 ) -> bool {
     if track_id.is_empty()
@@ -830,17 +984,15 @@ pub fn is_safe_tui_transfer_track_id(
         {
             return false;
         }
-        if local_roots.is_empty() {
+        if canon_local_roots.is_empty() {
             return false;
         }
         let Ok(canon_target) = std::fs::canonicalize(&decoded) else {
             return false;
         };
-        return local_roots.iter().any(|root| {
-            std::fs::canonicalize(root)
-                .map(|canon_root| canon_target.starts_with(&canon_root))
-                .unwrap_or(false)
-        });
+        return canon_local_roots
+            .iter()
+            .any(|canon_root| canon_target.starts_with(canon_root));
     }
     if let Some(rest) = track_id.strip_prefix("smb:") {
         if personal_only_mode {
@@ -890,12 +1042,21 @@ pub fn filter_tui_transfer_tracks(
     if tracks.is_empty() {
         return None;
     }
+    let canon_roots = if !personal_only_mode && tracks.iter().any(|t| t.id.starts_with("local:")) {
+        canonicalize_local_roots(local_roots)
+    } else {
+        Vec::new()
+    };
     let target_id = tracks.get(start_index).map(|t| t.id.clone());
     let filtered: Vec<Track> = tracks
         .into_iter()
         .filter(|t| {
-            is_safe_tui_transfer_track_id(&t.id, personal_only_mode, local_roots, server_profiles)
-                && can_play_tui_track(t, personal_only_mode, downloaded_track_ids.contains(&t.id))
+            is_safe_tui_transfer_track_id_with_canon_roots(
+                &t.id,
+                personal_only_mode,
+                &canon_roots,
+                server_profiles,
+            ) && can_play_tui_track(t, personal_only_mode, downloaded_track_ids.contains(&t.id))
         })
         .collect();
     if filtered.is_empty() {
@@ -949,6 +1110,26 @@ impl App {
         };
         self.active_source = sources[next];
         self.rebuild_sidebar();
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        let label = match self.active_source {
+            TuiLibrarySource::YouTube => s.youtube,
+            TuiLibrarySource::Local => s.local,
+            TuiLibrarySource::Jellyfin => s.jellyfin,
+            TuiLibrarySource::Subsonic => s.subsonic,
+            TuiLibrarySource::Smb => s.smb,
+            TuiLibrarySource::WebDav => s.webdav,
+        };
+        self.status_line = format!("{}: {label}", s.sources);
+    }
+
+    pub fn select_library_source(&mut self, source: TuiLibrarySource) {
+        if !self.active_library_sources().contains(&source) {
+            return;
+        }
+        if self.active_source != source {
+            self.active_source = source;
+            self.rebuild_sidebar();
+        }
         let s = sonata_runtime::i18n::strings(self.config.language);
         let label = match self.active_source {
             TuiLibrarySource::YouTube => s.youtube,
@@ -1058,11 +1239,24 @@ impl App {
             .clamp(0.50, 1.00)
     }
 
-    fn ensure_hyprland_window(&mut self) -> Option<String> {
-        if hyprland::is_hyprland() {
-            if let Some(fresh) = hyprland::find_terminal_window_address() {
-                self.hyprland_window = Some(fresh);
-            }
+    pub fn ensure_hyprland_window(&mut self) -> Option<String> {
+        if hyprland::is_hyprland()
+            && self.hyprland_window.is_none()
+            && !self.hyprland_probe_inflight
+        {
+            self.hyprland_probe_inflight = true;
+            let tx = self.tx.clone();
+            tokio::spawn(async move {
+                let found = tokio::time::timeout(
+                    std::time::Duration::from_secs(1),
+                    tokio::task::spawn_blocking(hyprland::find_terminal_window_address),
+                )
+                .await
+                .ok()
+                .and_then(|res| res.ok())
+                .flatten();
+                let _ = tx.send(AppEvent::HyprlandWindowReady(found));
+            });
         }
         self.hyprland_window.clone()
     }
@@ -1340,6 +1534,17 @@ impl App {
             }
         }
         self.playback.current_track().cloned()
+    }
+
+    pub(super) fn selected_or_playing_track_id(&self) -> Option<&str> {
+        if self.focus == FocusPane::Tracks {
+            if let Some(idx) = self.track_table_state.selected() {
+                if let Some(t) = self.visible_tracks.get(idx) {
+                    return Some(t.id.as_str());
+                }
+            }
+        }
+        self.playback.current_track().map(|t| t.id.as_str())
     }
 
     /// Collects human-readable labels for currently active DSP processing stages.

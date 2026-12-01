@@ -766,6 +766,12 @@ class ConnectPlaybackRouter(
         return true
     }
 
+    suspend fun pause(): Boolean {
+        if (!isRemoteActive) return false
+        controller.sendCommand(ConnectCommand.Pause)
+        return true
+    }
+
     suspend fun nextTrack(onLocalNext: () -> Unit): Boolean {
         if (!isRemoteActive) {
             onLocalNext()

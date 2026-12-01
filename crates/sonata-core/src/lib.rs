@@ -32,3 +32,13 @@ pub mod redaction;
 pub mod scrobble;
 pub mod stats;
 pub mod updater;
+
+/// Canonical Sonata HTTP `User-Agent` string derived from Cargo package version.
+pub const SONATA_USER_AGENT: &str = concat!("Sonata/", env!("CARGO_PKG_VERSION"));
+
+/// Sonata HTTP `User-Agent` string including the repository URL for external metadata APIs.
+pub const SONATA_REPO_USER_AGENT: &str = concat!(
+    "Sonata/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/MehmetCanWT/sonata)"
+);

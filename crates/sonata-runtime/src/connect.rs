@@ -38,6 +38,9 @@ const MAX_CONCURRENT_HTTP_CONNECTIONS: usize = 32;
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HTTP_BODY_BYTES: usize = 1024 * 1024;
 const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(5);
+const HTTP_TOTAL_CONNECTION_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_PAIR_DEVICE_ID_CHARS: usize = 128;
+const MAX_PAIR_DEVICE_NAME_CHARS: usize = 128;
 const PIN_MAX_FAILED_ATTEMPTS: u32 = 5;
 const PIN_LOCKOUT_DURATION: Duration = Duration::from_secs(60);
 const PIN_BACKOFF_BASE_MS: u64 = 50;
@@ -146,6 +149,7 @@ enum PairOutcome {
 
 enum PairRequestLifecycle {
     Pending,
+    Approving,
     Approved {
         token: String,
         decided_at: Instant,
@@ -163,6 +167,16 @@ struct PairRequestEntry {
     created_at: Instant,
     created_at_unix: u64,
     lifecycle: PairRequestLifecycle,
+}
+
+fn sanitize_pair_field(raw: &str, max_chars: usize) -> String {
+    raw.trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 fn normalize_device_name(name: &str) -> String {
@@ -213,7 +227,7 @@ impl ConnectServerState {
         now: Instant,
     ) -> Vec<PendingPairRequest> {
         map.retain(|_, entry| match &entry.lifecycle {
-            PairRequestLifecycle::Pending => {
+            PairRequestLifecycle::Pending | PairRequestLifecycle::Approving => {
                 now.saturating_duration_since(entry.created_at) < PAIR_REQUEST_TTL
             }
             PairRequestLifecycle::Approved { decided_at, .. }
@@ -263,8 +277,8 @@ impl ConnectServerState {
     }
 
     fn enqueue_pair_request(&self, req: PairApprovalRequest) -> Result<PairApprovalQueued, String> {
-        let trimmed_id = req.device_id.trim();
-        let trimmed_name = req.device_name.trim();
+        let trimmed_id = sanitize_pair_field(&req.device_id, MAX_PAIR_DEVICE_ID_CHARS);
+        let trimmed_name = sanitize_pair_field(&req.device_name, MAX_PAIR_DEVICE_NAME_CHARS);
         if trimmed_id.is_empty() || trimmed_name.is_empty() {
             return Err("device_id and device_name are required".to_string());
         }
@@ -281,7 +295,7 @@ impl ConnectServerState {
                 if matches!(entry.lifecycle, PairRequestLifecycle::Pending)
                     && entry.device_id == trimmed_id
                 {
-                    entry.device_name = trimmed_name.to_string();
+                    entry.device_name = trimmed_name.clone();
                     Some(entry.request_id.clone())
                 } else {
                     None
@@ -303,8 +317,8 @@ impl ConnectServerState {
                     id.clone(),
                     PairRequestEntry {
                         request_id: id.clone(),
-                        device_id: trimmed_id.to_string(),
-                        device_name: trimmed_name.to_string(),
+                        device_id: trimmed_id,
+                        device_name: trimmed_name,
                         created_at: now,
                         created_at_unix: now_unix_secs(),
                         lifecycle: PairRequestLifecycle::Pending,
@@ -356,7 +370,12 @@ impl ConnectServerState {
                         message: Some("device_mismatch".to_string()),
                     }
                 }
-                Some(entry) if matches!(entry.lifecycle, PairRequestLifecycle::Pending) => {
+                Some(entry)
+                    if matches!(
+                        entry.lifecycle,
+                        PairRequestLifecycle::Pending | PairRequestLifecycle::Approving
+                    ) =>
+                {
                     PairApprovalStatus {
                         status: "pending".to_string(),
                         accepted: false,
@@ -418,10 +437,16 @@ impl ConnectServerState {
                 .lock()
                 .expect("connect pending pairs lock");
             let _ = Self::purge_and_collect_pending(&mut map, now);
-            let found = map.get(key).and_then(|entry| {
-                matches!(entry.lifecycle, PairRequestLifecycle::Pending)
-                    .then(|| (entry.device_id.clone(), entry.device_name.clone()))
-            });
+            let found = if let Some(entry) = map.get_mut(key) {
+                if matches!(entry.lifecycle, PairRequestLifecycle::Pending) {
+                    entry.lifecycle = PairRequestLifecycle::Approving;
+                    Some((entry.device_id.clone(), entry.device_name.clone()))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let pending = Self::purge_and_collect_pending(&mut map, now);
             (found, pending)
         };
@@ -444,6 +469,29 @@ impl ConnectServerState {
         Some((device_id, device_name, token))
     }
 
+    fn rollback_approve_pair(&self, request_id: &str, device_id: &str, token: &str) {
+        {
+            let mut paired = self.paired_devices.lock().expect("paired devices lock");
+            if paired.get(device_id).is_some_and(|r| r.token == token) {
+                paired.remove(device_id);
+            }
+        }
+        let now = Instant::now();
+        let pending = {
+            let mut map = self
+                .pending_pairs
+                .lock()
+                .expect("connect pending pairs lock");
+            if let Some(entry) = map.get_mut(request_id.trim()) {
+                if matches!(entry.lifecycle, PairRequestLifecycle::Approving) {
+                    entry.lifecycle = PairRequestLifecycle::Pending;
+                }
+            }
+            Self::purge_and_collect_pending(&mut map, now)
+        };
+        self.notify_pending_pairs(pending);
+    }
+
     fn finalize_approve_pair(&self, request_id: &str, token: String) -> bool {
         let key = request_id.trim();
         let now = Instant::now();
@@ -453,7 +501,10 @@ impl ConnectServerState {
                 .lock()
                 .expect("connect pending pairs lock");
             let approved = if let Some(entry) = map.get_mut(key) {
-                if matches!(entry.lifecycle, PairRequestLifecycle::Pending) {
+                if matches!(
+                    entry.lifecycle,
+                    PairRequestLifecycle::Pending | PairRequestLifecycle::Approving
+                ) {
                     entry.lifecycle = PairRequestLifecycle::Approved {
                         token,
                         decided_at: now,
@@ -578,11 +629,10 @@ impl ConnectServerState {
     }
 
     fn regenerate_pin(&self) -> String {
+        let mut attempts = self.pin_attempts.lock().expect("connect pin attempts lock");
         let next = self.rotate_pin_distinct();
-        if let Ok(mut attempts) = self.pin_attempts.lock() {
-            attempts.failed_attempts = 0;
-            attempts.locked_until = None;
-        }
+        attempts.failed_attempts = 0;
+        attempts.locked_until = None;
         next
     }
 
@@ -616,25 +666,8 @@ impl ConnectServerState {
     }
 
     async fn verify_and_record_pair(self: &Arc<Self>, req: PairRequest) -> Result<PairOutcome> {
-        {
-            let mut attempts = self.pin_attempts.lock().expect("connect pin attempts lock");
-            if let Some(until) = attempts.locked_until {
-                if Instant::now() < until {
-                    return Ok(PairOutcome::RateLimited(PairAck {
-                        accepted: false,
-                        device_id: self.config.device_id.clone(),
-                        device_name: self.current_device_name(),
-                        token: None,
-                        message: Some("pairing_locked".to_string()),
-                    }));
-                }
-                attempts.locked_until = None;
-                attempts.failed_attempts = 0;
-            }
-        }
-
-        let trimmed_id = req.device_id.trim();
-        let trimmed_name = req.device_name.trim();
+        let trimmed_id = sanitize_pair_field(&req.device_id, MAX_PAIR_DEVICE_ID_CHARS);
+        let trimmed_name = sanitize_pair_field(&req.device_name, MAX_PAIR_DEVICE_NAME_CHARS);
         if trimmed_id.is_empty() || trimmed_name.is_empty() {
             return Ok(PairOutcome::Rejected(PairAck {
                 accepted: false,
@@ -645,22 +678,57 @@ impl ConnectServerState {
             }));
         }
 
-        let expected_pin = self.current_pin();
-        if !constant_time_eq(expected_pin.as_bytes(), req.pin.trim().as_bytes()) {
-            let (locked_now, backoff_ms) = {
-                let mut attempts = self.pin_attempts.lock().expect("connect pin attempts lock");
-                attempts.failed_attempts = attempts.failed_attempts.saturating_add(1);
-                if attempts.failed_attempts >= PIN_MAX_FAILED_ATTEMPTS {
+        enum PinCheckResult {
+            Locked,
+            Matched,
+            RotatedLocked,
+            Mismatch { backoff_ms: u64 },
+        }
+
+        let check_result = {
+            let mut attempts = self.pin_attempts.lock().expect("connect pin attempts lock");
+            let still_locked = attempts
+                .locked_until
+                .is_some_and(|until| Instant::now() < until);
+            if still_locked {
+                PinCheckResult::Locked
+            } else {
+                if attempts.locked_until.take().is_some() {
                     attempts.failed_attempts = 0;
-                    attempts.locked_until = Some(Instant::now() + PIN_LOCKOUT_DURATION);
-                    (true, 0u64)
-                } else {
-                    let shift = attempts.failed_attempts.saturating_sub(1).min(4);
-                    (false, PIN_BACKOFF_BASE_MS.saturating_mul(1u64 << shift))
                 }
-            };
-            if locked_now {
-                let _ = self.rotate_pin_distinct();
+                let expected_pin = self.current_pin();
+                if constant_time_eq(expected_pin.as_bytes(), req.pin.trim().as_bytes()) {
+                    attempts.failed_attempts = 0;
+                    attempts.locked_until = None;
+                    PinCheckResult::Matched
+                } else {
+                    attempts.failed_attempts = attempts.failed_attempts.saturating_add(1);
+                    if attempts.failed_attempts >= PIN_MAX_FAILED_ATTEMPTS {
+                        attempts.failed_attempts = 0;
+                        attempts.locked_until = Some(Instant::now() + PIN_LOCKOUT_DURATION);
+                        let _ = self.rotate_pin_distinct();
+                        PinCheckResult::RotatedLocked
+                    } else {
+                        let shift = attempts.failed_attempts.saturating_sub(1).min(4);
+                        PinCheckResult::Mismatch {
+                            backoff_ms: PIN_BACKOFF_BASE_MS.saturating_mul(1u64 << shift),
+                        }
+                    }
+                }
+            }
+        };
+
+        match check_result {
+            PinCheckResult::Locked => {
+                return Ok(PairOutcome::RateLimited(PairAck {
+                    accepted: false,
+                    device_id: self.config.device_id.clone(),
+                    device_name: self.current_device_name(),
+                    token: None,
+                    message: Some("pairing_locked".to_string()),
+                }));
+            }
+            PinCheckResult::RotatedLocked => {
                 tracing::warn!(
                     event = "sonata_connect_pin_locked",
                     lockout_secs = PIN_LOCKOUT_DURATION.as_secs(),
@@ -674,19 +742,17 @@ impl ConnectServerState {
                     message: Some("pin_locked_rotated".to_string()),
                 }));
             }
-            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-            return Ok(PairOutcome::Rejected(PairAck {
-                accepted: false,
-                device_id: self.config.device_id.clone(),
-                device_name: self.current_device_name(),
-                token: None,
-                message: Some("invalid_pin".to_string()),
-            }));
-        }
-
-        if let Ok(mut attempts) = self.pin_attempts.lock() {
-            attempts.failed_attempts = 0;
-            attempts.locked_until = None;
+            PinCheckResult::Mismatch { backoff_ms } => {
+                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                return Ok(PairOutcome::Rejected(PairAck {
+                    accepted: false,
+                    device_id: self.config.device_id.clone(),
+                    device_name: self.current_device_name(),
+                    token: None,
+                    message: Some("invalid_pin".to_string()),
+                }));
+            }
+            PinCheckResult::Matched => {}
         }
 
         let token = generate_device_token();
@@ -889,7 +955,7 @@ impl ConnectHandle {
 
     /// Approves a pending interactive pairing request, persisting the device token (`0o600`).
     pub fn approve_pair_request(&self, request_id: &str) -> Result<bool> {
-        let Some((_dev_id, _dev_name, token)) = self.shared.begin_approve_pair(request_id) else {
+        let Some((dev_id, _dev_name, token)) = self.shared.begin_approve_pair(request_id) else {
             return Ok(false);
         };
         let persist = || {
@@ -899,23 +965,59 @@ impl ConnectHandle {
                 &self.shared.config.paired_store_path,
             )
         };
-        if tokio::runtime::Handle::try_current()
+        let res = if tokio::runtime::Handle::try_current()
             .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
         {
-            tokio::task::block_in_place(persist)?;
+            tokio::task::block_in_place(persist)
         } else {
-            persist()?;
+            persist()
+        };
+        if let Err(err) = res {
+            self.shared
+                .rollback_approve_pair(request_id, &dev_id, &token);
+            return Err(err);
         }
         Ok(self.shared.finalize_approve_pair(request_id, token))
     }
 
     /// Async variant of [`Self::approve_pair_request`] serialized via the async persistence mutex.
     pub async fn approve_pair_request_async(&self, request_id: &str) -> Result<bool> {
-        let Some((_dev_id, _dev_name, token)) = self.shared.begin_approve_pair(request_id) else {
+        Self::approve_pair_request_shared(&self.shared, request_id).await
+    }
+
+    /// Returns a `'static` future approving `request_id` without borrowing [`ConnectHandle`].
+    pub fn approve_pair_request_task(
+        &self,
+        request_id: &str,
+    ) -> impl std::future::Future<Output = Result<bool>> + Send + 'static {
+        let shared = Arc::clone(&self.shared);
+        let request_id = request_id.to_string();
+        async move { Self::approve_pair_request_shared(&shared, &request_id).await }
+    }
+
+    async fn approve_pair_request_shared(
+        shared: &Arc<ConnectServerState>,
+        request_id: &str,
+    ) -> Result<bool> {
+        let _persist_guard = shared.persist_lock.lock().await;
+        let Some((dev_id, _dev_name, token)) = shared.begin_approve_pair(request_id) else {
             return Ok(false);
         };
-        self.shared.persist_current_devices_async().await?;
-        Ok(self.shared.finalize_approve_pair(request_id, token))
+        let state = Arc::clone(shared);
+        let res = tokio::task::spawn_blocking(move || {
+            ConnectServerState::snapshot_and_save_sync(
+                &state.paired_devices,
+                &state.file_lock,
+                &state.config.paired_store_path,
+            )
+        })
+        .await
+        .context("save_paired_devices task panicked")?;
+        if let Err(err) = res {
+            shared.rollback_approve_pair(request_id, &dev_id, &token);
+            return Err(err);
+        }
+        Ok(shared.finalize_approve_pair(request_id, token))
     }
 
     /// Rejects a pending interactive pairing request.
@@ -992,16 +1094,29 @@ impl ConnectHandle {
 
     /// Async variant of [`Self::unpair_device`] serialized via the async persistence mutex and `spawn_blocking`.
     pub async fn unpair_device_async(&self, device_id: &str) -> Result<bool> {
+        Self::unpair_device_shared(&self.shared, device_id).await
+    }
+
+    /// Returns a `'static` future unpairing `device_id` without borrowing [`ConnectHandle`].
+    pub fn unpair_device_task(
+        &self,
+        device_id: &str,
+    ) -> impl std::future::Future<Output = Result<bool>> + Send + 'static {
+        let shared = Arc::clone(&self.shared);
+        let device_id = device_id.to_string();
+        async move { Self::unpair_device_shared(&shared, &device_id).await }
+    }
+
+    async fn unpair_device_shared(
+        shared: &Arc<ConnectServerState>,
+        device_id: &str,
+    ) -> Result<bool> {
         let removed = {
-            let mut guard = self
-                .shared
-                .paired_devices
-                .lock()
-                .expect("paired devices lock");
+            let mut guard = shared.paired_devices.lock().expect("paired devices lock");
             guard.remove(device_id.trim()).is_some()
         };
         if removed {
-            self.shared.persist_current_devices_async().await?;
+            shared.persist_current_devices_async().await?;
         }
         Ok(removed)
     }
@@ -1114,47 +1229,8 @@ async fn run_http_accept_loop(listener: TcpListener, state: Arc<ConnectServerSta
     }
 }
 
-fn is_sensitive_connect_query_param(key: &str) -> bool {
-    matches!(
-        key.trim().to_ascii_lowercase().as_str(),
-        "u" | "t"
-            | "s"
-            | "p"
-            | "token"
-            | "api_key"
-            | "apikey"
-            | "x-emby-token"
-            | "x-mediabrowser-token"
-            | "access_token"
-            | "sk"
-            | "api_sig"
-            | "api_secret"
-            | "session_key"
-    )
-}
-
 fn redact_connect_thumbnail_url(raw: &str) -> String {
-    let Ok(mut url) = reqwest::Url::parse(raw) else {
-        return raw.to_string();
-    };
-    if !matches!(url.scheme(), "http" | "https") {
-        return raw.to_string();
-    }
-    let _ = url.set_username("");
-    let _ = url.set_password(None);
-    if url.query().is_some() {
-        let kept: Vec<(String, String)> = url
-            .query_pairs()
-            .filter(|(k, _)| !is_sensitive_connect_query_param(k))
-            .map(|(k, v)| (k.into_owned(), v.into_owned()))
-            .collect();
-        if kept.is_empty() {
-            url.set_query(None);
-        } else {
-            url.query_pairs_mut().clear().extend_pairs(kept);
-        }
-    }
-    url.to_string()
+    sonata_core::redaction::redact_url_query_params(raw)
 }
 
 fn sanitize_connect_state_snapshot(mut snapshot: ConnectStateSnapshot) -> ConnectStateSnapshot {
@@ -1317,7 +1393,11 @@ async fn handle_http_connection(
     mut stream: TcpStream,
     state: Arc<ConnectServerState>,
 ) -> Result<()> {
-    let Some(req) = read_http_request(&mut stream).await? else {
+    let deadline = tokio::time::Instant::now() + HTTP_TOTAL_CONNECTION_TIMEOUT;
+    let Some(req) = tokio::time::timeout_at(deadline, read_http_request(&mut stream))
+        .await
+        .context("HTTP request timed out")??
+    else {
         return Ok(());
     };
 
@@ -1431,18 +1511,27 @@ async fn handle_http_connection(
                 } else {
                     match serde_json::from_slice::<ConnectCommand>(&req.body) {
                         Ok(cmd) => {
-                            if state.cmd_tx.send(cmd).await.is_err() {
-                                (
-                                    "503 Service Unavailable",
-                                    serde_json::to_vec(
-                                        &serde_json::json!({ "error": "command receiver closed" }),
-                                    )?,
-                                )
-                            } else {
-                                (
+                            let send_deadline =
+                                deadline.min(tokio::time::Instant::now() + HTTP_IO_TIMEOUT);
+                            match tokio::time::timeout_at(send_deadline, state.cmd_tx.send(cmd))
+                                .await
+                            {
+                                Ok(Ok(())) => (
                                     "200 OK",
                                     serde_json::to_vec(&serde_json::json!({ "ok": true }))?,
-                                )
+                                ),
+                                Ok(Err(_)) => (
+                                    "503 Service Unavailable",
+                                    serde_json::to_vec(&serde_json::json!({
+                                        "error": "command receiver closed"
+                                    }))?,
+                                ),
+                                Err(_) => (
+                                    "503 Service Unavailable",
+                                    serde_json::to_vec(&serde_json::json!({
+                                        "error": "command_queue_full"
+                                    }))?,
+                                ),
                             }
                         }
                         Err(err) => (
@@ -1463,7 +1552,7 @@ async fn handle_http_connection(
         "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body_json.len()
     );
-    tokio::time::timeout(HTTP_IO_TIMEOUT, async {
+    tokio::time::timeout_at(deadline, async {
         stream.write_all(response_headers.as_bytes()).await?;
         stream.write_all(&body_json).await?;
         stream.flush().await
@@ -2366,6 +2455,86 @@ mod tests {
             .await
             .expect("overflow resp");
         assert_eq!(capped_resp.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+
+        handle.shutdown();
+    }
+
+    #[tokio::test]
+    async fn pair_pin_lockout_and_field_sanitization_resist_concurrency_and_control_chars() {
+        let sanitized = super::sanitize_pair_field("  dev\x1b[31m-1\n", 128);
+        assert!(!sanitized.contains('\x1b'));
+        assert!(!sanitized.contains('\n'));
+        assert_eq!(super::sanitize_pair_field(&"x".repeat(300), 128).len(), 128);
+
+        let dir = crate::downloads::test_support::TempTestDir::new("connect_pin_race");
+        let paired_path = dir.path().join("paired.json");
+        let cfg = ConnectServerConfig {
+            device_id: "host-pin-race".to_string(),
+            device_name: "Sonata Host".to_string(),
+            app_version: "1.1.1".to_string(),
+            http_bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            discovery_port: DISCOVERY_PORT,
+            enable_udp_beacon: false,
+            beacon_interval: Duration::from_secs(10),
+            paired_store_path: paired_path,
+        };
+        let (handle, _cmd_rx) = ConnectHandle::start(cfg).await.expect("start connect");
+        let base = format!("http://127.0.0.1:{}", handle.http_port());
+        let http = reqwest::Client::new();
+
+        // Launch 8 concurrent wrong-PIN attempts; at least one must hit the 5-attempt lockout/rotation.
+        let mut futs = Vec::new();
+        for i in 0..8 {
+            let http = http.clone();
+            let url = format!("{base}/connect/pair");
+            futs.push(tokio::spawn(async move {
+                http.post(url)
+                    .json(&PairRequest {
+                        device_id: format!("att-{i}"),
+                        device_name: format!("Attacker {i}"),
+                        pin: "000000".to_string(),
+                    })
+                    .send()
+                    .await
+                    .unwrap()
+                    .status()
+            }));
+        }
+        let mut saw_rate_limit = false;
+        for f in futs {
+            if f.await.unwrap() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                saw_rate_limit = true;
+            }
+        }
+        assert!(saw_rate_limit, "5 failed attempts must trigger 429 lockout");
+
+        // Verify approval rollback if paired_store_path points to a directory (cannot rename over dir).
+        let queued = http
+            .post(format!("{base}/connect/pair/request"))
+            .json(&PairApprovalRequest {
+                device_id: "rollback-peer".to_string(),
+                device_name: "Rollback Peer".to_string(),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json::<PairApprovalQueued>()
+            .await
+            .unwrap();
+        let bad_dir = dir.path().join("paired.json");
+        std::fs::create_dir_all(&bad_dir).unwrap();
+        assert!(handle
+            .approve_pair_request_async(&queued.request_id)
+            .await
+            .is_err());
+        assert!(
+            handle.paired_devices().is_empty(),
+            "failed persist must roll back paired_devices"
+        );
+        assert!(
+            !handle.pending_pair_requests().is_empty(),
+            "failed persist must restore pending request"
+        );
 
         handle.shutdown();
     }

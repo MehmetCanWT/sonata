@@ -3,298 +3,81 @@
  */
 package dev.sonata.android
 
-import android.Manifest
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.os.Bundle
-import android.view.WindowManager
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import coil3.network.okhttp.OkHttpNetworkFetcherFactory
-import okhttp3.Dispatcher
-import okhttp3.OkHttpClient
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathFillType
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.ContentDrawScope
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.media3.common.Player
-import coil3.ImageLoader
-import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
-import coil3.disk.DiskCache
-import coil3.disk.directory
-import coil3.memory.MemoryCache
-import coil3.request.allowHardware
-import coil3.request.crossfade
-import coil3.size.Precision
-import dev.sonata.android.backdrop.backdrops.LayerBackdrop
-import dev.sonata.android.backdrop.backdrops.layerBackdrop
-import dev.sonata.android.backdrop.backdrops.rememberLayerBackdrop
-import dev.sonata.android.floatingtabbar.FloatingTabBar
-import dev.sonata.android.floatingtabbar.FloatingTabBarDefaults
-import dev.sonata.android.floatingtabbar.FloatingTabBarInlineBehavior
-import dev.sonata.android.floatingtabbar.FloatingTabBarScrollConnection
-import dev.sonata.android.floatingtabbar.rememberFloatingTabBarScrollConnection
-import dev.sonata.android.ui.ArtistCollageArt
-import dev.sonata.android.ui.BAR_GUTTER
-import dev.sonata.android.ui.BottomFadeScrim
-import dev.sonata.android.ui.CARD_ART_PX
-import dev.sonata.android.ui.CircleGlyph
-import dev.sonata.android.ui.DynamicMoonLogo
-import dev.sonata.android.ui.FLOATING_BAR_MAX_WIDTH
-import dev.sonata.android.ui.FullArtworkBlurBackdrop
 import dev.sonata.android.ui.HEADER_ART_PX
-import dev.sonata.android.ui.HERO_FADE_FRACTION
-import dev.sonata.android.ui.HERO_FADE_STOPS
-import dev.sonata.android.ui.LYRIC_SYNC_LEAD_MS
-import dev.sonata.android.ui.LosslessLabel
-import dev.sonata.android.ui.LyricsSkeleton
-import dev.sonata.android.ui.MarqueeText
-import dev.sonata.android.ui.MeshGradientBackground
-import dev.sonata.android.ui.MeshPalette
 import dev.sonata.android.ui.MoodGenreSleeve
 import dev.sonata.android.ui.MoodTile
 import dev.sonata.android.ui.PAGE_GUTTER
-import dev.sonata.android.ui.PLAYER_ART_PX
-import dev.sonata.android.ui.PillSegmentedControl
 import dev.sonata.android.ui.ROW_ART_PX
-import dev.sonata.android.ui.ReleaseArt
-import dev.sonata.android.ui.ReplayCreditCard
-import dev.sonata.android.ui.SHELF_CARD_WIDTH
-import dev.sonata.android.ui.SearchField
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.sonataThemeAccent
-import dev.sonata.android.ui.SonataShimmerHost
-import dev.sonata.android.ui.SonataTheme
-import dev.sonata.android.ui.theme.LunariaColors
 import dev.sonata.android.ui.theme.LocalLunariaColors
-import dev.sonata.android.ui.theme.drawThemeAtmosphericBackdrop
-import dev.sonata.android.ui.SweptKaraokeLyricText
-import dev.sonata.android.ui.SystemBarIcons
-import dev.sonata.android.ui.ThinSlider
-import dev.sonata.android.ui.TopFadeBlur
 import dev.sonata.android.ui.TopPickMood
 import dev.sonata.android.ui.artworkAt
-import dev.sonata.android.ui.artworkMemoryCacheKey
-import dev.sonata.android.ui.detailSkeleton
-import dev.sonata.android.ui.feedSkeleton
-import dev.sonata.android.ui.recentlyPlayedSkeleton
-import dev.sonata.android.ui.rememberArtworkPalette
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberLayoutBoundsHolder
-import dev.sonata.android.ui.rememberSmoothLyricClock
-import dev.sonata.android.ui.toMeshPalette
-import dev.sonata.android.ui.topPicksSkeleton
-import dev.sonata.android.data.ActiveDownload
-import dev.sonata.android.data.AudioPipelineInfo
-import dev.sonata.android.data.CanvasMedia
-import dev.sonata.android.data.CanvasResolver
-import dev.sonata.android.data.DesignTheme
-import dev.sonata.android.data.DownloadedTrackRecord
-import dev.sonata.android.data.PlayerBackdropMode
-import dev.sonata.android.data.SonataSettingsState
-import dev.sonata.android.data.SonataThumbnailInterceptor
-import dev.sonata.android.data.ThemeMode
-import dev.sonata.android.ui.components.AddToPlaylistSheet
-import dev.sonata.android.ui.components.HeldContextMenu
-import dev.sonata.android.ui.components.HeldContextTarget
-import dev.sonata.android.ui.components.ScrollActivityTracker
-import dev.sonata.android.ui.components.SonataArtistCircleCard
-import dev.sonata.android.ui.components.SonataDiscoveryStationArt
-import dev.sonata.android.ui.components.SonataEditorialCard
-import dev.sonata.android.ui.components.SonataLastPlayedSquareCard
-import dev.sonata.android.ui.components.SonataPersonalStationArt
-import dev.sonata.android.ui.components.SonataSplitHeroHeader
-import dev.sonata.android.ui.components.TrackOptionsMenu
-import dev.sonata.android.ui.components.UserMenuSheet
-import dev.sonata.android.ui.lyrics.EnhancedLyricsPanel
-import dev.sonata.android.ui.player.AudioControlsSheet
-import dev.sonata.android.ui.player.AudioPipelineModal
-import dev.sonata.android.ui.player.BakedArtworkMeshBackdrop
-import dev.sonata.android.ui.player.CanvasVideoSurface
-import dev.sonata.android.ui.player.NowPlayingOptionsMenu
-import dev.sonata.android.ui.player.SleepTimerSheet
-import dev.sonata.android.ui.screens.ArtistReleaseItem
-import dev.sonata.android.ui.screens.ArtistScreen
-import dev.sonata.android.ui.screens.ArtistScreenData
-import dev.sonata.android.ui.screens.ArtistSimilarItem
-import dev.sonata.android.ui.screens.ArtistTrackItem
-import dev.sonata.android.ui.screens.DownloadsManagerSheet
-import dev.sonata.android.ui.screens.RadioMixesScreen
-import dev.sonata.android.ui.screens.SonataSettingsScreen
-import dev.sonata.android.ui.theme.SonataRadioWavesIcon
-import dev.sonata.android.ui.theme.SonataTabIconSize
-import dev.sonata.android.ui.trackColumnWidth
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
-import uniffi.sonata_android.AndroidAccountProfile
-import uniffi.sonata_android.AndroidArtistPage
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeCardKind
-import uniffi.sonata_android.AndroidHomeShelf
-import uniffi.sonata_android.AndroidLyricLine
 import uniffi.sonata_android.AndroidMoodCategory
 import uniffi.sonata_android.AndroidPlaylist
 import uniffi.sonata_android.AndroidTrack
-import uniffi.sonata_android.AndroidUpdateInfo
-import java.io.File
-import kotlin.math.roundToInt
+import dev.sonata.android.viewmodel.HomeExploreUiState
 
 
 @Composable
@@ -317,11 +100,11 @@ internal fun AllMoodsScreen(
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         if (moodCategories.isNotEmpty()) {
-            items(
+            gridItemsIndexed(
                 items = moodCategories,
-                key = { cat -> "all_cat_${cat.browseId}_${cat.params}_${cat.title}" },
-                contentType = { "mood_grid_tile" },
-            ) { cat ->
+                key = { idx, cat -> "all_cat_${idx}_${cat.browseId}_${cat.params}_${cat.title}" },
+                contentType = { _, _ -> "mood_grid_tile" },
+            ) { _, cat ->
                 val title = dev.sonata.android.ui.i18n.localizeMoodTitle(cat.title, strings)
                 val catAccent = cat.accentColor.takeIf { it != 0u }?.let { Color(it.toInt()) }
                 if (isBasic) {
@@ -367,7 +150,13 @@ internal fun AllMoodsScreen(
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun ExploreTabContent(
-    state: SonataUiState,
+    homeState: HomeExploreUiState,
+    playlists: List<AndroidPlaylist>,
+    likedTrackIds: Set<String>,
+    personalOnlyMode: Boolean,
+    lastPlayedTracks: List<AndroidTrack>,
+    activeTrackId: String?,
+    isPlaying: Boolean,
     listState: LazyListState,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
@@ -395,10 +184,10 @@ internal fun ExploreTabContent(
         else -> (screenWidthDp - 44).coerceIn(280, 360).dp
     }
 
-    val mergedSourceShelves = remember(state.exploreShelves, state.shelves) {
-        if (state.exploreShelves.isNotEmpty()) state.exploreShelves else state.shelves
+    val mergedSourceShelves = remember(homeState.exploreShelves, homeState.shelves) {
+        if (homeState.exploreShelves.isNotEmpty()) homeState.exploreShelves else homeState.shelves
     }
-    if (state.personalOnlyMode) {
+    if (personalOnlyMode) {
         LazyColumn(
             state = listState,
             modifier = modifier.fillMaxSize(),
@@ -418,13 +207,13 @@ internal fun ExploreTabContent(
         }
         return
     }
-    val artPool = remember(mergedSourceShelves, state.tracks, state.playlists) {
+    val artPool = remember(mergedSourceShelves, homeState.tracks, playlists) {
         (
             mergedSourceShelves.flatMap { shelf ->
                 shelf.cards.mapNotNull { it.thumbnailUrl } + shelf.tracks.mapNotNull { it.thumbnailUrl }
             } +
-                state.tracks.mapNotNull { it.thumbnailUrl } +
-                state.playlists.mapNotNull { it.thumbnailUrl }
+                homeState.tracks.mapNotNull { it.thumbnailUrl } +
+                playlists.mapNotNull { it.thumbnailUrl }
             ).distinct()
     }
     val moodSleeves = remember(mergedSourceShelves) {
@@ -441,9 +230,9 @@ internal fun ExploreTabContent(
         }
         (fromFeed + fallback).distinctBy { it.title }
     }
-    val resolvedMoodCategories = remember(state.moodCategories, moodSleeves) {
-        if (state.moodCategories.isNotEmpty()) {
-            state.moodCategories
+    val resolvedMoodCategories = remember(homeState.moodCategories, moodSleeves) {
+        if (homeState.moodCategories.isNotEmpty()) {
+            homeState.moodCategories
         } else {
             moodSleeves.map { card ->
                 AndroidMoodCategory(
@@ -482,18 +271,18 @@ internal fun ExploreTabContent(
         orderedExploreShelves.filter { it !in topReleaseAndChartShelves }
     }
 
-    val preferredArtistWeights = remember(state.lastPlayedTracks, state.likedTrackIds, mergedSourceShelves) {
+    val preferredArtistWeights = remember(lastPlayedTracks, likedTrackIds, mergedSourceShelves) {
         val weights = HashMap<String, Int>()
         fun primaryArtist(raw: String): String =
             raw.substringBefore(",").substringBefore("&").substringBefore(" feat.").trim().lowercase()
-        state.lastPlayedTracks.take(25).forEachIndexed { idx, track ->
+        lastPlayedTracks.take(25).forEachIndexed { idx, track ->
             val artist = primaryArtist(track.artist)
             if (artist.isNotBlank()) {
                 weights[artist] = (weights[artist] ?: 0) + (25 - idx).coerceAtLeast(2)
             }
         }
         mergedSourceShelves.flatMap { it.tracks }
-            .filter { it.id in state.likedTrackIds }
+            .filter { it.id in likedTrackIds }
             .forEach { track ->
                 val artist = primaryArtist(track.artist)
                 if (artist.isNotBlank()) {
@@ -524,8 +313,8 @@ internal fun ExploreTabContent(
     }
 
     // Trending / Viral Hits 4-row horizontal paging song columns (strictly from Explore charts/shelves)
-    val viralHitsTracks = remember(mergedSourceShelves, state.lastPlayedTracks, preferredArtistWeights) {
-        val recentPlayedIds = state.lastPlayedTracks.take(4).map { it.id }.toSet()
+    val viralHitsTracks = remember(mergedSourceShelves, lastPlayedTracks, preferredArtistWeights) {
+        val recentPlayedIds = lastPlayedTracks.take(4).map { it.id }.toSet()
         val trendShelves = mergedSourceShelves.filter { shelf ->
             val t = shelf.title.lowercase()
             "trend" in t || "chart" in t || "hit" in t || "top" in t || "new" in t || "pop" in t ||
@@ -548,10 +337,10 @@ internal fun ExploreTabContent(
     if (LocalLunariaColors.current.isBasic) {
         dev.sonata.android.ui.screens.BasicExploreScreen(
             moodCards = moodSleeves,
-            moodCategories = state.moodCategories,
+            moodCategories = homeState.moodCategories,
             artPool = artPool,
             listState = listState,
-            refreshing = state.refreshing,
+            refreshing = homeState.refreshing,
             onRefresh = onRefresh,
             onOpenMood = onOpenMood,
             onOpenMoodCategory = onOpenMoodCategory,
@@ -578,7 +367,7 @@ internal fun ExploreTabContent(
     TrackScrollActivity(listState)
 
     PullToRefreshBox(
-        isRefreshing = state.refreshing,
+        isRefreshing = homeState.refreshing,
         onRefresh = onRefresh,
         modifier = modifier.fillMaxSize(),
     ) {
@@ -609,11 +398,11 @@ internal fun ExploreTabContent(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     modifier = Modifier.padding(top = 4.dp, bottom = 20.dp),
                 ) {
-                    items(
+                    itemsIndexed(
                         items = editorialHeroes,
-                        key = { (card, _) -> "hero_${card.kind}_${card.id}" },
-                        contentType = { "editorial_hero_card" },
-                    ) { (card, shelf) ->
+                        key = { idx, (card, _) -> "hero_${idx}_${card.kind}_${card.id}" },
+                        contentType = { _, _ -> "editorial_hero_card" },
+                    ) { _, (card, shelf) ->
                         val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
                         val shelfLower = shelf.title.lowercase()
                         val eyebrow = when {
@@ -690,12 +479,12 @@ internal fun ExploreTabContent(
                             Column(modifier = Modifier.width(songColumnWidth)) {
                                 columnTracks.forEachIndexed { rowIdx, track ->
                                     val globalIdx = colIdx * 4 + rowIdx + 1
-                                    val isCurrent = state.activeTrack?.id == track.id
-                                    val isLiked = track.id in state.likedTrackIds
+                                    val isCurrent = activeTrackId == track.id
+                                    val isLiked = track.id in likedTrackIds
                                     ExploreViralHitRow(
                                         track = track,
                                         isCurrent = isCurrent,
-                                        isPlaying = isCurrent && state.isPlaying,
+                                        isPlaying = isCurrent && isPlaying,
                                         isLiked = isLiked,
                                         onClick = { onPlayTrack(track, viralHitsTracks) },
                                         onOptionsClick = { bounds -> onTrackOptions(track, bounds) },
@@ -717,11 +506,11 @@ internal fun ExploreTabContent(
         }
 
         // 3. New Releases & Charts / Trending shelves
-        items(
+        itemsIndexed(
             items = topReleaseAndChartShelves,
-            key = { shelf -> "explore_top_${shelf.title}" },
-            contentType = { "explore_shelf" },
-        ) { shelf ->
+            key = { idx, shelf -> "explore_top_${idx}_${shelf.title}" },
+            contentType = { _, _ -> "explore_shelf" },
+        ) { _, shelf ->
             val cards = remember(shelf.cards) {
                 shelf.cards
                     .filter { it.kind != AndroidHomeCardKind.MOOD }
@@ -735,17 +524,17 @@ internal fun ExploreTabContent(
                         contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        items(
+                        itemsIndexed(
                             items = cards,
-                            key = { card -> "top_${card.kind}_${card.id}_${card.title}" },
-                            contentType = { "shelf_card" },
-                        ) { card ->
-                            val activeId = state.activeTrack?.id
+                            key = { idx, card -> "top_${idx}_${card.kind}_${card.id}_${card.title}" },
+                            contentType = { _, _ -> "shelf_card" },
+                        ) { _, card ->
+                            val activeId = activeTrackId
                             val current = activeId != null && card.track?.id == activeId
                             ShelfCard(
                                 card = card,
                                 isCurrent = current,
-                                isPlaying = current && state.isPlaying,
+                                isPlaying = current && isPlaying,
                                 onClick = { onOpenCard(card, shelf.tracks) },
                                 onLongClick = if (card.kind == AndroidHomeCardKind.ARTIST) {
                                     null
@@ -795,11 +584,11 @@ internal fun ExploreTabContent(
         }
 
         // 3. Featured Videos & Remaining Explore shelves
-        items(
+        itemsIndexed(
             items = lowerExploreShelves,
-            key = { shelf -> "explore_rest_${shelf.title}" },
-            contentType = { "explore_shelf" },
-        ) { shelf ->
+            key = { idx, shelf -> "explore_rest_${idx}_${shelf.title}" },
+            contentType = { _, _ -> "explore_shelf" },
+        ) { _, shelf ->
             val cards = remember(shelf.cards) {
                 shelf.cards
                     .filter { it.kind != AndroidHomeCardKind.MOOD }
@@ -818,18 +607,18 @@ internal fun ExploreTabContent(
                         contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        items(
+                        itemsIndexed(
                             items = cards,
-                            key = { card -> "${card.kind}_${card.id}_${card.title}" },
-                            contentType = { if (isVideoShelf) "video_card" else "shelf_card" },
-                        ) { card ->
-                            val activeId = state.activeTrack?.id
+                            key = { idx, card -> "${idx}_${card.kind}_${card.id}_${card.title}" },
+                            contentType = { _, _ -> if (isVideoShelf) "video_card" else "shelf_card" },
+                        ) { _, card ->
+                            val activeId = activeTrackId
                             val current = activeId != null && card.track?.id == activeId
                             if (isVideoShelf) {
                                 VideoShelfCard(
                                     card = card,
                                     isCurrent = current,
-                                    isPlaying = current && state.isPlaying,
+                                    isPlaying = current && isPlaying,
                                     onClick = { onOpenCard(card, shelf.tracks) },
                                     onLongClick = { bounds -> onCardLongClick(card, bounds) },
                                 )
@@ -837,7 +626,7 @@ internal fun ExploreTabContent(
                                 ShelfCard(
                                     card = card,
                                     isCurrent = current,
-                                    isPlaying = current && state.isPlaying,
+                                    isPlaying = current && isPlaying,
                                     onClick = { onOpenCard(card, shelf.tracks) },
                                     onLongClick = if (card.kind == AndroidHomeCardKind.ARTIST) {
                                         null

@@ -229,6 +229,11 @@ pub fn list_supported_browsers() -> Vec<BrowserOption> {
     list
 }
 
+struct ExtractedCandidate {
+    cookies: ExtractedCookies,
+    ytm_rows: Option<Vec<CookieRow>>,
+}
+
 /// Extracts YouTube Music cookies strictly from the user-selected browser (`id`), without falling back.
 pub fn extract_ytm_cookies_from_browser(browser_id: &str) -> ExtractedCookies {
     let low = browser_id.trim().to_ascii_lowercase();
@@ -243,7 +248,7 @@ pub fn extract_ytm_cookies_from_browser(browser_id: &str) -> ExtractedCookies {
         try_gecko_dirs(spec.label, spec.rel_dirs)
     } else if let Some(dir) = detect_browser_dir(spec) {
         try_chromium_via_ytdlp(spec.ytdlp_name, Some(&dir)).map(|mut c| {
-            c.browser_name = Some(spec.label.to_string());
+            c.cookies.browser_name = Some(spec.label.to_string());
             c
         })
     } else {
@@ -251,10 +256,11 @@ pub fn extract_ytm_cookies_from_browser(browser_id: &str) -> ExtractedCookies {
     };
 
     match extracted {
-        Some(mut c) if c.has_ytm_auth() => {
-            c.spotify_sp_dc = None;
-            c.browser_name = Some(spec.label.to_string());
-            c
+        Some(mut c) if c.cookies.has_ytm_auth() => {
+            c.cookies.spotify_sp_dc = None;
+            c.cookies.browser_name = Some(spec.label.to_string());
+            let jar_path = AppConfig::cache_dir().join("yt_cookies.txt");
+            finalize_ytm_jar(c, &jar_path)
         }
         _ => ExtractedCookies::default(),
     }
@@ -262,7 +268,11 @@ pub fn extract_ytm_cookies_from_browser(browser_id: &str) -> ExtractedCookies {
 
 /// Discovers and extracts YouTube Music & Spotify cookies automatically from installed browsers.
 pub fn extract_browser_cookies(preferred_browser: Option<&str>) -> ExtractedCookies {
-    let mut result = ExtractedCookies::default();
+    let jar_path = AppConfig::cache_dir().join("yt_cookies.txt");
+    let mut result = ExtractedCandidate {
+        cookies: ExtractedCookies::default(),
+        ytm_rows: None,
+    };
 
     if let Some(pref) = preferred_browser {
         let low = pref.to_ascii_lowercase();
@@ -275,7 +285,7 @@ pub fn extract_browser_cookies(preferred_browser: Option<&str>) -> ExtractedCook
                         .and_then(|dir| try_chromium_via_ytdlp(spec.ytdlp_name, Some(&dir)))
                 };
                 if let Some(c) = found {
-                    return c;
+                    return finalize_ytm_jar(c, &jar_path);
                 }
             }
         }
@@ -284,10 +294,10 @@ pub fn extract_browser_cookies(preferred_browser: Option<&str>) -> ExtractedCook
     // 1. Try Gecko-based browsers first (pure Rust SQLite read, zero keyring prompts).
     for spec in SUPPORTED_BROWSERS.iter().filter(|s| s.is_gecko) {
         if let Some(found) = try_gecko_dirs(spec.label, spec.rel_dirs) {
-            if found.has_ytm_auth() || found.has_spotify_auth() {
-                merge_cookies(&mut result, found);
-                if result.has_ytm_auth() && result.has_spotify_auth() {
-                    return result;
+            if found.cookies.has_ytm_auth() || found.cookies.has_spotify_auth() {
+                merge_candidates(&mut result, found);
+                if result.cookies.has_ytm_auth() && result.cookies.has_spotify_auth() {
+                    return finalize_ytm_jar(result, &jar_path);
                 }
             }
         }
@@ -297,63 +307,86 @@ pub fn extract_browser_cookies(preferred_browser: Option<&str>) -> ExtractedCook
     for spec in SUPPORTED_BROWSERS.iter().filter(|s| !s.is_gecko) {
         if let Some(dir) = detect_browser_dir(spec) {
             if let Some(found) = try_chromium_via_ytdlp(spec.ytdlp_name, Some(&dir)) {
-                if found.has_ytm_auth() || found.has_spotify_auth() {
-                    merge_cookies(&mut result, found);
-                    if result.has_ytm_auth() && result.has_spotify_auth() {
-                        return result;
+                if found.cookies.has_ytm_auth() || found.cookies.has_spotify_auth() {
+                    merge_candidates(&mut result, found);
+                    if result.cookies.has_ytm_auth() && result.cookies.has_spotify_auth() {
+                        return finalize_ytm_jar(result, &jar_path);
                     }
                 }
             }
         }
     }
 
-    result
+    finalize_ytm_jar(result, &jar_path)
 }
 
-fn merge_cookies(dst: &mut ExtractedCookies, src: ExtractedCookies) {
-    if !dst.has_ytm_auth() && src.has_ytm_auth() {
-        dst.ytm_cookies = src.ytm_cookies;
-        if src.netscape_file.is_some() {
-            dst.netscape_file = src.netscape_file;
+fn merge_candidates(dst: &mut ExtractedCandidate, src: ExtractedCandidate) {
+    if !dst.cookies.has_ytm_auth() && src.cookies.has_ytm_auth() {
+        dst.cookies.ytm_cookies = src.cookies.ytm_cookies;
+        if src.ytm_rows.is_some() {
+            dst.ytm_rows = src.ytm_rows;
+        }
+        if src.cookies.netscape_file.is_some() {
+            dst.cookies.netscape_file = src.cookies.netscape_file;
         }
     }
-    if dst.spotify_sp_dc.is_none() && src.spotify_sp_dc.is_some() {
-        dst.spotify_sp_dc = src.spotify_sp_dc;
+    if dst.cookies.spotify_sp_dc.is_none() && src.cookies.spotify_sp_dc.is_some() {
+        dst.cookies.spotify_sp_dc = src.cookies.spotify_sp_dc;
     }
-    if let Some(b) = src.browser_name {
-        match &dst.browser_name {
-            None => dst.browser_name = Some(b),
+    if let Some(b) = src.cookies.browser_name {
+        match &dst.cookies.browser_name {
+            None => dst.cookies.browser_name = Some(b),
             Some(prev) if !prev.contains(&b) => {
-                dst.browser_name = Some(format!("{prev} + {b}"));
+                dst.cookies.browser_name = Some(format!("{prev} + {b}"));
             }
             _ => {}
         }
     }
 }
 
-fn try_gecko_dirs(browser_name: &str, rel_dirs: &[&str]) -> Option<ExtractedCookies> {
+fn finalize_ytm_jar(mut candidate: ExtractedCandidate, jar_path: &Path) -> ExtractedCookies {
+    if candidate.cookies.has_ytm_auth() {
+        if let Some(rows) = candidate.ytm_rows.as_deref() {
+            let browser = candidate
+                .cookies
+                .browser_name
+                .as_deref()
+                .unwrap_or("browser");
+            let built = build_from_rows(browser, rows, Some(jar_path));
+            if built.netscape_file.is_some() {
+                candidate.cookies.netscape_file = built.netscape_file;
+            }
+        }
+    }
+    candidate.cookies
+}
+
+fn try_gecko_dirs(browser_name: &str, rel_dirs: &[&str]) -> Option<ExtractedCandidate> {
     let home = dirs::home_dir()?;
-    let mut best = ExtractedCookies::default();
+    let mut best = ExtractedCandidate {
+        cookies: ExtractedCookies::default(),
+        ytm_rows: None,
+    };
     for rel_dir in rel_dirs {
         let base = home.join(rel_dir);
         if !base.exists() {
             continue;
         }
         if let Some(found) = try_gecko_dir(browser_name, &base) {
-            merge_cookies(&mut best, found);
-            if best.has_ytm_auth() && best.has_spotify_auth() {
+            merge_candidates(&mut best, found);
+            if best.cookies.has_ytm_auth() && best.cookies.has_spotify_auth() {
                 return Some(best);
             }
         }
     }
-    if best.has_ytm_auth() || best.has_spotify_auth() {
+    if best.cookies.has_ytm_auth() || best.cookies.has_spotify_auth() {
         Some(best)
     } else {
         None
     }
 }
 
-fn try_gecko_dir(browser_name: &str, base: &Path) -> Option<ExtractedCookies> {
+fn try_gecko_dir(browser_name: &str, base: &Path) -> Option<ExtractedCandidate> {
     if !base.exists() {
         return None;
     }
@@ -372,26 +405,29 @@ fn try_gecko_dir(browser_name: &str, base: &Path) -> Option<ExtractedCookies> {
     // Check most recently modified profiles first.
     dbs.sort_by_key(|a| std::cmp::Reverse(a.0));
 
-    let mut best = ExtractedCookies::default();
+    let mut best = ExtractedCandidate {
+        cookies: ExtractedCookies::default(),
+        ytm_rows: None,
+    };
     for (_, db_path) in dbs {
         if let Some(parsed) = read_gecko_sqlite(browser_name, &db_path) {
-            if parsed.has_ytm_auth() || parsed.has_spotify_auth() {
-                merge_cookies(&mut best, parsed);
-                if best.has_ytm_auth() && best.has_spotify_auth() {
+            if parsed.cookies.has_ytm_auth() || parsed.cookies.has_spotify_auth() {
+                merge_candidates(&mut best, parsed);
+                if best.cookies.has_ytm_auth() && best.cookies.has_spotify_auth() {
                     break;
                 }
             }
         }
     }
 
-    if best.has_ytm_auth() || best.has_spotify_auth() {
+    if best.cookies.has_ytm_auth() || best.cookies.has_spotify_auth() {
         Some(best)
     } else {
         None
     }
 }
 
-fn read_gecko_sqlite(browser_name: &str, db_path: &Path) -> Option<ExtractedCookies> {
+fn read_gecko_sqlite(browser_name: &str, db_path: &Path) -> Option<ExtractedCandidate> {
     let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let cache_dir = AppConfig::cache_dir();
     let tmp_dir = cache_dir.join(format!("tmp_cookies_{}_{}", std::process::id(), seq));
@@ -437,9 +473,12 @@ fn read_gecko_sqlite(browser_name: &str, db_path: &Path) -> Option<ExtractedCook
         rows.flatten().collect::<Vec<_>>()
     };
 
-    let jar_path = cache_dir.join("yt_cookies.txt");
-    let out = build_from_rows(browser_name, &collected_rows, Some(&jar_path));
-    Some(out)
+    let out = build_from_rows(browser_name, &collected_rows, None);
+    let ytm_rows = out.has_ytm_auth().then_some(collected_rows);
+    Some(ExtractedCandidate {
+        cookies: out,
+        ytm_rows,
+    })
 }
 
 fn is_valid_ytdlp_browser(browser: &str) -> bool {
@@ -470,24 +509,34 @@ fn format_ytdlp_cookie_arg(
     }
 }
 
+#[cfg(test)]
 fn filter_chromium_cookie_dump(
     browser: &str,
     content: &str,
     jar_path: &Path,
 ) -> Option<ExtractedCookies> {
+    let candidate = extract_chromium_cookie_candidate(browser, content)?;
+    Some(finalize_ytm_jar(candidate, jar_path))
+}
+
+fn extract_chromium_cookie_candidate(browser: &str, content: &str) -> Option<ExtractedCandidate> {
     let rows = parse_netscape_cookies(content);
     if rows.is_empty() {
         return None;
     }
-    let out = build_from_rows(browser, &rows, Some(jar_path));
+    let out = build_from_rows(browser, &rows, None);
     if out.has_ytm_auth() || out.has_spotify_auth() {
-        Some(out)
+        let ytm_rows = out.has_ytm_auth().then_some(rows);
+        Some(ExtractedCandidate {
+            cookies: out,
+            ytm_rows,
+        })
     } else {
         None
     }
 }
 
-fn try_chromium_via_ytdlp(browser: &str, profile_dir: Option<&Path>) -> Option<ExtractedCookies> {
+fn try_chromium_via_ytdlp(browser: &str, profile_dir: Option<&Path>) -> Option<ExtractedCandidate> {
     if !is_valid_ytdlp_browser(browser) {
         tracing::warn!(
             browser = browser,
@@ -498,7 +547,11 @@ fn try_chromium_via_ytdlp(browser: &str, profile_dir: Option<&Path>) -> Option<E
 
     let cache_dir = AppConfig::cache_dir();
     ensure_private_dir(&cache_dir).ok()?;
-    let cache_file = cache_dir.join(format!("cookies_{browser}.txt"));
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let cache_file = cache_dir.join(format!(
+        "cookies_{browser}_{}_{seq}.txt",
+        std::process::id()
+    ));
     let _ = fs::remove_file(&cache_file);
     let _ = create_private_file(&cache_file).ok()?;
     let _tmp_guard = TempFileGuard(cache_file.clone());
@@ -542,7 +595,11 @@ fn try_chromium_via_ytdlp(browser: &str, profile_dir: Option<&Path>) -> Option<E
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            Err(_) => break None,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
         }
     }?;
 
@@ -556,8 +613,7 @@ fn try_chromium_via_ytdlp(browser: &str, profile_dir: Option<&Path>) -> Option<E
     if content.trim().is_empty() {
         return None;
     }
-    let jar_path = cache_dir.join("yt_cookies.txt");
-    filter_chromium_cookie_dump(browser, &content, &jar_path)
+    extract_chromium_cookie_candidate(browser, &content)
 }
 
 #[cfg(test)]
@@ -652,5 +708,50 @@ mod tests {
         let filtered_text = fs::read_to_string(&jar_path).expect("read filtered jar");
         assert!(filtered_text.contains("SAPISID"));
         assert!(!filtered_text.contains("should_not_leak"));
+    }
+
+    #[test]
+    fn multi_profile_scan_does_not_clobber_authenticated_yt_cookies_jar() {
+        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "sonata_jar_preserve_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        let guard = TempDirGuard::new(dir).expect("create temp dir");
+        let jar_path = guard.path().join("yt_cookies.txt");
+
+        let ytm_dump = concat!(
+            ".youtube.com\tTRUE\t/\tTRUE\t1900000000\tSAPISID\tytm_auth_sapisid\n",
+            ".youtube.com\tTRUE\t/\tTRUE\t1900000000\tSID\tytm_auth_sid\n",
+        );
+        let spotify_plus_unauth_yt = concat!(
+            ".spotify.com\tTRUE\t/\tTRUE\t1900000000\tsp_dc\tspotify_token_1\n",
+            ".youtube.com\tTRUE\t/\tTRUE\t1900000000\tCONSENT\tYES+cb\n",
+        );
+
+        let mut merged =
+            extract_chromium_cookie_candidate("firefox", ytm_dump).expect("ytm candidate");
+        let second = extract_chromium_cookie_candidate("brave", spotify_plus_unauth_yt)
+            .expect("spotify candidate");
+        merge_candidates(&mut merged, second);
+
+        let finalized = finalize_ytm_jar(merged, &jar_path);
+        assert!(finalized.has_ytm_auth());
+        assert_eq!(finalized.spotify_sp_dc.as_deref(), Some("spotify_token_1"));
+        let jar_contents = fs::read_to_string(&jar_path).expect("read jar");
+        assert!(jar_contents.contains("ytm_auth_sapisid"));
+        assert!(!jar_contents.contains("CONSENT"));
+
+        // Direct Spotify-only dump with unauthenticated YT cookies must not clobber existing jar.
+        let spotify_only = filter_chromium_cookie_dump("brave", spotify_plus_unauth_yt, &jar_path)
+            .expect("spotify auth");
+        assert_eq!(
+            spotify_only.spotify_sp_dc.as_deref(),
+            Some("spotify_token_1")
+        );
+        let jar_after = fs::read_to_string(&jar_path).expect("read jar after");
+        assert!(jar_after.contains("ytm_auth_sapisid"));
+        assert!(!jar_after.contains("CONSENT"));
     }
 }

@@ -80,7 +80,6 @@ import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
@@ -2138,6 +2137,8 @@ fun SweptKaraokeLyricText(
     modifier: Modifier = Modifier,
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
+    glowBlurRadiusPx: Float = 18f,
+    glowBleedDp: Dp = 14.dp,
 ) {
     val spans = remember(text, lineStartMs, lineEndMs, words) {
         buildKaraokeSpans(text, lineStartMs, lineEndMs, words)
@@ -2171,9 +2172,9 @@ fun SweptKaraokeLyricText(
             text = text,
             style = style.copy(
                 shadow = androidx.compose.ui.graphics.Shadow(
-                    color = color.copy(alpha = 0.46f),
+                    color = color.copy(alpha = 0.44f),
                     offset = Offset.Zero,
-                    blurRadius = 22f,
+                    blurRadius = glowBlurRadiusPx,
                 ),
             ),
             color = color,
@@ -2182,7 +2183,42 @@ fun SweptKaraokeLyricText(
             overflow = overflow,
             modifier = Modifier
                 .fillMaxWidth()
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .layout { measurable, constraints ->
+                    val padPx = glowBleedDp.roundToPx()
+                    val expandedMaxW = if (constraints.hasBoundedWidth) {
+                        (constraints.maxWidth + padPx * 2).coerceAtLeast(0)
+                    } else {
+                        constraints.maxWidth
+                    }
+                    val expandedMinW = if (constraints.hasBoundedWidth) {
+                        (constraints.minWidth + padPx * 2).coerceAtLeast(0)
+                    } else {
+                        constraints.minWidth
+                    }
+                    val expandedMaxH = if (constraints.hasBoundedHeight) {
+                        (constraints.maxHeight + padPx * 2).coerceAtLeast(0)
+                    } else {
+                        constraints.maxHeight
+                    }
+                    val placeable = measurable.measure(
+                        constraints.copy(
+                            minWidth = expandedMinW,
+                            maxWidth = expandedMaxW,
+                            minHeight = 0,
+                            maxHeight = expandedMaxH,
+                        ),
+                    )
+                    layout(
+                        width = (placeable.width - padPx * 2).coerceAtLeast(0),
+                        height = (placeable.height - padPx * 2).coerceAtLeast(0),
+                    ) {
+                        placeable.place(-padPx, -padPx)
+                    }
+                }
+                .graphicsLayer {
+                    compositingStrategy = CompositingStrategy.Offscreen
+                    clip = false
+                }
                 .drawWithContent {
                     drawContent()
                     val layout = textLayout
@@ -2190,21 +2226,22 @@ fun SweptKaraokeLyricText(
                         drawRect(Color.Black, blendMode = BlendMode.DstOut)
                         return@drawWithContent
                     }
+                    val padPx = glowBleedDp.toPx()
                     val nowMs = clockMs.value + LYRIC_SYNC_LEAD_MS
                     val featherPx = featherDp.toPx().coerceAtLeast(4f)
                     val len = text.length
 
                     for (lineIdx in 0 until layout.lineCount) {
-                        val lineTop = layout.getLineTop(lineIdx)
-                        val lineBottom = layout.getLineBottom(lineIdx)
+                        val lineTop = layout.getLineTop(lineIdx) + padPx
+                        val lineBottom = layout.getLineBottom(lineIdx) + padPx
                         val clipTop = if (lineIdx == 0) 0f else lineTop
                         val clipBottom = if (lineIdx == layout.lineCount - 1) size.height else lineBottom
                         val clipH = (clipBottom - clipTop).coerceAtLeast(1f)
                         val lineStartChar = layout.getLineStart(lineIdx)
                         val lineEndChar = layout.getLineEnd(lineIdx, visibleEnd = true)
                         val isRtl = layout.getParagraphDirection(lineIdx) == ResolvedTextDirection.Rtl
-                        val lineEdgeStart = if (isRtl) layout.getLineRight(lineIdx) else layout.getLineLeft(lineIdx)
-                        val lineEdgeEnd = if (isRtl) layout.getLineLeft(lineIdx) else layout.getLineRight(lineIdx)
+                        val lineEdgeStart = (if (isRtl) layout.getLineRight(lineIdx) else layout.getLineLeft(lineIdx)) + padPx
+                        val lineEdgeEnd = (if (isRtl) layout.getLineLeft(lineIdx) else layout.getLineRight(lineIdx)) + padPx
 
                         var minStart = Long.MAX_VALUE
                         var maxEnd = Long.MIN_VALUE
@@ -2222,7 +2259,7 @@ fun SweptKaraokeLyricText(
                                 layout.getHorizontalPosition(
                                     span.startChar.coerceIn(0, len),
                                     usePrimaryDirection = true,
-                                )
+                                ) + padPx
                             }
                             val x1 = if (span.endChar >= lineEndChar) {
                                 lineEdgeEnd
@@ -2230,7 +2267,7 @@ fun SweptKaraokeLyricText(
                                 layout.getHorizontalPosition(
                                     span.endChar.coerceIn(0, len),
                                     usePrimaryDirection = true,
-                                )
+                                ) + padPx
                             }
 
                             when {
@@ -2287,7 +2324,8 @@ fun SweptKaraokeLyricText(
                             }
                         }
                     }
-                },
+                }
+                .padding(glowBleedDp),
         )
     }
 }

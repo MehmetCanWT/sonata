@@ -10,6 +10,7 @@ import {
   subscribeBackendState,
   windowSetMiniMode,
 } from "@/lib/ipc";
+import { createLeadingTrailingThrottle } from "@/lib/timing";
 import type {
   BackendCmdDto,
   DesktopSettingsDto,
@@ -19,6 +20,7 @@ import type {
   ServerProfile,
   ThemeModePref,
   Track,
+  UiSnapshotDeltaDto,
   UiSnapshotDto,
 } from "@/types/sonata";
 
@@ -40,7 +42,14 @@ export type ActiveModal =
   | { type: "createPlaylist"; kind: "ytm" | "personal" }
   | { type: "saveQueueAsPlaylist" }
   | { type: "addToPlaylist"; track: Track }
-  | { type: "editPlaylist"; playlistId: string; currentTitle: string }
+  | {
+      type: "editPlaylist";
+      playlistId: string;
+      currentTitle: string;
+      isPersonal?: boolean;
+      currentCoverUrl?: string | null;
+    }
+  | { type: "deletePlaylist"; playlistId: string; title: string }
   | { type: "sleepTimer" }
   | { type: "serverEditor"; profile?: ServerProfile }
   | { type: "audioPipeline" }
@@ -199,20 +208,24 @@ export function deriveHistoryEntry(
   }
 }
 
+export const PENDING_NAV_STALE_MS = 3000;
+
 export interface NavTransitionState {
   currentEntry: NavHistoryEntry;
   navBack: NavHistoryEntry[];
   navForward: NavHistoryEntry[];
   pendingNavKey: string | null;
+  pendingNavSetAtMs?: number | null;
   librarySection: LibrarySection;
 }
 
 export function applySnapshotNavTransition(
   state: NavTransitionState,
   snap: UiSnapshotDto,
+  nowMs: number = Date.now(),
 ): Pick<
   NavTransitionState,
-  "currentEntry" | "navBack" | "navForward" | "pendingNavKey"
+  "currentEntry" | "navBack" | "navForward" | "pendingNavKey" | "pendingNavSetAtMs"
 > {
   const incoming = deriveHistoryEntry(snap, state.librarySection);
 
@@ -225,14 +238,21 @@ export function applySnapshotNavTransition(
         navBack: state.navBack,
         navForward: state.navForward,
         pendingNavKey: null,
+        pendingNavSetAtMs: null,
       };
     }
-    return {
-      currentEntry: state.currentEntry,
-      navBack: state.navBack,
-      navForward: state.navForward,
-      pendingNavKey: state.pendingNavKey,
-    };
+    const elapsedMs =
+      state.pendingNavSetAtMs != null ? nowMs - state.pendingNavSetAtMs : 0;
+    if (elapsedMs <= PENDING_NAV_STALE_MS) {
+      return {
+        currentEntry: state.currentEntry,
+        navBack: state.navBack,
+        navForward: state.navForward,
+        pendingNavKey: state.pendingNavKey,
+        pendingNavSetAtMs: state.pendingNavSetAtMs ?? null,
+      };
+    }
+    // Stale pending transition expired — fall through to accept incoming navigation state.
   }
 
   if (incoming.key !== state.currentEntry.key) {
@@ -246,6 +266,7 @@ export function applySnapshotNavTransition(
       navBack: nextBack,
       navForward: [],
       pendingNavKey: null,
+      pendingNavSetAtMs: null,
     };
   }
 
@@ -254,11 +275,16 @@ export function applySnapshotNavTransition(
     navBack: state.navBack,
     navForward: state.navForward,
     pendingNavKey: null,
+    pendingNavSetAtMs: null,
   };
 }
 
 interface SonataStore {
   snapshot: UiSnapshotDto;
+  likedTrackIdsRef: string[];
+  likedTrackIdsSet: ReadonlySet<string>;
+  downloadedTrackIdsRef: string[];
+  downloadedTrackIdsSet: ReadonlySet<string>;
   progress: ProgressTickDto & { syncedAtMs: number };
   settings: DesktopSettingsDto;
   platform: PlatformKind;
@@ -274,6 +300,7 @@ interface SonataStore {
   navBack: NavHistoryEntry[];
   navForward: NavHistoryEntry[];
   pendingNavKey: string | null;
+  pendingNavSetAtMs: number | null;
 
   init: () => Promise<() => void>;
   dispatch: (cmd: BackendCmdDto) => Promise<void>;
@@ -298,6 +325,7 @@ interface SonataStore {
     subtitle: string;
     thumbnail_url?: string | null;
     is_album: boolean;
+    is_artist?: boolean;
   }) => Promise<void>;
   setVolumeOptimistic: (vol: number) => void;
 }
@@ -314,10 +342,56 @@ function applyThemeToDocument(mode: ThemeModePref, reduceMotion: boolean) {
   root.setAttribute("data-reduce-motion", reduceMotion ? "true" : "false");
 }
 
+export function applySnapshotDelta(prev: UiSnapshotDto, delta: UiSnapshotDeltaDto): UiSnapshotDto {
+  return {
+    ...prev,
+    ...(delta.config ? { config: delta.config } : {}),
+    ...(delta.status ?? {}),
+    ...(delta.auth ?? {}),
+    ...(delta.playlists ?? {}),
+    ...(delta.home ?? {}),
+    ...(delta.explore ?? {}),
+    ...(delta.radio ?? {}),
+    ...(delta.history ?? {}),
+    ...(delta.search ?? {}),
+    ...(delta.detail ?? {}),
+    ...(delta.liked ?? {}),
+    ...(delta.queue ?? {}),
+    ...(delta.playback ?? {}),
+    ...(delta.audio ?? {}),
+    ...(delta.lyrics ?? {}),
+    ...(delta.downloads ?? {}),
+    ...(delta.servers ?? {}),
+    ...(delta.local ?? {}),
+    ...(delta.stats ?? {}),
+    ...(delta.connect ?? {}),
+  };
+}
+
+const volumeDispatchThrottle = createLeadingTrailingThrottle((volume: number) => {
+  void dispatchBackendCmd({ type: "SetVolume", volume }).catch((err) => {
+    console.error("SetVolume dispatch failed", err);
+  });
+}, 60);
+
+function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 const initialSnap = createEmptySnapshot();
+let latestInitToken = 0;
 
 export const useSonataStore = create<SonataStore>((set, get) => ({
   snapshot: initialSnap,
+  likedTrackIdsRef: initialSnap.liked_track_ids,
+  likedTrackIdsSet: new Set(initialSnap.liked_track_ids),
+  downloadedTrackIdsRef: initialSnap.downloaded_track_ids,
+  downloadedTrackIdsSet: new Set(initialSnap.downloaded_track_ids),
   progress: {
     position_secs: initialSnap.position_secs,
     duration_secs: initialSnap.duration_secs,
@@ -348,13 +422,18 @@ export const useSonataStore = create<SonataStore>((set, get) => ({
   navBack: [],
   navForward: [],
   pendingNavKey: null,
+  pendingNavSetAtMs: null,
 
   init: async () => {
+    const initToken = ++latestInitToken;
     const [platform, showWindowControls, settings] = await Promise.all([
       fetchPlatform(),
       fetchShowWindowControls(),
       fetchDesktopSettings(),
     ]);
+    if (initToken !== latestInitToken) {
+      return () => {};
+    }
     set((s) => ({
       platform,
       showWindowControls,
@@ -365,12 +444,31 @@ export const useSonataStore = create<SonataStore>((set, get) => ({
     applyThemeToDocument(settings.theme_mode, get().snapshot.config.reduce_motion);
 
     const unsub = await subscribeBackendState((ev) => {
+      if (initToken !== latestInitToken) {
+        return;
+      }
       if (ev.type === "Snapshot") {
         set((state) => {
           const navUpdate = applySnapshotNavTransition(state, ev.data);
           applyThemeToDocument(state.settings.theme_mode, ev.data.config.reduce_motion);
+          const likedTrackIdsSet = stringArraysEqual(
+            state.likedTrackIdsRef,
+            ev.data.liked_track_ids,
+          )
+            ? state.likedTrackIdsSet
+            : new Set(ev.data.liked_track_ids);
+          const downloadedTrackIdsSet = stringArraysEqual(
+            state.downloadedTrackIdsRef,
+            ev.data.downloaded_track_ids,
+          )
+            ? state.downloadedTrackIdsSet
+            : new Set(ev.data.downloaded_track_ids);
           return {
             snapshot: ev.data,
+            likedTrackIdsRef: ev.data.liked_track_ids,
+            likedTrackIdsSet,
+            downloadedTrackIdsRef: ev.data.downloaded_track_ids,
+            downloadedTrackIdsSet,
             ...navUpdate,
             progress: {
               position_secs: ev.data.position_secs,
@@ -382,6 +480,54 @@ export const useSonataStore = create<SonataStore>((set, get) => ({
             },
           };
         });
+      } else if (ev.type === "SnapshotDelta") {
+        set((state) => {
+          const delta = ev.data;
+          const nextSnap = applySnapshotDelta(state.snapshot, delta);
+          const navUpdate = delta.status
+            ? applySnapshotNavTransition(state, nextSnap)
+            : {};
+          if (delta.config) {
+            applyThemeToDocument(state.settings.theme_mode, nextSnap.config.reduce_motion);
+          }
+          const likedChanged =
+            delta.liked !== undefined &&
+            !stringArraysEqual(state.likedTrackIdsRef, nextSnap.liked_track_ids);
+          const likedTrackIdsSet = likedChanged
+            ? new Set(nextSnap.liked_track_ids)
+            : state.likedTrackIdsSet;
+          const downloadedChanged =
+            delta.downloads !== undefined &&
+            !stringArraysEqual(state.downloadedTrackIdsRef, nextSnap.downloaded_track_ids);
+          const downloadedTrackIdsSet = downloadedChanged
+            ? new Set(nextSnap.downloaded_track_ids)
+            : state.downloadedTrackIdsSet;
+          return {
+            snapshot: nextSnap,
+            ...(likedChanged
+              ? { likedTrackIdsRef: nextSnap.liked_track_ids, likedTrackIdsSet }
+              : {}),
+            ...(downloadedChanged
+              ? {
+                  downloadedTrackIdsRef: nextSnap.downloaded_track_ids,
+                  downloadedTrackIdsSet,
+                }
+              : {}),
+            ...navUpdate,
+            ...(delta.playback
+              ? {
+                  progress: {
+                    position_secs: nextSnap.position_secs,
+                    duration_secs: nextSnap.duration_secs,
+                    paused: nextSnap.paused,
+                    loading_track: nextSnap.loading_track,
+                    playback_speed: nextSnap.playback_speed,
+                    syncedAtMs: performance.now(),
+                  },
+                }
+              : {}),
+          };
+        });
       } else {
         set({
           progress: {
@@ -390,9 +536,30 @@ export const useSonataStore = create<SonataStore>((set, get) => ({
           },
         });
       }
-    });
+    }, initToken);
 
-    return unsub;
+    const mediaQuery =
+      typeof window !== "undefined" ? window.matchMedia?.("(prefers-color-scheme: dark)") : null;
+    const onSchemeChange = () => {
+      const current = get();
+      if (current.settings.theme_mode === "system") {
+        applyThemeToDocument("system", current.snapshot.config.reduce_motion);
+      }
+    };
+    mediaQuery?.addEventListener?.("change", onSchemeChange);
+
+    if (initToken !== latestInitToken) {
+      mediaQuery?.removeEventListener?.("change", onSchemeChange);
+      unsub();
+      return () => {};
+    }
+    return () => {
+      if (initToken === latestInitToken) {
+        latestInitToken += 1;
+      }
+      mediaQuery?.removeEventListener?.("change", onSchemeChange);
+      unsub();
+    };
   },
 
   dispatch: async (cmd) => {
@@ -404,9 +571,13 @@ export const useSonataStore = create<SonataStore>((set, get) => ({
       cmd.type === "OpenMoodCategory" ||
       cmd.type === "OpenShelfDetail"
     ) {
-      set({ pendingNavKey: null });
+      set({ pendingNavKey: null, pendingNavSetAtMs: null });
     }
-    await dispatchBackendCmd(cmd);
+    try {
+      await dispatchBackendCmd(cmd);
+    } catch (err) {
+      console.error("dispatchBackendCmd failed", err);
+    }
   },
 
   navigate: async (target, librarySection) => {
@@ -423,8 +594,14 @@ export const useSonataStore = create<SonataStore>((set, get) => ({
         : s.navBack,
       navForward: shouldPush ? [] : s.navForward,
       pendingNavKey: nextEntry.key,
+      pendingNavSetAtMs: Date.now(),
     }));
-    await dispatchBackendCmd(nextEntry.cmd);
+    try {
+      await dispatchBackendCmd(nextEntry.cmd);
+    } catch (err) {
+      set({ pendingNavKey: null, pendingNavSetAtMs: null });
+      console.error("navigate dispatchBackendCmd failed", err);
+    }
   },
 
   goBack: async () => {
@@ -438,8 +615,14 @@ export const useSonataStore = create<SonataStore>((set, get) => ({
       currentEntry: prev,
       librarySection: prev.librarySection ?? state.librarySection,
       pendingNavKey: prev.key,
+      pendingNavSetAtMs: Date.now(),
     });
-    await dispatchBackendCmd(prev.cmd);
+    try {
+      await dispatchBackendCmd(prev.cmd);
+    } catch (err) {
+      set({ pendingNavKey: null, pendingNavSetAtMs: null });
+      console.error("goBack dispatchBackendCmd failed", err);
+    }
   },
 
   goForward: async () => {
@@ -453,8 +636,14 @@ export const useSonataStore = create<SonataStore>((set, get) => ({
       currentEntry: next,
       librarySection: next.librarySection ?? state.librarySection,
       pendingNavKey: next.key,
+      pendingNavSetAtMs: Date.now(),
     });
-    await dispatchBackendCmd(next.cmd);
+    try {
+      await dispatchBackendCmd(next.cmd);
+    } catch (err) {
+      set({ pendingNavKey: null, pendingNavSetAtMs: null });
+      console.error("goForward dispatchBackendCmd failed", err);
+    }
   },
 
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
@@ -495,7 +684,11 @@ export const useSonataStore = create<SonataStore>((set, get) => ({
     const merged = { ...get().settings, ...patch };
     set({ settings: merged });
     applyThemeToDocument(merged.theme_mode, get().snapshot.config.reduce_motion);
-    await saveDesktopSettings(merged);
+    try {
+      await saveDesktopSettings(merged);
+    } catch (err) {
+      console.error("saveDesktopSettings failed", err);
+    }
   },
 
   setThemeMode: async (mode) => {
@@ -505,9 +698,10 @@ export const useSonataStore = create<SonataStore>((set, get) => ({
   togglePinCollection: async (item) => {
     const existing = get().settings.pinned_collections;
     const exists = existing.some((p) => p.id === item.id);
+    const normalized = { ...item, is_artist: Boolean(item.is_artist) };
     const nextPinned = exists
       ? existing.filter((p) => p.id !== item.id)
-      : [item, ...existing];
+      : [normalized, ...existing];
     await get().updateSettings({ pinned_collections: nextPinned });
   },
 
@@ -516,9 +710,21 @@ export const useSonataStore = create<SonataStore>((set, get) => ({
     set((s) => ({
       snapshot: { ...s.snapshot, volume: clamped },
     }));
-    void dispatchBackendCmd({ type: "SetVolume", volume: clamped });
+    volumeDispatchThrottle.call(clamped);
   },
 }));
+
+export function isTrackLikedInStore(s: SonataStore, trackId: string): boolean {
+  return s.likedTrackIdsRef === s.snapshot.liked_track_ids
+    ? s.likedTrackIdsSet.has(trackId)
+    : s.snapshot.liked_track_ids.includes(trackId);
+}
+
+export function isTrackDownloadedInStore(s: SonataStore, trackId: string): boolean {
+  return s.downloadedTrackIdsRef === s.snapshot.downloaded_track_ids
+    ? s.downloadedTrackIdsSet.has(trackId)
+    : s.snapshot.downloaded_track_ids.includes(trackId);
+}
 
 export interface InterpolatedPositionOptions {
   intervalMs?: number;
@@ -551,10 +757,13 @@ export function useInterpolatedPosition(options?: InterpolatedPositionOptions): 
   const progressRef = useRef(progress);
   progressRef.current = progress;
 
-  const [pos, setPos] = useState(() => computeInterpolatedSeconds(progress));
+  const [pos, setPos] = useState(() =>
+    enabled ? computeInterpolatedSeconds(progress) : progress.position_secs,
+  );
 
   useEffect(() => {
     if (!enabled) {
+      setPos(progress.position_secs);
       return;
     }
     const next = computeInterpolatedSeconds(progress);

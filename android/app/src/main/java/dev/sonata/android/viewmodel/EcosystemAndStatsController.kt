@@ -1,0 +1,883 @@
+/*
+ * Domain controller owning Discord Rich Presence, Scrobbling, On-Device Listening Stats,
+ * Sonata Connect remote mirroring, Android Auto media ID playback, Automix ONNX models,
+ * and GitHub Releases APK updates (EcosystemStatsUiState + UpdateUiState).
+ */
+package dev.sonata.android.viewmodel
+
+import android.app.Application
+import android.util.Log
+import dev.sonata.android.ApkInstallLaunchResult
+import dev.sonata.android.ApkUpdater
+import dev.sonata.android.PlaybackClockState
+import dev.sonata.android.connect.ConnectBeacon
+import dev.sonata.android.connect.ConnectCommand
+import dev.sonata.android.connect.ConnectController
+import dev.sonata.android.connect.ConnectPlaybackRouter
+import dev.sonata.android.connect.ConnectStateSnapshot
+import dev.sonata.android.connect.ConnectTrackSnapshot
+import dev.sonata.android.connect.ConnectUiState
+import dev.sonata.android.connect.SharedPrefsConnectSecretStore
+import dev.sonata.android.connect.SonataConnectClient
+import dev.sonata.android.data.SonataEngineGateway
+import dev.sonata.android.data.SonataPreferences
+import dev.sonata.android.data.runSuspendCatching
+import dev.sonata.android.discord.DiscordPresenceConfig
+import dev.sonata.android.discord.DiscordPresenceTrack
+import dev.sonata.android.discord.DiscordRpcClient
+import dev.sonata.android.discord.DiscordRpcStatus
+import dev.sonata.android.playback.LiveAutoDataProvider
+import dev.sonata.android.playback.SonataAutoBrowser
+import dev.sonata.android.ui.i18n.SonataStrings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.sonata_android.AndroidAutomixModelsStatus
+import uniffi.sonata_android.AndroidScrobbleConfig
+import uniffi.sonata_android.AndroidStatsSummary
+import uniffi.sonata_android.AndroidStatsWindow
+import uniffi.sonata_android.AndroidTrack
+import java.io.File
+import java.util.UUID
+
+internal class EcosystemAndStatsController(
+    private val application: Application,
+    private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+    private val preferences: SonataPreferences,
+    private val prefs: android.content.SharedPreferences,
+    private val playbackClock: PlaybackClockState,
+    private val playbackStateFlow: StateFlow<PlaybackUiState>,
+    private val engineProvider: suspend () -> SonataEngineGateway?,
+    private val engineUnavailableMessage: () -> String,
+    private val stringsProvider: () -> SonataStrings,
+    private val statusEmitter: (String) -> Unit,
+    private val likedTrackIdsProvider: () -> Set<String>,
+    private val autoDataProviderProvider: () -> LiveAutoDataProvider,
+    private val fetchTracksForCollectionAction: suspend (SonataEngineGateway, String) -> List<AndroidTrack>,
+    private val putAutoPlaylistTracks: (String, List<AndroidTrack>) -> Unit,
+    private val onPlayTrack: (AndroidTrack, List<AndroidTrack>) -> Unit,
+    private val onFetchLyrics: (AndroidTrack) -> Unit,
+    private val onPauseLocalPlaybackForConnect: () -> Unit,
+    private val onShowStatsScreen: (Boolean) -> Unit,
+    private val onShowConnectSheet: (Boolean) -> Unit,
+    private val onApplyRemoteMirroredState: (
+        isRemoteConnectActive: Boolean,
+        activeTrack: AndroidTrack?,
+        queue: List<AndroidTrack>,
+        queueIndex: Int,
+        isPlaying: Boolean,
+        streamBadge: String,
+    ) -> Unit,
+    private val onApplyLocalRestoredState: (
+        activeTrack: AndroidTrack?,
+        queue: List<AndroidTrack>,
+        queueIndex: Int,
+        streamBadge: String,
+    ) -> Unit,
+    private val localControllerPositionProvider: () -> Long?,
+    private val localControllerDurationProvider: () -> Long?,
+    private val onStageCrossfadeNextIfEligible: () -> Unit,
+) {
+    internal val _ecosystemState = MutableStateFlow(EcosystemStatsUiState())
+    val ecosystemState: StateFlow<EcosystemStatsUiState> = _ecosystemState.asStateFlow()
+
+    internal val _updateState = MutableStateFlow(UpdateUiState())
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
+    private val connectDeviceId: String by lazy {
+        prefs.getString("connect_device_id", null)?.takeIf { it.isNotBlank() }
+            ?: UUID.randomUUID().toString().also { id ->
+                prefs.edit().putString("connect_device_id", id).apply()
+            }
+    }
+
+    internal val connectController: ConnectController by lazy {
+        ConnectController(
+            client = SonataConnectClient(localDeviceIdProvider = { connectDeviceId }),
+            secretStore = SharedPrefsConnectSecretStore(application),
+            scope = scope,
+            deviceNameProvider = { preferences.state.value.connectDeviceName },
+        )
+    }
+    internal val connectPlaybackRouter: ConnectPlaybackRouter by lazy {
+        ConnectPlaybackRouter(connectController)
+    }
+
+    val connectState: StateFlow<ConnectUiState> get() = connectController.state
+
+    internal val discordRpcClient = DiscordRpcClient()
+    internal val discordSeekSignal = MutableStateFlow(0L)
+    val discordStatus: StateFlow<DiscordRpcStatus> = discordRpcClient.status
+    val discordConnected: StateFlow<Boolean> = preferences.discordToken
+        .map { !it.isNullOrBlank() }
+        .stateIn(scope, SharingStarted.Eagerly, !preferences.discordToken.value.isNullOrBlank())
+
+    internal data class SavedLocalPlaybackState(
+        val activeTrack: AndroidTrack?,
+        val queue: List<AndroidTrack>,
+        val queueIndex: Int,
+        val streamBadge: String,
+        val positionMs: Long,
+        val durationMs: Long,
+    )
+
+    internal var savedLocalPlaybackForConnect: SavedLocalPlaybackState? = null
+    internal var pendingRemoteTransferTrackId: String? = null
+    internal var pendingRemoteTransferUntilMs: Long = 0L
+    internal var pendingRemoteQueueIds: List<String>? = null
+    internal var pendingRemoteQueueUntilMs: Long = 0L
+    internal var lastMirroredConnectTrackId: String? = null
+
+    internal var statsLoadJob: Job? = null
+    private var automixModelsJob: Job? = null
+    internal var updateDownloadJob: Job? = null
+    internal var dismissedUpdateVersion: String? = null
+
+    fun isRemoteConnectActive(): Boolean = connectPlaybackRouter.isRemoteActive
+
+    fun ensureConnectDeviceIdInitialized() {
+        connectDeviceId
+    }
+
+    fun applyInitialVisualAndStats(
+        supports120Hz: Boolean,
+        fpsLimit: Int,
+        liquidGlassEnabled: Boolean,
+        installedVersionName: String,
+        scrobbleConfig: AndroidScrobbleConfig? = null,
+        statsSummary: AndroidStatsSummary? = null,
+    ) {
+        _ecosystemState.update { cur ->
+            cur.copy(
+                supports120Hz = supports120Hz,
+                fpsLimit = fpsLimit,
+                liquidGlassEnabled = liquidGlassEnabled,
+                scrobbleConfig = scrobbleConfig ?: cur.scrobbleConfig,
+                statsSummary = statsSummary ?: cur.statsSummary,
+            )
+        }
+        _updateState.update { it.copy(installedVersionName = installedVersionName) }
+    }
+
+    fun syncPreferenceVisualFlags(liquidGlassEnabled: Boolean, fpsLimit: Int) {
+        _ecosystemState.update { cur ->
+            if (cur.liquidGlassEnabled == liquidGlassEnabled && cur.fpsLimit == fpsLimit) cur
+            else cur.copy(liquidGlassEnabled = liquidGlassEnabled, fpsLimit = fpsLimit)
+        }
+    }
+
+    fun startObservers() {
+        observeDiscordPresence()
+        observeConnectRemoteState()
+    }
+
+    private fun observeDiscordPresence() {
+        scope.launch {
+            val playbackFlow = playbackStateFlow
+                .map { Triple(it.activeTrack, it.isPlaying, it.isBuffering) }
+                .distinctUntilChanged()
+            combine(
+                preferences.discordToken,
+                preferences.state,
+                playbackFlow,
+                discordSeekSignal,
+            ) { token, prefsState, (track, isPlaying, isBuffering), _ ->
+                val config = DiscordPresenceConfig(
+                    enabled = prefsState.discordRpcEnabled,
+                    appId = prefsState.discordAppId,
+                    activityType = prefsState.discordActivityType,
+                    showTimestamps = prefsState.discordShowTimestamps,
+                    showArtwork = prefsState.discordShowArtwork,
+                    showButtons = prefsState.discordShowButtons,
+                )
+                val presenceTrack = track?.let { active ->
+                    val durationMs = playbackClock.durationMs.takeIf { it > 0L }
+                        ?: ((active.durationSecs?.toLong() ?: 0L) * 1000L)
+                    DiscordPresenceTrack(
+                        id = active.id,
+                        title = active.title,
+                        artist = active.artist,
+                        album = active.album,
+                        durationMs = durationMs,
+                        artworkUrl = active.thumbnailUrl,
+                        isPlaying = isPlaying && !isBuffering,
+                        positionMs = playbackClock.positionMs,
+                        playbackSpeed = prefsState.playbackSpeed,
+                    )
+                }
+                Triple(token, config, presenceTrack)
+            }.collect { (token, config, presenceTrack) ->
+                discordRpcClient.updateAuthAndConfig(token, config)
+                discordRpcClient.updatePresence(presenceTrack)
+            }
+        }
+    }
+
+    fun notifyDiscordSeek() {
+        discordSeekSignal.value += 1L
+    }
+
+    fun saveDiscordToken(token: String) {
+        val cleaned = token.trim()
+        if (cleaned.isEmpty()) return
+        preferences.setDiscordToken(cleaned)
+        if (!preferences.state.value.discordRpcEnabled) {
+            preferences.update { it.copy(discordRpcEnabled = true) }
+        }
+    }
+
+    fun signOutDiscord() {
+        preferences.clearDiscordToken()
+        discordRpcClient.updateAuthAndConfig(
+            newToken = null,
+            newConfig = DiscordPresenceConfig(enabled = false, appId = preferences.state.value.discordAppId),
+        )
+    }
+
+    fun reconnectDiscord() {
+        discordRpcClient.reconnect()
+    }
+
+    fun playAutoMediaId(mediaId: String) {
+        if (mediaId.isBlank()) return
+        val resolved = autoDataProviderProvider().resolvePlaybackTarget(mediaId)
+        if (resolved != null) {
+            onPlayTrack(resolved.first, resolved.second)
+            return
+        }
+        if (mediaId.startsWith(SonataAutoBrowser.PLAYLIST_PREFIX)) {
+            val playlistId = mediaId.removePrefix(SonataAutoBrowser.PLAYLIST_PREFIX)
+            scope.launch(ioDispatcher) {
+                val engine = engineProvider() ?: return@launch
+                val tracks = fetchTracksForCollectionAction(engine, playlistId)
+                if (tracks.isNotEmpty()) {
+                    putAutoPlaylistTracks(playlistId, tracks)
+                    withContext(mainDispatcher) {
+                        onPlayTrack(tracks.first(), tracks)
+                    }
+                }
+            }
+            return
+        }
+        val active = playbackStateFlow.value.activeTrack
+        if (active != null && active.id == mediaId) {
+            onPlayTrack(active, playbackStateFlow.value.queue)
+        }
+    }
+
+    fun checkForUpdates(autoPopup: Boolean = true, isManual: Boolean = true) {
+        if (_updateState.value.checkingUpdates) return
+        if (isManual) dismissedUpdateVersion = null
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: run {
+                if (isManual) {
+                    _updateState.update { it.copy(checkingUpdates = false, updateError = engineUnavailableMessage()) }
+                }
+                return@launch
+            }
+            val installedVersion = runCatching {
+                application.packageManager.getPackageInfo(application.packageName, 0).versionName.orEmpty()
+            }.getOrDefault("").ifBlank { _updateState.value.installedVersionName }
+            _updateState.update {
+                it.copy(checkingUpdates = true, installedVersionName = installedVersion, updateError = null)
+            }
+            runSuspendCatching { engine.checkForUpdatesForVersion(installedVersion) }
+                .onSuccess { info ->
+                    val shouldShowPopup = autoPopup &&
+                        info.updateAvailable &&
+                        (isManual || dismissedUpdateVersion != info.latestVersion)
+                    _updateState.update {
+                        it.copy(
+                            updateInfo = info,
+                            checkingUpdates = false,
+                            showUpdateDialog = it.showUpdateDialog || shouldShowPopup,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _updateState.update {
+                        it.copy(
+                            checkingUpdates = false,
+                            updateError = if (isManual) err.message ?: stringsProvider().updateCheckFailed else it.updateError,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun openUpdateDialog() {
+        _updateState.update { it.copy(showUpdateDialog = true, updateError = null) }
+    }
+
+    fun dismissUpdateDialog() {
+        val latest = _updateState.value.updateInfo?.latestVersion
+        if (!latest.isNullOrBlank()) dismissedUpdateVersion = latest
+        _updateState.update { it.copy(showUpdateDialog = false) }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        _updateState.update {
+            it.copy(
+                updateDownloading = false,
+                updateDownloadProgress = null,
+                updateDownloadDetail = "",
+                updateError = null,
+            )
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val state = _updateState.value
+        if (state.updateDownloading) return
+        val s = stringsProvider()
+        val existingPath = state.downloadedUpdateApkPath
+        val info = state.updateInfo
+
+        updateDownloadJob?.cancel()
+        updateDownloadJob = scope.launch(ioDispatcher) {
+            try {
+                if (!existingPath.isNullOrBlank()) {
+                    val existingFile = File(existingPath)
+                    when (ApkUpdater.verifyAndLaunchInstall(application, existingFile)) {
+                        ApkInstallLaunchResult.LAUNCHED -> {
+                            _updateState.update { it.copy(updateDownloadDetail = s.updateOpeningInstaller, updateError = null) }
+                            return@launch
+                        }
+                        ApkInstallLaunchResult.PERMISSION_REQUIRED -> {
+                            _updateState.update { it.copy(updateDownloadDetail = s.updatePermissionRequired, updateError = null) }
+                            return@launch
+                        }
+                        ApkInstallLaunchResult.FILE_MISSING -> {
+                            _updateState.update { it.copy(downloadedUpdateApkPath = null) }
+                        }
+                        ApkInstallLaunchResult.SIGNATURE_MISMATCH -> {
+                            _updateState.update {
+                                it.copy(downloadedUpdateApkPath = null, updateError = s.updateSignatureMismatch)
+                            }
+                            return@launch
+                        }
+                    }
+                }
+                val releaseInfo = info ?: return@launch
+                val apkUrl = releaseInfo.apkDownloadUrl?.takeIf { it.isNotBlank() }
+                if (apkUrl == null) {
+                    _updateState.update { it.copy(updateError = s.updateNoApkAsset) }
+                    return@launch
+                }
+                _updateState.update {
+                    it.copy(
+                        showUpdateDialog = true,
+                        updateDownloading = true,
+                        updateDownloadProgress = null,
+                        updateDownloadDetail = s.updateStartingDownload,
+                        updateError = null,
+                    )
+                }
+                val apkFile = ApkUpdater.downloadApk(
+                    context = application,
+                    urlString = apkUrl,
+                    versionLabel = releaseInfo.latestVersion,
+                ) { fraction, downloaded, total ->
+                    val detail = if (total > 0L) {
+                        "${ApkUpdater.formatBytes(downloaded)} / ${ApkUpdater.formatBytes(total)}"
+                    } else {
+                        ApkUpdater.formatBytes(downloaded)
+                    }
+                    _updateState.update {
+                        it.copy(updateDownloadProgress = fraction, updateDownloadDetail = detail)
+                    }
+                }
+                val launchResult = ApkUpdater.verifyAndLaunchInstall(application, apkFile)
+                val curStrings = stringsProvider()
+                val detailMsg = when (launchResult) {
+                    ApkInstallLaunchResult.LAUNCHED -> curStrings.updateInstallingVersion(releaseInfo.latestVersion)
+                    ApkInstallLaunchResult.PERMISSION_REQUIRED -> curStrings.updatePermissionRequired
+                    ApkInstallLaunchResult.FILE_MISSING -> curStrings.updateApkMissingRetry
+                    ApkInstallLaunchResult.SIGNATURE_MISMATCH -> curStrings.updateSignatureMismatch
+                }
+                val launchError = if (launchResult == ApkInstallLaunchResult.SIGNATURE_MISMATCH) detailMsg else null
+                _updateState.update {
+                    it.copy(
+                        updateDownloading = false,
+                        updateDownloadProgress = if (launchError == null) 1f else null,
+                        updateDownloadDetail = if (launchError == null) detailMsg else "",
+                        updateError = launchError,
+                        downloadedUpdateApkPath = if (launchError == null) apkFile.absolutePath else null,
+                    )
+                }
+                statusEmitter(detailMsg)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                Log.e("SonataUpdater", "APK download/install failed", err)
+                _updateState.update {
+                    it.copy(
+                        updateDownloading = false,
+                        updateDownloadProgress = null,
+                        updateDownloadDetail = "",
+                        updateError = err.message ?: stringsProvider().downloadFailedShort,
+                    )
+                }
+            }
+        }
+    }
+
+    fun openStatsScreen() {
+        onShowStatsScreen(true)
+        refreshListeningStats()
+    }
+
+    fun dismissStatsScreen() {
+        onShowStatsScreen(false)
+    }
+
+    fun selectStatsWindow(window: AndroidStatsWindow) {
+        _ecosystemState.update { it.copy(statsWindow = window) }
+        refreshListeningStats(window)
+    }
+
+    fun refreshListeningStats(window: AndroidStatsWindow = _ecosystemState.value.statsWindow) {
+        statsLoadJob?.cancel()
+        statsLoadJob = scope.launch(ioDispatcher) {
+            _ecosystemState.update { it.copy(statsLoading = true) }
+            val engine = engineProvider() ?: run {
+                _ecosystemState.update { it.copy(statsLoading = false) }
+                statusEmitter(engineUnavailableMessage())
+                return@launch
+            }
+            runSuspendCatching { engine.queryListeningStats(window) }
+                .onSuccess { summary ->
+                    _ecosystemState.update {
+                        if (it.statsWindow == window) it.copy(statsSummary = summary, statsLoading = false)
+                        else it.copy(statsLoading = false)
+                    }
+                }
+                .onFailure {
+                    _ecosystemState.update { it.copy(statsLoading = false) }
+                }
+        }
+    }
+
+    fun saveScrobbleConfig(config: AndroidScrobbleConfig) {
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: run {
+                statusEmitter(engineUnavailableMessage())
+                return@launch
+            }
+            runSuspendCatching { engine.saveScrobbleConfig(config) }
+                .onSuccess { saved ->
+                    preferences.setLastFmEnabled(saved.lastfm.enabled)
+                    preferences.setListenBrainzEnabled(saved.listenbrainz.enabled)
+                    _ecosystemState.update { it.copy(scrobbleConfig = saved) }
+                }
+                .onFailure { err ->
+                    Log.w("SonataScrobble", "Failed saving scrobble config: ${err.message}")
+                }
+        }
+    }
+
+    fun dispatchScrobbleNowPlaying(track: AndroidTrack) {
+        val cfg = _ecosystemState.value.scrobbleConfig
+        if (!cfg.lastfm.enabled && !cfg.listenbrainz.enabled) return
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: return@launch
+            runSuspendCatching { engine.scrobbleNowPlaying(track) }
+                .onFailure { err -> Log.w("SonataScrobble", "Now playing scrobble failed: ${err.message}") }
+        }
+    }
+
+    fun dispatchScrobbleSubmit(track: AndroidTrack, timestampUnix: ULong) {
+        val cfg = _ecosystemState.value.scrobbleConfig
+        if (!cfg.lastfm.enabled && !cfg.listenbrainz.enabled) return
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: return@launch
+            runSuspendCatching { engine.scrobbleSubmit(track, timestampUnix) }
+                .onFailure { err -> Log.w("SonataScrobble", "Scrobble submit failed: ${err.message}") }
+        }
+    }
+
+    fun dispatchRecordListeningStat(
+        track: AndroidTrack,
+        sourceTag: String,
+        playedSecs: ULong,
+        playedAtUnix: ULong?,
+    ) {
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: return@launch
+            runSuspendCatching {
+                engine.recordListeningStat(
+                    track = track,
+                    sourceTag = sourceTag,
+                    playedSecs = playedSecs,
+                    playedAtUnix = playedAtUnix,
+                )
+            }.onSuccess {
+                runSuspendCatching { engine.queryListeningStats(_ecosystemState.value.statsWindow) }
+                    .onSuccess { summary -> _ecosystemState.update { it.copy(statsSummary = summary) } }
+            }.onFailure { err ->
+                Log.w("SonataStats", "Recording listening stat failed: ${err.message}")
+            }
+        }
+    }
+
+    fun refreshAutomixModelsStatus() {
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: return@launch
+            val status = runSuspendCatching { engine.automixModelsStatus() }.getOrNull()
+            if (status != null) {
+                _ecosystemState.update { it.copy(automixModelsStatus = status) }
+            }
+        }
+    }
+
+    fun downloadAutomixModels() {
+        if (automixModelsJob?.isActive == true) return
+        _ecosystemState.update { ui ->
+            val current = ui.automixModelsStatus ?: AndroidAutomixModelsStatus(
+                ready = false,
+                downloading = true,
+                modelsDir = "",
+                totalBytes = 0uL,
+                presentFiles = emptyList(),
+                lastError = null,
+            )
+            ui.copy(automixModelsStatus = current.copy(downloading = true, lastError = null))
+        }
+        automixModelsJob = scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: run {
+                val msg = engineUnavailableMessage()
+                _ecosystemState.update { ui ->
+                    ui.copy(automixModelsStatus = ui.automixModelsStatus?.copy(downloading = false, lastError = msg))
+                }
+                statusEmitter(msg)
+                return@launch
+            }
+            val result = runSuspendCatching { engine.downloadAutomixModels() }
+            result.onSuccess { status ->
+                _ecosystemState.update { it.copy(automixModelsStatus = status) }
+                onStageCrossfadeNextIfEligible()
+            }.onFailure { err ->
+                val refreshed = runSuspendCatching { engine.automixModelsStatus() }.getOrNull()
+                val nextStatus = refreshed?.copy(
+                    downloading = false,
+                    lastError = refreshed.lastError ?: err.message,
+                ) ?: AndroidAutomixModelsStatus(
+                    ready = false,
+                    downloading = false,
+                    modelsDir = "",
+                    totalBytes = 0uL,
+                    presentFiles = emptyList(),
+                    lastError = err.message,
+                )
+                _ecosystemState.update { it.copy(automixModelsStatus = nextStatus) }
+            }
+        }
+    }
+
+    fun deleteAutomixModels() {
+        automixModelsJob?.cancel()
+        automixModelsJob = scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: return@launch
+            val result = runSuspendCatching { engine.deleteAutomixModels() }
+            result.onSuccess { status ->
+                _ecosystemState.update { it.copy(automixModelsStatus = status) }
+                onStageCrossfadeNextIfEligible()
+            }
+        }
+    }
+
+    private fun observeConnectRemoteState() {
+        scope.launch {
+            var wasRemoteConnected = false
+            connectController.state.collect { connectState ->
+                val peer = connectState.activePeer
+                if (peer != null) {
+                    if (!wasRemoteConnected) {
+                        wasRemoteConnected = true
+                        val current = playbackStateFlow.value
+                        savedLocalPlaybackForConnect = SavedLocalPlaybackState(
+                            activeTrack = current.activeTrack,
+                            queue = current.queue,
+                            queueIndex = current.queueIndex,
+                            streamBadge = current.streamBadge,
+                            positionMs = playbackClock.positionMs.coerceAtLeast(0L),
+                            durationMs = playbackClock.durationMs.coerceAtLeast(0L),
+                        )
+                        onPauseLocalPlaybackForConnect()
+                        onApplyRemoteMirroredState(
+                            true,
+                            current.activeTrack,
+                            current.queue,
+                            current.queueIndex,
+                            current.isPlaying,
+                            current.streamBadge,
+                        )
+                    }
+                    connectState.remoteState?.let { remote ->
+                        mirrorRemoteConnectSnapshot(peer, remote)
+                    }
+                } else if (wasRemoteConnected) {
+                    wasRemoteConnected = false
+                    pendingRemoteTransferTrackId = null
+                    pendingRemoteTransferUntilMs = 0L
+                    pendingRemoteQueueIds = null
+                    pendingRemoteQueueUntilMs = 0L
+                    lastMirroredConnectTrackId = null
+                    val saved = savedLocalPlaybackForConnect
+                    savedLocalPlaybackForConnect = null
+                    if (saved != null) {
+                        onApplyLocalRestoredState(
+                            saved.activeTrack,
+                            saved.queue,
+                            saved.queueIndex,
+                            saved.streamBadge,
+                        )
+                        val localPos = localControllerPositionProvider() ?: saved.positionMs
+                        val localDur = localControllerDurationProvider()?.takeIf { it > 0L } ?: saved.durationMs
+                        playbackClock.sync(positionMs = localPos, durationMs = localDur)
+                        saved.activeTrack?.let { onFetchLyrics(it) }
+                    } else {
+                        val cur = playbackStateFlow.value
+                        onApplyLocalRestoredState(cur.activeTrack, cur.queue, cur.queueIndex, cur.streamBadge)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun mirrorRemoteConnectSnapshot(
+        peer: ConnectBeacon,
+        remote: ConnectStateSnapshot,
+    ) {
+        val nowMs = System.currentTimeMillis()
+        val pendingId = pendingRemoteTransferTrackId
+        val remoteTrackSnap = remote.activeTrack
+        if (pendingId != null && nowMs < pendingRemoteTransferUntilMs) {
+            if (remoteTrackSnap?.id == pendingId) {
+                pendingRemoteTransferTrackId = null
+                pendingRemoteTransferUntilMs = 0L
+            } else {
+                return
+            }
+        } else if (pendingId != null) {
+            pendingRemoteTransferTrackId = null
+            pendingRemoteTransferUntilMs = 0L
+        }
+
+        val currentUi = playbackStateFlow.value
+        val likedIds = likedTrackIdsProvider()
+        val pendingQueueIds = pendingRemoteQueueIds
+        val keepLocalPendingQueue = if (pendingQueueIds != null && nowMs < pendingRemoteQueueUntilMs) {
+            if (remote.queue.map { it.id } == pendingQueueIds) {
+                pendingRemoteQueueIds = null
+                pendingRemoteQueueUntilMs = 0L
+                false
+            } else {
+                true
+            }
+        } else {
+            if (pendingQueueIds != null) {
+                pendingRemoteQueueIds = null
+                pendingRemoteQueueUntilMs = 0L
+            }
+            false
+        }
+        if (remoteTrackSnap != null) {
+            val existingMatch = currentUi.queue.firstOrNull { it.id == remoteTrackSnap.id }
+                ?: currentUi.activeTrack?.takeIf { it.id == remoteTrackSnap.id }
+            val remoteTrack = remoteTrackSnap.toAndroidTrack(likedIds, existingMatch)
+            val mappedQueue = if (keepLocalPendingQueue && currentUi.queue.isNotEmpty()) {
+                currentUi.queue
+            } else if (remote.queue.isNotEmpty()) {
+                remote.queue.map { snap ->
+                    val match = currentUi.queue.firstOrNull { it.id == snap.id }
+                    snap.toAndroidTrack(likedIds, match)
+                }
+            } else if (currentUi.queue.any { it.id == remoteTrack.id }) {
+                currentUi.queue
+            } else {
+                listOf(remoteTrack)
+            }
+            val resolvedIndex = if (keepLocalPendingQueue && currentUi.queue.isNotEmpty()) {
+                currentUi.queueIndex.coerceIn(0, (mappedQueue.size - 1).coerceAtLeast(0))
+            } else if (remote.queue.isNotEmpty()) {
+                remote.queueIndex.coerceIn(0, (mappedQueue.size - 1).coerceAtLeast(0))
+            } else {
+                mappedQueue.indexOfFirst { it.id == remoteTrack.id }.coerceAtLeast(0)
+            }
+            val trackChanged = lastMirroredConnectTrackId != remoteTrack.id
+            lastMirroredConnectTrackId = remoteTrack.id
+            val durationMs = remote.durationMs.takeIf { it > 0L }
+                ?: ((remoteTrack.durationSecs?.toLong() ?: 0L) * 1000L)
+            if (trackChanged) {
+                playbackClock.resetForTrack(durationMs)
+                playbackClock.onSeek(remote.positionMs.coerceAtLeast(0L))
+                onFetchLyrics(remoteTrack)
+            } else {
+                playbackClock.sync(positionMs = remote.positionMs.coerceAtLeast(0L), durationMs = durationMs)
+            }
+            onApplyRemoteMirroredState(
+                true,
+                remoteTrack,
+                mappedQueue,
+                resolvedIndex,
+                remote.isPlaying,
+                peer.deviceName,
+            )
+        } else {
+            onApplyRemoteMirroredState(
+                true,
+                currentUi.activeTrack,
+                currentUi.queue,
+                currentUi.queueIndex,
+                false,
+                peer.deviceName,
+            )
+        }
+    }
+
+    private fun ConnectTrackSnapshot.toAndroidTrack(
+        likedIds: Set<String>,
+        existing: AndroidTrack?,
+    ): AndroidTrack = AndroidTrack(
+        id = id,
+        title = title.ifBlank { existing?.title.orEmpty() },
+        artist = artist.ifBlank { existing?.artist.orEmpty() },
+        album = album.ifBlank { existing?.album.orEmpty() },
+        durationSecs = durationSecs.takeIf { it > 0L }?.toULong() ?: existing?.durationSecs,
+        thumbnailUrl = thumbnailUrl?.takeIf { it.isNotBlank() } ?: existing?.thumbnailUrl,
+        liked = id in likedIds || existing?.liked == true,
+        albumId = existing?.albumId,
+        isExplicit = existing?.isExplicit ?: false,
+    )
+
+    fun openConnectSheet() {
+        onShowConnectSheet(true)
+        if (preferences.state.value.connectEnabled) {
+            connectController.ensureDiscoveryRunning()
+        }
+    }
+
+    fun dismissConnectSheet() {
+        onShowConnectSheet(false)
+    }
+
+    fun setConnectEnabled(enabled: Boolean) {
+        preferences.setConnectEnabled(enabled)
+        connectController.setEnabled(enabled)
+    }
+
+    fun setConnectDeviceName(name: String) {
+        preferences.setConnectDeviceName(name)
+        connectController.updateDeviceName(preferences.state.value.connectDeviceName)
+    }
+
+    fun refreshConnectDiscovery() {
+        if (!preferences.state.value.connectEnabled) {
+            preferences.setConnectEnabled(true)
+        }
+        connectController.refreshDiscovery()
+    }
+
+    fun requestPairConnectDevice(beacon: ConnectBeacon) = connectController.startInteractivePairing(beacon)
+    fun cancelConnectPairing() = connectController.cancelPairing()
+    fun clearConnectError() = connectController.clearPairingError()
+
+    fun pairConnectDevice(beacon: ConnectBeacon, pin: String) {
+        scope.launch(ioDispatcher) {
+            if (connectController.pairAndConnect(beacon, pin)) {
+                withContext(mainDispatcher) { onPauseLocalPlaybackForConnect() }
+            }
+        }
+    }
+
+    fun connectPairedDevice(beacon: ConnectBeacon) {
+        scope.launch(ioDispatcher) {
+            connectPlaybackRouter.connectToDevice(beacon) {
+                scope.launch(mainDispatcher) { onPauseLocalPlaybackForConnect() }
+            }
+        }
+    }
+
+    fun disconnectConnectDevice() = connectPlaybackRouter.disconnectToLocal()
+    fun forgetConnectDevice(deviceId: String) = connectController.forgetDevice(deviceId)
+
+    fun sendConnectCommand(command: ConnectCommand) {
+        scope.launch(ioDispatcher) { connectController.sendCommand(command) }
+    }
+
+    fun setConnectRemoteVolume(volume: Float) {
+        scope.launch(ioDispatcher) { connectPlaybackRouter.setVolume(volume) }
+    }
+
+    fun syncRemoteQueueIfConnected(
+        updatedQueue: List<AndroidTrack>,
+        queueIndex: Int,
+        playWhenReady: Boolean,
+    ) {
+        if (!isRemoteConnectActive() || updatedQueue.isEmpty()) return
+        val clampedIndex = queueIndex.coerceIn(0, updatedQueue.lastIndex)
+        val posMs = playbackClock.positionMs.coerceAtLeast(0L)
+        pendingRemoteQueueIds = updatedQueue.map { it.id }
+        pendingRemoteQueueUntilMs = System.currentTimeMillis() + 3_500L
+        scope.launch(ioDispatcher) {
+            connectPlaybackRouter.syncUpdatedQueue(
+                tracks = updatedQueue,
+                currentIndex = clampedIndex,
+                positionMs = posMs,
+                playWhenReady = playWhenReady,
+            )
+        }
+    }
+
+    fun transferQueueToConnectDevice() {
+        val state = playbackStateFlow.value
+        val queue = state.queue
+        if (queue.isEmpty()) return
+        val startIndex = state.queueIndex.coerceAtLeast(0)
+        val posMs = playbackClock.positionMs.coerceAtLeast(0L)
+        val isPlaying = state.isPlaying
+        scope.launch(ioDispatcher) {
+            connectController.transferQueue(
+                tracks = queue,
+                startIndex = startIndex,
+                positionMs = posMs,
+                playWhenReady = isPlaying,
+            )
+        }
+    }
+
+    fun markPendingRemoteTransfer(trackId: String) {
+        pendingRemoteTransferTrackId = trackId
+        pendingRemoteTransferUntilMs = System.currentTimeMillis() + 3_500L
+        lastMirroredConnectTrackId = trackId
+    }
+
+    fun onCleared() {
+        statsLoadJob?.cancel()
+        statsLoadJob = null
+        automixModelsJob?.cancel()
+        automixModelsJob = null
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        connectController.close()
+        discordRpcClient.disconnect()
+    }
+}

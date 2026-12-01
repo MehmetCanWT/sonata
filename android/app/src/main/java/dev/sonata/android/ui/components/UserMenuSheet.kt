@@ -66,7 +66,6 @@ import dev.sonata.android.data.ThemeMode
 import dev.sonata.android.isGlassSupported
 import dev.sonata.android.liquidGlass
 import dev.sonata.android.ui.CircleGlyph
-import dev.sonata.android.ui.SonataAccent
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.i18n.LocalSonataStrings

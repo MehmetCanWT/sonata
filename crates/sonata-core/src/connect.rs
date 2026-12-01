@@ -12,6 +12,7 @@ use crate::providers::Track;
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
+use std::sync::OnceLock;
 
 type HmacSha1 = Hmac<Sha1>;
 
@@ -210,16 +211,27 @@ pub enum ConnectCommand {
     },
 }
 
-/// Constant-time byte-slice comparison avoiding early-exit timing side channels.
+fn constant_time_eq_key() -> &'static [u8; 32] {
+    static KEY: OnceLock<[u8; 32]> = OnceLock::new();
+    KEY.get_or_init(|| {
+        let mut bytes = [0u8; 32];
+        fill_entropy(&mut bytes);
+        bytes
+    })
+}
+
+/// Constant-time byte-slice comparison backed by `hmac::Mac::verify_slice`.
 pub fn constant_time_eq(lhs: &[u8], rhs: &[u8]) -> bool {
-    let max_len = lhs.len().max(rhs.len());
-    let mut diff = lhs.len() ^ rhs.len();
-    for i in 0..max_len {
-        let a = *lhs.get(i).unwrap_or(&0);
-        let b = *rhs.get(i).unwrap_or(&0);
-        diff |= usize::from(a ^ b);
-    }
-    diff == 0
+    let key = constant_time_eq_key();
+    let mut mac_lhs = HmacSha1::new_from_slice(key).expect("HMAC accepts keys of any length");
+    mac_lhs.update(&(lhs.len() as u64).to_le_bytes());
+    mac_lhs.update(lhs);
+    let expected = mac_lhs.finalize().into_bytes();
+
+    let mut mac_rhs = HmacSha1::new_from_slice(key).expect("HMAC accepts keys of any length");
+    mac_rhs.update(&(rhs.len() as u64).to_le_bytes());
+    mac_rhs.update(rhs);
+    mac_rhs.verify_slice(&expected).is_ok()
 }
 
 /// Generates a random 6-digit zero-padded pairing PIN (`"000000"`..`"999999"`).
@@ -331,12 +343,32 @@ pub fn sign_payload(secret: &str, payload: &[u8]) -> String {
 /// Verifies a hex-encoded HMAC-SHA1 signature in constant time.
 pub fn verify_signature(secret: &str, payload: &[u8], signature_hex: &str) -> bool {
     let trimmed = signature_hex.trim();
-    if trimmed.len() != 40 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if trimmed.len() != 40 {
         return false;
     }
-    let expected = sign_payload(secret, payload);
-    let provided = trimmed.to_ascii_lowercase();
-    constant_time_eq(expected.as_bytes(), provided.as_bytes())
+    let mut sig_bytes = [0u8; 20];
+    for (idx, pair) in trimmed.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let Some(hi) = hex_nibble(pair[0]) else {
+            return false;
+        };
+        let Some(lo) = hex_nibble(pair[1]) else {
+            return false;
+        };
+        sig_bytes[idx] = (hi << 4) | lo;
+    }
+    let mut mac =
+        HmacSha1::new_from_slice(secret.as_bytes()).expect("HMAC accepts keys of any length");
+    mac.update(payload);
+    mac.verify_slice(&sig_bytes).is_ok()
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn encode_hex(bytes: &[u8]) -> String {
@@ -719,5 +751,18 @@ mod tests {
         let minimal_serialized = serde_json::to_string(&legacy_decoded).unwrap();
         assert!(!minimal_serialized.contains("audio_settings"));
         assert!(!minimal_serialized.contains("audio_pipeline"));
+    }
+
+    #[test]
+    fn constant_time_eq_verifies_equal_unequal_prefix_and_empty_slices() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"sonata-test-token", b"sonata-test-token"));
+        assert!(!constant_time_eq(
+            b"sonata-test-token",
+            b"sonata-test-tokeN"
+        ));
+        assert!(!constant_time_eq(b"sonata-test", b"sonata-test-token"));
+        assert!(!constant_time_eq(b"sonata-test-token", b"sonata-test"));
+        assert!(!constant_time_eq(b"", b"x"));
     }
 }

@@ -3,9 +3,12 @@ package dev.sonata.android
 import dev.sonata.android.connect.ConnectAudioDevice
 import dev.sonata.android.connect.ConnectAudioPipeline
 import dev.sonata.android.connect.ConnectAudioSettings
+import dev.sonata.android.connect.ConnectClientException
 import dev.sonata.android.connect.ConnectCommand
+import dev.sonata.android.connect.ConnectError
 import dev.sonata.android.connect.ConnectStateSnapshot
 import dev.sonata.android.connect.ConnectTrackSnapshot
+import dev.sonata.android.connect.SonataConnectClient
 import dev.sonata.android.ui.i18n.EnglishSonataStrings
 import dev.sonata.android.ui.i18n.RussianSonataStrings
 import dev.sonata.android.ui.i18n.TurkishSonataStrings
@@ -277,5 +280,38 @@ class SonataConnectAudioTest {
         assertNotEquals(en.connectRemoteAudioPipeline, ru.connectRemoteAudioPipeline)
         assertNotEquals(en.connectRemoteAudioControls, tr.connectRemoteAudioControls)
         assertNotEquals(en.connectRemoteAudioControls, ru.connectRemoteAudioControls)
+    }
+
+    @Test
+    fun `SonataConnectClient validateBaseUrl restricts HTTP requests to safe LAN IP literals`() {
+        assertEquals(
+            "http://192.168.1.42:45389",
+            SonataConnectClient.validateBaseUrl("http://192.168.1.42:45389/"),
+        )
+        assertEquals(
+            "http://127.0.0.1:45389",
+            SonataConnectClient.validateBaseUrl("http://127.0.0.1:45389"),
+        )
+        assertEquals(
+            "http://[::1]:45389",
+            SonataConnectClient.validateBaseUrl("http://[::1]:45389"),
+        )
+
+        val rejectedUrls = listOf(
+            "http://8.8.8.8:45389",
+            "http://169.254.169.254:80",
+            "http://example.com:45389",
+            "http://user@192.168.1.42:45389",
+            "ftp://192.168.1.42:45389",
+        )
+        rejectedUrls.forEach { badUrl ->
+            var caught: ConnectClientException? = null
+            try {
+                SonataConnectClient.validateBaseUrl(badUrl)
+            } catch (e: ConnectClientException) {
+                caught = e
+            }
+            assertEquals("Expected CONNECTION_FAILED for $badUrl", ConnectError.CONNECTION_FAILED, caught?.error)
+        }
     }
 }

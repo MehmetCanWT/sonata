@@ -204,17 +204,68 @@ fn setup_tray_icon(
 fn is_safe_asset_scope_dir(
     dir: &std::path::Path,
     allowed_art_cache: &std::path::Path,
+    allowed_downloads_art: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let home = dirs::home_dir();
+    is_safe_asset_scope_dir_with_home(
+        dir,
+        home.as_deref(),
+        allowed_art_cache,
+        allowed_downloads_art,
+    )
+}
+
+fn is_forbidden_windows_root(canon: &std::path::Path) -> bool {
+    let normalized = canon
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    let trimmed = normalized.strip_prefix("//?/").unwrap_or(&normalized);
+    let trimmed = trimmed.trim_end_matches('/');
+    let Some(after_drive) = trimmed
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphabetic)
+        .then(|| trimmed.get(1..))
+        .flatten()
+        .and_then(|rest| rest.strip_prefix(":/"))
+    else {
+        return false;
+    };
+    if after_drive == "users" {
+        return true;
+    }
+    [
+        "windows",
+        "program files",
+        "program files (x86)",
+        "programdata",
+    ]
+    .iter()
+    .any(|root| {
+        after_drive == *root
+            || after_drive
+                .strip_prefix(root)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+fn is_safe_asset_scope_dir_with_home(
+    dir: &std::path::Path,
+    home_dir: Option<&std::path::Path>,
+    allowed_art_cache: &std::path::Path,
+    allowed_downloads_art: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
     if dir.as_os_str().is_empty() {
         return None;
     }
     let canon = std::fs::canonicalize(dir).ok()?;
-    if !canon.is_dir() || canon.parent().is_none() {
+    if !canon.is_dir() || canon.parent().is_none() || is_forbidden_windows_root(&canon) {
         return None;
     }
 
     let exact_forbidden: Vec<std::path::PathBuf> = [
-        dirs::home_dir(),
+        home_dir.map(|p| p.to_path_buf()),
         dirs::config_dir(),
         dirs::cache_dir(),
         dirs::data_dir(),
@@ -246,6 +297,33 @@ fn is_safe_asset_scope_dir(
         }
     }
 
+    let art_canon = std::fs::canonicalize(allowed_art_cache)
+        .unwrap_or_else(|_| allowed_art_cache.to_path_buf());
+    let downloads_art_canon = (!allowed_downloads_art.as_os_str().is_empty()).then(|| {
+        std::fs::canonicalize(allowed_downloads_art)
+            .unwrap_or_else(|_| allowed_downloads_art.to_path_buf())
+    });
+    let explicitly_allowed = canon.starts_with(&art_canon)
+        || downloads_art_canon
+            .as_ref()
+            .is_some_and(|dl| canon.starts_with(dl));
+
+    if let Some(home) = home_dir {
+        let home_canon = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+        if let Ok(rel) = canon.strip_prefix(&home_canon) {
+            let has_dot_component = rel.components().any(|comp| {
+                matches!(
+                    comp,
+                    std::path::Component::Normal(seg)
+                        if seg.to_string_lossy().starts_with('.')
+                )
+            });
+            if has_dot_component && !explicitly_allowed {
+                return None;
+            }
+        }
+    }
+
     for sensitive_root in [
         dirs::config_dir(),
         dirs::data_dir(),
@@ -256,15 +334,16 @@ fn is_safe_asset_scope_dir(
     .flatten()
     {
         let root_canon = std::fs::canonicalize(&sensitive_root).unwrap_or(sensitive_root);
-        if canon.starts_with(&root_canon) {
+        let allowed_under_downloads_art = downloads_art_canon
+            .as_ref()
+            .is_some_and(|dl| canon.starts_with(dl));
+        if canon.starts_with(&root_canon) && !allowed_under_downloads_art {
             return None;
         }
     }
 
     if let Some(cache_root) = dirs::cache_dir() {
         let cache_canon = std::fs::canonicalize(&cache_root).unwrap_or(cache_root);
-        let art_canon = std::fs::canonicalize(allowed_art_cache)
-            .unwrap_or_else(|_| allowed_art_cache.to_path_buf());
         if canon.starts_with(&cache_canon) && !canon.starts_with(&art_canon) {
             return None;
         }
@@ -275,7 +354,8 @@ fn is_safe_asset_scope_dir(
 
 fn allow_asset_dir(app: &tauri::AppHandle, dir: &std::path::Path) {
     let art_cache = AppConfig::art_cache_dir();
-    let Some(canon) = is_safe_asset_scope_dir(dir, &art_cache) else {
+    let downloads_art = AppConfig::configured_downloads_dir().join("artwork");
+    let Some(canon) = is_safe_asset_scope_dir(dir, &art_cache, &downloads_art) else {
         if !dir.as_os_str().is_empty() {
             tracing::warn!(path = %dir.display(), "refused overly broad or missing asset protocol scope");
         }
@@ -379,7 +459,9 @@ fn main() -> anyhow::Result<()> {
             let art_cache = AppConfig::art_cache_dir();
             let _ = sonata_core::auth::ensure_private_dir(&art_cache);
             allow_asset_dir(&handle, &art_cache);
-            allow_asset_dir(&handle, &startup_cfg.effective_downloads_dir());
+            let downloads_dir = startup_cfg.effective_downloads_dir();
+            let _ = sonata_runtime::downloads::ensure_downloads_dir(&downloads_dir);
+            allow_asset_dir(&handle, &downloads_dir.join("artwork"));
             for dir in startup_cfg.effective_local_music_dirs() {
                 allow_asset_dir(&handle, &dir);
             }
@@ -408,6 +490,7 @@ fn main() -> anyhow::Result<()> {
                 win_tx: win_tx.clone(),
                 settings: Mutex::new(desktop_settings.clone()),
                 mini_restore_bounds: Mutex::new(None),
+                subscribe_task: Mutex::new((0, None)),
             });
 
             let app_win = handle.clone();
@@ -453,7 +536,11 @@ fn main() -> anyhow::Result<()> {
                             EXPLICIT_QUIT.store(true, Ordering::Relaxed);
                             #[cfg(not(target_os = "linux"))]
                             clear_tray_sink();
-                            backend_win.shutdown_sync();
+                            let shutdown_handle = backend_win.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                shutdown_handle.shutdown_sync();
+                            })
+                            .await;
                             app_win.exit(0);
                             break;
                         }
@@ -537,15 +624,29 @@ mod tests {
     fn asset_scope_validator_rejects_broad_roots_and_allows_art_cache_and_music_subdirs() {
         use super::is_safe_asset_scope_dir;
         let art_cache = sonata_runtime::config::AppConfig::art_cache_dir();
-        assert!(is_safe_asset_scope_dir(std::path::Path::new("/"), &art_cache).is_none());
+        let downloads_root = sonata_runtime::config::AppConfig::default_downloads_dir();
+        let downloads_art = downloads_root.join("artwork");
+        assert!(
+            is_safe_asset_scope_dir(std::path::Path::new("/"), &art_cache, &downloads_art)
+                .is_none()
+        );
         if let Some(home) = dirs::home_dir() {
-            assert!(is_safe_asset_scope_dir(&home, &art_cache).is_none());
+            assert!(is_safe_asset_scope_dir(&home, &art_cache, &downloads_art).is_none());
         }
         if let Some(cfg) = dirs::config_dir() {
-            assert!(is_safe_asset_scope_dir(&cfg, &art_cache).is_none());
+            assert!(is_safe_asset_scope_dir(&cfg, &art_cache, &downloads_art).is_none());
         }
         if let Some(cache) = dirs::cache_dir() {
-            assert!(is_safe_asset_scope_dir(&cache, &art_cache).is_none());
+            assert!(is_safe_asset_scope_dir(&cache, &art_cache, &downloads_art).is_none());
+        }
+        if let Some(data_local) = dirs::data_local_dir() {
+            assert!(is_safe_asset_scope_dir(&data_local, &art_cache, &downloads_art).is_none());
+        }
+        if downloads_root.is_dir() {
+            assert!(
+                is_safe_asset_scope_dir(&downloads_root, &art_cache, &downloads_art).is_none(),
+                "parent downloads dir containing downloads.db must remain rejected"
+            );
         }
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -558,11 +659,85 @@ mod tests {
             std::process::id(),
             nanos
         ));
+        let temp_dl_art = std::env::temp_dir().join(format!(
+            "sonata_scope_dl_{}_{}/artwork",
+            std::process::id(),
+            nanos
+        ));
         std::fs::create_dir_all(&temp_art).expect("mkdir art");
         std::fs::create_dir_all(&temp_music).expect("mkdir music");
-        assert!(is_safe_asset_scope_dir(&temp_art, &temp_art).is_some());
-        assert!(is_safe_asset_scope_dir(&temp_music, &temp_art).is_some());
+        std::fs::create_dir_all(&temp_dl_art).expect("mkdir dl art");
+        assert!(is_safe_asset_scope_dir(&temp_art, &temp_art, &temp_dl_art).is_some());
+        assert!(is_safe_asset_scope_dir(&temp_music, &temp_art, &temp_dl_art).is_some());
+        assert!(is_safe_asset_scope_dir(&temp_dl_art, &temp_art, &temp_dl_art).is_some());
+
+        let fake_home = std::env::temp_dir().join(format!(
+            "sonata_scope_home_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let ssh_dir = fake_home.join(".ssh");
+        let hidden_nested = fake_home.join("Music").join(".secret");
+        let home_art = fake_home.join(".cache").join("sonata").join("art");
+        let home_dl_art = fake_home
+            .join(".local")
+            .join("share")
+            .join("sonata")
+            .join("downloads")
+            .join("artwork");
+        std::fs::create_dir_all(&ssh_dir).expect("mkdir .ssh");
+        std::fs::create_dir_all(&hidden_nested).expect("mkdir hidden_nested");
+        std::fs::create_dir_all(&home_art).expect("mkdir home_art");
+        std::fs::create_dir_all(&home_dl_art).expect("mkdir home_dl_art");
+        assert!(super::is_safe_asset_scope_dir_with_home(
+            &ssh_dir,
+            Some(&fake_home),
+            &home_art,
+            &home_dl_art
+        )
+        .is_none());
+        assert!(super::is_safe_asset_scope_dir_with_home(
+            &hidden_nested,
+            Some(&fake_home),
+            &home_art,
+            &home_dl_art
+        )
+        .is_none());
+        assert!(super::is_safe_asset_scope_dir_with_home(
+            &home_art,
+            Some(&fake_home),
+            &home_art,
+            &home_dl_art
+        )
+        .is_some());
+        assert!(super::is_safe_asset_scope_dir_with_home(
+            &home_dl_art,
+            Some(&fake_home),
+            &home_art,
+            &home_dl_art
+        )
+        .is_some());
+        assert!(super::is_forbidden_windows_root(std::path::Path::new(
+            "C:\\Windows\\System32"
+        )));
+        assert!(super::is_forbidden_windows_root(std::path::Path::new(
+            "C:\\Users"
+        )));
+        assert!(super::is_forbidden_windows_root(std::path::Path::new(
+            "D:\\Windows\\System32"
+        )));
+        assert!(super::is_forbidden_windows_root(std::path::Path::new(
+            "E:\\Program Files\\Sonata"
+        )));
+        assert!(!super::is_forbidden_windows_root(std::path::Path::new(
+            "C:\\Users\\Alice\\Music"
+        )));
+
+        let _ = std::fs::remove_dir_all(&fake_home);
         let _ = std::fs::remove_dir_all(&temp_art);
         let _ = std::fs::remove_dir_all(&temp_music);
+        if let Some(parent) = temp_dl_art.parent() {
+            let _ = std::fs::remove_dir_all(parent);
+        }
     }
 }

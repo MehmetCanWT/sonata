@@ -267,7 +267,15 @@ impl JsCipherBridge for CliJsCipherBridge {
             }
         };
 
+        const MAX_CIPHER_STDOUT_BYTES: u64 = 1024 * 1024;
         let mut child = cmd.spawn().ok()?;
+        let stdout_handle = child.stdout.take().map(|stdout| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = stdout.take(MAX_CIPHER_STDOUT_BYTES).read_to_end(&mut buf);
+                buf
+            })
+        });
         let deadline = Instant::now() + CIPHER_TIMEOUT;
         let status = loop {
             match child.try_wait() {
@@ -276,6 +284,9 @@ impl JsCipherBridge for CliJsCipherBridge {
                     if Instant::now() >= deadline {
                         let _ = child.kill();
                         let _ = child.wait();
+                        if let Some(h) = stdout_handle {
+                            let _ = h.join();
+                        }
                         return None;
                     }
                     std::thread::sleep(CIPHER_POLL_INTERVAL);
@@ -283,17 +294,21 @@ impl JsCipherBridge for CliJsCipherBridge {
                 Err(_) => {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(h) = stdout_handle {
+                        let _ = h.join();
+                    }
                     return None;
                 }
             }
         };
 
+        let stdout_bytes = stdout_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
         if !status.success() {
             return None;
         }
 
-        let mut stdout_bytes = Vec::new();
-        child.stdout.take()?.read_to_end(&mut stdout_bytes).ok()?;
         let stdout = String::from_utf8_lossy(&stdout_bytes);
         let line = stdout
             .lines()

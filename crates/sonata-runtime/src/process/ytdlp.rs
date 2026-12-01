@@ -322,7 +322,7 @@ impl LinuxStreamResolver {
 
         self.core.invalidate_stream(&track.id).await;
         if self.core.cookies().has_ytm_auth() {
-            if let Ok(stream) = self.resolve_youtube_ytdlp(track, true, false).await {
+            if let Ok(stream) = self.resolve_youtube_ytdlp(track, true, false, None).await {
                 tracing::info!(
                     "[sonata:resolver] recovery=ok method=yt-dlp cookies-present track_id={} badge={}",
                     track.id,
@@ -334,7 +334,9 @@ impl LinuxStreamResolver {
                 return Ok(stream);
             }
         }
-        let stream = self.resolve_youtube_ytdlp(track, false, false).await?;
+        let stream = self
+            .resolve_youtube_ytdlp(track, false, false, None)
+            .await?;
         tracing::info!(
             "[sonata:resolver] recovery=ok method=yt-dlp no-cookies track_id={} badge={}",
             track.id,
@@ -398,14 +400,14 @@ impl LinuxStreamResolver {
                 if track.source == ProviderSource::Spotify {
                     if self.core.cookies().has_ytm_auth() {
                         candidate = self
-                            .resolve_youtube_ytdlp(track, true, false)
+                            .resolve_youtube_ytdlp(track, true, false, None)
                             .await
                             .ok()
                             .filter(|s| should_upgrade_candidate(&current.badge, &s.badge));
                     }
                     if candidate.is_none() {
                         candidate = self
-                            .resolve_youtube_ytdlp(track, false, false)
+                            .resolve_youtube_ytdlp(track, false, false, None)
                             .await
                             .ok()
                             .filter(|s| should_upgrade_candidate(&current.badge, &s.badge));
@@ -419,7 +421,7 @@ impl LinuxStreamResolver {
                             .filter(|s| should_upgrade_candidate(&current.badge, &s.badge));
                         if candidate.is_none() {
                             candidate = self
-                                .resolve_youtube_ytdlp(track, true, false)
+                                .resolve_youtube_ytdlp(track, true, false, None)
                                 .await
                                 .ok()
                                 .filter(|s| should_upgrade_candidate(&current.badge, &s.badge));
@@ -427,7 +429,7 @@ impl LinuxStreamResolver {
                     }
                     if candidate.is_none() {
                         candidate = self
-                            .resolve_youtube_ytdlp(track, false, false)
+                            .resolve_youtube_ytdlp(track, false, false, None)
                             .await
                             .ok()
                             .filter(|s| should_upgrade_candidate(&current.badge, &s.badge));
@@ -649,7 +651,7 @@ impl LinuxStreamResolver {
         validate_server_transport(&profile)
             .await
             .map_err(|err| anyhow!("{err}"))?;
-        let client = ServerClient::new(self.http_client().clone());
+        let client = ServerClient::new();
         let stream = client
             .resolve_stream(&profile, track)
             .map_err(|err| anyhow!("{err}"))?;
@@ -717,7 +719,7 @@ impl LinuxStreamResolver {
 
         if let Some(video_id) = &video_id {
             let bootstrap = self.core.resolve_youtube_bootstrap(video_id, track.source);
-            let ytdlp = self.resolve_youtube_ytdlp(track, false, true);
+            let ytdlp = self.resolve_youtube_ytdlp(track, false, true, Some(video_id.as_str()));
             tokio::pin!(bootstrap);
             tokio::pin!(ytdlp);
             let mut bootstrap_done = false;
@@ -756,7 +758,10 @@ impl LinuxStreamResolver {
         }
 
         if self.core.cookies().has_ytm_auth() {
-            if let Ok(stream) = self.resolve_youtube_ytdlp(track, true, false).await {
+            if let Ok(stream) = self
+                .resolve_youtube_ytdlp(track, true, false, video_id.as_deref())
+                .await
+            {
                 tracing::info!(
                     "[sonata:resolver] result=ok method=yt-dlp cookies-present url={} badge={}",
                     redact_stream_url(&stream.url),
@@ -765,7 +770,10 @@ impl LinuxStreamResolver {
                 return Ok(stream);
             }
         }
-        if let Ok(stream) = self.resolve_youtube_ytdlp(track, false, false).await {
+        if let Ok(stream) = self
+            .resolve_youtube_ytdlp(track, false, false, video_id.as_deref())
+            .await
+        {
             tracing::info!(
                 "[sonata:resolver] result=ok method=yt-dlp no-cookies url={} badge={}",
                 redact_stream_url(&stream.url),
@@ -781,28 +789,29 @@ impl LinuxStreamResolver {
         track: &Track,
         use_cookies: bool,
         prefer_fast_start: bool,
+        resolved_video_id: Option<&str>,
     ) -> Result<ResolvedStream> {
-        let mut target_url = match track.source {
-            ProviderSource::YouTubeMusic => {
-                format!("https://music.youtube.com/watch?v={}", track.id)
-            }
-            ProviderSource::Spotify => {
-                let query = format!("{} {}", track.artist, clean_search_title(&track.title));
-                if let Ok(results) = self.core.ytm_client().search_songs(&query).await {
-                    if let Some(best) = pick_best_ytm_match(track, &results) {
-                        format!("https://music.youtube.com/watch?v={}", best.id)
+        let target_url = if let Some(id) = resolved_video_id.filter(|s| !s.trim().is_empty()) {
+            format!("https://music.youtube.com/watch?v={id}")
+        } else {
+            match track.source {
+                ProviderSource::YouTubeMusic => {
+                    format!("https://music.youtube.com/watch?v={}", track.id)
+                }
+                ProviderSource::Spotify => {
+                    let query = format!("{} {}", track.artist, clean_search_title(&track.title));
+                    if let Ok(results) = self.core.ytm_client().search_songs(&query).await {
+                        if let Some(best) = pick_best_ytm_match(track, &results) {
+                            format!("https://music.youtube.com/watch?v={}", best.id)
+                        } else {
+                            format!("ytsearch1:{query} official audio")
+                        }
                     } else {
                         format!("ytsearch1:{query} official audio")
                     }
-                } else {
-                    format!("ytsearch1:{query} official audio")
                 }
             }
         };
-
-        if target_url.is_empty() {
-            target_url = format!("ytsearch1:{} {}", track.artist, track.title);
-        }
 
         tracing::debug!(
             "[sonata:resolver] method=yt-dlp start cookies={} target={}",
@@ -926,6 +935,8 @@ impl LinuxStreamResolver {
     }
 }
 
+static COOKIE_RUN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 async fn copy_cookie_file_private(cookie_file: PathBuf) -> Option<PathBuf> {
     tokio::task::spawn_blocking(move || {
         let bytes = std::fs::read(&cookie_file).ok()?;
@@ -933,8 +944,9 @@ async fn copy_cookie_file_private(cookie_file: PathBuf) -> Option<PathBuf> {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
+        let seq = COOKIE_RUN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let run_copy = cookie_file.with_file_name(format!(
-            "yt_cookies_run_{}_{unique}.txt",
+            "yt_cookies_run_{}_{unique}_{seq}.txt",
             std::process::id()
         ));
         let mut opts = OpenOptions::new();

@@ -8,7 +8,7 @@
 //!    and track reordering with `0o700` private directories, `0o600` temporary sibling files,
 //!    `sync_all`, and atomic rename.
 
-use crate::auth::{create_private_file, ensure_private_dir};
+use crate::auth::{ensure_private_dir, write_private_file_atomic};
 use crate::error::CoreError;
 use crate::paths::CorePaths;
 use crate::providers::jiosaavn::ID_PREFIX as JIOSAAVN_ID_PREFIX;
@@ -18,12 +18,12 @@ use crate::providers::servers::{
 };
 use crate::providers::{Playlist, ProviderSource, Track};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Canonical ID prefix assigned to locally stored personal playlists.
@@ -36,7 +36,6 @@ const SCHEMA_VERSION: u32 = 1;
 const SPOTIFY_ID_PREFIX: &str = "spotify:";
 const DEFAULT_IMPORTED_PLAYLIST_NAME: &str = "Imported Playlist";
 static PLAYLIST_ID_SEQ: AtomicU64 = AtomicU64::new(1);
-static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Returns `true` when `id` belongs to a local file or self-hosted server track (`local:`,
 /// `jellyfin:`, `subsonic:`, `smb:`, or `webdav:`).
@@ -127,6 +126,7 @@ fn format_m3u_uri_line(clean_id: &str) -> String {
         || clean_id.starts_with(SMB_ID_PREFIX)
         || clean_id.starts_with(WEBDAV_ID_PREFIX)
         || clean_id.starts_with(SPOTIFY_ID_PREFIX)
+        || clean_id.starts_with(JIOSAAVN_ID_PREFIX)
         || clean_id.is_empty()
     {
         clean_id.to_string()
@@ -645,6 +645,21 @@ fn generate_playlist_id() -> String {
     format!("{PERSONAL_PLAYLIST_ID_PREFIX}{nanos:x}_{seq}")
 }
 
+static PLAYLIST_PATH_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
+
+fn shared_lock_for_path(path: &Path) -> Arc<Mutex<()>> {
+    let table = PLAYLIST_PATH_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = table.lock().unwrap_or_else(|p| p.into_inner());
+    let key = path.to_path_buf();
+    if let Some(existing) = guard.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    guard.retain(|_, weak| weak.strong_count() > 0);
+    let lock = Arc::new(Mutex::new(()));
+    guard.insert(key, Arc::downgrade(&lock));
+    lock
+}
+
 /// Thread-safe, atomically persisted store for [`PersonalPlaylist`] records.
 #[derive(Debug, Clone)]
 pub struct PersonalPlaylistStore {
@@ -660,10 +675,9 @@ impl PersonalPlaylistStore {
 
     /// Opens a personal playlist store backed by an explicit file path.
     pub fn from_path(path: impl Into<PathBuf>) -> Self {
-        Self {
-            path: path.into(),
-            lock: Arc::new(Mutex::new(())),
-        }
+        let path = path.into();
+        let lock = shared_lock_for_path(&path);
+        Self { path, lock }
     }
 
     /// Returns the backing JSON file path.
@@ -926,25 +940,12 @@ impl PersonalPlaylistStore {
 
         let stem = sanitize_export_filename_stem(name);
         let out_path = dir.join(format!("{stem}.{ext}"));
-        let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = dir.join(format!(".{stem}.{ext}.{}.{seq}.tmp", std::process::id()));
-
-        let write_res = (|| -> std::io::Result<()> {
-            let mut file = create_private_file(&tmp_path)?;
-            file.write_all(payload.as_bytes())?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&tmp_path, &out_path)?;
-            Ok(())
-        })();
-
-        if let Err(err) = write_res {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(CoreError::io(format!(
+        write_private_file_atomic(&out_path, payload.as_bytes()).map_err(|err| {
+            CoreError::io(format!(
                 "failed to export playlist to {}: {err}",
                 out_path.display()
-            )));
-        }
+            ))
+        })?;
 
         Ok(out_path)
     }
@@ -1037,35 +1038,17 @@ impl PersonalPlaylistStore {
             version: SCHEMA_VERSION,
             playlists: playlists.to_vec(),
         };
-        let json = serde_json::to_string_pretty(&payload).map_err(|err| {
+        let mut json = serde_json::to_string_pretty(&payload).map_err(|err| {
             CoreError::internal(format!("failed to serialize personal playlists: {err}"))
         })?;
+        json.push('\n');
 
-        let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let file_name = self
-            .path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("personal_playlists.json");
-        let tmp_path = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
-
-        let write_res = (|| -> std::io::Result<()> {
-            let mut file = create_private_file(&tmp_path)?;
-            file.write_all(json.as_bytes())?;
-            file.write_all(b"\n")?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&tmp_path, &self.path)?;
-            Ok(())
-        })();
-
-        if let Err(err) = write_res {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(CoreError::io(format!(
+        write_private_file_atomic(&self.path, json.as_bytes()).map_err(|err| {
+            CoreError::io(format!(
                 "failed to persist personal playlists {}: {err}",
                 self.path.display()
-            )));
-        }
+            ))
+        })?;
         Ok(())
     }
 }
@@ -1460,6 +1443,28 @@ mod tests {
                 .expect("set len");
         }
         assert!(store.import_from_file(&huge_path).is_err());
+
+        let jio_track = Track {
+            id: "jiosaavn:test_song_1".to_string(),
+            title: "Jio Song".to_string(),
+            artist: "Test Artist".to_string(),
+            album: String::new(),
+            album_id: None,
+            duration_secs: Some(180),
+            thumbnail_url: None,
+            source: ProviderSource::YouTubeMusic,
+            audio_badge: None,
+            set_video_id: None,
+            liked: false,
+            is_explicit: false,
+        };
+        let exported = export_playlist_m3u8("Jio Mix", &[jio_track]);
+        assert!(exported.contains("\njiosaavn:test_song_1\n"));
+        assert!(!exported.contains("watch?v=jiosaavn:"));
+
+        let store_a = PersonalPlaylistStore::new(&paths);
+        let store_b = PersonalPlaylistStore::new(&paths);
+        assert!(Arc::ptr_eq(&store_a.lock, &store_b.lock));
 
         let _ = fs::remove_dir_all(&root);
     }

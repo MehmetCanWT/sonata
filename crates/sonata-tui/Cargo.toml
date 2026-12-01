@@ -20,13 +20,15 @@ ratatui.workspace = true
 ratatui-image.workspace = true
 reqwest.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 sonata-core = { path = "../sonata-core" }
 sonata-runtime = { path = "../sonata-runtime" }
 tachyonfx.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 toml.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 mpris-server.workspace = true

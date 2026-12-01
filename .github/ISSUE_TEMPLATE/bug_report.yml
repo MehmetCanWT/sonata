@@ -18,7 +18,8 @@ body:
     id: version
     attributes:
       label: Sonata Version
-      placeholder: "e.g. v1.0.6"
+      description: Check Desktop Settings → About, run `sonata --version`, or inspect Android App Info.
+      placeholder: "vX.Y.Z (or commit SHA)"
     validations:
       required: true
 

@@ -66,8 +66,11 @@ mod linux_impl {
         }
     }
 
-    fn secs_to_time(secs: f64) -> Time {
-        let micros = (secs.max(0.0) * 1_000_000.0).round() as i64;
+    pub(super) fn secs_to_time(secs: f64) -> Time {
+        if !secs.is_finite() || secs <= 0.0 {
+            return Time::from_micros(0);
+        }
+        let micros = (secs * 1_000_000.0).min(i64::MAX as f64).round() as i64;
         Time::from_micros(micros)
     }
 
@@ -311,7 +314,21 @@ mod linux_impl {
                                     .art_path
                                     .as_deref()
                                     .and_then(local_art_url)
-                                    .or_else(|| track.and_then(|t| t.thumbnail_url.clone()));
+                                    .or_else(|| {
+                                        track.and_then(|t| {
+                                            if t.is_local() || t.is_self_hosted() {
+                                                return None;
+                                            }
+                                            t.thumbnail_url.as_deref().and_then(|u| {
+                                                let trimmed = u.trim();
+                                                (!trimmed.starts_with("http://")
+                                                    && !sonata_core::redaction::url_has_sensitive_auth(
+                                                        trimmed,
+                                                    ))
+                                                .then(|| trimmed.to_string())
+                                            })
+                                        })
+                                    });
                                 let motion_art_url = snap
                                     .motion_cover_path
                                     .as_deref()
@@ -437,5 +454,14 @@ mod tests {
                 .and_then(|v| <&str>::try_from(v).ok()),
             Some("file:///tmp/motion.mp4")
         );
+    }
+
+    #[test]
+    fn secs_to_time_handles_non_finite_and_negative_values() {
+        use mpris_server::Time;
+        assert_eq!(secs_to_time(f64::NAN), Time::from_micros(0));
+        assert_eq!(secs_to_time(f64::INFINITY), Time::from_micros(0));
+        assert_eq!(secs_to_time(-12.5), Time::from_micros(0));
+        assert_eq!(secs_to_time(1.5), Time::from_micros(1_500_000));
     }
 }

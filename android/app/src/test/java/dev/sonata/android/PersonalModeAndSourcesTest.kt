@@ -34,6 +34,7 @@ import java.io.InputStreamReader
 import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import dev.sonata.android.ui.i18n.EnglishSourcesStrings
@@ -846,5 +847,179 @@ class PersonalModeAndSourcesTest {
             runCatching { server.close() }
             serverThread.join(2_000L)
         }
+    }
+
+    @Test
+    fun `streamChunkedHttpRanges rejects HTTP 200 and mismatched Content-Range when position is nonzero`() = runTest {
+        val part1 = "ABCD".toByteArray(StandardCharsets.UTF_8)
+        val part2 = "EFGH".toByteArray(StandardCharsets.UTF_8)
+        val server = ServerSocket(0)
+        val requestCount = AtomicInteger(0)
+        val mismatchMode = AtomicBoolean(false)
+        val serverThread = thread(isDaemon = true) {
+            while (!server.isClosed) {
+                val socket = runCatching { server.accept() }.getOrNull() ?: break
+                socket.use { s ->
+                    val reader = BufferedReader(InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII))
+                    reader.readLine()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                    }
+                    val idx = requestCount.getAndIncrement()
+                    val out = s.getOutputStream()
+                    if (idx == 0) {
+                        out.write(
+                            (
+                                "HTTP/1.1 206 Partial Content\r\n" +
+                                    "Content-Range: bytes 0-3/8\r\n" +
+                                    "Content-Length: ${part1.size}\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(StandardCharsets.US_ASCII),
+                        )
+                        out.write(part1)
+                    } else if (mismatchMode.get()) {
+                        out.write(
+                            (
+                                "HTTP/1.1 206 Partial Content\r\n" +
+                                    "Content-Range: bytes 0-3/8\r\n" +
+                                    "Content-Length: ${part2.size}\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(StandardCharsets.US_ASCII),
+                        )
+                        out.write(part2)
+                    } else {
+                        out.write(
+                            (
+                                "HTTP/1.1 200 OK\r\n" +
+                                    "Content-Length: ${part1.size + part2.size}\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(StandardCharsets.US_ASCII),
+                        )
+                        out.write(part1 + part2)
+                    }
+                    out.flush()
+                }
+            }
+        }
+        try {
+            val dm = SonataDownloadManager(FakePreferencesContext())
+            val url = "http://127.0.0.1:${server.localPort}/audio"
+
+            // Chunk 2 returning 200 OK must throw instead of appending full stream onto existing bytes.
+            val out200 = ByteArrayOutputStream()
+            var threw200 = false
+            try {
+                dm.streamChunkedHttpRanges(
+                    streamUrl = url,
+                    parsedUri = null,
+                    knownTotal = 8L,
+                    chunkSize = 4L,
+                    output = out200,
+                    headers = emptyMap(),
+                    cancelFlag = AtomicBoolean(false),
+                    onProgress = { _, _ -> },
+                )
+            } catch (e: IOException) {
+                threw200 = e.message?.contains("Expected HTTP 206") == true
+            }
+            assertTrue("Expected IOException when non-zero range returns 200 OK", threw200)
+            assertEquals("ABCD", out200.toString("UTF-8"))
+
+            // Chunk 2 returning 206 with mismatched Content-Range start must also throw.
+            requestCount.set(0)
+            mismatchMode.set(true)
+            val outMismatch = ByteArrayOutputStream()
+            var threwMismatch = false
+            try {
+                dm.streamChunkedHttpRanges(
+                    streamUrl = url,
+                    parsedUri = null,
+                    knownTotal = 8L,
+                    chunkSize = 4L,
+                    output = outMismatch,
+                    headers = emptyMap(),
+                    cancelFlag = AtomicBoolean(false),
+                    onProgress = { _, _ -> },
+                )
+            } catch (e: IOException) {
+                threwMismatch = e.message?.contains("Unexpected Content-Range start") == true
+            }
+            assertTrue("Expected IOException on mismatched Content-Range start", threwMismatch)
+        } finally {
+            runCatching { server.close() }
+            serverThread.join(2_000L)
+        }
+    }
+
+    @Test
+    fun `mergeDownloadedTrackRecord preserves companion offline video metadata on audio re-download`() {
+        val dm = SonataDownloadManager(FakePreferencesContext())
+        val existing = dev.sonata.android.data.DownloadedTrackRecord(
+            videoId = "test-track-1",
+            title = "Test Song",
+            artist = "Test Artist",
+            album = "Test Album",
+            durationSecs = 180L,
+            coverUrl = "https://example.com/c.jpg",
+            localUri = "file:///data/old.m4a",
+            fileSizeBytes = 1_000L,
+            downloadedAtMs = 100L,
+            codec = "AAC",
+            localVideoUri = "file:///data/video.mp4",
+            localVideoAudioUri = "file:///data/video_audio.m4a",
+            videoQualityLabel = "720p",
+            videoQualityHeight = 720,
+            videoFileSizeBytes = 5_000L,
+        )
+        val incoming = existing.copy(
+            localUri = "file:///data/new.opus",
+            fileSizeBytes = 2_000L,
+            downloadedAtMs = 200L,
+            codec = "OPUS",
+            localVideoUri = null,
+            localVideoAudioUri = null,
+            videoQualityLabel = null,
+            videoQualityHeight = 0,
+            videoFileSizeBytes = 0L,
+        )
+        val merged = dm.mergeDownloadedTrackRecord(existing, incoming)
+        assertEquals("file:///data/new.opus", merged.localUri)
+        assertEquals("file:///data/video.mp4", merged.localVideoUri)
+        assertEquals("file:///data/video_audio.m4a", merged.localVideoAudioUri)
+        assertEquals("720p", merged.videoQualityLabel)
+        assertEquals(720, merged.videoQualityHeight)
+        assertEquals(5_000L, merged.videoFileSizeBytes)
+    }
+
+    @Test
+    fun `downloadTrack and downloadCompanionVideo release active slot on failure`() = runTest {
+        val dm = SonataDownloadManager(FakePreferencesContext())
+        val input = dev.sonata.android.data.DownloadedTrackInput(
+            videoId = "test-track-slot-1",
+            title = "Test Song",
+            artist = "Test Artist",
+        )
+        val firstAudio = dm.downloadTrack(
+            track = input,
+            streamUrl = "ftp://invalid.local/test.mp3",
+            exportToMusic = false,
+        )
+        assertTrue(firstAudio.isFailure)
+        // Slot must be released so a subsequent attempt is not rejected as "already in progress".
+        assertTrue(dm.tryAcquireDownloadSlot("audio:${input.videoId}"))
+        dm.releaseDownloadSlot("audio:${input.videoId}")
+
+        val firstVideo = dm.downloadCompanionVideo(
+            track = input,
+            videoUrl = "ftp://invalid.local/video.mp4",
+            videoMimeHint = "video/mp4",
+            audioUrl = null,
+            qualityLabel = "720p",
+            qualityHeight = 720,
+        )
+        assertTrue(firstVideo.isFailure)
+        assertTrue(dm.tryAcquireDownloadSlot("video:${input.videoId}"))
+        dm.releaseDownloadSlot("video:${input.videoId}")
     }
 }

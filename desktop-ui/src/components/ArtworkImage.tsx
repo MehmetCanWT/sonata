@@ -4,6 +4,7 @@ import { resolveArtworkSrc } from "@/lib/ipc";
 import { cn } from "@/lib/utils";
 
 const MAX_MOTION_BLOB_CACHE = 2;
+const MAX_MOTION_BLOB_BYTES = 64 * 1024 * 1024;
 const motionBlobCache = new Map<string, string>();
 
 export function evictInactiveMotionBlobs(keepKey?: string) {
@@ -73,6 +74,11 @@ export function ArtworkImage({
   const [videoFailed, setVideoFailed] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stallTimerRef = useRef<number | null>(null);
+  const errorAbortRef = useRef<AbortController | null>(null);
+  const activeMotionUrlRef = useRef<string | undefined>(directMotionUrl);
+  activeMotionUrlRef.current = directMotionUrl;
+  const videoSrcRef = useRef<string | undefined>(videoSrc);
+  videoSrcRef.current = videoSrc;
 
   useEffect(() => {
     setFailed(false);
@@ -93,7 +99,9 @@ export function ArtworkImage({
     const cached = getCachedMotionBlob(directMotionUrl);
     if (cached) {
       setVideoSrc(cached);
-      setVideoReady(false);
+      if (videoSrcRef.current !== cached || (videoRef.current?.readyState ?? 0) < 2) {
+        setVideoReady(false);
+      }
       setUsedBlobFallback(true);
       setVideoFailed(false);
       return;
@@ -114,17 +122,23 @@ export function ArtworkImage({
       )
         .then((res) => {
           if (!res.ok) throw new Error(`Motion artwork HTTP ${res.status}`);
+          const contentLength = Number(res.headers.get("content-length"));
+          if (Number.isFinite(contentLength) && contentLength > MAX_MOTION_BLOB_BYTES) {
+            throw new Error("Motion artwork too large");
+          }
           return res.arrayBuffer();
         })
         .then((buf) => {
           if (cancelled) return;
+          if (buf.byteLength > MAX_MOTION_BLOB_BYTES) {
+            throw new Error("Motion artwork too large");
+          }
           const blobUrl = URL.createObjectURL(new Blob([buf], { type: "video/mp4" }));
           setCachedMotionBlob(directMotionUrl, blobUrl);
           setVideoSrc(blobUrl);
         })
         .catch(() => {
           if (cancelled) return;
-          setUsedBlobFallback(false);
           setVideoSrc(directMotionUrl);
         });
     } else {
@@ -135,6 +149,8 @@ export function ArtworkImage({
     return () => {
       cancelled = true;
       controller?.abort();
+      errorAbortRef.current?.abort();
+      errorAbortRef.current = null;
       if (stallTimerRef.current !== null) {
         window.clearTimeout(stallTimerRef.current);
         stallTimerRef.current = null;
@@ -199,19 +215,36 @@ export function ArtworkImage({
       setVideoReady(false);
       return;
     }
+    const targetUrl = directMotionUrl;
+    errorAbortRef.current?.abort();
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    errorAbortRef.current = controller;
     setUsedBlobFallback(true);
     setVideoReady(false);
-    void fetch(directMotionUrl)
+    void fetch(targetUrl, controller ? { signal: controller.signal } : undefined)
       .then((res) => {
         if (!res.ok) throw new Error(`Motion artwork HTTP ${res.status}`);
+        const contentLength = Number(res.headers.get("content-length"));
+        if (Number.isFinite(contentLength) && contentLength > MAX_MOTION_BLOB_BYTES) {
+          throw new Error("Motion artwork too large");
+        }
         return res.arrayBuffer();
       })
       .then((buf) => {
+        if (controller?.signal.aborted || activeMotionUrlRef.current !== targetUrl) {
+          return;
+        }
+        if (buf.byteLength > MAX_MOTION_BLOB_BYTES) {
+          throw new Error("Motion artwork too large");
+        }
         const blobUrl = URL.createObjectURL(new Blob([buf], { type: "video/mp4" }));
-        setCachedMotionBlob(directMotionUrl, blobUrl);
+        setCachedMotionBlob(targetUrl, blobUrl);
         setVideoSrc(blobUrl);
       })
       .catch(() => {
+        if (controller?.signal.aborted || activeMotionUrlRef.current !== targetUrl) {
+          return;
+        }
         setVideoFailed(true);
       });
   };

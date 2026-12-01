@@ -39,6 +39,7 @@ use sonata_runtime::player::mpv::is_bit_transparent_dsp;
 use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry, MixingState};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -148,6 +149,7 @@ pub enum BackendCmd {
     ToggleHiFi,
     ToggleJioSaavn,
     TogglePersonalOnlyMode,
+    SetAutoDownloadLiked(bool),
     ToggleLocalMusicEnabled,
     AddLocalMusicDir(PathBuf),
     RemoveLocalMusicDir(PathBuf),
@@ -196,7 +198,21 @@ pub enum BackendCmd {
     EditPlaylist {
         playlist_id: String,
         title: Option<String>,
+        description: Option<String>,
+        privacy: Option<String>,
         cover_path: Option<PathBuf>,
+        cover_base64: Option<String>,
+        cover_mime: Option<String>,
+    },
+    ReorderPlaylistTrack {
+        playlist_id: String,
+        from_index: usize,
+        to_index: usize,
+    },
+    ReorderPersonalPlaylistTrack {
+        playlist_id: String,
+        from_index: usize,
+        to_index: usize,
     },
     AddTrackToPlaylist {
         track: Track,
@@ -337,9 +353,36 @@ pub struct ScrobbleUiStatus {
     pub last_error: Option<String>,
 }
 
+/// Per-slice monotonic revision counters embedded in [`DesktopSnapshot`] so IPC subscribers
+/// only serialize and transmit slices that changed since the previous emission.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct SnapshotRevisions {
+    pub config: u64,
+    pub status: u64,
+    pub auth: u64,
+    pub playlists: u64,
+    pub home: u64,
+    pub explore: u64,
+    pub radio: u64,
+    pub history: u64,
+    pub search: u64,
+    pub detail: u64,
+    pub liked: u64,
+    pub queue: u64,
+    pub playback: u64,
+    pub audio: u64,
+    pub lyrics: u64,
+    pub downloads: u64,
+    pub servers: u64,
+    pub local: u64,
+    pub stats: u64,
+    pub connect: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct DesktopSnapshot {
     pub snapshot_revision: u64,
+    pub revisions: SnapshotRevisions,
     pub config: AppConfig,
     pub active_nav: NavTarget,
     pub status_line: String,
@@ -426,6 +469,7 @@ pub struct DesktopSnapshot {
     pub checking_updates: bool,
     pub downloaded_tracks: Vec<DownloadedTrack>,
     pub downloaded_collections: Vec<DownloadedCollection>,
+    pub synced_collection_ids: HashSet<String>,
     pub downloaded_track_ids: HashSet<String>,
     pub downloading_track_ids: HashSet<String>,
     pub downloads_total_bytes: u64,
@@ -582,29 +626,28 @@ fn is_malformed_local_or_smb_id(track_id: &str) -> bool {
     false
 }
 
-/// Validates a track ID received from a remote Sonata Connect `TransferQueue` request.
-pub fn is_safe_transfer_track_id(
+/// Validates a track ID received from a remote Sonata Connect `TransferQueue` request
+/// against pre-canonicalized local roots.
+pub fn is_safe_transfer_track_id_with_canon_roots(
     track_id: &str,
     personal_only_mode: bool,
-    local_roots: &[PathBuf],
+    canon_local_roots: &[PathBuf],
     server_profiles: &[ServerProfile],
 ) -> bool {
     if track_id.is_empty() || is_malformed_local_or_smb_id(track_id) {
         return false;
     }
     if let Some(rest) = track_id.strip_prefix("local:") {
-        if personal_only_mode || local_roots.is_empty() {
+        if personal_only_mode || canon_local_roots.is_empty() {
             return false;
         }
         let decoded = percent_decode_lossy(rest);
         let Ok(canon_target) = std::fs::canonicalize(&decoded) else {
             return false;
         };
-        return local_roots.iter().any(|root| {
-            std::fs::canonicalize(root)
-                .map(|canon_root| canon_target.starts_with(&canon_root))
-                .unwrap_or(false)
-        });
+        return canon_local_roots
+            .iter()
+            .any(|canon_root| canon_target.starts_with(canon_root));
     }
     if let Some(rest) = track_id.strip_prefix("smb:") {
         if personal_only_mode {
@@ -697,10 +740,20 @@ pub fn format_server_speed_badge(report: &ServerSpeedTestReport) -> String {
     format_server_speed_badge_for(report, sonata_runtime::i18n::AppLanguage::En)
 }
 
-impl DesktopSnapshot {
-    pub fn current_track(&self) -> Option<&Track> {
-        self.current_index.and_then(|idx| self.queue.get(idx))
+/// Returns a safe HTTPS artwork URL for external metadata sinks (MPRIS, SMTC, `now_playing.json`).
+/// Self-hosted tracks, cleartext `http://` URLs, private hosts, and URLs with auth params are suppressed.
+pub fn sanitize_external_art_fallback(track: &sonata_core::providers::Track) -> Option<String> {
+    if track.is_self_hosted() {
+        return None;
     }
+    let raw = track.thumbnail_url.as_deref()?.trim();
+    if raw.is_empty()
+        || !sonata_core::motion::is_safe_public_https_url(raw)
+        || sonata_core::redaction::url_has_sensitive_auth(raw)
+    {
+        return None;
+    }
+    Some(raw.to_string())
 }
 
 #[derive(Clone)]
@@ -708,6 +761,7 @@ pub struct BackendHandle {
     pub(super) cmd_tx: mpsc::UnboundedSender<BackendCmd>,
     pub(super) snap_rx: watch::Receiver<Arc<DesktopSnapshot>>,
     pub(super) progress_rx: watch::Receiver<(f64, f64)>,
+    pub(super) shutdown_completed: Arc<AtomicBool>,
 }
 
 impl BackendHandle {
@@ -728,11 +782,21 @@ impl BackendHandle {
     }
 
     pub fn shutdown_sync(&self) {
+        if self.shutdown_completed.load(Ordering::Acquire) {
+            return;
+        }
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         if self.cmd_tx.send(BackendCmd::Shutdown(tx)).is_ok() {
-            if let Err(err) = rx.recv_timeout(Duration::from_secs(2)) {
-                tracing::warn!(?err, "backend shutdown timed out");
+            match rx.recv_timeout(Duration::from_secs(4)) {
+                Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    self.shutdown_completed.store(true, Ordering::Release);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    tracing::warn!("backend shutdown timed out");
+                }
             }
+        } else {
+            self.shutdown_completed.store(true, Ordering::Release);
         }
     }
 }
@@ -749,16 +813,21 @@ pub(super) enum InternalEvent {
         error: Option<String>,
     },
     AccountRefreshed {
+        req_id: u64,
         profile: Option<YtAccountProfile>,
         avatar_path: Option<PathBuf>,
         ytm_playlists: Vec<Playlist>,
     },
     LikeMutationFinished {
+        track: Track,
         track_id: String,
         title: String,
         target_liked: bool,
         vllm_restore: Option<(usize, Track)>,
         error: Option<String>,
+    },
+    LikedPlaylistFetched {
+        tracks: Vec<Track>,
     },
     HomeLoaded {
         req_id: u64,
@@ -778,6 +847,7 @@ pub(super) enum InternalEvent {
         shelves: Vec<HomeShelf>,
     },
     LibraryExtrasLoaded {
+        req_id: u64,
         albums: Vec<HomeCard>,
         artists: Vec<HomeCard>,
     },
@@ -785,7 +855,10 @@ pub(super) enum InternalEvent {
         req_id: u64,
         shelves: Vec<HomeShelf>,
     },
-    HistoryLoaded(Vec<Track>),
+    HistoryLoaded {
+        req_id: u64,
+        tracks: Vec<Track>,
+    },
     RadioQueueReady {
         tracks: Vec<Track>,
         label: String,
@@ -798,7 +871,10 @@ pub(super) enum InternalEvent {
         seed_key: String,
         tracks: Vec<Track>,
     },
-    ArtistResolveFallback(String),
+    ArtistResolveFallback {
+        req_id: u64,
+        query: String,
+    },
     AlbumDetailLoaded {
         req_id: u64,
         album: Option<AlbumDetail>,
@@ -877,25 +953,62 @@ pub(super) enum InternalEvent {
         track_id: String,
         path: PathBuf,
     },
+    AnimatedArtworkMissing {
+        play_seq: u64,
+        track_id: String,
+    },
     PlaylistCreated(Playlist),
     PlaylistUpdated {
         playlist_id: String,
         title: Option<String>,
         cover_updated: bool,
     },
+    PlaylistTrackRemoveFailed {
+        playlist_id: String,
+        index: usize,
+        track: Track,
+        error: String,
+    },
+    PlaylistTrackReorderFailed {
+        playlist_id: String,
+        previous_tracks: Vec<Track>,
+        error: String,
+    },
+    AlbumSaveFailed {
+        album_id: String,
+        revert_saved: bool,
+        error: String,
+    },
+    PlaylistSaveFailed {
+        playlist_id: String,
+        revert_save: bool,
+        previous_entry: Option<Playlist>,
+        error: String,
+    },
     UpdateChecked(UpdateCheckResult),
     UpdateCheckFailed(String),
     DownloadsLoaded {
         tracks: Vec<DownloadedTrack>,
         collections: Vec<DownloadedCollection>,
+        synced_collection_ids: HashSet<String>,
         total_bytes: u64,
+    },
+    PlaylistTrackAddedToSynced {
+        playlist_id: String,
+        track: Track,
+    },
+    PlaylistTrackRemovedFromSynced {
+        playlist_id: String,
+        track_id: String,
     },
     TrackDownloadFinished {
         track_id: String,
         title: String,
         result: Result<(), String>,
+        refresh_after: bool,
     },
     CollectionDownloadFinished {
+        collection_id: Option<String>,
         title: String,
         saved: usize,
         errors: usize,
@@ -1252,16 +1365,25 @@ pub fn filter_transfer_tracks(
     if tracks.is_empty() {
         return None;
     }
+    let has_local = tracks.iter().any(|t| t.id.starts_with("local:"));
+    let canon_roots: Vec<PathBuf> = if has_local && !personal_only_mode {
+        local_roots
+            .iter()
+            .filter_map(|root| std::fs::canonicalize(root).ok())
+            .collect()
+    } else {
+        Vec::new()
+    };
     let target_id = tracks.get(start_index).map(|t| t.id.clone());
     let filtered: Vec<Track> = tracks
         .into_iter()
         .filter(|t| {
-            is_safe_transfer_track_id(&t.id, personal_only_mode, local_roots, server_profiles)
-                && can_play_track_in_mode(
-                    t,
-                    personal_only_mode,
-                    downloaded_track_ids.contains(&t.id),
-                )
+            is_safe_transfer_track_id_with_canon_roots(
+                &t.id,
+                personal_only_mode,
+                &canon_roots,
+                server_profiles,
+            ) && can_play_track_in_mode(t, personal_only_mode, downloaded_track_ids.contains(&t.id))
         })
         .collect();
     if filtered.is_empty() {
@@ -1608,6 +1730,7 @@ mod tests {
         let cfg = AppConfig::default();
         DesktopSnapshot {
             snapshot_revision: 0,
+            revisions: SnapshotRevisions::default(),
             config: cfg,
             active_nav: NavTarget::Home,
             status_line: String::new(),
@@ -1694,6 +1817,7 @@ mod tests {
             checking_updates: false,
             downloaded_tracks: Vec::new(),
             downloaded_collections: Vec::new(),
+            synced_collection_ids: HashSet::new(),
             downloaded_track_ids: HashSet::new(),
             downloading_track_ids: HashSet::new(),
             downloads_total_bytes: 0,

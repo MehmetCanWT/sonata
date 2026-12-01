@@ -105,11 +105,20 @@ fn render_tracks_table(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     )
     .bottom_margin(1);
 
+    let (vis_start, vis_end) = visible_track_window(
+        app.visible_tracks.len(),
+        app.track_table_state.offset(),
+        app.track_table_state.selected(),
+        area.height as usize,
+    );
     let rows: Vec<Row> = app
         .visible_tracks
         .iter()
         .enumerate()
         .map(|(idx, track)| {
+            if idx < vis_start || idx >= vis_end {
+                return Row::default();
+            }
             let is_playing = current_id == Some(track.id.as_str());
             let num: Cow<'static, str> = if is_playing {
                 Cow::Borrowed("▶")
@@ -201,4 +210,49 @@ fn render_tracks_table(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     );
 
     frame.render_stateful_widget(table, area, &mut app.track_table_state);
+}
+
+fn visible_track_window(
+    total: usize,
+    offset: usize,
+    selected: Option<usize>,
+    viewport_height: usize,
+) -> (usize, usize) {
+    if total == 0 {
+        return (0, 0);
+    }
+    let window = viewport_height.saturating_add(8).max(1);
+    let mut start = offset.min(total.saturating_sub(1));
+    if let Some(sel) = selected.map(|s| s.min(total.saturating_sub(1))) {
+        let visible_rows = viewport_height.saturating_sub(4).max(1);
+        if sel < start {
+            start = sel;
+        } else if sel >= start.saturating_add(visible_rows) {
+            start = sel.saturating_add(1).saturating_sub(visible_rows);
+        }
+    }
+    let end = start.saturating_add(window).min(total);
+    (start, end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::visible_track_window;
+
+    #[test]
+    fn visible_track_window_projects_selected_jumps_without_blank_rows() {
+        assert_eq!(visible_track_window(0, 0, None, 30), (0, 0));
+
+        // Jump to bottom (`G`) when Ratatui offset is still at 0.
+        let (start, end) = visible_track_window(1000, 0, Some(999), 24);
+        assert!(start <= 999 && 999 < end);
+
+        // Jump to top (`g`) when Ratatui offset is still at 500.
+        let (start_top, end_top) = visible_track_window(1000, 500, Some(0), 24);
+        assert_eq!(start_top, 0);
+        assert!(end_top >= 24);
+
+        // Normal scroll keeps offset window.
+        assert_eq!(visible_track_window(100, 10, Some(15), 24), (10, 42));
+    }
 }

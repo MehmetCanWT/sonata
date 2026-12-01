@@ -210,4 +210,48 @@ class JioSaavnAndMediaTest {
         assertTrue(firstFallback in MoodTheme.entries)
         assertNotEquals(firstFallback, secondFallback)
     }
+
+    @Test
+    fun canvasResolverResolvesDistinctTracksConcurrentlyWithoutGlobalLock() = runTest {
+        val gateway = FakeSonataEngineGateway()
+        val firstStarted = CompletableDeferred<Unit>()
+        val firstGate = CompletableDeferred<AndroidMotionMedia?>()
+        gateway.motionMediaHandler = { track, _, _ ->
+            if (track.id == "vid_slow") {
+                firstStarted.complete(Unit)
+                firstGate.await()
+            } else {
+                AndroidMotionMedia(
+                    url = "https://mvod.itunes.apple.com/fast.m3u8",
+                    fallbackUrl = null,
+                    portraitUrl = null,
+                    isHls = true,
+                    source = "Apple Music",
+                )
+            }
+        }
+
+        val slowJob = launch {
+            CanvasResolver.resolve(
+                videoId = "vid_slow",
+                title = "Slow Track",
+                artist = "Test Artist",
+                album = "Test Album",
+                gateway = gateway,
+            )
+        }
+        firstStarted.await()
+
+        val fastResult = CanvasResolver.resolve(
+            videoId = "vid_fast",
+            title = "Fast Track",
+            artist = "Test Artist",
+            album = "Test Album",
+            gateway = gateway,
+        )
+        assertEquals("https://mvod.itunes.apple.com/fast.m3u8", fastResult?.url)
+
+        firstGate.complete(null)
+        slowJob.join()
+    }
 }

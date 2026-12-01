@@ -221,8 +221,20 @@ pub fn synthesize_loopmix_tail(
     };
     let xfade_frames = raw_xfade.min(loop_frames / 2);
     let stride = loop_frames - xfade_frames;
-    let total_out_frames = xfade_frames + reps * stride;
-    let mut out = vec![0.0f32; total_out_frames * channels];
+    const MAX_LOOPMIX_SAMPLES: usize = 44_100 * 60 * 2;
+    let Some(rep_stride) = reps.checked_mul(stride) else {
+        return Vec::new();
+    };
+    let Some(total_out_frames) = xfade_frames.checked_add(rep_stride) else {
+        return Vec::new();
+    };
+    let Some(total_samples) = total_out_frames.checked_mul(channels) else {
+        return Vec::new();
+    };
+    if total_samples > MAX_LOOPMIX_SAMPLES {
+        return Vec::new();
+    }
+    let mut out = vec![0.0f32; total_samples];
 
     for rep in 0..reps {
         let dst_frame_start = rep * stride;
@@ -386,5 +398,12 @@ mod tests {
             max_delta < 0.02,
             "expected click-free seam transitions, max sample delta was {max_delta}"
         );
+    }
+
+    #[test]
+    fn synthesize_loopmix_tail_guards_excessive_repeat_allocations() {
+        let pcm = vec![0.1f32; 44_100 * 10 * 2];
+        let out = synthesize_loopmix_tail(&pcm, 2, 44_100, 0, 44_100 * 10, 200, 15.0);
+        assert!(out.is_empty());
     }
 }

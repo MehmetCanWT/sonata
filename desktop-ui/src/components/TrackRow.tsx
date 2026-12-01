@@ -1,7 +1,10 @@
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   Disc3,
   Download,
+  GripVertical,
   Heart,
   ListPlus,
   MoreHorizontal,
@@ -11,6 +14,7 @@ import {
   Trash2,
   User,
 } from "lucide-react";
+import { type DragEvent, memo } from "react";
 import { ArtworkImage } from "@/components/ArtworkImage";
 import {
   ContextMenu,
@@ -28,7 +32,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { getStrings } from "@/lib/i18n";
 import { cn, formatDuration } from "@/lib/utils";
-import { useSonataStore } from "@/store/useSonataStore";
+import {
+  isTrackDownloadedInStore,
+  isTrackLikedInStore,
+  useSonataStore,
+} from "@/store/useSonataStore";
 import type { Track } from "@/types/sonata";
 
 interface TrackRowProps {
@@ -39,9 +47,19 @@ interface TrackRowProps {
   showCover?: boolean;
   showAlbum?: boolean;
   removableFromPlaylist?: boolean;
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
+  draggable?: boolean;
+  isDropTarget?: boolean;
+  onDragStart?: () => void;
+  onDragOver?: (e: DragEvent<HTMLDivElement>) => void;
+  onDrop?: () => void;
+  onDragEnd?: () => void;
 }
 
-export function TrackRow({
+export const TrackRow = memo(function TrackRow({
   track,
   index,
   playlistIndex = index,
@@ -49,17 +67,28 @@ export function TrackRow({
   showCover = false,
   showAlbum = false,
   removableFromPlaylist = false,
+  canMoveUp = false,
+  canMoveDown = false,
+  onMoveUp,
+  onMoveDown,
+  draggable = false,
+  isDropTarget = false,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd,
 }: TrackRowProps) {
-  const snapshot = useSonataStore((s) => s.snapshot);
+  const language = useSonataStore((s) => s.snapshot.config.language);
+  const isPlaying = useSonataStore((s) => {
+    const idx = s.snapshot.current_index;
+    return idx != null && s.snapshot.queue[idx]?.id === track.id;
+  });
+  const isLiked = useSonataStore((s) => isTrackLikedInStore(s, track.id));
+  const isDownloaded = useSonataStore((s) => isTrackDownloadedInStore(s, track.id));
   const dispatch = useSonataStore((s) => s.dispatch);
   const setModal = useSonataStore((s) => s.setModal);
 
-  const t = getStrings(snapshot.config.language);
-  const currentTrack =
-    snapshot.current_index != null ? snapshot.queue[snapshot.current_index] : undefined;
-  const isPlaying = currentTrack?.id === track.id;
-  const isLiked = snapshot.liked_track_ids.includes(track.id);
-  const isDownloaded = snapshot.downloaded_track_ids.includes(track.id);
+  const t = getStrings(language);
 
   const handlePlay = () => {
     void dispatch({
@@ -131,6 +160,23 @@ export function TrackRow({
           {t.download}
         </MenuItemComp>
       )}
+      {(canMoveUp || canMoveDown) && (
+        <>
+          <SepComp />
+          {canMoveUp && onMoveUp && (
+            <MenuItemComp onSelect={onMoveUp}>
+              <ArrowUp className="h-3.5 w-3.5" />
+              {t.moveTrackUp}
+            </MenuItemComp>
+          )}
+          {canMoveDown && onMoveDown && (
+            <MenuItemComp onSelect={onMoveDown}>
+              <ArrowDown className="h-3.5 w-3.5" />
+              {t.moveTrackDown}
+            </MenuItemComp>
+          )}
+        </>
+      )}
       {removableFromPlaylist && (
         <MenuItemComp
           onSelect={() =>
@@ -148,12 +194,27 @@ export function TrackRow({
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <div
+          draggable={draggable}
+          onDragStart={onDragStart}
+          onDragOver={onDragOver}
+          onDrop={onDrop}
+          onDragEnd={onDragEnd}
           onDoubleClick={handlePlay}
           className={cn(
             "group flex items-center gap-3 border-b border-[var(--border-hairline)] px-3 py-2.5 text-sm transition-colors hover:bg-[var(--bg-elevated)]/70",
             isPlaying && "bg-[var(--bg-elevated)]",
+            isDropTarget && "border-t-2 border-t-[var(--accent)]",
           )}
         >
+          {draggable && (
+            <span
+              title={t.dragToReorder}
+              aria-label={t.dragToReorder}
+              className="flex h-6 w-4 shrink-0 cursor-grab items-center justify-center text-[var(--ink-muted)] opacity-50 group-hover:opacity-100 active:cursor-grabbing"
+            >
+              <GripVertical className="h-3.5 w-3.5" />
+            </span>
+          )}
           {/* Index / Hover Play */}
           <button
             type="button"
@@ -245,4 +306,4 @@ export function TrackRow({
       </ContextMenuContent>
     </ContextMenu>
   );
-}
+});

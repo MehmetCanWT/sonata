@@ -11,12 +11,16 @@
 use crate::paths::CorePaths;
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static PRIVATE_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Creates `path` and enforces `0o700` permissions on Unix at directory creation time.
 pub fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
@@ -52,20 +56,70 @@ pub fn create_private_file(path: &Path) -> std::io::Result<fs::File> {
     Ok(file)
 }
 
-/// Writes secret bytes into a `0o600` file and syncs it to disk.
-pub fn write_private_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
-    let mut file = create_private_file(path)?;
-    file.write_all(content)?;
-    file.sync_all()?;
-    Ok(())
+/// Atomically writes secret bytes into a `0o600` file via a unique sibling temp file (`0o700` dir).
+pub fn write_private_file_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        ensure_private_dir(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("private");
+    let seq = PRIVATE_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let rand_suffix = crate::connect::generate_request_id();
+    let tmp_path = path.with_file_name(format!(
+        ".{file_name}.{}.{seq}.{rand_suffix}.tmp",
+        std::process::id()
+    ));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut file = opts.open(&tmp_path)?;
+        #[cfg(unix)]
+        {
+            fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(content)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
 }
 
-#[derive(Debug, Clone, Default)]
+/// Alias for [`write_private_file_atomic`] kept for existing callers.
+pub fn write_private_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    write_private_file_atomic(path, content)
+}
+
+#[derive(Clone, Default)]
 pub struct ExtractedCookies {
     pub browser_name: Option<String>,
     pub ytm_cookies: HashMap<String, String>,
     pub spotify_sp_dc: Option<String>,
     pub netscape_file: Option<PathBuf>,
+}
+
+impl fmt::Debug for ExtractedCookies {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExtractedCookies")
+            .field("browser_name", &self.browser_name)
+            .field("ytm_cookie_count", &self.ytm_cookies.len())
+            .field(
+                "has_spotify_sp_dc",
+                &self.spotify_sp_dc.as_deref().is_some_and(|s| !s.is_empty()),
+            )
+            .field("netscape_file", &self.netscape_file)
+            .finish()
+    }
 }
 
 impl ExtractedCookies {
@@ -148,23 +202,7 @@ impl ExtractedCookies {
         let Some(header) = self.ytm_cookie_header() else {
             return Ok(());
         };
-        ensure_private_dir(&paths.config_dir)?;
-        let path = paths.ytm_session_cookie_path();
-        let staged = path.with_extension(format!("{}.tmp", crate::connect::generate_request_id()));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let mut file = options.open(&staged)?;
-        let written = file
-            .write_all(header.as_bytes())
-            .and_then(|()| file.sync_all());
-        drop(file);
-        let result = written.and_then(|()| fs::rename(&staged, &path));
-        if result.is_err() {
-            let _ = fs::remove_file(&staged);
-        }
-        result
+        write_private_file(&paths.ytm_session_cookie_path(), header.as_bytes())
     }
 
     pub fn load_saved_ytm_header(paths: &CorePaths) -> Option<Self> {
@@ -403,5 +441,39 @@ mod tests {
             extracted.ytm_cookies.get("LOGIN_INFO").map(String::as_str),
             Some("yt_login_info")
         );
+    }
+
+    #[test]
+    fn write_private_file_overwrites_atomically_with_private_mode() {
+        let dir = std::env::temp_dir().join(format!(
+            "sonata_private_write_test_{}_{}",
+            std::process::id(),
+            PRIVATE_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let file_path = dir.join("nested/secret.txt");
+
+        write_private_file(&file_path, b"first-secret").expect("first write");
+        write_private_file(&file_path, b"second-secret").expect("overwrite");
+        assert_eq!(fs::read(&file_path).expect("read back"), b"second-secret");
+
+        let siblings: Vec<_> = fs::read_dir(file_path.parent().expect("parent"))
+            .expect("read_dir")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(siblings, vec!["secret.txt".to_string()]);
+
+        #[cfg(unix)]
+        {
+            let mode = fs::metadata(&file_path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

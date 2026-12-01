@@ -7,20 +7,19 @@
 //! 3. **Threshold Tracking (`should_scrobble`, `ScrobbleTracker`)**: Enforces the `40s` / `50%`
 //!    playback rule so tracks are scrobbled once after sufficient listening time.
 
-use crate::auth::{create_private_file, ensure_private_dir};
+use crate::auth::write_private_file;
 use crate::error::CoreError;
 use crate::paths::CorePaths;
 use crate::providers::servers::subsonic::md5_hex;
-use crate::providers::Track;
+use crate::providers::{read_response_text_limited, Track};
 use crate::redaction::sensitive_text;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs;
-use std::io::Write as _;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_LASTFM_API_URL: &str = "https://ws.audioscrobbler.com/2.0/";
@@ -28,10 +27,10 @@ pub const DEFAULT_LISTENBRAINZ_API_URL: &str = "https://api.listenbrainz.org/1/s
 pub const SCROBBLE_THRESHOLD_SECS: u64 = 40;
 
 const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(10);
-static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+const MAX_SCROBBLE_RESPONSE_BYTES: usize = 512 * 1024;
 
 /// Last.fm scrobbling account configuration.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LastFmConfig {
     pub enabled: bool,
@@ -39,6 +38,25 @@ pub struct LastFmConfig {
     pub api_secret: String,
     pub session_key: String,
     pub username: String,
+}
+
+impl fmt::Debug for LastFmConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redact = |s: &str| {
+            if s.trim().is_empty() {
+                "<none>"
+            } else {
+                "[redacted]"
+            }
+        };
+        f.debug_struct("LastFmConfig")
+            .field("enabled", &self.enabled)
+            .field("api_key", &redact(&self.api_key))
+            .field("api_secret", &redact(&self.api_secret))
+            .field("session_key", &redact(&self.session_key))
+            .field("username", &self.username)
+            .finish()
+    }
 }
 
 impl LastFmConfig {
@@ -52,12 +70,27 @@ impl LastFmConfig {
 }
 
 /// ListenBrainz scrobbling account configuration.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ListenBrainzConfig {
     pub enabled: bool,
     pub token: String,
     pub username: String,
+}
+
+impl fmt::Debug for ListenBrainzConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let token_status = if self.token.trim().is_empty() {
+            "<none>"
+        } else {
+            "[redacted]"
+        };
+        f.debug_struct("ListenBrainzConfig")
+            .field("enabled", &self.enabled)
+            .field("token", &token_status)
+            .field("username", &self.username)
+            .finish()
+    }
 }
 
 impl ListenBrainzConfig {
@@ -98,31 +131,9 @@ impl ScrobbleConfig {
 
     /// Writes scrobble settings atomically using a `0o700` parent directory and `0o600` temp file.
     pub fn save_to(&self, path: &Path) -> Result<(), CoreError> {
-        if let Some(parent) = path.parent() {
-            ensure_private_dir(parent).map_err(|err| CoreError::io(err.to_string()))?;
-        }
         let body = serde_json::to_vec_pretty(self)
             .map_err(|err| CoreError::internal(format!("serialize scrobble config: {err}")))?;
-        let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("scrobble.json");
-        let tmp_path =
-            path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
-
-        let write_result = (|| -> std::io::Result<()> {
-            let mut file = create_private_file(&tmp_path)?;
-            file.write_all(&body)?;
-            file.sync_all()?;
-            fs::rename(&tmp_path, path)?;
-            Ok(())
-        })();
-
-        if let Err(err) = write_result {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(CoreError::io(err.to_string()));
-        }
+        write_private_file(path, &body).map_err(|err| CoreError::io(err.to_string()))?;
         Ok(())
     }
 
@@ -346,7 +357,7 @@ impl ScrobbleClient {
         let http = Client::builder()
             .timeout(DEFAULT_HTTP_TIMEOUT)
             .connect_timeout(Duration::from_secs(5))
-            .user_agent("Sonata/1.0")
+            .user_agent(crate::SONATA_USER_AGENT)
             .build()
             .unwrap_or_else(|_| Client::new());
         Self {
@@ -458,10 +469,7 @@ impl ScrobbleClient {
             .map_err(|err| CoreError::from_reqwest("lastfm", &err))?;
 
         let status = resp.status();
-        let body = resp
-            .text()
-            .await
-            .map_err(|err| CoreError::from_reqwest("lastfm", &err))?;
+        let body = read_response_text_limited(resp, MAX_SCROBBLE_RESPONSE_BYTES, "lastfm").await?;
 
         if !status.is_success() {
             return Err(map_scrobble_http_status("lastfm", status.as_u16(), &body));
@@ -517,7 +525,9 @@ impl ScrobbleClient {
         if status.is_success() {
             return Ok(());
         }
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_response_text_limited(resp, MAX_SCROBBLE_RESPONSE_BYTES, "listenbrainz")
+            .await
+            .unwrap_or_default();
         Err(map_scrobble_http_status(
             "listenbrainz",
             status.as_u16(),
@@ -552,8 +562,11 @@ fn now_unix_secs() -> u64 {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
     fn temp_config_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -757,5 +770,50 @@ mod tests {
         assert!(requests
             .iter()
             .any(|r| r.contains("\"single\"") && r.contains("1700000500")));
+    }
+
+    #[tokio::test]
+    async fn lastfm_rejects_oversized_response_body_without_oom() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+        let addr = listener.local_addr().expect("local addr");
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = vec![0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let declared_len = MAX_SCROBBLE_RESPONSE_BYTES + 1024;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {declared_len}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+
+        let client = ScrobbleClient::with_endpoints(
+            format!("http://{addr}/lastfm"),
+            format!("http://{addr}/lb"),
+        );
+        let cfg = ScrobbleConfig {
+            lastfm: LastFmConfig {
+                enabled: true,
+                api_key: "key-1".to_string(),
+                api_secret: "sec-1".to_string(),
+                session_key: "sk-1".to_string(),
+                username: "u1".to_string(),
+            },
+            listenbrainz: ListenBrainzConfig::default(),
+        };
+        let track = ScrobbleTrack {
+            title: "Test Track".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            duration_secs: Some(180),
+        };
+
+        let err = client
+            .update_now_playing(&cfg, &track)
+            .await
+            .expect_err("oversized Last.fm body should be rejected");
+        assert!(err.to_string().contains("byte limit"));
+        let _ = server.await;
     }
 }

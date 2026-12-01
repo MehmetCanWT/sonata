@@ -348,8 +348,14 @@ impl PlaybackAudioDriver for DualDeckMpvDriver {
         if let Ok(mut guard) = self.cached.lock() {
             guard.audio_exclusive = enabled;
         }
-        for ctrl in self.both_controllers().into_iter().flatten() {
-            ctrl.set_audio_exclusive(enabled);
+        if enabled {
+            if let Some(active) = self.active_controller() {
+                active.set_audio_exclusive(true);
+            }
+        } else {
+            for ctrl in self.both_controllers().into_iter().flatten() {
+                ctrl.set_audio_exclusive(false);
+            }
         }
     }
 

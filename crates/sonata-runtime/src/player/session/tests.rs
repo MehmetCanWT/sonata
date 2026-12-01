@@ -2897,3 +2897,211 @@ async fn update_and_clear_track_likes_sync_session_queue() {
 
     session.handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn sleep_timer_fade_cancels_active_loopmix_dual_overlap_and_stops_outgoing() {
+    use crate::automix::AutomixService;
+    use sonata_core::automix::{TrackAnalysis, AUTOMIX_ANALYSIS_VERSION};
+    use sonata_core::cache::CacheDb;
+
+    let tmp = TempTestDir::new("session_sleep_timer_loopmix");
+    let db = CacheDb::open_at(&tmp.path().join("cache.db")).expect("open cache db");
+    let automix = AutomixService::new(tmp.path().join("models"), Some(db));
+
+    let mut out_vocals = vec![0.85f32; 180];
+    for v in &mut out_vocals[140..144] {
+        *v = 0.05;
+    }
+    for v in &mut out_vocals[178..180] {
+        *v = 0.05;
+    }
+    let mut in_vocals = vec![0.05f32; 180];
+    for v in &mut in_vocals[16..170] {
+        *v = 0.85;
+    }
+    let make_analysis = |id: &str, vocal_activity: Vec<f32>, outro: Option<f64>| {
+        let mut beats = Vec::new();
+        let mut downbeats = Vec::new();
+        for i in 0..360 {
+            let t = (i as f64) * 0.5;
+            beats.push(t);
+            if i % 4 == 0 {
+                downbeats.push(t);
+            }
+        }
+        TrackAnalysis {
+            track_id: id.to_string(),
+            analysis_version: AUTOMIX_ANALYSIS_VERSION,
+            duration_secs: 180.0,
+            bpm: Some(120.0),
+            beats,
+            downbeats,
+            vocal_activity,
+            intro_end_secs: Some(16.0),
+            outro_start_secs: outro,
+            loudness_rms_db: -12.0,
+            analyzed_at: 1_700_000_000,
+        }
+    };
+    automix
+        .save_analysis(make_analysis("slm-1", out_vocals, Some(178.0)))
+        .await;
+    automix
+        .save_analysis(make_analysis("slm-2", in_vocals, Some(170.0)))
+        .await;
+
+    let driver = Arc::new(RecordingDriver::dual_deck());
+    let source = Arc::new(StaticSource {
+        stream: ResolvedStream {
+            url: "https://example.com/loopmix-sleep.webm".to_string(),
+            badge: "OPUS 256kbps".to_string(),
+            headers: Vec::new(),
+        },
+    });
+    let (mpv_tx, mpv_rx) = mpsc::channel(64);
+    let cfg = fast_test_config().with_automix_service(automix);
+    let mut session = PlaybackSession::spawn(
+        cfg,
+        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
+        source,
+        mpv_rx,
+    );
+
+    session
+        .handle
+        .send(SessionCommand::SetCrossfade(8))
+        .await
+        .unwrap();
+    session
+        .handle
+        .send(SessionCommand::SetAutomix(true))
+        .await
+        .unwrap();
+    session
+        .handle
+        .send(SessionCommand::PlayQueue {
+            tracks: vec![
+                make_track_with_album("slm-1", "Album A", 180),
+                make_track_with_album("slm-2", "Album B", 180),
+            ],
+            start_index: 0,
+            push_history: false,
+        })
+        .await
+        .unwrap();
+
+    recv_event_matching(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "slm-1"),
+    )
+    .await;
+    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    mpv_tx.send(MpvEvent::Duration(180.0)).await.unwrap();
+
+    mpv_tx.send(MpvEvent::Position(136.0)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    mpv_tx.send(MpvEvent::Position(140.5)).await.unwrap();
+
+    recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::MixingStateChanged(Some(_)))
+    })
+    .await;
+    driver.clear_calls();
+
+    // 1-second sleep timer enters fade immediately -> must cancel LoopMix overlap and stop outgoing deck.
+    session
+        .handle
+        .send(SessionCommand::SetSleepTimer(Some(1)))
+        .await
+        .unwrap();
+
+    recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::MixingStateChanged(None))
+    })
+    .await;
+    recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::PausedChanged { paused: true, .. })
+    })
+    .await;
+
+    let calls = driver.calls();
+    assert!(calls.contains(&TestDriverCall::OutgoingAbLoop(None, None)));
+    assert!(calls.contains(&TestDriverCall::StopOutgoing));
+    assert!(calls.contains(&TestDriverCall::Paused(true)));
+
+    session.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn non_finite_mpv_metrics_and_seeks_do_not_poison_playback() {
+    let driver = Arc::new(RecordingDriver::default());
+    let source = Arc::new(StaticSource {
+        stream: ResolvedStream {
+            url: "https://example.com/audio.webm".to_string(),
+            badge: "OPUS 256kbps".to_string(),
+            headers: Vec::new(),
+        },
+    });
+    let (mpv_tx, mpv_rx) = mpsc::channel(16);
+    let mut session = PlaybackSession::spawn(
+        fast_test_config(),
+        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
+        source,
+        mpv_rx,
+    );
+
+    session
+        .handle
+        .send(SessionCommand::PlayQueue {
+            tracks: vec![make_track("nan-guard-1", 180)],
+            start_index: 0,
+            push_history: false,
+        })
+        .await
+        .unwrap();
+
+    recv_event_matching(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "nan-guard-1"),
+    )
+    .await;
+    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    mpv_tx.send(MpvEvent::Duration(180.0)).await.unwrap();
+    mpv_tx.send(MpvEvent::Position(25.0)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    driver.clear_calls();
+    mpv_tx.send(MpvEvent::Duration(f64::NAN)).await.unwrap();
+    mpv_tx
+        .send(MpvEvent::Duration(f64::INFINITY))
+        .await
+        .unwrap();
+    mpv_tx.send(MpvEvent::Position(f64::NAN)).await.unwrap();
+    mpv_tx
+        .send(MpvEvent::Position(f64::NEG_INFINITY))
+        .await
+        .unwrap();
+    session
+        .handle
+        .send(SessionCommand::SeekAbsolute(f64::NAN))
+        .await
+        .unwrap();
+    session
+        .handle
+        .send(SessionCommand::SeekRelative(f64::INFINITY))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    let progress = session.handle.progress();
+    assert!(progress.position_secs.is_finite());
+    assert!(progress.duration_secs.is_finite());
+    assert!((progress.duration_secs - 180.0).abs() < 1e-6);
+    assert!(progress.position_secs >= 25.0);
+    assert!(!driver
+        .calls()
+        .iter()
+        .any(|c| matches!(c, TestDriverCall::Seek(_))));
+
+    session.handle.shutdown().await;
+}

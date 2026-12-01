@@ -9,6 +9,7 @@ import {
   Star,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { ArtworkImage } from "@/components/ArtworkImage";
 import { HorizontalScroller } from "@/components/HorizontalScroller";
 import { MediaCard } from "@/components/MediaCard";
@@ -25,19 +26,35 @@ import { cn, sanitizeAccentRgb } from "@/lib/utils";
 import { useSonataStore } from "@/store/useSonataStore";
 
 export function ArtistView() {
-  const snapshot = useSonataStore((s) => s.snapshot);
-  const settings = useSonataStore((s) => s.settings);
+  const {
+    language,
+    artist,
+    artistLoading,
+    artistError,
+    artistBannerUrl,
+    ambientRgb,
+  } = useSonataStore(
+    useShallow((s) => ({
+      language: s.snapshot.config.language,
+      artist: s.snapshot.artist_page,
+      artistLoading: s.snapshot.artist_loading,
+      artistError: s.snapshot.artist_error,
+      artistBannerUrl: s.snapshot.artist_banner_url,
+      ambientRgb: s.snapshot.ambient_rgb,
+    })),
+  );
+  const downloadedTrackIdsSet = useSonataStore((s) => s.downloadedTrackIdsSet);
+  const pinnedCollections = useSonataStore((s) => s.settings.pinned_collections);
   const dispatch = useSonataStore((s) => s.dispatch);
   const togglePin = useSonataStore((s) => s.togglePinCollection);
 
   const [topSongPage, setTopSongPage] = useState(0);
-  const t = getStrings(snapshot.config.language);
+  const t = getStrings(language);
 
-  const artist = snapshot.artist_page;
   useEffect(() => {
     setTopSongPage(0);
   }, [artist?.id]);
-  if (snapshot.artist_loading && !artist) {
+  if (artistLoading && !artist) {
     return (
       <div className="flex h-full items-center justify-center text-sm text-[var(--ink-secondary)]">
         {t.loadingArtist}
@@ -47,13 +64,13 @@ export function ArtistView() {
   if (!artist) {
     return (
       <div className="flex h-full items-center justify-center text-sm text-[var(--ink-muted)]">
-        {snapshot.artist_error || t.selectArtistPrompt}
+        {artistError || t.selectArtistPrompt}
       </div>
     );
   }
 
   const heroSrc = resolveArtworkSrc(
-    snapshot.artist_banner_url ||
+    artistBannerUrl ||
       artist.banner_url ||
       artist.thumbnail_url ||
       artist.top_tracks[0]?.thumbnail_url ||
@@ -66,17 +83,18 @@ export function ArtistView() {
     !latestRelease && artist.albums.length === 0 && artist.singles.length === 0;
   const pageCount = Math.max(1, Math.ceil(topSongs.length / 6));
   const pagedSongs = topSongs.slice(topSongPage * 6, topSongPage * 6 + 6);
-  const isPinned = settings.pinned_collections.some((p) => p.id === artist.id);
-  const [br, bg, bb] = sanitizeAccentRgb(snapshot.ambient_rgb);
+  const isPinned = pinnedCollections.some((p) => p.id === artist.id);
+  const [br, bg, bb] = sanitizeAccentRgb(ambientRgb);
 
   const downloadAllArtistSongs = () => {
-    topSongs.forEach((track) => {
-      void dispatch({
-        type: "DownloadTrack",
-        track,
-        collection_id: artist.id,
-        collection_title: artist.name,
-      });
+    if (topSongs.length === 0) return;
+    void dispatch({
+      type: "DownloadCollection",
+      collection_id: artist.id || `artist:${artist.name}`,
+      title: artist.name,
+      source: topSongs[0]?.source ?? "YouTubeMusic",
+      artwork_url: artist.thumbnail_url ?? topSongs[0]?.thumbnail_url ?? null,
+      tracks: topSongs,
     });
   };
 
@@ -137,6 +155,7 @@ export function ArtistView() {
                       subtitle: t.artistLabel,
                       thumbnail_url: artist.thumbnail_url,
                       is_album: false,
+                      is_artist: true,
                     })
                   }
                 >
@@ -182,6 +201,7 @@ export function ArtistView() {
                   subtitle: t.artistLabel,
                   thumbnail_url: artist.thumbnail_url,
                   is_album: false,
+                  is_artist: true,
                 })
               }
               aria-label={t.pinArtist}
@@ -296,7 +316,7 @@ export function ArtistView() {
             <div className="grid grid-cols-1 @md:grid-cols-2 @2xl:grid-cols-3 gap-x-4 gap-y-1.5">
               {pagedSongs.map((track, i) => {
                 const globalIdx = topSongPage * 6 + i;
-                const isDownloaded = snapshot.downloaded_track_ids.includes(track.id);
+                const isDownloaded = downloadedTrackIdsSet.has(track.id);
                 return (
                   <div
                     key={`${track.id}-${globalIdx}`}

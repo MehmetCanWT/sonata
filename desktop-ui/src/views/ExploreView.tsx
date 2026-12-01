@@ -1,4 +1,5 @@
 import { ChevronRight, RefreshCw } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { HorizontalScroller } from "@/components/HorizontalScroller";
 import { MediaCard } from "@/components/MediaCard";
 import { TrackRow } from "@/components/TrackRow";
@@ -12,20 +13,40 @@ interface ExploreViewProps {
 }
 
 export function ExploreView({ mode }: ExploreViewProps) {
-  const snapshot = useSonataStore((s) => s.snapshot);
+  const {
+    language,
+    moodPageTitle,
+    moodPageLoading,
+    moodPageShelves,
+    shelfDetail,
+    exploreLoading,
+    moodTiles,
+    exploreShelves,
+  } = useSonataStore(
+    useShallow((s) => ({
+      language: s.snapshot.config.language,
+      moodPageTitle: s.snapshot.mood_page_title,
+      moodPageLoading: s.snapshot.mood_page_loading,
+      moodPageShelves: s.snapshot.mood_page_shelves,
+      shelfDetail: s.snapshot.shelf_detail,
+      exploreLoading: s.snapshot.explore_loading,
+      moodTiles: s.snapshot.mood_tiles,
+      exploreShelves: s.snapshot.explore_shelves,
+    })),
+  );
   const dispatch = useSonataStore((s) => s.dispatch);
-  const t = getStrings(snapshot.config.language);
+  const t = getStrings(language);
 
   if (mode === "moodCategory") {
     return (
       <div className="sonata-scroll h-full overflow-y-auto px-5 @md:px-8 pt-5 pb-36 flex flex-col gap-7">
         <h1 className="text-3xl font-bold tracking-tight">
-          {snapshot.mood_page_title || t.moodAndGenre}
+          {moodPageTitle || t.moodAndGenre}
         </h1>
-        {snapshot.mood_page_loading && snapshot.mood_page_shelves.length === 0 ? (
+        {moodPageLoading && moodPageShelves.length === 0 ? (
           <div className="text-sm text-[var(--ink-muted)]">{t.loading}</div>
         ) : (
-          snapshot.mood_page_shelves.map((shelf) => (
+          moodPageShelves.map((shelf) => (
             <section key={shelf.title} className="space-y-3">
               <h2 className="text-lg font-semibold text-[var(--ink-primary)]">{shelf.title}</h2>
               {shelf.tracks.length > 0 ? (
@@ -55,8 +76,8 @@ export function ExploreView({ mode }: ExploreViewProps) {
     );
   }
 
-  if (mode === "shelfDetail" && snapshot.shelf_detail) {
-    const shelf = snapshot.shelf_detail;
+  if (mode === "shelfDetail" && shelfDetail) {
+    const shelf = shelfDetail;
     return (
       <div className="sonata-scroll h-full overflow-y-auto px-5 @md:px-8 pt-5 pb-36 flex flex-col gap-6">
         <h1 className="text-3xl font-bold tracking-tight">{shelf.title}</h1>
@@ -93,16 +114,16 @@ export function ExploreView({ mode }: ExploreViewProps) {
           variant="ghost"
           onClick={() => void dispatch({ type: "RefreshExplore" })}
         >
-          <RefreshCw className={cn("h-3.5 w-3.5", snapshot.explore_loading && "animate-spin")} />
+          <RefreshCw className={cn("h-3.5 w-3.5", exploreLoading && "animate-spin")} />
           {t.refresh}
         </Button>
       </div>
 
-      {snapshot.mood_tiles.length > 0 && (
+      {moodTiles.length > 0 && (
         <section className="space-y-3">
           <h2 className="text-lg font-semibold">{t.moodsAndGenres}</h2>
           <div className="grid grid-cols-2 @md:grid-cols-3 @xl:grid-cols-4 gap-2.5">
-            {snapshot.mood_tiles.map((tile) => (
+            {moodTiles.map((tile) => (
               <button
                 key={`${tile.browse_id}-${tile.params}`}
                 type="button"
@@ -126,7 +147,7 @@ export function ExploreView({ mode }: ExploreViewProps) {
         </section>
       )}
 
-      {snapshot.explore_shelves.map((shelf) => (
+      {exploreShelves.map((shelf) => (
         <section key={shelf.title} className="space-y-3">
           <button
             type="button"

@@ -7,7 +7,6 @@ import { HeroSection } from "@/components/HeroSection";
 import { Navbar } from "@/components/Navbar";
 import { PrivacySection } from "@/components/PrivacySection";
 import { SourcesSection } from "@/components/SourcesSection";
-import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   getInitialLocale,
   nextLocale,
@@ -54,29 +53,27 @@ export function App() {
   }, [theme]);
 
   return (
-    <TooltipProvider>
-      <div className="min-h-screen bg-background text-foreground">
-        <Navbar
-          t={t}
-          locale={locale}
-          onCycleLocale={() => setLocale((prev) => nextLocale(prev))}
-          theme={theme}
-          onToggleTheme={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
-          version={release.version}
-        />
+    <div className="min-h-screen bg-background text-foreground">
+      <Navbar
+        t={t}
+        locale={locale}
+        onCycleLocale={() => setLocale((prev) => nextLocale(prev))}
+        theme={theme}
+        onToggleTheme={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
+        version={release.version}
+      />
 
-        <main id="main">
-          <HeroSection t={t} version={release.version} />
-          <ClientsSection t={t} />
-          <EngineSection t={t} />
-          <SourcesSection t={t} />
-          <DownloadSection t={t} release={release} />
-          <PrivacySection t={t} />
-        </main>
+      <main id="main">
+        <HeroSection t={t} version={release.version} />
+        <ClientsSection t={t} />
+        <EngineSection t={t} />
+        <SourcesSection t={t} />
+        <DownloadSection t={t} release={release} />
+        <PrivacySection t={t} />
+      </main>
 
-        <Footer t={t} />
-      </div>
-    </TooltipProvider>
+      <Footer t={t} />
+    </div>
   );
 }
 
