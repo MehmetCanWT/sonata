@@ -123,10 +123,28 @@ def export_umxhq_vocals(output_dir: Path) -> Path:
             self.inner = inner
 
         def forward(self, mag: torch.Tensor) -> torch.Tensor:
-            # Input layout: [1, T, 2, 2049] -> OpenUnmix expects [T, B, 2, 2049].
-            transposed = mag.permute(1, 0, 2, 3)
-            out = self.inner(transposed)
-            return out.permute(1, 0, 2, 3)
+            # Input/output layout: [1, T, 2, 2049]. Execute OpenUnmix layers
+            # directly without `x.data.shape` so frame axis `T` stays dynamic
+            # in ONNX opset 17 tracing.
+            m = self.inner
+            x = mag.permute(1, 0, 2, 3)  # [T, 1, 2, 2049]
+            mix = x
+            x = x[..., : m.nb_bins]
+            x = (x + m.input_mean) * m.input_scale
+            x = m.fc1(x.reshape(-1, 2 * m.nb_bins))
+            x = m.bn1(x)
+            x = torch.tanh(x.unsqueeze(1))
+            lstm_out, _ = m.lstm(x)
+            x = torch.cat([x, lstm_out], dim=-1)
+            x = m.fc2(x.reshape(-1, x.shape[-1]))
+            x = m.bn2(x)
+            x = torch.nn.functional.relu(x)
+            x = m.fc3(x)
+            x = m.bn3(x)
+            x = x.reshape(-1, 1, 2, m.nb_output_bins)
+            x = x * m.output_scale + m.output_mean
+            x = torch.nn.functional.relu(x) * mix
+            return x.permute(1, 0, 2, 3)
 
     separator = torch.hub.load(
         OPEN_UNMIX_HUB_REPO,
@@ -145,6 +163,13 @@ def export_umxhq_vocals(output_dir: Path) -> Path:
 
     try:
         with torch.no_grad():
+            ref = vocals_model(dummy_mag.permute(0, 2, 3, 1)).permute(0, 3, 1, 2)
+            got = wrapper(dummy_mag)
+            if not torch.allclose(got, ref, atol=1e-5, rtol=1e-4):
+                max_diff = (got - ref).abs().max().item()
+                raise RuntimeError(
+                    f"UMX-HQ wrapper mismatch vs upstream OpenUnmix (max_diff={max_diff})"
+                )
             torch.onnx.export(
                 wrapper,
                 (dummy_mag,),
