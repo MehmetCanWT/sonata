@@ -7,6 +7,7 @@ package dev.sonata.android.viewmodel
 import android.os.SystemClock
 import android.util.Log
 import dev.sonata.android.SonataViewModel
+import dev.sonata.android.data.HomeFeedSwrCache
 import dev.sonata.android.data.LocalAudioTrack
 import dev.sonata.android.data.SmbClient
 import dev.sonata.android.data.SonataEngineGateway
@@ -37,6 +38,7 @@ import uniffi.sonata_android.AndroidServerKind
 import uniffi.sonata_android.AndroidServerProfile
 import uniffi.sonata_android.AndroidServerSearchResult
 import uniffi.sonata_android.AndroidTrack
+import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
 internal class SearchAndExploreController(
@@ -68,6 +70,10 @@ internal class SearchAndExploreController(
     private val onPrepareSearchNavigation: () -> Unit,
     private val onPrepareMoodNavigation: () -> Unit,
     private val onScanLocalMusic: () -> Unit,
+    private val cacheDirProvider: (() -> File)? = null,
+    private val signedInHintProvider: () -> Boolean = { false },
+    private val signedInHintRecorder: (Boolean) -> Unit = {},
+    private val languageCodeProvider: () -> String = { "en" },
 ) {
     internal val _searchState = MutableStateFlow(SearchUiState())
     val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
@@ -388,6 +394,85 @@ internal class SearchAndExploreController(
                     )
                 }
                 val signedIn = runCatching { engine.isSignedIn() }.getOrDefault(false)
+                signedInHintRecorder(signedIn)
+
+                // Launch Home FIRST so Explore / playlists / history never contend with critical Home paint.
+                val homeJob = launch {
+                    runSuspendCatching { engine.fetchHomeFeed() }
+                        .onSuccess { rawShelves ->
+                            lastHomeExploreFetchAtMs = SystemClock.elapsedRealtime()
+                            val cleanedShelves = filterDislikedFromShelves(
+                                SonataViewModel.normalizeAndMergeHomeShelves(rawShelves),
+                                dislikedTrackIdsProvider(),
+                            )
+                            fullHomeShelves = cleanedShelves
+                            val existingShelves = _homeExploreState.value.shelves
+                            val shelves = if (cleanedShelves == existingShelves) existingShelves else cleanedShelves
+                            val activeMoodFilter = if (forceBypassCooldown) null else _homeExploreState.value.selectedHomeMoodParams
+                            val displayShelves = if (activeMoodFilter == null) shelves else existingShelves
+                            val firstTracks = shelves.firstOrNull { it.tracks.isNotEmpty() }?.tracks.orEmpty()
+                            onEnsureActiveTrackFromHome(displayShelves, firstTracks)
+                            _homeExploreState.update {
+                                it.copy(
+                                    loading = false,
+                                    refreshing = false,
+                                    shelves = displayShelves,
+                                    selectedHomeMoodParams = activeMoodFilter,
+                                    tracks = if (it.tracks.isEmpty()) firstTracks else it.tracks,
+                                )
+                            }
+                            onHomeDisplayShelvesUpdated(displayShelves)
+                            statusEmitter(stringsProvider().personalizedShelvesCount(displayShelves.size))
+                            saveSwrSnapshot(signedIn)
+                            onScheduleWarmupAndPrefetch(displayShelves)
+                        }
+                        .onFailure { err ->
+                            handleRateLimitIfNeeded(err)
+                            val hadEmpty = _homeExploreState.value.shelves.isEmpty()
+                            _homeExploreState.update { it.copy(loading = false, refreshing = false) }
+                            if (hadEmpty) {
+                                statusEmitter(stringsProvider().homeErrorStatus(err.message.orEmpty()))
+                            }
+                        }
+                }
+
+                // Secondary Explore & Home Mood Chips run independently without blocking Home.
+                launch {
+                    delay(120L)
+                    runSuspendCatching { engine.fetchExploreFeed() }
+                        .onSuccess { explore ->
+                            val cleanedExplore = filterDislikedFromShelves(
+                                SonataViewModel.normalizeAndMergeHomeShelves(explore.shelves),
+                                dislikedTrackIdsProvider(),
+                            )
+                            _homeExploreState.update { state ->
+                                state.copy(
+                                    exploreShelves = cleanedExplore,
+                                    moodCategories = explore.moods,
+                                )
+                            }
+                            saveSwrSnapshot(signedIn)
+                        }
+                        .onFailure { err ->
+                            handleRateLimitIfNeeded(err)
+                            Log.w("SonataExplore", "Explore feed fetch failed: ${err.message}")
+                        }
+                }
+                launch {
+                    delay(180L)
+                    runSuspendCatching { engine.fetchHomeMoodChips() }
+                        .onSuccess { chips ->
+                            if (chips.isNotEmpty()) {
+                                _homeExploreState.update { state -> state.copy(homeMoodChips = chips) }
+                                saveSwrSnapshot(signedIn)
+                            }
+                        }
+                        .onFailure { err ->
+                            handleRateLimitIfNeeded(err)
+                            Log.w("SonataExplore", "Home mood chips fetch failed: ${err.message}")
+                        }
+                }
+
                 if (signedIn) {
                     launch {
                         runSuspendCatching { engine.getAccountProfile() }
@@ -413,6 +498,7 @@ internal class SearchAndExploreController(
                         onHomeLibraryPlaylistsFetched(playlists)
                     }
                     launch {
+                        delay(200L)
                         runSuspendCatching { engine.fetchListeningHistory() }
                             .onSuccess { history -> onHomeHistoryFetched(history) }
                             .onFailure { err ->
@@ -421,6 +507,7 @@ internal class SearchAndExploreController(
                             }
                     }
                     launch {
+                        delay(250L)
                         runSuspendCatching { engine.fetchCollectionTracks("VLLM") }
                             .onSuccess { likedTracks -> onHomeLikedTracksFetched(likedTracks) }
                             .onFailure { err ->
@@ -432,75 +519,7 @@ internal class SearchAndExploreController(
                     onHomeLibraryPlaylistsFetched(null)
                 }
 
-                val (homeResult, exploreResult, moodChipsResult) = coroutineScope {
-                    val homeDeferred = async { runSuspendCatching { engine.fetchHomeFeed() } }
-                    val exploreDeferred = async { runSuspendCatching { engine.fetchExploreFeed() } }
-                    val moodChipsDeferred = async { runSuspendCatching { engine.fetchHomeMoodChips() } }
-                    Triple(homeDeferred.await(), exploreDeferred.await(), moodChipsDeferred.await())
-                }
-
-                exploreResult
-                    .onSuccess { explore ->
-                        val cleanedExplore = filterDislikedFromShelves(
-                            SonataViewModel.normalizeAndMergeHomeShelves(explore.shelves),
-                            dislikedTrackIdsProvider(),
-                        )
-                        _homeExploreState.update { state ->
-                            state.copy(
-                                exploreShelves = cleanedExplore,
-                                moodCategories = explore.moods,
-                            )
-                        }
-                    }
-                    .onFailure { err ->
-                        handleRateLimitIfNeeded(err)
-                        Log.w("SonataExplore", "Explore feed fetch failed: ${err.message}")
-                    }
-
-                moodChipsResult
-                    .onSuccess { chips ->
-                        _homeExploreState.update { state -> state.copy(homeMoodChips = chips) }
-                    }
-                    .onFailure { err ->
-                        handleRateLimitIfNeeded(err)
-                        Log.w("SonataExplore", "Home mood chips fetch failed: ${err.message}")
-                    }
-
-                homeResult
-                    .onSuccess { rawShelves ->
-                        lastHomeExploreFetchAtMs = SystemClock.elapsedRealtime()
-                        val cleanedShelves = filterDislikedFromShelves(
-                            SonataViewModel.normalizeAndMergeHomeShelves(rawShelves),
-                            dislikedTrackIdsProvider(),
-                        )
-                        fullHomeShelves = cleanedShelves
-                        val existingShelves = _homeExploreState.value.shelves
-                        val shelves = if (cleanedShelves == existingShelves) existingShelves else cleanedShelves
-                        val activeMoodFilter = if (forceBypassCooldown) null else _homeExploreState.value.selectedHomeMoodParams
-                        val displayShelves = if (activeMoodFilter == null) shelves else existingShelves
-                        val firstTracks = shelves.firstOrNull { it.tracks.isNotEmpty() }?.tracks.orEmpty()
-                        onEnsureActiveTrackFromHome(displayShelves, firstTracks)
-                        _homeExploreState.update {
-                            it.copy(
-                                loading = false,
-                                refreshing = false,
-                                shelves = displayShelves,
-                                selectedHomeMoodParams = activeMoodFilter,
-                                tracks = if (it.tracks.isEmpty()) firstTracks else it.tracks,
-                            )
-                        }
-                        onHomeDisplayShelvesUpdated(displayShelves)
-                        statusEmitter(stringsProvider().personalizedShelvesCount(displayShelves.size))
-                        onScheduleWarmupAndPrefetch(displayShelves)
-                    }
-                    .onFailure { err ->
-                        handleRateLimitIfNeeded(err)
-                        val hadEmpty = _homeExploreState.value.shelves.isEmpty()
-                        _homeExploreState.update { it.copy(loading = false, refreshing = false) }
-                        if (hadEmpty) {
-                            statusEmitter(stringsProvider().homeErrorStatus(err.message.orEmpty()))
-                        }
-                    }
+                homeJob.join()
             } finally {
                 if (homeFetchSequence.get() == fetchSeq) {
                     homeFetchInFlight = false
@@ -757,7 +776,61 @@ internal class SearchAndExploreController(
         }
     }
 
+    fun hydrateFromSwrCacheIfEmpty() {
+        if (preferences.state.value.personalOnlyMode) return
+        if (_homeExploreState.value.shelves.isNotEmpty()) return
+        val dir = cacheDirProvider?.invoke() ?: return
+        val snap = HomeFeedSwrCache.loadHomeExploreSwr(
+            cacheDir = dir,
+            signedIn = signedInHintProvider(),
+            langCode = languageCodeProvider(),
+        ) ?: return
+        val disliked = dislikedTrackIdsProvider()
+        val shelves = filterDislikedFromShelves(snap.shelves, disliked)
+        val explore = filterDislikedFromShelves(snap.exploreShelves, disliked)
+        if (shelves.isEmpty() && explore.isEmpty()) return
+        fullHomeShelves = shelves
+        val firstTracks = shelves.firstOrNull { it.tracks.isNotEmpty() }?.tracks.orEmpty()
+        _homeExploreState.update { state ->
+            if (state.shelves.isNotEmpty()) {
+                state
+            } else {
+                state.copy(
+                    loading = false,
+                    shelves = shelves,
+                    exploreShelves = if (state.exploreShelves.isEmpty()) explore else state.exploreShelves,
+                    moodCategories = if (state.moodCategories.isEmpty()) snap.moodCategories else state.moodCategories,
+                    homeMoodChips = if (state.homeMoodChips.isEmpty()) snap.homeMoodChips else state.homeMoodChips,
+                    tracks = if (state.tracks.isEmpty()) firstTracks else state.tracks,
+                )
+            }
+        }
+        if (shelves.isNotEmpty()) {
+            onHomeDisplayShelvesUpdated(shelves)
+        }
+    }
+
+    private fun saveSwrSnapshot(signedIn: Boolean) {
+        val dir = cacheDirProvider?.invoke() ?: return
+        val st = _homeExploreState.value
+        val shelvesToSave = fullHomeShelves.ifEmpty { st.shelves }
+        HomeFeedSwrCache.saveHomeExploreSwr(
+            cacheDir = dir,
+            signedIn = signedIn,
+            langCode = languageCodeProvider(),
+            shelves = shelvesToSave,
+            exploreShelves = st.exploreShelves,
+            moodCategories = st.moodCategories,
+            homeMoodChips = st.homeMoodChips,
+        )
+    }
+
+    fun clearSwrCaches() {
+        HomeFeedSwrCache.clearHomeExploreSwr(cacheDirProvider?.invoke())
+    }
+
     fun resetOnAuthChange() {
+        clearSwrCaches()
         refreshJob?.cancel()
         radioRefreshJob?.cancel()
         homeFetchInFlight = false
@@ -780,6 +853,7 @@ internal class SearchAndExploreController(
     }
 
     fun cancelJobsOnPersonalOnly() {
+        clearSwrCaches()
         refreshJob?.cancel()
         radioRefreshJob?.cancel()
         homeMoodChipJob?.cancel()

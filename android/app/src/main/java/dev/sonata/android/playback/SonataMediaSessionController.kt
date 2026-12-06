@@ -5,14 +5,17 @@ import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.HeartRating
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Rating
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionError
+import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -57,10 +60,37 @@ internal class QueueAwarePlayer(
     private val onPauseOverride: (() -> Unit)? = null,
     private val onPlayOverride: (() -> Unit)? = null,
     private val onCancelOverlapOverride: (() -> Unit)? = null,
+    private val onSeekOverride: ((Long) -> Unit)? = null,
 ) : ForwardingPlayer(delegate) {
 
     override fun getPlaybackState(): Int =
         endedTransitionGuard.effectivePlaybackState(super.getPlaybackState())
+
+    override fun getDuration(): Long {
+        val underlying = super.getDuration()
+        if (underlying != C.TIME_UNSET && underlying > 0L) return underlying
+        return currentMediaItem?.mediaMetadata?.durationMs?.takeIf { it > 0L } ?: underlying
+    }
+
+    override fun isCurrentMediaItemSeekable(): Boolean =
+        super.isCurrentMediaItemSeekable() || (mediaItemCount > 0 && duration > 0L)
+
+    override fun seekTo(positionMs: Long) {
+        val dur = duration
+        val clamped = if (dur > 0L) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
+        endedTransitionGuard.clear()
+        onCancelOverlapOverride?.invoke()
+        super.seekTo(clamped)
+        onSeekOverride?.invoke(clamped)
+    }
+
+    override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+        val clamped = positionMs.coerceAtLeast(0L)
+        endedTransitionGuard.clear()
+        onCancelOverlapOverride?.invoke()
+        super.seekTo(mediaItemIndex, clamped)
+        onSeekOverride?.invoke(clamped)
+    }
 
     override fun pause() {
         endedTransitionGuard.clear()
@@ -125,6 +155,13 @@ internal class QueueAwarePlayer(
 
     override fun getAvailableCommands(): Player.Commands {
         val builder = super.getAvailableCommands().buildUpon()
+            // Keep Wear OS Media Controls & notifications focused on direct circular/timeline scrubbing
+            // (ACTION_SEEK_TO) + Next/Previous rather than +/- skip increment buttons.
+            .remove(COMMAND_SEEK_BACK)
+            .remove(COMMAND_SEEK_FORWARD)
+        if (mediaItemCount > 0) {
+            builder.add(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+        }
         if (mediaItemCount > 0 || canSkipNext()) {
             builder.add(COMMAND_SEEK_TO_NEXT)
             builder.add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
@@ -138,6 +175,10 @@ internal class QueueAwarePlayer(
 
     override fun isCommandAvailable(command: Int): Boolean {
         return when (command) {
+            COMMAND_SEEK_BACK,
+            COMMAND_SEEK_FORWARD -> false
+            COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM ->
+                super.isCommandAvailable(command) || mediaItemCount > 0
             COMMAND_SEEK_TO_NEXT,
             COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ->
                 super.isCommandAvailable(command) || canSkipNext()
@@ -206,6 +247,7 @@ internal class SonataMediaSessionController(
     private val ownPackage: String,
     private val autoBrowser: SonataAutoBrowser,
     private val onPlayMediaId: (String) -> Unit,
+    private val onSetCurrentTrackLiked: (Boolean) -> Unit = {},
 ) {
     fun createCallback(): MediaLibraryService.MediaLibrarySession.Callback =
         object : MediaLibraryService.MediaLibrarySession.Callback {
@@ -230,7 +272,32 @@ internal class SonataMediaSessionController(
                     )
                     return MediaSession.ConnectionResult.reject()
                 }
-                return super.onConnect(session, controller)
+                val sessionCommands = if (session is MediaLibraryService.MediaLibrarySession) {
+                    MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                } else {
+                    MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+                }
+                val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
+                    .remove(Player.COMMAND_SEEK_BACK)
+                    .remove(Player.COMMAND_SEEK_FORWARD)
+                    .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                    .build()
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailableSessionCommands(sessionCommands)
+                    .setAvailablePlayerCommands(playerCommands)
+                    .build()
+            }
+
+            override fun onSetRating(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                rating: Rating,
+            ): ListenableFuture<SessionResult> {
+                if (rating is HeartRating) {
+                    onSetCurrentTrackLiked(rating.isHeart)
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                return super.onSetRating(session, controller, rating)
             }
 
             override fun onGetLibraryRoot(

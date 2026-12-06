@@ -3,7 +3,6 @@ package dev.sonata.android
 import android.Manifest
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.StrictMode
@@ -48,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -59,7 +59,6 @@ import okhttp3.OkHttpClient
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -76,6 +75,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.ImageLoader
@@ -102,6 +104,7 @@ import dev.sonata.android.ui.i18n.SonataStrings
 import dev.sonata.android.ui.player.stepTrackLyricOffsetMs
 import dev.sonata.android.ui.player.trackLyricOffsetStorageKey
 import dev.sonata.android.ui.i18n.ecosystemStrings
+import dev.sonata.android.ui.theme.LauncherIconManager
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.theme.drawThemeAtmosphericBackdrop
 import dev.sonata.android.ui.SystemBarIcons
@@ -118,6 +121,7 @@ import dev.sonata.android.ui.components.SonataShareSheet
 import dev.sonata.android.ui.components.SonataShareTarget
 import dev.sonata.android.ui.components.TrackOptionsMenu
 import dev.sonata.android.ui.components.UserMenuSheet
+import dev.sonata.android.ui.components.WatchSessionSyncDialog
 import dev.sonata.android.ui.components.normalizeCollectionId
 import dev.sonata.android.ui.player.AudioControlsSheet
 import dev.sonata.android.ui.player.AudioPipelineModal
@@ -134,11 +138,11 @@ import dev.sonata.android.ui.screens.RadioMixesScreen
 import dev.sonata.android.ui.screens.ServersScreen
 import dev.sonata.android.ui.screens.SonataSettingsScreen
 import dev.sonata.android.ui.screens.StatsScreen
-import kotlinx.coroutines.Dispatchers
+import dev.sonata.android.ui.wear.SonataWearApp
+import dev.sonata.android.ui.wear.isWatchDevice
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 import uniffi.sonata_android.AndroidArtistPage
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeCardKind
@@ -199,7 +203,9 @@ class MainActivity : ComponentActivity() {
                 .allowHardware(true)
                 .build()
         }
-        enableEdgeToEdge()
+        if (!isWatchDevice(this)) {
+            enableEdgeToEdge()
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
@@ -215,12 +221,16 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun SonataApp(vm: SonataViewModel = viewModel()) {
+    val context = LocalContext.current
+    if (remember(context) { isWatchDevice(context) }) {
+        SonataWearApp(vm = vm)
+        return
+    }
     val settings by vm.settings.collectAsStateWithLifecycle()
     val supports120Hz by remember(vm) {
         vm.ecosystemState.map { it.supports120Hz }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = vm.ecosystemState.value.supports120Hz)
 
-    val context = LocalContext.current
     LaunchedEffect(settings.fpsLimit, supports120Hz) {
         val activity = context as? ComponentActivity ?: return@LaunchedEffect
         runCatching {
@@ -264,12 +274,25 @@ fun SonataApp(vm: SonataViewModel = viewModel()) {
     val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
     val darkTheme = settings.isDarkActive(systemDark)
     val amoled = darkTheme
-    val resolvedDesign = DesignTheme.BASIC
+    val resolvedDesign = settings.resolvedDesignTheme()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, settings.designTheme) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                LauncherIconManager.syncLauncherIcon(context, settings.resolvedDesignTheme())
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
     SonataTheme(
         darkTheme = darkTheme,
         amoled = amoled,
         designTheme = resolvedDesign,
         appLanguage = settings.appLanguage,
+        materialDynamicColor = settings.materialDynamicColor,
     ) {
         SystemBarIcons(dark = !darkTheme)
         val themeTokens = LocalLunariaColors.current
@@ -349,12 +372,17 @@ private fun SonataAppContent(
     var showAllMoods by remember { mutableStateOf(false) }
     var showListeningHistory by rememberSaveable { mutableStateOf(false) }
     var showUserMenu by remember { mutableStateOf(false) }
+    var showWatchSyncDialog by remember { mutableStateOf(false) }
     var showDownloadsSheet by remember { mutableStateOf(false) }
+    var showAudioOutputSheet by remember { mutableStateOf(false) }
     var showAudioPipeline by remember { mutableStateOf(false) }
     var showSleepTimer by remember { mutableStateOf(false) }
     var showAudioControls by remember { mutableStateOf(false) }
     var showEditPlaylistDialog by remember { mutableStateOf(false) }
     var isReorderingCollection by remember(collectionBrowseId) { mutableStateOf(false) }
+    var detailSearchActive by remember(collectionBrowseId) { mutableStateOf(false) }
+    var detailSearchQuery by remember(collectionBrowseId) { mutableStateOf("") }
+    var detailSortOrder by remember(collectionBrowseId) { mutableStateOf(DetailTrackSortOrder.DEFAULT) }
     var trackOptionsTarget by remember { mutableStateOf<TrackMenuRequest?>(null) }
     var heldContextTarget by remember { mutableStateOf<HeldContextTarget?>(null) }
     var shareTarget by remember { mutableStateOf<SonataShareTarget?>(null) }
@@ -375,104 +403,6 @@ private fun SonataAppContent(
         vm.selectTab(target)
     }
 
-    val ioScope = rememberCoroutineScope()
-    val exportBackupLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json"),
-    ) { uri ->
-        if (uri != null) {
-            ioScope.launch(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(vm.exportSettingsBackup().toByteArray(Charsets.UTF_8))
-                    }
-                }
-            }
-        }
-    }
-    val importBackupLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            ioScope.launch(Dispatchers.IO) {
-                runCatching {
-                    val json = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                    if (!json.isNullOrBlank()) {
-                        vm.importSettingsBackup(json)
-                    }
-                }
-            }
-        }
-    }
-    var pendingPlaylistExport by remember { mutableStateOf<Triple<String, List<AndroidTrack>, String>?>(null) }
-    val handleExportPlaylistDocument: (Uri?) -> Unit = { uri ->
-        val pending = pendingPlaylistExport
-        pendingPlaylistExport = null
-        if (uri != null && pending != null) {
-            val (exportName, exportTracks, exportFormat) = pending
-            ioScope.launch(Dispatchers.IO) {
-                vm.exportPlaylistContent(exportName, exportTracks, exportFormat)
-                    .onSuccess { content ->
-                        runCatching {
-                            val out = context.contentResolver.openOutputStream(uri)
-                                ?: error("Cannot open output stream")
-                            out.use { stream ->
-                                stream.write(content.toByteArray(Charsets.UTF_8))
-                            }
-                        }.onFailure { err ->
-                            vm.reportPlaylistExportWriteError(err.message)
-                        }
-                    }
-            }
-        }
-    }
-    val exportPlaylistM3u8Launcher = androidx.activity.compose.rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument(dev.sonata.android.data.PlaylistExportFormat.M3U8.mimeType),
-        onResult = handleExportPlaylistDocument,
-    )
-    val exportPlaylistJsonLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument(dev.sonata.android.data.PlaylistExportFormat.JSON.mimeType),
-        onResult = handleExportPlaylistDocument,
-    )
-    val importPlaylistLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            val defaultName = strings.importedPlaylistDefaultName
-            ioScope.launch(Dispatchers.IO) {
-                val displayName = runCatching {
-                    context.contentResolver.query(
-                        uri,
-                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                        null,
-                        null,
-                        null,
-                    )?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                            if (idx >= 0) cursor.getString(idx) else null
-                        } else {
-                            null
-                        }
-                    }
-                }.getOrNull() ?: uri.lastPathSegment
-                val fallbackName = dev.sonata.android.data.derivePlaylistFallbackName(displayName, defaultName)
-                val readRes = runCatching {
-                    val stream = context.contentResolver.openInputStream(uri)
-                        ?: error("Cannot open input stream")
-                    stream.use { input ->
-                        dev.sonata.android.data.readUtf8Bounded(input).getOrThrow()
-                    }
-                }
-                readRes
-                    .onSuccess { content ->
-                        vm.importPersonalPlaylistContent(content, fallbackName)
-                    }
-                    .onFailure { err ->
-                        vm.reportPlaylistImportError(err)
-                    }
-            }
-        }
-    }
     val localAudioPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -570,6 +500,7 @@ private fun SonataAppContent(
     val hasOverlayOpen = showNowPlaying ||
         showUserMenu ||
         showDownloadsSheet ||
+        showAudioOutputSheet ||
         showAudioPipeline ||
         showSleepTimer ||
         showAudioControls ||
@@ -584,6 +515,12 @@ private fun SonataAppContent(
     LaunchedEffect(navState.personalOnlyMode, navState.activeTab) {
         if (navState.personalOnlyMode && (navState.activeTab == AndroidTab.Explore || navState.activeTab == AndroidTab.Radio)) {
             navigateToTab(AndroidTab.Home)
+        }
+    }
+
+    LaunchedEffect(settings.resolvedDesignTheme(), navState.activeTab) {
+        if (settings.resolvedDesignTheme() != DesignTheme.BASIC && navState.activeTab == AndroidTab.Radio) {
+            vm.selectTab(AndroidTab.Explore)
         }
     }
 
@@ -637,6 +574,35 @@ private fun SonataAppContent(
         return
     }
 
+    val onboardingAuthState by vm.authState.collectAsStateWithLifecycle()
+    var onboardingPendingSignIn by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(onboardingAuthState.signedIn, navState.showLoginSheet, onboardingPendingSignIn) {
+        if (onboardingPendingSignIn && !navState.showLoginSheet) {
+            if (onboardingAuthState.signedIn) {
+                vm.updateSettings { it.copy(onboardingCompleted = true) }
+            }
+            onboardingPendingSignIn = false
+        }
+    }
+    if (!settings.onboardingCompleted) {
+        dev.sonata.android.ui.screens.OnboardingScreen(
+            initialDisplayName = settings.userDisplayName,
+            onCompleteWithSignIn = { displayName ->
+                vm.updateSettings { it.copy(userDisplayName = displayName.trim()) }
+                if (onboardingAuthState.signedIn) {
+                    vm.updateSettings { it.copy(onboardingCompleted = true) }
+                } else {
+                    onboardingPendingSignIn = true
+                    vm.openLoginSheet()
+                }
+            },
+            onSkipSignIn = { displayName ->
+                vm.updateSettings { it.copy(userDisplayName = displayName.trim(), onboardingCompleted = true) }
+            },
+        )
+        return
+    }
+
     if (showDownloadsSheet) {
         val downloads by vm.downloads.collectAsStateWithLifecycle()
         val activeDownloads by vm.activeDownloads.collectAsStateWithLifecycle()
@@ -669,6 +635,31 @@ private fun SonataAppContent(
             smartSyncStatus = smartSyncStatus,
             onTriggerSmartSync = { vm.triggerSmartOfflineSync(manual = true) },
             onCancelSmartSync = vm::cancelSmartOfflineSync,
+        )
+    }
+
+    if (showAudioOutputSheet) {
+        val outputDevice by PlaybackAudioBridge.activeOutputDevice.collectAsStateWithLifecycle()
+        val pipelineInfo by vm.audioPipelineInfo.collectAsStateWithLifecycle()
+        val connectState by vm.connectState.collectAsStateWithLifecycle()
+        dev.sonata.android.ui.player.AudioOutputSheet(
+            userDisplayName = settings.userDisplayName,
+            activeOutputDevice = outputDevice,
+            audioPipelineInfo = pipelineInfo,
+            connectState = connectState,
+            appLanguage = settings.appLanguage,
+            onOpenConnectSheet = {
+                showAudioOutputSheet = false
+                vm.openConnectSheet()
+            },
+            onConnectPaired = vm::connectPairedDevice,
+            onDisconnectConnect = vm::disconnectConnectDevice,
+            onSetConnectVolume = vm::setConnectRemoteVolume,
+            onOpenAudioPipeline = {
+                showAudioOutputSheet = false
+                showAudioPipeline = true
+            },
+            onDismiss = { showAudioOutputSheet = false },
         )
     }
 
@@ -774,6 +765,7 @@ private fun SonataAppContent(
             val topPad = when {
                 collectionOpen || moodCategoryOpen -> topBarHeight + 8.dp
                 navState.activeTab == AndroidTab.Search && !showAllMoods && !showListeningHistory -> topBarHeight + 10.dp
+                themeTokens.isBasic -> topBarHeight + 4.dp
                 else -> statusTopPadding + 8.dp
             }
             val contentPadding = PaddingValues(top = topPad, bottom = bottomBarInset)
@@ -786,6 +778,8 @@ private fun SonataAppContent(
                     contentPadding = contentPadding,
                     navBarScroll = navBarScroll,
                     isReorderingCollection = isReorderingCollection,
+                    searchQuery = detailSearchQuery,
+                    sortOrder = detailSortOrder,
                     onExitReordering = { isReorderingCollection = false },
                     onTrackOptions = { track, bounds -> trackOptionsTarget = TrackMenuRequest(track, bounds) },
                     onTrackLongClick = { track, trackNum, bounds -> openTrackHeldMenu(track, trackNum, bounds) },
@@ -800,10 +794,12 @@ private fun SonataAppContent(
                     onCardLongClick = openCardHeldMenu,
                     onTrackOptions = { track, bounds -> trackOptionsTarget = TrackMenuRequest(track, bounds) },
                     onTrackLongClick = { track, idx, bounds -> openTrackHeldMenu(track, idx, bounds) },
+                    onOpenVideoNowPlaying = { showNowPlaying = true },
                 )
 
                 showAllMoods -> AllMoodsHost(
                     vm = vm,
+                    animatedArtwork = settings.animatedArtwork,
                     contentPadding = PaddingValues(top = topBarHeight + 8.dp, bottom = bottomBarInset),
                     navBarScroll = navBarScroll,
                     onCloseAllMoods = { showAllMoods = false },
@@ -872,6 +868,7 @@ private fun SonataAppContent(
                                     )
                                 },
                                 onShowAllMoods = { showAllMoods = true },
+                                onOpenVideoNowPlaying = { showNowPlaying = true },
                             )
 
                             AndroidTab.Explore -> ExploreTabHost(
@@ -883,6 +880,7 @@ private fun SonataAppContent(
                                 onCardLongClick = { card, bounds -> openCardHeldMenu(card, null, false, bounds) },
                                 onTrackOptions = { track, bounds -> trackOptionsTarget = TrackMenuRequest(track, bounds) },
                                 onTrackLongClick = { track, idx, bounds -> openTrackHeldMenu(track, idx, bounds) },
+                                onOpenVideoNowPlaying = { showNowPlaying = true },
                             )
 
                             AndroidTab.Radio -> {
@@ -916,18 +914,6 @@ private fun SonataAppContent(
                                     )
                                 },
                                 onRequestLocalPermission = requestLocalAudioPermission,
-                                onImportPlaylist = {
-                                    importPlaylistLauncher.launch(
-                                        arrayOf(
-                                            "audio/x-mpegurl",
-                                            "application/vnd.apple.mpegurl",
-                                            "audio/mpegurl",
-                                            "application/json",
-                                            "text/plain",
-                                            "*/*",
-                                        ),
-                                    )
-                                },
                                 onTrackOptions = { track, bounds -> trackOptionsTarget = TrackMenuRequest(track, bounds) },
                                 onTrackLongClick = { track, bounds -> openTrackHeldMenu(track, null, bounds) },
                             )
@@ -964,6 +950,7 @@ private fun SonataAppContent(
                     heldContextTarget != null ||
                     hasAddToPlaylistTargets ||
                     showDownloadsSheet ||
+                    showAudioOutputSheet ||
                     showAudioPipeline ||
                     showSleepTimer ||
                     showAudioControls ||
@@ -991,6 +978,30 @@ private fun SonataAppContent(
         }
 
         // Top progressive fade scrim behind floating top-bar controls when scrolled
+        val topBarCollapsible = !collectionOpen &&
+            !moodCategoryOpen &&
+            !showAllMoods &&
+            !showListeningHistory &&
+            navState.activeTab != AndroidTab.Search
+        val topCollapsePx = with(androidx.compose.ui.platform.LocalDensity.current) { 72.dp.toPx() }.coerceAtLeast(1f)
+        val activeTabListState = when (navState.activeTab) {
+            AndroidTab.Home -> homeListState
+            AndroidTab.Explore -> exploreListState
+            AndroidTab.Radio -> radioListState
+            AndroidTab.Library -> libraryListState
+            else -> searchListState
+        }
+        val topBarCollapseProvider: () -> Float = {
+            if (topBarCollapsible) {
+                if (activeTabListState.firstVisibleItemIndex > 0) {
+                    1f
+                } else {
+                    (activeTabListState.firstVisibleItemScrollOffset / topCollapsePx).coerceIn(0f, 1f)
+                }
+            } else {
+                0f
+            }
+        }
         val topFadeAlpha by animateFloatAsState(
             targetValue = if (scrolled && !collectionOpen && !artistOpen) 1f else 0f,
             animationSpec = tween(180),
@@ -999,7 +1010,7 @@ private fun SonataAppContent(
         if (topFadeAlpha > 0.01f) {
             TopFadeBlur(
                 pageColor = MaterialTheme.colorScheme.background,
-                topHeight = topBarHeight,
+                topHeight = if (topBarCollapsible) statusTopPadding + 10.dp else topBarHeight,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .graphicsLayer { alpha = topFadeAlpha },
@@ -1020,6 +1031,32 @@ private fun SonataAppContent(
                     vm.closeCollection()
                     vm.refreshListeningHistory()
                     showListeningHistory = true
+                },
+                scrollCollapseProvider = topBarCollapseProvider,
+                detailSearchActive = detailSearchActive,
+                detailSearchQuery = detailSearchQuery,
+                detailSortOrder = detailSortOrder,
+                onToggleDetailSearch = {
+                    val next = !detailSearchActive
+                    detailSearchActive = next
+                    if (!next) detailSearchQuery = ""
+                },
+                onDetailSearchQueryChange = { detailSearchQuery = it },
+                onDetailSortOrderChange = { detailSortOrder = it },
+                onDetailMoreClick = {
+                    val detailState = vm.collectionDetailState.value
+                    heldContextTarget = HeldContextTarget.AlbumOrPlaylistCard(
+                        browseId = detailState.collectionBrowseId.orEmpty(),
+                        title = detailState.collectionTitle.orEmpty(),
+                        subtitle = detailState.collectionSubtitle.orEmpty(),
+                        coverUrl = detailState.collectionCoverUrl,
+                        isAlbum = isCollectionAlbumDetail(
+                            detailState.collectionKindLabel,
+                            detailState.collectionBrowseId.orEmpty(),
+                            strings,
+                        ),
+                        eyebrow = detailState.collectionKindLabel,
+                    )
                 },
                 onShareCollection = { shareTarget = it },
                 onAvatarClick = { showUserMenu = true },
@@ -1074,15 +1111,6 @@ private fun SonataAppContent(
             backdrop = activeOverlayBackdrop,
             onToggleReordering = { isReorderingCollection = !isReorderingCollection },
             onEditPlaylist = { showEditPlaylistDialog = true },
-            onExportPlaylist = { name, tracks, format ->
-                pendingPlaylistExport = Triple(name, tracks, format)
-                val stem = dev.sonata.android.data.sanitizePlaylistFilename(name)
-                if (format == "m3u8") {
-                    exportPlaylistM3u8Launcher.launch("$stem.m3u8")
-                } else {
-                    exportPlaylistJsonLauncher.launch("$stem.json")
-                }
-            },
             onDismiss = { heldContextTarget = null },
             onShare = { shareTarget = it },
             onShowAudioPipeline = { showAudioPipeline = true },
@@ -1107,6 +1135,24 @@ private fun SonataAppContent(
             onOpenAudioPipeline = { showAudioPipeline = true },
         )
 
+        if (showWatchSyncDialog) {
+            WatchSessionSyncDialog(
+                appLanguage = settings.appLanguage,
+                hostDeviceId = vm.getLocalConnectDeviceId(),
+                hostDeviceName = settings.connectDeviceName,
+                prepareConnectHostPort = { vm.prepareWatchSyncHostPort() },
+                onPeerPaired = { peerId, peerName, secret ->
+                    vm.registerCompanionPeer(
+                        peerDeviceId = peerId,
+                        peerDeviceName = peerName,
+                        sharedSecret = secret,
+                        autoConnectNow = false,
+                    )
+                },
+                onDismiss = { showWatchSyncDialog = false },
+            )
+        }
+
         // Full-screen monochrome grouped Settings Page
         AnimatedVisibility(
             visible = navState.showSettingsSheet,
@@ -1117,10 +1163,9 @@ private fun SonataAppContent(
             SettingsSheetHost(
                 vm = vm,
                 settings = settings,
-                onExportBackup = { exportBackupLauncher.launch("sonata-backup.json") },
-                onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
                 onRequestLocalPermission = requestLocalAudioPermission,
                 onAddLocalMusicFolder = { addLocalFolderLauncher.launch(null) },
+                onOpenWatchSync = { showWatchSyncDialog = true },
             )
         }
 
@@ -1169,7 +1214,9 @@ private fun SonataAppContent(
                 onOpenAudioControls = { showAudioControls = true },
                 onOpenSleepTimer = { showSleepTimer = true },
                 onOpenAudioPipeline = { showAudioPipeline = true },
+                onOpenAudioOutput = { showAudioOutputSheet = true },
                 onShareTrack = { shareTarget = it },
+                onStatusMessage = { msg -> visiblePlaylistStatus = msg },
                 onDismiss = {
                     vm.setVideoFullscreen(false)
                     showNowPlaying = false
@@ -1366,6 +1413,8 @@ private fun DetailScreenHost(
     contentPadding: PaddingValues,
     navBarScroll: dev.sonata.android.floatingtabbar.FloatingTabBarScrollConnection,
     isReorderingCollection: Boolean,
+    searchQuery: String = "",
+    sortOrder: DetailTrackSortOrder = DetailTrackSortOrder.DEFAULT,
     onExitReordering: () -> Unit,
     onTrackOptions: (AndroidTrack, Rect?) -> Unit,
     onTrackLongClick: (AndroidTrack, Int, Rect?) -> Unit,
@@ -1420,6 +1469,8 @@ private fun DetailScreenHost(
         isReordering = isReorderingCollection,
         fullScreenDetailCover = settings.fullScreenDetailCover,
         artworkTintedPages = settings.artworkTintedPages,
+        searchQuery = searchQuery,
+        sortOrder = sortOrder,
         onPlayTrack = { track ->
             vm.playCollectionTrack(track, detailState.collectionTracks, detailState.collectionBrowseId)
         },
@@ -1477,6 +1528,7 @@ private fun MoodCategoryHost(
     onCardLongClick: (AndroidHomeCard, String?, Boolean, Rect?) -> Unit,
     onTrackOptions: (AndroidTrack, Rect?) -> Unit,
     onTrackLongClick: (AndroidTrack, Int?, Rect?) -> Unit,
+    onOpenVideoNowPlaying: () -> Unit = {},
 ) {
     val homeState by vm.homeExploreState.collectAsStateWithLifecycle()
     val activeTrackId by remember(vm) {
@@ -1494,7 +1546,12 @@ private fun MoodCategoryHost(
         contentPadding = contentPadding,
         listState = listState,
         modifier = Modifier.nestedScroll(navBarScroll),
-        onOpenCard = { card, shelfTracks -> vm.openCard(card, shelfTracks) },
+        onOpenCard = { card, shelfTracks ->
+            vm.openCard(card, shelfTracks)
+            if (card.kind == AndroidHomeCardKind.VIDEO) {
+                onOpenVideoNowPlaying()
+            }
+        },
         onCardLongClick = onCardLongClick,
         onPlayTrack = { track, queue -> vm.playTrack(track, queue) },
         onTrackOptions = onTrackOptions,
@@ -1505,6 +1562,7 @@ private fun MoodCategoryHost(
 @Composable
 private fun AllMoodsHost(
     vm: SonataViewModel,
+    animatedArtwork: Boolean,
     contentPadding: PaddingValues,
     navBarScroll: dev.sonata.android.floatingtabbar.FloatingTabBarScrollConnection,
     onCloseAllMoods: () -> Unit,
@@ -1516,6 +1574,7 @@ private fun AllMoodsHost(
         contentPadding = contentPadding,
         modifier = Modifier.nestedScroll(navBarScroll),
         moodCategories = moodCategories,
+        animatedArtwork = animatedArtwork,
         onOpenMood = { title ->
             onCloseAllMoods()
             vm.openMood(title)
@@ -1571,6 +1630,7 @@ private fun HomeTabHost(
     onPlaylistLongClick: (uniffi.sonata_android.AndroidPlaylist, Rect?) -> Unit,
     onPinnedLongClick: (PinnedCollectionEntry, Rect?) -> Unit,
     onShowAllMoods: () -> Unit,
+    onOpenVideoNowPlaying: () -> Unit = {},
 ) {
     val homeState by vm.homeExploreState.collectAsStateWithLifecycle()
     val libraryState by vm.libraryState.collectAsStateWithLifecycle()
@@ -1602,7 +1662,12 @@ private fun HomeTabHost(
         onCardLongClick = onCardLongClick,
         onPlaylistLongClick = onPlaylistLongClick,
         onPinnedLongClick = onPinnedLongClick,
-        onOpenCard = { card, shelfTracks -> vm.openCard(card, shelfTracks) },
+        onOpenCard = { card, shelfTracks ->
+            vm.openCard(card, shelfTracks)
+            if (card.kind == AndroidHomeCardKind.VIDEO) {
+                onOpenVideoNowPlaying()
+            }
+        },
         onOpenPlaylist = vm::openPlaylist,
         onOpenPinnedCollection = vm::openPinnedCollection,
         onOpenMood = vm::openMood,
@@ -1625,6 +1690,7 @@ private fun ExploreTabHost(
     onCardLongClick: (AndroidHomeCard, Rect?) -> Unit,
     onTrackOptions: (AndroidTrack, Rect?) -> Unit,
     onTrackLongClick: (AndroidTrack, Int, Rect?) -> Unit,
+    onOpenVideoNowPlaying: () -> Unit = {},
 ) {
     val homeState by vm.homeExploreState.collectAsStateWithLifecycle()
     val playlists by remember(vm) {
@@ -1639,9 +1705,10 @@ private fun ExploreTabHost(
     val personalOnlyMode by remember(vm) {
         vm.serversState.map { it.personalOnlyMode }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = vm.serversState.value.personalOnlyMode)
-    val activeTrackId by remember(vm) {
-        vm.playbackState.map { it.activeTrack?.id }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.activeTrack?.id)
+    val activeTrack by remember(vm) {
+        vm.playbackState.map { it.activeTrack }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.activeTrack)
+    val activeTrackId = activeTrack?.id
     val isPlaying by remember(vm) {
         vm.playbackState.map { it.isPlaying }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.isPlaying)
@@ -1657,15 +1724,25 @@ private fun ExploreTabHost(
         contentPadding = contentPadding,
         modifier = Modifier.nestedScroll(navBarScroll),
         appLanguage = settings.appLanguage,
+        animatedArtwork = settings.animatedArtwork,
+        squareVideoThumbnails = settings.squareVideoThumbnails,
         onRefresh = vm::loadHome,
         onOpenMood = vm::openMood,
         onOpenMoodCategory = vm::openMoodCategory,
-        onOpenCard = { card, shelfTracks -> vm.openCard(card, shelfTracks) },
+        onOpenCard = { card, shelfTracks ->
+            vm.openCard(card, shelfTracks)
+            if (card.kind == AndroidHomeCardKind.VIDEO) {
+                onOpenVideoNowPlaying()
+            }
+        },
         onCardLongClick = onCardLongClick,
         onPlayTrack = { track, queue -> vm.playTrack(track, queue) },
         onTrackOptions = onTrackOptions,
         onTrackLongClick = onTrackLongClick,
         onStartDiscoveryStation = vm::startDiscoveryStation,
+        activeTrack = activeTrack,
+        onStartQuickRadio = { tr -> vm.startQuickRadio(tr) },
+        onStartPersonalStation = vm::startPersonalStation,
     )
 }
 
@@ -1707,6 +1784,7 @@ private fun RadioTabHost(
         onStartDiscoveryStation = vm::startDiscoveryStation,
         personalOnlyMode = personalOnlyMode,
         appLanguage = settings.appLanguage,
+        animatedArtwork = settings.animatedArtwork,
     )
 }
 
@@ -1719,7 +1797,6 @@ private fun LibraryTabHost(
     navBarScroll: dev.sonata.android.floatingtabbar.FloatingTabBarScrollConnection,
     onPlaylistLongClick: (uniffi.sonata_android.AndroidPlaylist, Rect?) -> Unit,
     onRequestLocalPermission: () -> Unit,
-    onImportPlaylist: () -> Unit,
     onTrackOptions: (AndroidTrack, Rect?) -> Unit,
     onTrackLongClick: (AndroidTrack, Rect?) -> Unit,
 ) {
@@ -1778,7 +1855,6 @@ private fun LibraryTabHost(
         onRequestLocalPermission = onRequestLocalPermission,
         onRescanLocalMusic = vm::scanLocalMusic,
         onCreatePersonalPlaylist = vm::createPersonalPlaylist,
-        onImportPlaylist = onImportPlaylist,
         onLoadServerSource = { srvId -> vm.loadServerSourceSummary(srvId) },
         onOpenAlbumOrPlaylist = { id, title, cover, sub, kind ->
             vm.openAlbumOrPlaylist(
@@ -1987,6 +2063,14 @@ private fun FloatingTopChromeHost(
     onCloseListeningHistory: () -> Unit,
     onCloseAllMoods: () -> Unit,
     onOpenHistory: () -> Unit,
+    scrollCollapseProvider: () -> Float = { 0f },
+    detailSearchActive: Boolean = false,
+    detailSearchQuery: String = "",
+    detailSortOrder: DetailTrackSortOrder = DetailTrackSortOrder.DEFAULT,
+    onToggleDetailSearch: () -> Unit = {},
+    onDetailSearchQueryChange: (String) -> Unit = {},
+    onDetailSortOrderChange: (DetailTrackSortOrder) -> Unit = {},
+    onDetailMoreClick: (() -> Unit)? = null,
     onShareCollection: (SonataShareTarget.Collection) -> Unit,
     onAvatarClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -2046,6 +2130,14 @@ private fun FloatingTopChromeHost(
         onHistoryClick = onOpenHistory,
         onAvatarClick = onAvatarClick,
         modifier = modifier,
+        scrollCollapseProvider = scrollCollapseProvider,
+        detailSearchActive = detailSearchActive,
+        detailSearchQuery = detailSearchQuery,
+        detailSortOrder = detailSortOrder,
+        onToggleDetailSearch = onToggleDetailSearch,
+        onDetailSearchQueryChange = onDetailSearchQueryChange,
+        onDetailSortOrderChange = onDetailSortOrderChange,
+        onDetailMoreClick = onDetailMoreClick,
     )
 }
 
@@ -2183,7 +2275,6 @@ private fun HeldContextMenuHost(
     backdrop: LayerBackdrop,
     onToggleReordering: () -> Unit,
     onEditPlaylist: () -> Unit,
-    onExportPlaylist: (name: String, tracks: List<AndroidTrack>, format: String) -> Unit,
     onDismiss: () -> Unit,
     onShare: (SonataShareTarget) -> Unit,
     onShowAudioPipeline: () -> Unit,
@@ -2213,9 +2304,6 @@ private fun HeldContextMenuHost(
     val targetIsActiveCollection = targetColId != null && targetColId == detailState.collectionBrowseId
     val targetCanEdit = targetIsActiveCollection && vm.isOwnedEditablePlaylist(targetColId)
     val targetCanReorder = targetIsActiveCollection && detailState.collectionTracks.size > 1
-    val targetCanExport = targetIsActiveCollection &&
-        !targetColId.isNullOrBlank() &&
-        !isCollectionAlbumDetail(detailState.collectionKindLabel, targetColId, strings)
     val targetCanDeduplicate = targetColId?.startsWith(dev.sonata.android.ui.components.PERSONAL_PLAYLIST_ID_PREFIX) == true
     HeldContextMenu(
         target = target,
@@ -2249,22 +2337,6 @@ private fun HeldContextMenuHost(
         },
         onEditCollection = if (targetCanEdit) { { _ -> onEditPlaylist() } } else null,
         onReorderCollectionTracks = if (targetCanReorder) { { _ -> onToggleReordering() } } else null,
-        onExportCollectionM3u8 = if (targetCanExport) {
-            {
-                val plName = detailState.collectionTitle.orEmpty().ifBlank { strings.playlistLabel }
-                onExportPlaylist(plName, detailState.collectionTracks, "m3u8")
-            }
-        } else {
-            null
-        },
-        onExportCollectionJson = if (targetCanExport) {
-            {
-                val plName = detailState.collectionTitle.orEmpty().ifBlank { strings.playlistLabel }
-                onExportPlaylist(plName, detailState.collectionTracks, "json")
-            }
-        } else {
-            null
-        },
         onDeduplicateCollection = targetColId?.takeIf { targetCanDeduplicate }?.let { bid ->
             { vm.deduplicatePersonalPlaylist(bid) }
         },
@@ -2417,11 +2489,11 @@ private fun UserMenuHost(
             )
             val next = modes[(modes.indexOf(settings.themeMode).coerceAtLeast(-1) + 1) % modes.size]
             vm.updateSettings {
-                it.copy(
-                    themeMode = next,
-                    designTheme = DesignTheme.BASIC,
-                )
+                it.copy(themeMode = next)
             }
+        },
+        onSelectDesignTheme = { chosen ->
+            vm.updateSettings { it.copy(designTheme = chosen) }
         },
         onRefreshLibrary = vm::loadHome,
     )
@@ -2431,10 +2503,9 @@ private fun UserMenuHost(
 private fun SettingsSheetHost(
     vm: SonataViewModel,
     settings: SonataSettingsState,
-    onExportBackup: () -> Unit,
-    onImportBackup: () -> Unit,
     onRequestLocalPermission: () -> Unit,
     onAddLocalMusicFolder: () -> Unit,
+    onOpenWatchSync: () -> Unit,
 ) {
     BackHandler { vm.dismissSettingsSheet() }
     val authState by vm.authState.collectAsStateWithLifecycle()
@@ -2495,8 +2566,6 @@ private fun SettingsSheetHost(
         onClearMediaCache = vm::clearMediaCache,
         onClearImageCache = vm::clearImageCache,
         onClearAllDownloads = vm::clearAllDownloads,
-        onExportBackup = onExportBackup,
-        onImportBackup = onImportBackup,
         onCheckForUpdates = { vm.checkForUpdates(autoPopup = true, isManual = true) },
         onDownloadUpdate = vm::downloadAndInstallUpdate,
         onBack = vm::dismissSettingsSheet,
@@ -2559,6 +2628,7 @@ private fun SettingsSheetHost(
         onClearLocalMusicFolders = {
             vm.updateSettings { it.copy(localMusicFolders = emptySet()) }
         },
+        onOpenWatchSync = onOpenWatchSync,
     )
 }
 
@@ -2660,7 +2730,9 @@ private fun NowPlayingHost(
     onOpenAudioControls: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenAudioPipeline: () -> Unit,
+    onOpenAudioOutput: () -> Unit,
     onShareTrack: (SonataShareTarget.Track) -> Unit,
+    onStatusMessage: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val playbackState by vm.playbackState.collectAsStateWithLifecycle()
@@ -2705,7 +2777,7 @@ private fun NowPlayingHost(
         mixingState = mixingState,
         connectDeviceName = connectState.activePeer?.deviceName,
         connectRemoteVolume = connectState.remoteState?.volume,
-        onOpenConnectDevices = vm::openConnectSheet,
+        onOpenConnectDevices = onOpenAudioOutput,
         onSetConnectVolume = vm::setConnectRemoteVolume,
         onToggleLyrics = vm::toggleLyrics,
         onToggleStar = { vm.toggleStarTrack(track.id) },
@@ -2765,6 +2837,8 @@ private fun NowPlayingHost(
         onSelectVideoQuality = vm::selectVideoQuality,
         onSetVideoFullscreen = vm::setVideoFullscreen,
         onSuppressVideoWarning = vm::setSuppressVideoAudioWarning,
+        onSelectLyricFont = { fontId -> vm.updateSettings { it.copy(lyricFontId = fontId) } },
+        onStatusMessage = onStatusMessage,
         onDismiss = onDismiss,
     )
 }

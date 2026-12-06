@@ -240,6 +240,30 @@ fn parse_shelf_node(node: &Value, is_carousel: bool) -> Option<HomeShelf> {
     })
 }
 
+fn thumbnail_is_widescreen(renderer: Option<&Value>) -> bool {
+    let Some(thumbs) = renderer.and_then(|r| {
+        r.pointer("/musicThumbnailRenderer/thumbnail/thumbnails")
+            .or_else(|| r.pointer("/thumbnail/thumbnails"))
+            .and_then(|v| v.as_array())
+    }) else {
+        return false;
+    };
+    let Some(last) = thumbs.last() else {
+        return false;
+    };
+    let Some(w) = last.get("width").and_then(|v| v.as_f64()) else {
+        return false;
+    };
+    let Some(h) = last.get("height").and_then(|v| v.as_f64()) else {
+        return false;
+    };
+    if w <= 0.0 || h <= 0.0 {
+        return false;
+    }
+    let ratio = w / h;
+    !(0.85..=1.15).contains(&ratio)
+}
+
 pub(super) fn parse_home_two_row(r: &Value) -> Option<HomeCard> {
     let title = r.get("title").and_then(extract_runs_text)?;
     let subtitle = r
@@ -321,10 +345,18 @@ pub(super) fn parse_home_two_row(r: &Value) -> Option<HomeCard> {
         .pointer("/watchEndpoint/videoId")
         .and_then(|v| v.as_str())
     {
+        let mv_type = nav
+            .pointer("/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
+            .and_then(|v| v.as_str());
         let is_video = r
             .get("aspectRatio")
             .and_then(|v| v.as_str())
             .is_some_and(|a| a.contains("16_9"))
+            || thumbnail_is_widescreen(r.get("thumbnailRenderer"))
+            || matches!(
+                mv_type,
+                Some("MUSIC_VIDEO_TYPE_OMV" | "MUSIC_VIDEO_TYPE_UGC")
+            )
             || subtitle.to_ascii_lowercase().starts_with("video");
         let kind = if is_video {
             HomeCardKind::Video
@@ -538,5 +570,78 @@ mod tests {
         assert_eq!(shelves.len(), 1);
         assert_eq!(shelves[0].title, "Forgotten favorites");
         assert_eq!(shelves[0].cards.len(), 1);
+    }
+
+    #[test]
+    fn classifies_widescreen_and_omv_cards_as_video_and_square_atv_as_song() {
+        let sample = json!({
+            "contents": [{
+                "musicCarouselShelfRenderer": {
+                    "header": {
+                        "musicCarouselShelfBasicHeaderRenderer": {
+                            "title": { "runs": [{ "text": "Recommended music videos" }] }
+                        }
+                    },
+                    "contents": [
+                        {
+                            "musicTwoRowItemRenderer": {
+                                "title": { "runs": [{ "text": "Wide MV" }] },
+                                "subtitle": { "runs": [{ "text": "Artist A • 2M views" }] },
+                                "thumbnailRenderer": {
+                                    "musicThumbnailRenderer": {
+                                        "thumbnail": {
+                                            "thumbnails": [{ "url": "https://img.example/mv.jpg", "width": 1280, "height": 720 }]
+                                        }
+                                    }
+                                },
+                                "navigationEndpoint": { "watchEndpoint": { "videoId": "mv_wide_1" } }
+                            }
+                        },
+                        {
+                            "musicTwoRowItemRenderer": {
+                                "title": { "runs": [{ "text": "OMV Clip" }] },
+                                "subtitle": { "runs": [{ "text": "Artist B" }] },
+                                "navigationEndpoint": {
+                                    "watchEndpoint": {
+                                        "videoId": "mv_omv_2",
+                                        "watchEndpointMusicSupportedConfigs": {
+                                            "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_OMV" }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "musicTwoRowItemRenderer": {
+                                "title": { "runs": [{ "text": "Audio Track" }] },
+                                "subtitle": { "runs": [{ "text": "Song • Artist C" }] },
+                                "thumbnailRenderer": {
+                                    "musicThumbnailRenderer": {
+                                        "thumbnail": {
+                                            "thumbnails": [{ "url": "https://img.example/sq.jpg", "width": 544, "height": 544 }]
+                                        }
+                                    }
+                                },
+                                "navigationEndpoint": {
+                                    "watchEndpoint": {
+                                        "videoId": "song_atv_3",
+                                        "watchEndpointMusicSupportedConfigs": {
+                                            "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_ATV" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    ]
+                }
+            }]
+        });
+
+        let shelves = parse_home_shelves_json(&sample);
+        assert_eq!(shelves.len(), 1);
+        assert_eq!(shelves[0].cards.len(), 3);
+        assert_eq!(shelves[0].cards[0].kind, HomeCardKind::Video);
+        assert_eq!(shelves[0].cards[1].kind, HomeCardKind::Video);
+        assert_eq!(shelves[0].cards[2].kind, HomeCardKind::Song);
     }
 }

@@ -77,9 +77,9 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
-      - name: Run Android JVM unit tests
+      - name: Run Android JVM unit tests (FOSS & GMS)
         working-directory: android
-        run: ./gradlew testDebugUnitTest --console=plain
+        run: ./gradlew testFossDebugUnitTest testGmsDebugUnitTest --console=plain
 
   android-native-arm64:
     runs-on: ubuntu-latest
@@ -152,7 +152,7 @@ jobs:
           arch: arm64-v8a
           profile: pixel_6
           working-directory: android
-          script: ./gradlew connectedDebugAndroidTest --console=plain
+          script: ./gradlew connectedFossDebugAndroidTest --console=plain
 
   desktop-cross-platform:
     strategy:

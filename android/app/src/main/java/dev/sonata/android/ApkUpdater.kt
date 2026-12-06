@@ -61,27 +61,45 @@ object ApkUpdater {
         updatesDir.listFiles()?.forEach { old ->
             if (old.isFile) old.delete()
         }
+        val isFoss = context.packageName.endsWith(".foss")
         val safeVer = versionLabel.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val fileName = "Sonata-v$safeVer-arm64.apk"
+        val fileName = "Sonata-v$safeVer-${if (isFoss) "FOSS" else "GMS"}-arm64.apk"
         val tempFile = File(updatesDir, "$fileName.part")
         val finalFile = File(updatesDir, fileName)
         tempFile.delete()
         finalFile.delete()
 
-        val initialUrl = URL(urlString)
-        require(isAllowedUpdateUrl(initialUrl)) {
-            "Refusing untrusted APK update URL (${initialUrl.protocol}://${initialUrl.host})"
+        val rawParsedUrl = URL(urlString)
+        require(isAllowedUpdateUrl(rawParsedUrl)) {
+            "Refusing untrusted APK update URL (${rawParsedUrl.protocol}://${rawParsedUrl.host})"
         }
-
-        val resolvedExpectedSha256 = expectedSha256?.trim()?.takeIf { it.isNotEmpty() }
-            ?: fetchExpectedSha256FromRelease(initialUrl)
-        require(!resolvedExpectedSha256.isNullOrBlank()) {
-            "Missing release SHA-256 checksum; refusing unverified APK install"
+        val preferredUrlString = resolveFlavorApkUrl(urlString, context.packageName)
+        val preferredParsedUrl = URL(preferredUrlString)
+        require(isAllowedUpdateUrl(preferredParsedUrl)) {
+            "Refusing untrusted APK update URL (${preferredParsedUrl.protocol}://${preferredParsedUrl.host})"
         }
 
         var connection: HttpURLConnection? = null
         try {
-            connection = openValidatedConnection(urlString, acceptHeader = "application/octet-stream, */*")
+            var effectiveUrlString = preferredUrlString
+            connection = openValidatedConnection(
+                preferredUrlString,
+                acceptHeader = "application/octet-stream, */*",
+                allowMissing = preferredUrlString != urlString,
+            )
+            if (connection == null) {
+                effectiveUrlString = urlString
+                connection = openValidatedConnection(
+                    urlString,
+                    acceptHeader = "application/octet-stream, */*",
+                )
+            }
+            val effectiveUrl = URL(effectiveUrlString)
+            val resolvedExpectedSha256 = expectedSha256?.trim()?.takeIf { it.isNotEmpty() }
+                ?: fetchExpectedSha256FromRelease(effectiveUrl)
+            require(!resolvedExpectedSha256.isNullOrBlank()) {
+                "Missing release SHA-256 checksum; refusing unverified APK install"
+            }
             val conn = requireNotNull(connection)
             val totalBytes = conn.contentLengthLong.takeIf { it > 0L } ?: -1L
             require(totalBytes <= MAX_APK_BYTES) {
@@ -224,6 +242,19 @@ object ApkUpdater {
         if (bytes <= 0L) return "0 MB"
         val mb = bytes / (1024.0 * 1024.0)
         return String.format(Locale.US, "%.1f MB", mb)
+    }
+
+    internal fun resolveFlavorApkUrl(rawUrl: String, packageName: String): String {
+        val isFoss = packageName.endsWith(".foss")
+        val gmsSuffix = "-GMS-arm64.apk"
+        val fossSuffix = "-FOSS-arm64.apk"
+        return when {
+            isFoss && rawUrl.endsWith(gmsSuffix, ignoreCase = true) ->
+                rawUrl.dropLast(gmsSuffix.length) + fossSuffix
+            !isFoss && rawUrl.endsWith(fossSuffix, ignoreCase = true) ->
+                rawUrl.dropLast(fossSuffix.length) + gmsSuffix
+            else -> rawUrl
+        }
     }
 
     internal fun isAllowedUpdateUrl(url: URL): Boolean {

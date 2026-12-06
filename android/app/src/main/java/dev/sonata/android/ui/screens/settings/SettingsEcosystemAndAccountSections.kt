@@ -53,7 +53,7 @@ import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.EcosystemStrings
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.SonataStrings
-import dev.sonata.android.ui.theme.BasicPalette
+import dev.sonata.android.ui.theme.LocalLunariaColors
 import uniffi.sonata_android.AndroidAccountProfile
 import uniffi.sonata_android.AndroidLastFmConfig
 import uniffi.sonata_android.AndroidListenBrainzConfig
@@ -361,9 +361,10 @@ internal fun DiscordCategoryContent(
         secondaryText = secondaryText,
     ) {
         val statusText = discordStatusLabel(discordStatus, strings)
+        val destructiveColor = LocalLunariaColors.current.destructive
         val statusColor = when (discordStatus) {
             is DiscordRpcStatus.Connected -> IosSwitchGreen
-            DiscordRpcStatus.AuthFailed, is DiscordRpcStatus.Error -> BasicPalette.AccentRed
+            DiscordRpcStatus.AuthFailed, is DiscordRpcStatus.Error -> destructiveColor
             else -> secondaryText
         }
         addRow(dividerStart = ROW_INSET) {
@@ -407,7 +408,7 @@ internal fun DiscordCategoryContent(
             SettingsActionRow(
                 title = strings.discordSignOutAction,
                 subtitle = strings.discordSignOutDesc,
-                titleColor = BasicPalette.AccentRed,
+                titleColor = destructiveColor,
                 secondaryText = secondaryText,
                 onClick = onSignOut,
             )
@@ -543,7 +544,7 @@ internal fun AccountCategoryContent(
             SettingsActionRow(
                 title = strings.signOut,
                 subtitle = strings.signOutDesc,
-                titleColor = BasicPalette.AccentRed,
+                titleColor = LocalLunariaColors.current.destructive,
                 secondaryText = secondaryText,
                 onClick = onSignOut,
             )

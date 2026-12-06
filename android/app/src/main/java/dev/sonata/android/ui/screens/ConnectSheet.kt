@@ -73,7 +73,6 @@ import dev.sonata.android.ui.i18n.SonataStrings
 import dev.sonata.android.ui.i18n.connectErrorMessage
 import dev.sonata.android.ui.i18n.ecosystemStrings
 import dev.sonata.android.ui.sonataThemeAccent
-import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.theme.SonataGlassCard
 import java.util.Locale
@@ -203,7 +202,7 @@ fun ConnectSheet(
                         Text(
                             text = eco.connectErrorMessage(err),
                             style = MaterialTheme.typography.labelSmall,
-                            color = BasicPalette.AccentRed,
+                            color = tokens.destructive,
                         )
                     }
                 }
@@ -352,7 +351,7 @@ fun ConnectSheet(
                         Text(
                             text = eco.connectErrorMessage(connectState.pairingError),
                             style = MaterialTheme.typography.bodySmall,
-                            color = BasicPalette.AccentRed,
+                            color = tokens.destructive,
                             modifier = Modifier.padding(14.dp),
                         )
                     }
@@ -509,7 +508,7 @@ fun ConnectSheet(
                                     ) {
                                         Text(
                                             text = eco.connectTransferPlayback,
-                                            color = if (tokens.isBasic && tokens.isDark) Color.Black else Color.White,
+                                            color = if (tokens.isBasic && tokens.isDark) Color(0xFF111114) else Color.White,
                                         )
                                     }
                                 }

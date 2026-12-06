@@ -121,8 +121,28 @@ type PlaylistCache = Arc<Mutex<HashMap<String, (Instant, Vec<Track>)>>>;
 type ArtistCache = Arc<Mutex<HashMap<String, (Instant, ArtistPage)>>>;
 type ExplicitCache = Arc<Mutex<HashMap<String, (Instant, Option<Track>)>>>;
 type RadioContinuationCache = Arc<Mutex<HashMap<String, (Instant, String)>>>;
+type BrowseIdResolveCache = Arc<Mutex<HashMap<String, (Instant, String)>>>;
+type HomeChipsCache = Arc<Mutex<Option<(Instant, Vec<MoodChip>, Vec<HomeShelf>)>>>;
 
-const MAX_PLAYLIST_CACHE_ENTRIES: usize = 24;
+const MAX_PLAYLIST_CACHE_ENTRIES: usize = 48;
+const MAX_RESOLVE_ID_CACHE_ENTRIES: usize = 128;
+
+fn insert_bounded_id_cache(
+    cache: &mut HashMap<String, (Instant, String)>,
+    key: String,
+    browse_id: String,
+) {
+    if !cache.contains_key(&key) && cache.len() >= MAX_RESOLVE_ID_CACHE_ENTRIES {
+        if let Some(oldest_key) = cache
+            .iter()
+            .min_by_key(|(_, (ts, _))| *ts)
+            .map(|(k, _)| k.clone())
+        {
+            cache.remove(&oldest_key);
+        }
+    }
+    cache.insert(key, (Instant::now(), browse_id));
+}
 
 fn insert_bounded_playlist_cache(
     cache: &mut HashMap<String, (Instant, Vec<Track>)>,
@@ -220,6 +240,9 @@ pub struct YtMusicClient {
     artist_cache: ArtistCache,
     explicit_cache: ExplicitCache,
     radio_continuations: RadioContinuationCache,
+    home_chips_cache: HomeChipsCache,
+    artist_name_id_cache: BrowseIdResolveCache,
+    album_browse_id_cache: BrowseIdResolveCache,
     history_feedback_tokens: Arc<RwLock<HashMap<String, Vec<String>>>>,
     not_interested_feedback_tokens: Arc<RwLock<HashMap<String, NotInterestedFeedbackToken>>>,
     not_interested_undo_tokens: Arc<RwLock<HashMap<String, String>>>,
@@ -240,6 +263,9 @@ impl YtMusicClient {
             artist_cache: Arc::new(Mutex::new(HashMap::new())),
             explicit_cache: Arc::new(Mutex::new(HashMap::new())),
             radio_continuations: Arc::new(Mutex::new(HashMap::new())),
+            home_chips_cache: Arc::new(Mutex::new(None)),
+            artist_name_id_cache: Arc::new(Mutex::new(HashMap::new())),
+            album_browse_id_cache: Arc::new(Mutex::new(HashMap::new())),
             history_feedback_tokens: Arc::new(RwLock::new(HashMap::new())),
             not_interested_feedback_tokens: Arc::new(RwLock::new(HashMap::new())),
             not_interested_undo_tokens: Arc::new(RwLock::new(HashMap::new())),
@@ -305,6 +331,9 @@ impl YtMusicClient {
             self.playlist_cache.lock().await.clear();
             self.artist_cache.lock().await.clear();
             self.radio_continuations.lock().await.clear();
+            *self.home_chips_cache.lock().await = None;
+            self.artist_name_id_cache.lock().await.clear();
+            self.album_browse_id_cache.lock().await.clear();
             self.history_feedback_tokens.write().await.clear();
             self.not_interested_feedback_tokens.write().await.clear();
             self.not_interested_undo_tokens.write().await.clear();
@@ -321,6 +350,9 @@ impl YtMusicClient {
                 self.playlist_cache.lock().await.clear();
                 self.artist_cache.lock().await.clear();
                 self.radio_continuations.lock().await.clear();
+                *self.home_chips_cache.lock().await = None;
+                self.artist_name_id_cache.lock().await.clear();
+                self.album_browse_id_cache.lock().await.clear();
                 self.history_feedback_tokens.write().await.clear();
                 self.not_interested_feedback_tokens.write().await.clear();
                 self.not_interested_undo_tokens.write().await.clear();
@@ -355,7 +387,11 @@ impl YtMusicClient {
                     guard.remove(stripped);
                 }
             }
-            None => guard.clear(),
+            None => {
+                guard.clear();
+                drop(guard);
+                *self.home_chips_cache.lock().await = None;
+            }
         }
     }
 
@@ -634,7 +670,7 @@ impl YtMusicClient {
         {
             let guard = self.playlist_cache.lock().await;
             if let Some((at, cached)) = guard.get(&browse_id) {
-                if at.elapsed() < Duration::from_secs(5 * 60) {
+                if at.elapsed() < Duration::from_secs(10 * 60) {
                     on_batch(cached.clone(), true);
                     return Ok(());
                 }
@@ -686,11 +722,14 @@ impl YtMusicClient {
         let mut all_tracks = page1;
         let cont_endpoint = if used_next_endpoint { "next" } else { "browse" };
         let mut pagination_complete = true;
-        for _ in 0..20 {
+        for _ in 0..3 {
             let Some(token) = cont.take() else { break };
             let mut next_body = self.base_context().await;
             next_body["continuation"] = json!(token);
-            let Ok(page) = self.post(cont_endpoint, next_body).await else {
+            let Ok(Ok(page)) =
+                tokio::time::timeout(Duration::from_secs(3), self.post(cont_endpoint, next_body))
+                    .await
+            else {
                 pagination_complete = false;
                 break;
             };
@@ -740,39 +779,39 @@ impl YtMusicClient {
 
         let home_data = self.post("browse", home_body).await?;
         self.harvest_not_interested_tokens(&home_data).await;
+        let chips = parse_mood_chips_json(&home_data);
         let mut shelves = Vec::new();
         merge_home_shelves(&mut shelves, parse_home_shelves_json(&home_data));
         let mut cont = find_home_continuation(&home_data);
 
-        // Follow up to 4 personalized Home continuation pages without polluting Home with
-        // generic unpersonalized `FEmusic_explore` shelves.
-        for _ in 0..4 {
-            let Some(token) = cont.take() else { break };
-            let mut next_body = self.base_context().await;
-            next_body["continuation"] = json!(token);
-            let page_res = if shelves.is_empty() {
-                self.post("browse", next_body).await.ok()
-            } else {
-                tokio::time::timeout(Duration::from_secs(5), self.post("browse", next_body))
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-            };
-            let Some(page) = page_res else {
-                break;
-            };
-            self.harvest_not_interested_tokens(&page).await;
-            merge_home_shelves(&mut shelves, parse_home_shelves_json(&page));
-            let next_cont = find_home_continuation(&page);
-            if next_cont.as_deref() == Some(token.as_str()) {
-                break;
+        // Follow at most one continuation page when initial Home response has fewer than 6 shelves
+        // so cold opens finish in 1–2 round-trips instead of stalling on 4 sequential continuations.
+        if shelves.len() < 6 {
+            if let Some(token) = cont.take() {
+                let mut next_body = self.base_context().await;
+                next_body["continuation"] = json!(token);
+                let page_res = if shelves.is_empty() {
+                    self.post("browse", next_body).await.ok()
+                } else {
+                    tokio::time::timeout(Duration::from_secs(3), self.post("browse", next_body))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                };
+                if let Some(page) = page_res {
+                    self.harvest_not_interested_tokens(&page).await;
+                    merge_home_shelves(&mut shelves, parse_home_shelves_json(&page));
+                }
             }
-            cont = next_cont;
         }
 
         shelves.retain(|s| !is_excluded_shelf_title(&s.title));
         if shelves.is_empty() {
             return Err(anyhow!("YouTube Music home feed returned no shelves"));
+        }
+        if !chips.items.is_empty() {
+            *self.home_chips_cache.lock().await =
+                Some((Instant::now(), chips.items, shelves.clone()));
         }
         Ok(shelves)
     }
@@ -794,30 +833,35 @@ impl YtMusicClient {
         let mut page = parse_artist_page_json(browse_id, &data)
             .ok_or_else(|| anyhow!("YouTube Music artist page contained no usable content"))?;
 
-        // Expand Top Songs past the 5 preview rows via the artist's Songs shelf `bottomEndpoint`.
-        if let Some((songs_browse_id, songs_params)) = find_artist_songs_endpoint(&data) {
-            let mut songs_body = self.base_context().await;
-            songs_body["browseId"] = json!(songs_browse_id);
-            if let Some(params) = songs_params {
-                songs_body["params"] = json!(params);
-            }
-            if let Ok(Ok(songs_data)) =
-                tokio::time::timeout(Duration::from_secs(5), self.post("browse", songs_body)).await
-            {
-                let mut full_tracks = Vec::new();
-                collect_tracks(&songs_data, &mut full_tracks);
-                if !full_tracks.is_empty() {
-                    let mut seen = std::collections::HashSet::new();
-                    let mut merged = Vec::new();
-                    for t in page.popular_tracks.drain(..).chain(full_tracks) {
-                        if !t.id.is_empty() && seen.insert(t.id.clone()) {
-                            merged.push(t);
-                            if merged.len() >= 24 {
-                                break;
+        // Expand Top Songs past the preview rows only when the initial response has fewer than 10 tracks.
+        if page.popular_tracks.len() < 10 {
+            if let Some((songs_browse_id, songs_params)) = find_artist_songs_endpoint(&data) {
+                let mut songs_body = self.base_context().await;
+                songs_body["browseId"] = json!(songs_browse_id);
+                if let Some(params) = songs_params {
+                    songs_body["params"] = json!(params);
+                }
+                if let Ok(Ok(songs_data)) = tokio::time::timeout(
+                    Duration::from_millis(2500),
+                    self.post("browse", songs_body),
+                )
+                .await
+                {
+                    let mut full_tracks = Vec::new();
+                    collect_tracks(&songs_data, &mut full_tracks);
+                    if !full_tracks.is_empty() {
+                        let mut seen = std::collections::HashSet::new();
+                        let mut merged = Vec::new();
+                        for t in page.popular_tracks.drain(..).chain(full_tracks) {
+                            if !t.id.is_empty() && seen.insert(t.id.clone()) {
+                                merged.push(t);
+                                if merged.len() >= 24 {
+                                    break;
+                                }
                             }
                         }
+                        page.popular_tracks = merged;
                     }
-                    page.popular_tracks = merged;
                 }
             }
         }
@@ -845,6 +889,15 @@ impl YtMusicClient {
         if primary.is_empty() {
             return Ok(None);
         }
+        let cache_key = primary.to_ascii_lowercase();
+        {
+            let guard = self.artist_name_id_cache.lock().await;
+            if let Some((ts, id)) = guard.get(&cache_key) {
+                if ts.elapsed() < Duration::from_secs(30 * 60) {
+                    return Ok(Some(id.clone()));
+                }
+            }
+        }
 
         // Primary query with YouTube Music's Artists search filter.
         let mut body = self.base_context().await;
@@ -852,6 +905,8 @@ impl YtMusicClient {
         body["params"] = json!("EgWKAQIgAWoKEAkQBRAKEAMQBA%3D%3D");
         let data = self.post("search", body).await?;
         if let Some(id) = extract_search_artist_browse_id(&data, &primary) {
+            let mut guard = self.artist_name_id_cache.lock().await;
+            insert_bounded_id_cache(&mut guard, cache_key, id.clone());
             return Ok(Some(id));
         }
 
@@ -859,7 +914,12 @@ impl YtMusicClient {
         let mut fallback = self.base_context().await;
         fallback["query"] = json!(primary);
         let fb_data = self.post("search", fallback).await?;
-        Ok(extract_search_artist_browse_id(&fb_data, &primary))
+        let resolved = extract_search_artist_browse_id(&fb_data, &primary);
+        if let Some(ref id) = resolved {
+            let mut guard = self.artist_name_id_cache.lock().await;
+            insert_bounded_id_cache(&mut guard, cache_key, id.clone());
+        }
+        Ok(resolved)
     }
 
     /// Resolves `name` to a `UC...` channel ID and fetches the full `ArtistPage`.
@@ -2107,6 +2167,19 @@ impl YtMusicClient {
             return Ok(None);
         }
         let primary_artist = primary_artist_query(artist_name);
+        let cache_key = format!(
+            "{}::{}",
+            clean_album.to_ascii_lowercase(),
+            primary_artist.to_ascii_lowercase()
+        );
+        {
+            let guard = self.album_browse_id_cache.lock().await;
+            if let Some((ts, id)) = guard.get(&cache_key) {
+                if ts.elapsed() < Duration::from_secs(30 * 60) {
+                    return Ok(Some(id.clone()));
+                }
+            }
+        }
         let query = if primary_artist.is_empty() {
             clean_album.to_string()
         } else {
@@ -2119,6 +2192,8 @@ impl YtMusicClient {
         body["params"] = json!("EgWKAQIYAWoKEAkQBRAKEAMQBA%3D%3D");
         let data = self.post("search", body).await?;
         if let Some(id) = extract_search_album_browse_id(&data, clean_album) {
+            let mut guard = self.album_browse_id_cache.lock().await;
+            insert_bounded_id_cache(&mut guard, cache_key, id.clone());
             return Ok(Some(id));
         }
 
@@ -2128,6 +2203,8 @@ impl YtMusicClient {
             fallback["params"] = json!("EgWKAQIYAWoKEAkQBRAKEAMQBA%3D%3D");
             if let Ok(fb_data) = self.post("search", fallback).await {
                 if let Some(id) = extract_search_album_browse_id(&fb_data, clean_album) {
+                    let mut guard = self.album_browse_id_cache.lock().await;
+                    insert_bounded_id_cache(&mut guard, cache_key, id.clone());
                     return Ok(Some(id));
                 }
             }
@@ -2281,9 +2358,18 @@ impl YtMusicClient {
         &self,
         params: Option<&str>,
     ) -> Result<(Vec<MoodChip>, Vec<HomeShelf>)> {
+        let param_str = params.filter(|s| !s.is_empty());
+        if param_str.is_none() {
+            let guard = self.home_chips_cache.lock().await;
+            if let Some((ts, chips, shelves)) = guard.as_ref() {
+                if ts.elapsed() < Duration::from_secs(90) && !chips.is_empty() {
+                    return Ok((chips.clone(), shelves.clone()));
+                }
+            }
+        }
         let mut body = self.base_context().await;
         body["browseId"] = json!("FEmusic_home");
-        if let Some(p) = params.filter(|s| !s.is_empty()) {
+        if let Some(p) = param_str {
             body["params"] = json!(p);
         }
         let data = self.post("browse", body).await?;
@@ -2300,22 +2386,22 @@ impl YtMusicClient {
         let mut shelves = Vec::new();
         merge_home_shelves(&mut shelves, parse_home_shelves_json(&data));
         let mut cont = find_home_continuation(&data);
-        for _ in 0..2 {
-            let Some(token) = cont.take() else { break };
-            let mut next_body = self.base_context().await;
-            next_body["continuation"] = json!(token);
-            let Ok(Ok(page)) =
-                tokio::time::timeout(Duration::from_secs(5), self.post("browse", next_body)).await
-            else {
-                break;
-            };
-            self.harvest_not_interested_tokens(&page).await;
-            merge_home_shelves(&mut shelves, parse_home_shelves_json(&page));
-            let next_cont = find_home_continuation(&page);
-            if next_cont.as_deref() == Some(token.as_str()) {
-                break;
+        if shelves.len() < 6 {
+            if let Some(token) = cont.take() {
+                let mut next_body = self.base_context().await;
+                next_body["continuation"] = json!(token);
+                if let Ok(Ok(page)) =
+                    tokio::time::timeout(Duration::from_secs(3), self.post("browse", next_body))
+                        .await
+                {
+                    self.harvest_not_interested_tokens(&page).await;
+                    merge_home_shelves(&mut shelves, parse_home_shelves_json(&page));
+                }
             }
-            cont = next_cont;
+        }
+        if param_str.is_none() && !chips.items.is_empty() && !shelves.is_empty() {
+            *self.home_chips_cache.lock().await =
+                Some((Instant::now(), chips.items.clone(), shelves.clone()));
         }
         Ok((chips.items, shelves))
     }
@@ -2334,9 +2420,15 @@ impl YtMusicClient {
 
         let (exp_res, charts_res, releases_res, moods_res) = tokio::join!(
             self.post("browse", exp_body),
-            tokio::time::timeout(Duration::from_secs(5), self.post("browse", charts_body)),
-            tokio::time::timeout(Duration::from_secs(5), self.post("browse", releases_body)),
-            tokio::time::timeout(Duration::from_secs(6), self.post("browse", moods_body)),
+            tokio::time::timeout(
+                Duration::from_millis(3500),
+                self.post("browse", charts_body)
+            ),
+            tokio::time::timeout(
+                Duration::from_millis(3500),
+                self.post("browse", releases_body)
+            ),
+            tokio::time::timeout(Duration::from_millis(4000), self.post("browse", moods_body)),
         );
 
         let mut shelves = Vec::new();
@@ -2346,22 +2438,15 @@ impl YtMusicClient {
             merge_home_shelves(&mut shelves, parse_home_shelves_json(exp_data));
             cont = find_home_continuation(exp_data);
         }
-        for _ in 0..2 {
-            let Some(token) = cont.take() else { break };
+        if let Some(token) = cont.take() {
             let mut next_body = self.base_context().await;
             next_body["continuation"] = json!(token);
-            let Ok(Ok(page)) =
-                tokio::time::timeout(Duration::from_secs(5), self.post("browse", next_body)).await
-            else {
-                break;
-            };
-            self.harvest_not_interested_tokens(&page).await;
-            merge_home_shelves(&mut shelves, parse_home_shelves_json(&page));
-            let next_cont = find_home_continuation(&page);
-            if next_cont.as_deref() == Some(token.as_str()) {
-                break;
+            if let Ok(Ok(page)) =
+                tokio::time::timeout(Duration::from_secs(3), self.post("browse", next_body)).await
+            {
+                self.harvest_not_interested_tokens(&page).await;
+                merge_home_shelves(&mut shelves, parse_home_shelves_json(&page));
             }
-            cont = next_cont;
         }
         if let Ok(Ok(ref charts_data)) = charts_res {
             merge_home_shelves(&mut shelves, parse_home_shelves_json(charts_data));

@@ -5,6 +5,37 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      release_type:
+        description: "Release type (hotfix bumps patch & notifies users; auto skips existing assets)"
+        required: true
+        default: "hotfix"
+        type: choice
+        options:
+          - hotfix
+          - auto
+          - minor
+          - major
+          - rebuild
+      target:
+        description: "Clients to build & release (all = unified Android+Wear OS APKs + Desktop + ONNX)"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - android
+          - desktop
+      summary:
+        description: "Optional 1-line release/hotfix summary for release notes & CHANGELOG"
+        required: false
+        default: ""
+        type: string
+      rebuild_onnx:
+        description: "Re-export and verify Automix ONNX models from PyTorch instead of reusing latest"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -25,6 +56,8 @@ env:
 jobs:
   check:
     name: Check Versions & Release Assets
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     outputs:
       dv: ${{ steps.ver.outputs.dv }}
@@ -32,17 +65,224 @@ jobs:
       av_code: ${{ steps.ver.outputs.av_code }}
       build_desktop: ${{ steps.ver.outputs.build_desktop }}
       build_android: ${{ steps.ver.outputs.build_android }}
+      build_automix: ${{ steps.ver.outputs.build_automix }}
       any_build: ${{ steps.ver.outputs.any_build }}
+      release_sha: ${{ steps.ver.outputs.release_sha }}
+      release_type: ${{ steps.ver.outputs.release_type }}
+      target: ${{ steps.ver.outputs.target }}
+      tag_mode: ${{ steps.ver.outputs.tag_mode }}
+      force_rebuild: ${{ steps.ver.outputs.force_rebuild }}
+      rebuild_onnx: ${{ steps.ver.outputs.rebuild_onnx }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
 
-      - name: Compare source versions against GitHub Release assets
-        id: ver
+      - name: Bump version on manual release dispatch
+        id: bump
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          (inputs.release_type == 'hotfix' || inputs.release_type == 'minor' || inputs.release_type == 'major')
+        env:
+          INPUT_RELEASE_TYPE: ${{ inputs.release_type }}
+          INPUT_TARGET: ${{ inputs.target }}
+          INPUT_SUMMARY: ${{ inputs.summary }}
         run: |
           set -euo pipefail
 
-          DV="$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)"
+          OLD_DV="$(awk -F'"' '/^\[workspace\.package\]$/{in_pkg=1;next} /^\[/{in_pkg=0} in_pkg && /^version = /{print $2; exit}' Cargo.toml)"
+          OLD_AV="$(sed -n 's/.*val appVersionName = .*?: *"\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -n 1)"
+
+          if [[ -z "${OLD_DV}" || -z "${OLD_AV}" ]]; then
+            echo "Failed to parse current versions (OLD_DV='${OLD_DV}', OLD_AV='${OLD_AV}')" >&2
+            exit 1
+          fi
+
+          IFS='.' read -r D_MAJ D_MIN D_PAT <<< "${OLD_DV%%-*}"
+          IFS='.' read -r A_MAJ A_MIN A_PAT <<< "${OLD_AV%%-*}"
+
+          if [[ "${INPUT_TARGET}" == "android" ]]; then
+            BASE_MAJ="${A_MAJ}"
+            BASE_MIN="${A_MIN}"
+            BASE_PAT="${A_PAT}"
+          elif [[ "${INPUT_TARGET}" == "desktop" ]]; then
+            BASE_MAJ="${D_MAJ}"
+            BASE_MIN="${D_MIN}"
+            BASE_PAT="${D_PAT}"
+          else
+            D_SCORE=$(( D_MAJ * 1000000 + D_MIN * 1000 + D_PAT ))
+            A_SCORE=$(( A_MAJ * 1000000 + A_MIN * 1000 + A_PAT ))
+            if (( A_SCORE > D_SCORE )); then
+              BASE_MAJ="${A_MAJ}"
+              BASE_MIN="${A_MIN}"
+              BASE_PAT="${A_PAT}"
+            else
+              BASE_MAJ="${D_MAJ}"
+              BASE_MIN="${D_MIN}"
+              BASE_PAT="${D_PAT}"
+            fi
+          fi
+
+          case "${INPUT_RELEASE_TYPE}" in
+            hotfix|patch)
+              NEW_MAJ="${BASE_MAJ}"
+              NEW_MIN="${BASE_MIN}"
+              NEW_PAT=$(( BASE_PAT + 1 ))
+              ;;
+            minor)
+              NEW_MAJ="${BASE_MAJ}"
+              NEW_MIN=$(( BASE_MIN + 1 ))
+              NEW_PAT=0
+              ;;
+            major)
+              NEW_MAJ=$(( BASE_MAJ + 1 ))
+              NEW_MIN=0
+              NEW_PAT=0
+              ;;
+            *)
+              echo "Unsupported bump type: ${INPUT_RELEASE_TYPE}" >&2
+              exit 1
+              ;;
+          esac
+
+          NEW_VER="${NEW_MAJ}.${NEW_MIN}.${NEW_PAT}"
+          NEW_DV="${OLD_DV}"
+          NEW_AV="${OLD_AV}"
+          [[ "${INPUT_TARGET}" == "all" || "${INPUT_TARGET}" == "desktop" ]] && NEW_DV="${NEW_VER}"
+          [[ "${INPUT_TARGET}" == "all" || "${INPUT_TARGET}" == "android" ]] && NEW_AV="${NEW_VER}"
+
+          IFS='.' read -r NA_MAJ NA_MIN NA_PAT <<< "${NEW_AV%%-*}"
+          NEW_AV_CODE=$(( NA_MAJ * 10000 + NA_MIN * 100 + NA_PAT ))
+          TODAY="$(date -u +%Y-%m-%d)"
+
+          if [[ "${INPUT_TARGET}" == "all" || "${INPUT_TARGET}" == "desktop" ]]; then
+            awk -v v="${NEW_DV}" '
+              /^\[workspace\.package\]$/ { in_pkg=1; print; next }
+              /^\[/ { in_pkg=0 }
+              in_pkg && /^version = "/ { sub(/"[^"]*"/, "\"" v "\""); in_pkg=0 }
+              { print }
+            ' Cargo.toml > Cargo.toml.tmp && mv Cargo.toml.tmp Cargo.toml
+
+            awk -v v="${NEW_DV}" '
+              /^\[\[package\]\]$/ { in_pkg=1; is_ws=0; print; next }
+              /^\[/ { in_pkg=0; is_ws=0 }
+              in_pkg && /^name = "(sonata-android|sonata-core|sonata-desktop|sonata-runtime|sonata-tui)"$/ { is_ws=1 }
+              in_pkg && is_ws && /^version = "/ { sub(/"[^"]*"/, "\"" v "\""); is_ws=0 }
+              { print }
+            ' Cargo.lock > Cargo.lock.tmp && mv Cargo.lock.tmp Cargo.lock
+
+            sed -i "s/^pkgver=.*/pkgver=${NEW_DV}/" PKGBUILD PKGBUILD.desktop
+            sed -i -E "s/^([[:space:]]*version = \")[0-9]+\.[0-9]+\.[0-9]+(\";)/\1${NEW_DV}\2/" flake.nix
+
+            if ! grep -q "<release version=\"${NEW_DV}\"" packaging/flatpak/dev.sonata.Desktop.metainfo.xml; then
+              awk -v v="${NEW_DV}" -v d="${TODAY}" '
+                { print }
+                /<releases>/ && !done { printf "    <release version=\"%s\" date=\"%s\"/>\n", v, d; done=1 }
+              ' packaging/flatpak/dev.sonata.Desktop.metainfo.xml > packaging/flatpak/dev.sonata.Desktop.metainfo.xml.tmp \
+                && mv packaging/flatpak/dev.sonata.Desktop.metainfo.xml.tmp packaging/flatpak/dev.sonata.Desktop.metainfo.xml
+            fi
+
+            for jf in crates/sonata-desktop/tauri.conf.json desktop-ui/package.json website/package.json; do
+              jq --arg v "${NEW_DV}" '.version = $v' "${jf}" > "${jf}.tmp" && mv "${jf}.tmp" "${jf}"
+            done
+            for lf in desktop-ui/package-lock.json website/package-lock.json; do
+              if [[ -f "${lf}" ]]; then
+                jq --arg v "${NEW_DV}" '.version = $v | if .packages[""] then .packages[""].version = $v else . end' "${lf}" > "${lf}.tmp" && mv "${lf}.tmp" "${lf}"
+              fi
+            done
+          fi
+
+          if [[ "${INPUT_TARGET}" == "all" || "${INPUT_TARGET}" == "android" ]]; then
+            sed -i -E \
+              -e "s/(val appVersionName = .*\?: \")[^\"]*(\")/\1${NEW_AV}\2/" \
+              -e "s/(val appVersionCode = .*\?: )[0-9]+/\1${NEW_AV_CODE}/" \
+              android/app/build.gradle.kts
+          fi
+
+          CLEAN_SUMMARY="$(printf '%s' "${INPUT_SUMMARY}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          if [[ -f CHANGELOG.md ]] && ! grep -Eq "^## \[${NEW_VER//./\\.}\]" CHANGELOG.md; then
+            UNRELEASED_BODY="$(awk '
+              /^## \[Unreleased\]/ { in_u=1; next }
+              in_u && /^## \[/ { exit }
+              in_u { print }
+            ' CHANGELOG.md | sed -e '/./,$!d')"
+            UNRELEASED_TRIMMED="$(printf '%s' "${UNRELEASED_BODY}" | sed -e '/./,$!d')"
+
+            if [[ -n "${UNRELEASED_TRIMMED}" || -n "${CLEAN_SUMMARY}" ]]; then
+              SUBHEADING="### Changed"
+              [[ "${INPUT_RELEASE_TYPE}" == "hotfix" ]] && SUBHEADING="### Fixed"
+              awk -v v="${NEW_VER}" -v d="${TODAY}" -v sum="${CLEAN_SUMMARY}" -v subh="${SUBHEADING}" '
+                BEGIN { state=0 }
+                /^## \[Unreleased\]/ {
+                  print "## [Unreleased]"
+                  print ""
+                  print "## [" v "] - " d
+                  state=1
+                  has_body=0
+                  next
+                }
+                state==1 && /^## \[/ {
+                  if (!has_body && sum != "") {
+                    print ""
+                    print subh
+                    print ""
+                    print "- " sum
+                  }
+                  print ""
+                  state=2
+                }
+                state==1 {
+                  if ($0 ~ /[^[:space:]]/) has_body=1
+                  print
+                  next
+                }
+                { print }
+                END {
+                  if (state==1 && !has_body && sum != "") {
+                    print ""
+                    print subh
+                    print ""
+                    print "- " sum
+                  }
+                }
+              ' CHANGELOG.md > CHANGELOG.md.tmp && mv CHANGELOG.md.tmp CHANGELOG.md
+            fi
+          fi
+
+          if [[ "${INPUT_TARGET}" == "android" ]]; then
+            COMMIT_VER="${NEW_AV}"
+          else
+            COMMIT_VER="${NEW_DV}"
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [[ -n "$(git status --porcelain)" ]]; then
+            git add -A
+            if [[ "${INPUT_RELEASE_TYPE}" == "hotfix" ]]; then
+              git commit -m "fix(release): v${COMMIT_VER} (Hotfix) [skip ci]"
+            else
+              git commit -m "release: v${COMMIT_VER} [skip ci]"
+            fi
+            git push origin HEAD:main
+          fi
+          echo "release_sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
+          echo "Bumped desktop=${NEW_DV} android=${NEW_AV} (code=${NEW_AV_CODE})"
+
+      - name: Compare source versions against GitHub Release assets
+        id: ver
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_RELEASE_TYPE: ${{ inputs.release_type }}
+          INPUT_TARGET: ${{ inputs.target }}
+          INPUT_REBUILD_ONNX: ${{ inputs.rebuild_onnx }}
+          BUMP_RELEASE_SHA: ${{ steps.bump.outputs.release_sha }}
+        run: |
+          set -euo pipefail
+
+          DV="$(awk -F'"' '/^\[workspace\.package\]$/{in_pkg=1;next} /^\[/{in_pkg=0} in_pkg && /^version = /{print $2; exit}' Cargo.toml)"
           AV="$(sed -n 's/.*val appVersionName = .*?: *"\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -n 1)"
 
           if [[ -z "${DV}" || -z "${AV}" ]]; then
@@ -54,26 +294,111 @@ jobs:
           IFS='.' read -r MAJOR MINOR PATCH <<< "${CORE}"
           AV_CODE="$(( ${MAJOR:-1} * 10000 + ${MINOR:-0} * 100 + ${PATCH:-0} ))"
 
+          RELEASE_SHA="${BUMP_RELEASE_SHA:-${GITHUB_SHA}}"
+
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            RELEASE_TYPE="${INPUT_RELEASE_TYPE:-hotfix}"
+            TARGET_MODE="${INPUT_TARGET:-all}"
+            REBUILD_ONNX="${INPUT_REBUILD_ONNX:-false}"
+          else
+            RELEASE_TYPE="auto"
+            TARGET_MODE="all"
+            REBUILD_ONNX="false"
+          fi
+
+          if [[ "${TARGET_MODE}" == "android" ]]; then
+            TAG_MODE="android"
+          elif [[ "${TARGET_MODE}" == "desktop" ]]; then
+            TAG_MODE="desktop"
+          else
+            TAG_MODE="unified"
+          fi
+
+          FORCE_REBUILD="false"
+          if [[ "${RELEASE_TYPE}" == "hotfix" || "${RELEASE_TYPE}" == "minor" || "${RELEASE_TYPE}" == "major" || "${RELEASE_TYPE}" == "rebuild" ]]; then
+            FORCE_REBUILD="true"
+          fi
+
           DESKTOP_APPIMAGE="${APP_NAME}-v${DV}-x86_64.AppImage"
           DESKTOP_WIN="${APP_NAME}-v${DV}-windows-x64.exe"
           DESKTOP_MAC="${APP_NAME}-v${DV}-macos-arm64.dmg"
-          ANDROID_ASSET="${APP_NAME}-v${AV}-arm64.apk"
+          ANDROID_GMS_ASSET="${APP_NAME}-v${AV}-GMS-arm64.apk"
+          ANDROID_FOSS_ASSET="${APP_NAME}-v${AV}-FOSS-arm64.apk"
 
-          DESKTOP_ASSETS="$(gh release view "v${DV}" --json assets --jq '.assets[].name' 2>/dev/null || true)"
-          BUILD_DESKTOP="true"
-          if printf '%s\n' "${DESKTOP_ASSETS}" | grep -Fxq "${DESKTOP_APPIMAGE}" \
-             && printf '%s\n' "${DESKTOP_ASSETS}" | grep -Fxq "${DESKTOP_WIN}" \
-             && printf '%s\n' "${DESKTOP_ASSETS}" | grep -Fxq "${DESKTOP_MAC}"; then
-            BUILD_DESKTOP="false"
+          check_desktop_missing() {
+            local tag="$1"
+            local assets
+            assets="$(gh release view "${tag}" --json assets --jq '.assets[].name' 2>/dev/null || true)"
+            if printf '%s\n' "${assets}" | grep -Fxq "${DESKTOP_APPIMAGE}" \
+               && printf '%s\n' "${assets}" | grep -Fxq "${DESKTOP_WIN}" \
+               && printf '%s\n' "${assets}" | grep -Fxq "${DESKTOP_MAC}"; then
+              echo "false"
+            else
+              echo "true"
+            fi
+          }
+
+          check_android_missing() {
+            local tag="$1"
+            local assets
+            assets="$(gh release view "${tag}" --json assets --jq '.assets[].name' 2>/dev/null || true)"
+            if printf '%s\n' "${assets}" | grep -Fxq "${ANDROID_GMS_ASSET}" \
+               && printf '%s\n' "${assets}" | grep -Fxq "${ANDROID_FOSS_ASSET}"; then
+              echo "false"
+            else
+              echo "true"
+            fi
+          }
+
+          check_automix_missing() {
+            local tag="$1"
+            local assets
+            assets="$(gh release view "${tag}" --json assets --jq '.assets[].name' 2>/dev/null || true)"
+            if printf '%s\n' "${assets}" | grep -Fxq "beat_this_final0_q8.onnx" \
+               && printf '%s\n' "${assets}" | grep -Fxq "vocals_umxhq_int8.onnx" \
+               && printf '%s\n' "${assets}" | grep -Fxq "automix-models-manifest.json"; then
+              echo "false"
+            else
+              echo "true"
+            fi
+          }
+
+          BUILD_DESKTOP="false"
+          BUILD_ANDROID="false"
+          BUILD_AUTOMIX="false"
+
+          if [[ "${TARGET_MODE}" == "all" || "${TARGET_MODE}" == "desktop" ]]; then
+            if [[ "${FORCE_REBUILD}" == "true" ]]; then
+              BUILD_DESKTOP="true"
+            else
+              local_tag="v${DV}"
+              [[ "${TAG_MODE}" == "desktop" ]] && local_tag="desktop-v${DV}"
+              BUILD_DESKTOP="$(check_desktop_missing "${local_tag}")"
+            fi
           fi
 
-          BUILD_ANDROID="true"
-          if gh release view "v${AV}" --json assets --jq '.assets[].name' 2>/dev/null | grep -Fxq "${ANDROID_ASSET}"; then
-            BUILD_ANDROID="false"
+          if [[ "${TARGET_MODE}" == "all" || "${TARGET_MODE}" == "android" ]]; then
+            if [[ "${FORCE_REBUILD}" == "true" ]]; then
+              BUILD_ANDROID="true"
+            else
+              local_tag="v${AV}"
+              [[ "${TAG_MODE}" == "android" ]] && local_tag="android-v${AV}"
+              BUILD_ANDROID="$(check_android_missing "${local_tag}")"
+            fi
+          fi
+
+          if [[ "${REBUILD_ONNX}" == "true" ]]; then
+            BUILD_AUTOMIX="true"
+          elif [[ "${TAG_MODE}" == "unified" ]]; then
+            if [[ "${BUILD_DESKTOP}" == "true" || "${BUILD_ANDROID}" == "true" ]]; then
+              BUILD_AUTOMIX="true"
+            else
+              BUILD_AUTOMIX="$(check_automix_missing "v${DV}")"
+            fi
           fi
 
           ANY_BUILD="false"
-          if [[ "${BUILD_DESKTOP}" == "true" || "${BUILD_ANDROID}" == "true" ]]; then
+          if [[ "${BUILD_DESKTOP}" == "true" || "${BUILD_ANDROID}" == "true" || "${BUILD_AUTOMIX}" == "true" ]]; then
             ANY_BUILD="true"
           fi
 
@@ -83,11 +408,20 @@ jobs:
             echo "av_code=${AV_CODE}"
             echo "build_desktop=${BUILD_DESKTOP}"
             echo "build_android=${BUILD_ANDROID}"
+            echo "build_automix=${BUILD_AUTOMIX}"
             echo "any_build=${ANY_BUILD}"
+            echo "release_sha=${RELEASE_SHA}"
+            echo "release_type=${RELEASE_TYPE}"
+            echo "target=${TARGET_MODE}"
+            echo "tag_mode=${TAG_MODE}"
+            echo "force_rebuild=${FORCE_REBUILD}"
+            echo "rebuild_onnx=${REBUILD_ONNX}"
           } >> "${GITHUB_OUTPUT}"
 
-          echo "Desktop v${DV} (${DESKTOP_APPIMAGE}, ${DESKTOP_WIN}, ${DESKTOP_MAC}) -> build_desktop=${BUILD_DESKTOP}"
-          echo "Android v${AV} (code=${AV_CODE}, ${ANDROID_ASSET}) -> build_android=${BUILD_ANDROID}"
+          echo "Mode: event=${EVENT_NAME} type=${RELEASE_TYPE} target=${TARGET_MODE} tag_mode=${TAG_MODE} sha=${RELEASE_SHA}"
+          echo "Desktop v${DV} -> build_desktop=${BUILD_DESKTOP}"
+          echo "Android v${AV} (code=${AV_CODE}) -> build_android=${BUILD_ANDROID}"
+          echo "Automix ONNX (rebuild_onnx=${REBUILD_ONNX}) -> build_automix=${BUILD_AUTOMIX}"
 
   desktop:
     name: Build Desktop AppImage (v${{ needs.check.outputs.dv }})
@@ -97,6 +431,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.check.outputs.release_sha }}
 
       - name: Install native apt packages
         run: |
@@ -326,6 +662,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.check.outputs.release_sha }}
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -393,13 +731,15 @@ jobs:
           if-no-files-found: error
 
   android:
-    name: Build Android APK (v${{ needs.check.outputs.av }})
+    name: Build Android + Wear OS APKs (v${{ needs.check.outputs.av }})
     needs: check
     if: needs.check.outputs.build_android == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.check.outputs.release_sha }}
 
       - name: Set up JDK 21
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
@@ -414,7 +754,7 @@ jobs:
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          if [[ ! -d "${SDK_ROOT}/ndk/${NDK_VERSION}" || ! -d "${SDK_ROOT}/platforms/android-35" ]]; then
+          if [[ ! -d "${SDK_ROOT}/ndk/${NDK_VERSION}" || ! -d "${SDK_ROOT}/platforms/android-35" || ! -d "${SDK_ROOT}/build-tools/35.0.0" ]]; then
             SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
             if [[ ! -x "${SDKMANAGER}" ]]; then
               SDKMANAGER="$(find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
@@ -461,7 +801,7 @@ jobs:
           test -s "${LIBCPP}"
           cp "${LIBCPP}" android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
 
-      - name: Build signed Android APK into dist/
+      - name: Build signed Android + Wear OS APKs into dist/
         env:
           AV: ${{ needs.check.outputs.av }}
           AV_CODE: ${{ needs.check.outputs.av_code }}
@@ -481,15 +821,19 @@ jobs:
           (
             cd android
             chmod +x gradlew
-            ./gradlew :app:assembleRelease \
+            ./gradlew :app:assembleGmsRelease :app:assembleFossRelease \
               -PsonataVersion="${AV}" \
               -PsonataVersionCode="${AV_CODE}" \
+              --no-daemon \
               --console=plain
-            cp app/build/outputs/apk/release/app-release.apk "../dist/${APP_NAME}-v${AV}-arm64.apk"
+            cp app/build/outputs/apk/gms/release/app-gms-release.apk "../dist/${APP_NAME}-v${AV}-GMS-arm64.apk"
+            cp app/build/outputs/apk/foss/release/app-foss-release.apk "../dist/${APP_NAME}-v${AV}-FOSS-arm64.apk"
           )
-          unzip -l "dist/${APP_NAME}-v${AV}-arm64.apk" | grep -q "lib/arm64-v8a/libsonata_android.so"
-          unzip -l "dist/${APP_NAME}-v${AV}-arm64.apk" | grep -q "lib/arm64-v8a/libc++_shared.so"
-          ls -lh "dist/${APP_NAME}-v${AV}-arm64.apk"
+          for apk in "dist/${APP_NAME}-v${AV}-GMS-arm64.apk" "dist/${APP_NAME}-v${AV}-FOSS-arm64.apk"; do
+            unzip -l "${apk}" | grep -q "lib/arm64-v8a/libsonata_android.so"
+            unzip -l "${apk}" | grep -q "lib/arm64-v8a/libc++_shared.so"
+            ls -lh "${apk}"
+          done
 
       - name: Remove temporary keystore
         if: always()
@@ -502,6 +846,159 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  automix:
+    name: Prepare Automix ONNX Models
+    needs: check
+    if: needs.check.outputs.build_automix == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.check.outputs.release_sha }}
+
+      - name: Resolve target tag for Automix manifest
+        id: tag
+        env:
+          DV: ${{ needs.check.outputs.dv }}
+          AV: ${{ needs.check.outputs.av }}
+          TAG_MODE: ${{ needs.check.outputs.tag_mode }}
+          BUILD_DESKTOP: ${{ needs.check.outputs.build_desktop }}
+        run: |
+          set -euo pipefail
+          if [[ "${TAG_MODE}" == "android" ]]; then
+            AUTOMIX_TAG="android-v${AV}"
+          elif [[ "${TAG_MODE}" == "desktop" ]]; then
+            AUTOMIX_TAG="desktop-v${DV}"
+          elif [[ "${BUILD_DESKTOP}" == "true" || "${DV}" == "${AV}" ]]; then
+            AUTOMIX_TAG="v${DV}"
+          else
+            AUTOMIX_TAG="v${AV}"
+          fi
+          echo "automix_tag=${AUTOMIX_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "Automix target release tag: ${AUTOMIX_TAG}"
+
+      - name: Try reusing published Automix ONNX models
+        id: reuse
+        if: needs.check.outputs.rebuild_onnx != 'true'
+        env:
+          AUTOMIX_TAG: ${{ steps.tag.outputs.automix_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/automix
+
+          download_from_tag() {
+            local src_tag="$1"
+            rm -f dist/automix/beat_this_final0_q8.onnx dist/automix/vocals_umxhq_int8.onnx
+            if [[ -n "${src_tag}" ]]; then
+              gh release download "${src_tag}" \
+                --pattern "beat_this_final0_q8.onnx" \
+                --pattern "vocals_umxhq_int8.onnx" \
+                --dir dist/automix >/dev/null 2>&1 || return 1
+            else
+              gh release download \
+                --pattern "beat_this_final0_q8.onnx" \
+                --pattern "vocals_umxhq_int8.onnx" \
+                --dir dist/automix >/dev/null 2>&1 || return 1
+            fi
+            test -s dist/automix/beat_this_final0_q8.onnx && test -s dist/automix/vocals_umxhq_int8.onnx
+          }
+
+          REUSED="false"
+          if download_from_tag "" || download_from_tag "automix-models-v1"; then
+            BEAT_FILE="dist/automix/beat_this_final0_q8.onnx"
+            UMX_FILE="dist/automix/vocals_umxhq_int8.onnx"
+            BEAT_SHA="$(sha256sum "${BEAT_FILE}" | awk '{print $1}')"
+            BEAT_SIZE="$(stat -c%s "${BEAT_FILE}")"
+            UMX_SHA="$(sha256sum "${UMX_FILE}" | awk '{print $1}')"
+            UMX_SIZE="$(stat -c%s "${UMX_FILE}")"
+            jq -n \
+              --arg tag "${AUTOMIX_TAG}" \
+              --arg beat_url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${AUTOMIX_TAG}/beat_this_final0_q8.onnx" \
+              --arg beat_sha "${BEAT_SHA}" \
+              --argjson beat_size "${BEAT_SIZE}" \
+              --arg umx_url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${AUTOMIX_TAG}/vocals_umxhq_int8.onnx" \
+              --arg umx_sha "${UMX_SHA}" \
+              --argjson umx_size "${UMX_SIZE}" \
+              '{
+                version: 1,
+                tag: $tag,
+                models: [
+                  {kind: "beat_this", filename: "beat_this_final0_q8.onnx", url: $beat_url, sha256: $beat_sha, size_bytes: $beat_size},
+                  {kind: "umxhq_vocals", filename: "vocals_umxhq_int8.onnx", url: $umx_url, sha256: $umx_sha, size_bytes: $umx_size}
+                ]
+              }' > dist/automix/automix-models-manifest.json
+            REUSED="true"
+            echo "Reused existing ONNX models and generated manifest for ${AUTOMIX_TAG}."
+          else
+            echo "No reusable ONNX models found on latest or automix-models-v1; falling back to export."
+          fi
+          echo "reused=${REUSED}" >> "${GITHUB_OUTPUT}"
+
+      - name: Set up Python (for ONNX export)
+        if: needs.check.outputs.rebuild_onnx == 'true' || steps.reuse.outputs.reused != 'true'
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+
+      - name: Install ONNX export dependencies
+        if: needs.check.outputs.rebuild_onnx == 'true' || steps.reuse.outputs.reused != 'true'
+        run: |
+          set -euo pipefail
+          python3 -m pip install --upgrade pip
+          python3 -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio
+          python3 -m pip install beat-this onnx onnxruntime einops rotary-embedding-torch soundfile scipy numpy
+
+      - name: Export and quantize Automix ONNX models
+        if: needs.check.outputs.rebuild_onnx == 'true' || steps.reuse.outputs.reused != 'true'
+        env:
+          AUTOMIX_TAG: ${{ steps.tag.outputs.automix_tag }}
+        run: |
+          set -euo pipefail
+          python3 scripts/export_automix_models.py \
+            --output-dir dist/automix \
+            --release-tag "${AUTOMIX_TAG}"
+
+      - name: Verify Automix ONNX models and manifest
+        env:
+          AUTOMIX_TAG: ${{ steps.tag.outputs.automix_tag }}
+          WAS_REUSED: ${{ steps.reuse.outputs.reused }}
+        run: |
+          set -euo pipefail
+          MANIFEST="dist/automix/automix-models-manifest.json"
+          jq -e --arg tag "${AUTOMIX_TAG}" '
+            .version == 1 and
+            .tag == $tag and
+            (.models | map(.kind) | sort) == ["beat_this", "umxhq_vocals"]
+          ' "${MANIFEST}" >/dev/null
+
+          for kind in beat_this umxhq_vocals; do
+            FILENAME="$(jq -r --arg k "${kind}" '.models[] | select(.kind == $k) | .filename' "${MANIFEST}")"
+            EXP_SIZE="$(jq -r --arg k "${kind}" '.models[] | select(.kind == $k) | .size_bytes' "${MANIFEST}")"
+            EXP_SHA="$(jq -r --arg k "${kind}" '.models[] | select(.kind == $k) | .sha256' "${MANIFEST}")"
+            MODEL_PATH="dist/automix/${FILENAME}"
+            test -s "${MODEL_PATH}"
+            ACT_SIZE="$(stat -c%s "${MODEL_PATH}")"
+            ACT_SHA="$(sha256sum "${MODEL_PATH}" | awk '{print $1}')"
+            if [[ "${ACT_SIZE}" != "${EXP_SIZE}" || "${ACT_SHA}" != "${EXP_SHA}" ]]; then
+              echo "Verification failed for ${kind}: size=${ACT_SIZE}/${EXP_SIZE} sha=${ACT_SHA}/${EXP_SHA}" >&2
+              exit 1
+            fi
+          done
+
+          if [[ "${WAS_REUSED}" != "true" ]]; then
+            python3 -c 'import numpy as np, onnxruntime as ort; b = ort.InferenceSession("dist/automix/beat_this_final0_q8.onnx", providers=["CPUExecutionProvider"]).run(["beat", "downbeat"], {"mel": np.zeros((1, 16, 128), dtype=np.float32)}); assert len(b) == 2 and b[0].shape == (1, 16) and b[1].shape == (1, 16); u = ort.InferenceSession("dist/automix/vocals_umxhq_int8.onnx", providers=["CPUExecutionProvider"]).run(["vocals_mag"], {"mag": np.zeros((1, 8, 2, 2049), dtype=np.float32)}); assert len(u) == 1 and u[0].shape == (1, 8, 2, 2049)'
+          fi
+          echo "Verified Automix ONNX models and manifest successfully."
+          ls -lh dist/automix/
+
+      - name: Upload Automix artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dist-automix
+          path: dist/automix/
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub Release
     permissions:
@@ -511,11 +1008,15 @@ jobs:
       - desktop
       - desktop-cross
       - android
+      - automix
     if: always() && !failure() && !cancelled() && needs.check.outputs.any_build == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.check.outputs.release_sha }}
+          fetch-depth: 0
 
       - name: Download built artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -530,88 +1031,294 @@ jobs:
           AV: ${{ needs.check.outputs.av }}
           BUILD_DESKTOP: ${{ needs.check.outputs.build_desktop }}
           BUILD_ANDROID: ${{ needs.check.outputs.build_android }}
+          BUILD_AUTOMIX: ${{ needs.check.outputs.build_automix }}
+          RELEASE_SHA: ${{ needs.check.outputs.release_sha }}
+          RELEASE_TYPE: ${{ needs.check.outputs.release_type }}
+          TARGET_MODE: ${{ needs.check.outputs.target }}
+          TAG_MODE: ${{ needs.check.outputs.tag_mode }}
+          REBUILD_ONNX: ${{ needs.check.outputs.rebuild_onnx }}
+          INPUT_SUMMARY: ${{ inputs.summary }}
         run: |
           set -euo pipefail
           shopt -s nullglob
 
+          git fetch --tags --force >/dev/null 2>&1 || true
+
           VERSIONS=()
-          [[ "${BUILD_DESKTOP}" == "true" ]] && VERSIONS+=("${DV}")
-          if [[ "${BUILD_ANDROID}" == "true" && "${AV}" != "${DV}" ]]; then
-            VERSIONS+=("${AV}")
-          elif [[ "${BUILD_ANDROID}" == "true" && "${#VERSIONS[@]}" -eq 0 ]]; then
-            VERSIONS+=("${AV}")
+          if [[ "${TAG_MODE}" == "android" ]]; then
+            VERSIONS=("${AV}")
+          elif [[ "${TAG_MODE}" == "desktop" ]]; then
+            VERSIONS=("${DV}")
+          else
+            if [[ "${BUILD_DESKTOP}" == "true" ]]; then
+              VERSIONS+=("${DV}")
+            fi
+            if [[ "${BUILD_ANDROID}" == "true" && "${AV}" != "${DV}" ]]; then
+              VERSIONS+=("${AV}")
+            elif [[ "${BUILD_ANDROID}" == "true" && "${#VERSIONS[@]}" -eq 0 ]]; then
+              VERSIONS+=("${AV}")
+            elif [[ "${BUILD_AUTOMIX}" == "true" && "${#VERSIONS[@]}" -eq 0 ]]; then
+              VERSIONS+=("${DV}")
+            fi
           fi
 
+          if [[ "${BUILD_DESKTOP}" == "true" || "${BUILD_ANDROID}" == "true" ]]; then
+            NOTES_TARGET="${TARGET_MODE}"
+          else
+            NOTES_TARGET="all"
+          fi
+          NOTES_TYPE="release"
+          [[ "${RELEASE_TYPE}" == "hotfix" ]] && NOTES_TYPE="hotfix"
+
+          CLEAN_SUMMARY="$(printf '%s' "${INPUT_SUMMARY}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          AUTOMIX_PRIMARY_VER="${VERSIONS[0]}"
+
+          generate_concise_notes() {
+            local ver="$1"
+            local tag="$2"
+            local prev_tag="$3"
+            local out_file="$4"
+            local raw_file="raw-notes-${ver}.md"
+            local concise_file="concise-notes-${ver}.md"
+            local trimmed="0"
+
+            awk -v ver="${ver}" '
+              $0 ~ "^## \\[" ver "\\]" { in_sec=1; next }
+              in_sec && /^## \[/ { exit }
+              in_sec { print }
+            ' CHANGELOG.md | sed -e '/./,$!d' -e ':a' -e '/^[[:space:]]*$/{$d;N;ba' -e '}' > "${raw_file}"
+
+            if [[ -s "${raw_file}" ]]; then
+              trimmed="$(awk -v out="${concise_file}" '
+                function flush_block() {
+                  if (bcount > 0) {
+                    if (heading != "") {
+                      print heading > out
+                      print "" > out
+                    }
+                    for (i = 1; i <= bcount; i++) {
+                      print bullets[i] > out
+                    }
+                    print "" > out
+                  }
+                  delete bullets
+                  bcount = 0
+                }
+                BEGIN {
+                  heading = ""
+                  bcount = 0
+                  kept = 0
+                  trimmed = 0
+                  max_bullets = 12
+                }
+                /^[[:space:]]*$/ { next }
+                /^### / {
+                  flush_block()
+                  heading = $0
+                  next
+                }
+                /^- / {
+                  if (kept >= max_bullets) {
+                    trimmed = 1
+                    next
+                  }
+                  line = $0
+                  sub(/[[:space:]]+$/, "", line)
+                  if (line ~ /^- \*\*[^*]+\*\*[[:space:]]*:[[:space:]]*$/) {
+                    sub(/[[:space:]]*:[[:space:]]*$/, "", line)
+                  } else if (length(line) > 180) {
+                    cut = substr(line, 1, 179)
+                    if (match(cut, /^.* /)) {
+                      cand = substr(cut, 1, RLENGTH - 1)
+                      if (length(cand) >= 60) cut = cand
+                    }
+                    sub(/[ ,;:-]+$/, "", cut)
+                    line = cut "…"
+                    trimmed = 1
+                  }
+                  bcount++
+                  bullets[bcount] = line
+                  kept++
+                  next
+                }
+                /^[[:space:]]+/ {
+                  trimmed = 1
+                  next
+                }
+                END {
+                  flush_block()
+                  print trimmed
+                }
+              ' "${raw_file}")"
+            else
+              : > "${concise_file}"
+            fi
+
+            local highlights=""
+            if [[ ! -s "${concise_file}" ]]; then
+              local rev_range="HEAD"
+              [[ -n "${prev_tag}" ]] && rev_range="${prev_tag}..HEAD"
+              highlights="$(git log --no-merges --pretty=format:"- %s" -n 40 "${rev_range}" 2>/dev/null \
+                | grep -Ev '^-[[:space:]]*(release:|chore\(release\):|fix\(release\):)|\[skip ci\]' \
+                | head -n 10 || true)"
+            fi
+
+            {
+              printf '![Sonata](https://raw.githubusercontent.com/%s/main/assets/sonata-banner.png)\n\n' "${GITHUB_REPOSITORY}"
+
+              if [[ "${NOTES_TYPE}" == "hotfix" ]]; then
+                local prev_suffix=""
+                if [[ -n "${prev_tag}" && "${prev_tag}" != "${tag}" ]]; then
+                  prev_suffix=" for \`${prev_tag}\`"
+                fi
+                local hotfix_line="${CLEAN_SUMMARY}"
+                if [[ -z "${hotfix_line}" && -s "${concise_file}" ]]; then
+                  hotfix_line="$(grep -m 3 '^- ' "${concise_file}" \
+                    | sed -E 's/^- //; s/\*\*//g; s/ \([^)]*\)//g; s/[.]+$//' \
+                    | paste -sd '; ' - || true)"
+                fi
+                if [[ -z "${hotfix_line}" && -n "${highlights}" ]]; then
+                  hotfix_line="$(printf '%s\n' "${highlights}" | head -n 1 | sed 's/^- //')"
+                fi
+                [[ -z "${hotfix_line}" ]] && hotfix_line="stability and bug fixes."
+                [[ "${hotfix_line}" != *.* && "${hotfix_line}" != *!* && "${hotfix_line}" != *\?* ]] && hotfix_line="${hotfix_line}."
+                printf '## Hotfix\n\n`%s` is a hotfix release%s: %s\n\n' "${tag}" "${prev_suffix}" "${hotfix_line}"
+              elif [[ -n "${CLEAN_SUMMARY}" ]]; then
+                printf '%s\n\n' "${CLEAN_SUMMARY}"
+              fi
+
+              if [[ -s "${concise_file}" ]]; then
+                printf '## Changelog\n\n'
+                cat "${concise_file}"
+                printf '\n'
+              elif [[ -n "${highlights}" ]]; then
+                printf '## Changelog\n\n### Highlights\n\n%s\n\n' "${highlights}"
+              fi
+
+              if [[ "${NOTES_TARGET}" == "android" ]]; then
+                printf '> **Android + Wear OS Release**: Signed `arm64-v8a` APKs — `Sonata-v%s-GMS-arm64.apk` (Google Cast & Wear OS Data Layer) and `Sonata-v%s-FOSS-arm64.apk` (100%% FOSS, side-by-side installable), plus `SHA256SUMS.txt`.\n\n' "${ver}" "${ver}"
+              elif [[ "${NOTES_TARGET}" == "desktop" ]]; then
+                printf '> **Desktop & TUI Release**: Linux AppImage / `.deb` / `.rpm` / `.tar.gz`, Windows `.exe` / `.msi`, macOS `.dmg` / `.tar.gz`, and `SHA256SUMS.txt`.\n\n'
+              else
+                printf '> **Unified Release Assets**: Signed Android + Wear OS `arm64-v8a` APKs (`Sonata-v%s-GMS-arm64.apk` with Google Cast & Wear OS Data Layer, `Sonata-v%s-FOSS-arm64.apk` 100%% FOSS), Desktop & TUI installers (Linux AppImage / `.deb` / `.rpm` / `.tar.gz`, Windows `.exe` / `.msi`, macOS `.dmg`), Automix ONNX models (`beat_this_final0_q8.onnx`, `vocals_umxhq_int8.onnx`), and `SHA256SUMS.txt`.\n\n' "${ver}" "${ver}"
+              fi
+
+              if [[ -s "${raw_file}" && "${trimmed}" == "1" ]]; then
+                printf '<details>\n<summary>Full technical changelog</summary>\n\n'
+                cat "${raw_file}"
+                printf '\n</details>\n\n'
+              fi
+
+              if [[ -n "${prev_tag}" && "${prev_tag}" != "${tag}" ]]; then
+                printf '**Full Changelog**: https://github.com/%s/compare/%s...%s\n' "${GITHUB_REPOSITORY}" "${prev_tag}" "${tag}"
+              fi
+            } > "${out_file}"
+          }
+
           for VER in "${VERSIONS[@]}"; do
-            TAG="v${VER}"
-            TITLE="${APP_NAME} ${TAG}"
+            if [[ "${TAG_MODE}" == "android" ]]; then
+              TAG="android-v${VER}"
+              TITLE="${APP_NAME} Android v${VER}"
+              TAG_PATTERN='^android-v[0-9]'
+            elif [[ "${TAG_MODE}" == "desktop" ]]; then
+              TAG="desktop-v${VER}"
+              TITLE="${APP_NAME} Desktop v${VER}"
+              TAG_PATTERN='^desktop-v[0-9]'
+            else
+              TAG="v${VER}"
+              TITLE="${APP_NAME} v${VER}"
+              TAG_PATTERN='^v[0-9]'
+            fi
+
+            if [[ "${RELEASE_TYPE}" == "hotfix" ]]; then
+              TITLE="${TITLE} (Hotfix)"
+            fi
+
+            FILES=()
             if [[ "${BUILD_DESKTOP}" == "true" && "${VER}" == "${DV}" ]]; then
               for expected in \
-                "dist/${APP_NAME}-${TAG}-x86_64.AppImage" \
-                "dist/${APP_NAME}-${TAG}-x86_64.AppImage.zsync" \
-                "dist/${APP_NAME}-${TAG}-windows-x64.exe" \
-                "dist/${APP_NAME}-${TAG}-windows-x64-setup.exe" \
-                "dist/${APP_NAME}-${TAG}-windows-x64.msi" \
-                "dist/${APP_NAME}-${TAG}-macos-arm64.dmg" \
-                "dist/${APP_NAME}-${TAG}-macos-arm64.app.tar.gz" \
-                "dist/sonata-${TAG}-amd64.deb" \
-                "dist/sonata-${TAG}-1.x86_64.rpm" \
-                "dist/sonata-${TAG}-linux-x86_64.tar.gz" \
-                "dist/sonata-${TAG}-macos-arm64.tar.gz"; do
+                "dist/${APP_NAME}-v${DV}-x86_64.AppImage" \
+                "dist/${APP_NAME}-v${DV}-x86_64.AppImage.zsync" \
+                "dist/${APP_NAME}-v${DV}-windows-x64.exe" \
+                "dist/${APP_NAME}-v${DV}-windows-x64-setup.exe" \
+                "dist/${APP_NAME}-v${DV}-windows-x64.msi" \
+                "dist/${APP_NAME}-v${DV}-macos-arm64.dmg" \
+                "dist/${APP_NAME}-v${DV}-macos-arm64.app.tar.gz" \
+                "dist/sonata-v${DV}-amd64.deb" \
+                "dist/sonata-v${DV}-1.x86_64.rpm" \
+                "dist/sonata-v${DV}-linux-x86_64.tar.gz" \
+                "dist/sonata-v${DV}-macos-arm64.tar.gz"; do
                 if [[ ! -s "${expected}" ]]; then
                   echo "Expected desktop release artifact missing or empty: ${expected}" >&2
                   exit 1
                 fi
+                FILES+=("${expected}")
               done
             fi
+
             if [[ "${BUILD_ANDROID}" == "true" && "${VER}" == "${AV}" ]]; then
-              expected_apk="dist/${APP_NAME}-${TAG}-arm64.apk"
-              if [[ ! -s "${expected_apk}" ]]; then
-                echo "Expected Android release artifact missing or empty: ${expected_apk}" >&2
-                exit 1
-              fi
+              for expected_apk in \
+                "dist/${APP_NAME}-v${AV}-GMS-arm64.apk" \
+                "dist/${APP_NAME}-v${AV}-FOSS-arm64.apk"; do
+                if [[ ! -s "${expected_apk}" ]]; then
+                  echo "Expected Android release artifact missing or empty: ${expected_apk}" >&2
+                  exit 1
+                fi
+                FILES+=("${expected_apk}")
+              done
             fi
 
-            FILES=(dist/${APP_NAME}-${TAG}-* dist/sonata-${TAG}-*)
+            if [[ "${BUILD_AUTOMIX}" == "true" && "${VER}" == "${AUTOMIX_PRIMARY_VER}" ]]; then
+              for onnx_asset in \
+                "dist/beat_this_final0_q8.onnx" \
+                "dist/vocals_umxhq_int8.onnx" \
+                "dist/automix-models-manifest.json"; do
+                if [[ ! -s "${onnx_asset}" ]]; then
+                  echo "Expected Automix release artifact missing or empty: ${onnx_asset}" >&2
+                  exit 1
+                fi
+                FILES+=("${onnx_asset}")
+              done
+            fi
+
             if [[ "${#FILES[@]}" -eq 0 ]]; then
               echo "No built files found for ${TAG}" >&2
               exit 1
             fi
 
-            awk -v ver="${VER}" '
-              $0 ~ "^## \\[" ver "\\]" { in_section=1; next }
-              in_section && /^## \[/ { exit }
-              in_section { print }
-            ' CHANGELOG.md | sed '/./,$!d' > "notes-${VER}.md"
+            PREV_TAG="$(git tag --sort=-v:refname | grep -E "${TAG_PATTERN}" | grep -Fxv "${TAG}" | head -n 1 || true)"
+            generate_concise_notes "${VER}" "${TAG}" "${PREV_TAG}" "notes-${VER}.md"
 
             if gh release view "${TAG}" >/dev/null 2>&1; then
-              echo "Release ${TAG} exists; uploading new assets with --clobber..."
+              echo "Release ${TAG} exists; uploading new assets with --clobber and updating notes..."
               gh release upload "${TAG}" "${FILES[@]}" --clobber
+              gh release edit "${TAG}" --title "${TITLE}" --notes-file "notes-${VER}.md"
             else
               echo "Creating release ${TAG} (${TITLE})..."
-              if [[ -s "notes-${VER}.md" ]]; then
-                gh release create "${TAG}" "${FILES[@]}" \
-                  --target "${GITHUB_SHA}" \
-                  --title "${TITLE}" \
-                  --notes-file "notes-${VER}.md"
-              else
-                gh release create "${TAG}" "${FILES[@]}" \
-                  --target "${GITHUB_SHA}" \
-                  --title "${TITLE}" \
-                  --generate-notes
-              fi
+              gh release create "${TAG}" "${FILES[@]}" \
+                --target "${RELEASE_SHA}" \
+                --title "${TITLE}" \
+                --notes-file "notes-${VER}.md"
             fi
 
             rm -rf "verify-${VER}"
             mkdir -p "verify-${VER}"
-            gh release download "${TAG}" \
-              --pattern "${APP_NAME}-${TAG}-*" \
-              --pattern "sonata-${TAG}-*" \
-              --dir "verify-${VER}"
+            DL_ARGS=(
+              --pattern "${APP_NAME}-v*-*"
+              --pattern "sonata-v*-*"
+            )
+            if [[ "${BUILD_AUTOMIX}" == "true" && "${VER}" == "${AUTOMIX_PRIMARY_VER}" ]]; then
+              DL_ARGS+=(
+                --pattern "beat_this_final0_q8.onnx"
+                --pattern "vocals_umxhq_int8.onnx"
+                --pattern "automix-models-manifest.json"
+              )
+            fi
+            gh release download "${TAG}" "${DL_ARGS[@]}" --dir "verify-${VER}"
             (
               cd "verify-${VER}"
               shopt -s nullglob
-              VERIFY_FILES=(${APP_NAME}-${TAG}-* sonata-${TAG}-*)
+              VERIFY_FILES=(*)
               if [[ "${#VERIFY_FILES[@]}" -eq 0 ]]; then
                 echo "No release assets downloaded for ${TAG}" >&2
                 exit 1
@@ -621,3 +1328,50 @@ jobs:
               gh release upload "${TAG}" SHA256SUMS.txt --clobber
             )
           done
+
+          # Keep legacy automix-models-v1 release updated whenever ONNX models are explicitly rebuilt.
+          if [[ "${REBUILD_ONNX}" == "true" && "${BUILD_AUTOMIX}" == "true" ]]; then
+            mkdir -p legacy-automix
+            cp dist/beat_this_final0_q8.onnx dist/vocals_umxhq_int8.onnx legacy-automix/
+            BEAT_FILE="legacy-automix/beat_this_final0_q8.onnx"
+            UMX_FILE="legacy-automix/vocals_umxhq_int8.onnx"
+            BEAT_SHA="$(sha256sum "${BEAT_FILE}" | awk '{print $1}')"
+            BEAT_SIZE="$(stat -c%s "${BEAT_FILE}")"
+            UMX_SHA="$(sha256sum "${UMX_FILE}" | awk '{print $1}')"
+            UMX_SIZE="$(stat -c%s "${UMX_FILE}")"
+            jq -n \
+              --arg tag "automix-models-v1" \
+              --arg beat_url "https://github.com/${GITHUB_REPOSITORY}/releases/download/automix-models-v1/beat_this_final0_q8.onnx" \
+              --arg beat_sha "${BEAT_SHA}" \
+              --argjson beat_size "${BEAT_SIZE}" \
+              --arg umx_url "https://github.com/${GITHUB_REPOSITORY}/releases/download/automix-models-v1/vocals_umxhq_int8.onnx" \
+              --arg umx_sha "${UMX_SHA}" \
+              --argjson umx_size "${UMX_SIZE}" \
+              '{
+                version: 1,
+                tag: $tag,
+                models: [
+                  {kind: "beat_this", filename: "beat_this_final0_q8.onnx", url: $beat_url, sha256: $beat_sha, size_bytes: $beat_size},
+                  {kind: "umxhq_vocals", filename: "vocals_umxhq_int8.onnx", url: $umx_url, sha256: $umx_sha, size_bytes: $umx_size}
+                ]
+              }' > legacy-automix/automix-models-manifest.json
+            (
+              cd legacy-automix
+              sha256sum beat_this_final0_q8.onnx vocals_umxhq_int8.onnx automix-models-manifest.json > SHA256SUMS.txt
+            )
+            LEGACY_FILES=(
+              legacy-automix/beat_this_final0_q8.onnx
+              legacy-automix/vocals_umxhq_int8.onnx
+              legacy-automix/automix-models-manifest.json
+              legacy-automix/SHA256SUMS.txt
+            )
+            if gh release view "automix-models-v1" >/dev/null 2>&1; then
+              gh release upload "automix-models-v1" "${LEGACY_FILES[@]}" --clobber
+            else
+              gh release create "automix-models-v1" "${LEGACY_FILES[@]}" \
+                --target "${RELEASE_SHA}" \
+                --title "Sonata Automix ONNX Models (v1)" \
+                --notes "Pre-quantized ONNX models for Sonata Automix (CPJKU/beat_this final0 INT8 & sigsep/open-unmix-pytorch umxhq vocals INT8). Licensed under MIT; see THIRD_PARTY_NOTICES.md." \
+                --latest=false
+            fi
+          fi

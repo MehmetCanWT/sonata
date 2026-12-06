@@ -12,8 +12,8 @@ android {
     compileSdk = 35
     ndkVersion = "27.2.12479018"
 
-    val appVersionName = (project.findProperty("sonataVersion") as String?)?.trim().takeIf { !it.isNullOrEmpty() } ?: "1.1.2"
-    val appVersionCode = (project.findProperty("sonataVersionCode") as String?)?.toIntOrNull() ?: 10102
+    val appVersionName = (project.findProperty("sonataVersion") as String?)?.trim().takeIf { !it.isNullOrEmpty() } ?: "1.1.3"
+    val appVersionCode = (project.findProperty("sonataVersionCode") as String?)?.toIntOrNull() ?: 10103
 
     defaultConfig {
         applicationId = "dev.sonata.android"
@@ -25,6 +25,20 @@ android {
 
         ndk {
             abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("foss") {
+            dimension = "distribution"
+            isDefault = true
+            applicationIdSuffix = ".foss"
+            manifestPlaceholders["appLabel"] = "Sonata FOSS"
+        }
+        create("gms") {
+            dimension = "distribution"
+            manifestPlaceholders["appLabel"] = "Sonata"
         }
     }
 
@@ -83,8 +97,8 @@ android {
     gradle.taskGraph.whenReady {
         val requiresReleaseSigning = allTasks.any { task ->
             task.project == project && (
-                task.name.equals("assembleRelease", ignoreCase = true) ||
-                    task.name.equals("bundleRelease", ignoreCase = true)
+                (task.name.startsWith("assemble", ignoreCase = true) && task.name.endsWith("Release", ignoreCase = true)) ||
+                    (task.name.startsWith("bundle", ignoreCase = true) && task.name.endsWith("Release", ignoreCase = true))
                 )
         }
         if (requiresReleaseSigning && !hasReleaseSigning && !allowUnsignedRelease) {
@@ -157,6 +171,18 @@ dependencies {
     implementation("androidx.compose.ui:ui-util")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.palette:palette-ktx:1.0.0")
+
+    // Wear OS Compose Material 3 (compatible with compileSdk = 35 and FOSS single-APK watch support)
+    implementation("androidx.wear.compose:compose-material3:1.6.2")
+    implementation("androidx.wear.compose:compose-foundation:1.6.2")
+    implementation("androidx.wear.compose:compose-ui-tooling:1.6.2")
+
+    // Google Cast & Wear Data Layer (isolated strictly to the gms distribution flavor)
+    "gmsImplementation"("com.google.android.gms:play-services-cast-framework:22.2.0")
+    "gmsImplementation"("com.google.android.gms:play-services-wearable:19.0.0")
+    "gmsImplementation"("androidx.mediarouter:mediarouter:1.8.1")
+    "gmsImplementation"("androidx.fragment:fragment:1.8.6")
+    "gmsImplementation"("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
 
     implementation("androidx.media3:media3-exoplayer:1.6.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.6.1")

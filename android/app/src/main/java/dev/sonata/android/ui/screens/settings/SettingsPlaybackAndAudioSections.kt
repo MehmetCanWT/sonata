@@ -55,7 +55,7 @@ import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.EcosystemStrings
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.SonataStrings
-import dev.sonata.android.ui.theme.BasicPalette
+import dev.sonata.android.ui.theme.LocalLunariaColors
 import uniffi.sonata_android.AndroidAutomixModelsStatus
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -352,7 +352,7 @@ internal fun DownloadsCategoryContent(
                 SettingsActionRow(
                     title = if (smartSyncStatus.isRunning) strings.smartSyncCancel else strings.smartSyncNow,
                     subtitle = smartSyncStatusLabel(smartSyncStatus, limitGb, strings),
-                    titleColor = if (smartSyncStatus.isRunning) BasicPalette.AccentRed else primaryText,
+                    titleColor = if (smartSyncStatus.isRunning) LocalLunariaColors.current.destructive else primaryText,
                     secondaryText = secondaryText,
                     onClick = {
                         if (smartSyncStatus.isRunning) onCancelSmartSync() else onTriggerSmartSync()
@@ -509,7 +509,7 @@ internal fun DownloadsCategoryContent(
             SettingsActionRow(
                 title = strings.removeAllDownloads,
                 subtitle = strings.deleteAllOfflineSongs(downloadStorageStats.trackCount),
-                titleColor = BasicPalette.AccentRed,
+                titleColor = LocalLunariaColors.current.destructive,
                 secondaryText = secondaryText,
                 onClick = onRequestClearAllDownloads,
             )
@@ -665,7 +665,7 @@ internal fun PlaybackCategoryContent(
                             Text(
                                 text = statusSubtitle,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (automixModelsStatus?.lastError != null) BasicPalette.AccentRed else secondaryText,
+                                color = if (automixModelsStatus?.lastError != null) LocalLunariaColors.current.destructive else secondaryText,
                             )
                         }
                         Spacer(Modifier.width(8.dp))
@@ -677,7 +677,7 @@ internal fun PlaybackCategoryContent(
                             ) {
                                 Text(
                                     text = if (isReady) strings.automixDeleteModels else strings.automixDownloadModels,
-                                    color = if (isReady) BasicPalette.AccentRed else primaryText,
+                                    color = if (isReady) LocalLunariaColors.current.destructive else primaryText,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
@@ -823,7 +823,7 @@ internal fun PlaybackCategoryContent(
                         Text(
                             text = validationError ?: strings.eqPresetNameHint,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (validationError != null) BasicPalette.AccentRed else secondaryText,
+                            color = if (validationError != null) LocalLunariaColors.current.destructive else secondaryText,
                         )
                     }
                 },

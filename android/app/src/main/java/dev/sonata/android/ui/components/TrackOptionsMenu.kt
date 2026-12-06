@@ -187,8 +187,8 @@ fun TrackOptionsMenu(
 
             CompositionLocalProvider(LocalAppBackdrop provides targetBackdrop) {
                 val themeTokens = LocalLunariaColors.current
-                val menuShape = remember(themeTokens.isViolet) {
-                    RoundedCornerShape(if (themeTokens.isViolet) 20.dp else 26.dp)
+                val menuShape = remember {
+                    RoundedCornerShape(26.dp)
                 }
                 val glassOn = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
                 val baseModifier = anchoredOffsetModifier
@@ -208,7 +208,7 @@ fun TrackOptionsMenu(
                 } else {
                     baseModifier
                         .clip(menuShape)
-                        .background(themeTokens.eclipseSurface.copy(alpha = 0.96f), menuShape)
+                        .background(themeTokens.eclipseSurface.copy(alpha = 0.90f), menuShape)
                         .border(0.75.dp, themeTokens.cardStroke, menuShape)
                 }
 

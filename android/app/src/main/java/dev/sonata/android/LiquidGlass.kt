@@ -45,6 +45,7 @@ import dev.sonata.android.backdrop.highlight.HighlightElement
 import dev.sonata.android.backdrop.internal.ShapeProvider
 import dev.sonata.android.backdrop.shadow.Shadow
 import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.ui.theme.sonataSpecularRim
 
 /** Whether the Liquid Glass navigation bar and floating controls are turned on. */
 val LocalLiquidGlassEnabled = staticCompositionLocalOf { false }
@@ -79,13 +80,9 @@ private const val BLUR_RADIUS_DP = 8f
 private const val LENS_HEIGHT = 0.5f
 private const val LENS_AMOUNT = 0.5f
 private const val LENS_MAX_DP = 48f
-private const val SURFACE_OPACITY = 0.4f
 private const val GLASS_RESOLUTION_SCALE = 0.33f
 private const val FROST_BLUR_RADIUS_DP = 16f
 private const val FROST_RESOLUTION_SCALE = 0.25f
-
-private val LightGlassTint = Color(0xFFFAFAFA)
-private val DarkGlassTint = Color(0xFF121212)
 
 /** Subtle neutral hairline along a bar's edge when Liquid Glass is off or lightweight. */
 internal val GLASS_EDGE_WIDTH = 0.5.dp
@@ -96,26 +93,27 @@ internal val GLASS_EDGE_COLOR = Color.White.copy(alpha = 0.10f)
 fun glassContentColor(): Color =
     if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) Color.Black else Color.White
 
-/** Neutral selected-tab indicator color for a glass surface (pure white lift in both themes). */
+/** Theme-aware selected-tab indicator color for a glass surface (pure white lift in Basic). */
 @Composable
-fun glassIndicatorColor(): Color =
-    if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
+fun glassIndicatorColor(): Color {
+    val tokens = LocalLunariaColors.current
+    if (!tokens.isBasic) {
+        return tokens.pillIndicatorColor
+    }
+    return if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
         Color.White.copy(alpha = 0.5f)
     } else {
         Color.White.copy(alpha = DARK_INDICATOR_OPACITY)
     }
+}
 
 private const val DARK_INDICATOR_OPACITY = 0.14f
 
 private val DefaultGlassHighlight: () -> Highlight? = { Highlight.Default }
 private val DefaultGlassShadow: () -> Shadow? = { Shadow.Default }
 
-@Composable
-private fun neutralGlassTint(): Color =
-    if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) LightGlassTint else DarkGlassTint
-
 /**
- * Lightweight visual match for neutral Liquid Glass over a stable background without
+ * Lightweight visual match for theme-adapted Liquid Glass over a stable background without
  * backdrop capture, blur, or lens refraction. Falls back to [fallbackColor] when disabled.
  */
 @Composable
@@ -123,14 +121,14 @@ fun Modifier.lightweightLiquidGlass(
     shape: CornerBasedShape,
     fallbackColor: Color,
 ): Modifier {
+    val tokens = LocalLunariaColors.current
     val useGlass = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
-    val glassTint = neutralGlassTint()
     val shapeBlock: () -> Shape = remember(shape) { { shape } }
     val shapeProvider = remember(shapeBlock) { ShapeProvider(shapeBlock) }
 
     return clip(shape)
         .background(
-            color = if (useGlass) glassTint.copy(alpha = SURFACE_OPACITY) else fallbackColor,
+            color = if (useGlass) tokens.glassTint else fallbackColor,
             shape = shape,
         )
         .then(
@@ -143,7 +141,7 @@ fun Modifier.lightweightLiquidGlass(
                 Modifier
             },
         )
-        .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
+        .border(GLASS_EDGE_WIDTH, if (useGlass) GLASS_EDGE_COLOR else tokens.cardStroke, shape)
 }
 
 /**
@@ -197,8 +195,7 @@ fun Modifier.liquidGlass(
     val blurPx = with(density) { blurRadiusDp.dp.toPx() } * resolutionScale
     val lensHeightPx = with(density) { (LENS_HEIGHT * LENS_MAX_DP).dp.toPx() } * resolutionScale
     val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP).dp.toPx() } * resolutionScale
-    val neutralTint = neutralGlassTint().copy(alpha = SURFACE_OPACITY)
-    val surfaceTintColor = surfaceTint ?: neutralTint
+    val surfaceTintColor = surfaceTint ?: tokens.glassTint
 
     val shapeBlock: () -> Shape = remember(shape) { { shape } }
     val effectsBlock: dev.sonata.android.backdrop.BackdropEffectScope.() -> Unit = remember(
@@ -254,11 +251,16 @@ fun Modifier.sonataThemeGlassButton(
     val tokens = LocalLunariaColors.current
     val glassOn = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
     if (glassOn) {
-        return this.liquidGlass(
+        val baseGlass = this.liquidGlass(
             shape = shape,
             surfaceTint = surfaceTint,
             chromaticAberration = chromaticAberration,
         )
+        return if (tokens.isBasic) {
+            baseGlass
+        } else {
+            baseGlass.sonataSpecularRim(shape = shape, strokeWidth = 0.75.dp)
+        }
     }
     return this
         .shadow(

@@ -57,18 +57,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import dev.sonata.android.R
 import dev.sonata.android.ui.CARD_ART_PX
 import dev.sonata.android.ui.HEADER_ART_PX
-import dev.sonata.android.ui.MoodGenreSleeve
 import dev.sonata.android.ui.PAGE_GUTTER
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.TopPickMood
 import dev.sonata.android.ui.artworkAt
+import dev.sonata.android.ui.components.RadioMoodStationArtwork
 import dev.sonata.android.ui.components.SonataEditorialCard
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberLayoutBoundsHolder
+import dev.sonata.android.ui.smoothScrimBrush
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.theme.SonataRadioWavesIcon
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.res.painterResource
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeCardKind
 import uniffi.sonata_android.AndroidHomeShelf
@@ -123,6 +129,7 @@ fun RadioMixesScreen(
     onStartDiscoveryStation: () -> Unit = onStartQuickRadio,
     personalOnlyMode: Boolean = false,
     appLanguage: dev.sonata.android.data.AppLanguage = dev.sonata.android.data.AppLanguage.SYSTEM,
+    animatedArtwork: Boolean = true,
 ) {
     val themeTokens = LocalLunariaColors.current
     if (personalOnlyMode) {
@@ -483,14 +490,69 @@ fun RadioMixesScreen(
                 ) {
                     rowItems.forEach { mood ->
                         val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-                        MoodGenreSleeve(
-                            title = dev.sonata.android.ui.i18n.localizeMoodTitle(mood.displayName, strings),
+                        val localizedTitle = dev.sonata.android.ui.i18n.localizeMoodTitle(mood.displayName, strings)
+                        val tileShape = RoundedCornerShape(18.dp)
+                        Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .aspectRatio(1.9f)
-                                .clip(RoundedCornerShape(18.dp))
+                                .clip(tileShape)
+                                .border(0.75.dp, themeTokens.cardStroke, tileShape)
                                 .clickable { onMoodQueryClick(mood.displayName, "${mood.displayName} radio") },
-                        )
+                        ) {
+                            RadioMoodStationArtwork(
+                                mood = mood,
+                                animated = animatedArtwork,
+                                modifier = Modifier.fillMaxSize(),
+                                contentDescription = localizedTitle,
+                            )
+                            Box(
+                                Modifier
+                                    .matchParentSize()
+                                    .background(
+                                        smoothScrimBrush(
+                                            from = Color(0xFF0C0C10).copy(alpha = 0f),
+                                            to = Color(0xFF0C0C10).copy(alpha = 0.56f),
+                                            startFraction = 0.35f,
+                                        ),
+                                    ),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 9.dp, end = 9.dp)
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.16f))
+                                    .border(0.5.dp, Color.White.copy(alpha = 0.28f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_sonata_moon),
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.92f),
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                            Text(
+                                text = localizedTitle,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 16.5.sp,
+                                    shadow = Shadow(
+                                        Color(0xFF0C0C10).copy(alpha = 0.55f),
+                                        offset = Offset(0f, 1.5f),
+                                        blurRadius = 8f,
+                                    ),
+                                ),
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(start = 13.dp, end = 13.dp, bottom = 10.dp),
+                            )
+                        }
                     }
                     repeat(moodColumns - rowItems.size) {
                         Spacer(Modifier.weight(1f))

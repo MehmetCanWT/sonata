@@ -38,6 +38,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -68,6 +69,7 @@ import dev.sonata.android.ui.i18n.SonataStrings
 import dev.sonata.android.ui.i18n.SourcesStrings
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.screens.SettingsCategory
+import dev.sonata.android.ui.theme.BasicPalette
 import java.util.Locale
 
 internal val GroupShape = RoundedCornerShape(14.dp)
@@ -105,21 +107,15 @@ internal fun SettingsChoiceKind.localizedTitle(strings: SonataStrings): String =
 internal fun SettingsCategory.localizedTitle(
     strings: SonataStrings,
     sources: SourcesStrings,
-    eco: EcosystemStrings,
+    @Suppress("UNUSED_PARAMETER") eco: EcosystemStrings,
 ): String = when (this) {
+    SettingsCategory.APPEARANCE -> strings.settingsV2.catAppearancePerf
+    SettingsCategory.PLAYBACK -> strings.settingsV2.catPlaybackContent
     SettingsCategory.SOURCES -> sources.sourcesTitle
-    SettingsCategory.DOWNLOADS -> strings.catDownloads
-    SettingsCategory.PLAYBACK -> strings.catPlayback
-    SettingsCategory.CONNECT -> eco.connectTitle
-    SettingsCategory.SCROBBLING -> eco.scrobblingTitle
-    SettingsCategory.CONTENT -> strings.catContent
-    SettingsCategory.APPEARANCE -> strings.catAppearance
-    SettingsCategory.PERFORMANCE -> strings.catPerformance
-    SettingsCategory.STORAGE -> strings.catStorage
-    SettingsCategory.YOUR_DATA -> strings.catYourData
-    SettingsCategory.MISC -> strings.catMisc
-    SettingsCategory.DISCORD -> strings.catDiscord
-    SettingsCategory.ACCOUNT -> strings.catAccountUpdates
+    SettingsCategory.DOWNLOADS -> strings.settingsV2.catDownloadsStorage
+    SettingsCategory.INTEGRATIONS -> strings.settingsV2.catIntegrations
+    SettingsCategory.DATA_UPDATES -> strings.settingsV2.catDataUpdates
+    SettingsCategory.WEAR_OS -> strings.settingsV2.catWearOs
 }
 
 internal fun appLanguageLabel(lang: AppLanguage, strings: SonataStrings): String = when (lang) {
@@ -262,7 +258,8 @@ internal fun SettingsGroup(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(GroupShape)
-                    .background(cardBg),
+                    .background(cardBg)
+                    .border(0.5.dp, dividerColor.copy(alpha = 0.65f), GroupShape),
             ) {
                 items.forEachIndexed { idx, (dividerStart, row) ->
                     row()
@@ -565,7 +562,7 @@ internal fun MonochromeIosSwitch(
                 .size(26.dp)
                 .clip(CircleShape)
                 .background(Color.White)
-                .border(0.5.dp, Color.Black.copy(alpha = 0.08f), CircleShape),
+                .border(0.5.dp, BasicPalette.NeutralInk.copy(alpha = 0.08f), CircleShape),
         )
     }
 }
@@ -583,7 +580,7 @@ internal fun EqPresetChip(
     deleteContentDescription: String? = null,
 ) {
     val contentColor = if (selected) {
-        if (primaryText == Color.White) Color.Black else Color.White
+        if (primaryText.luminance() > 0.5f) BasicPalette.NeutralInk else Color.White
     } else {
         secondaryText
     }

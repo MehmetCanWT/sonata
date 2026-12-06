@@ -24,36 +24,6 @@ import androidx.compose.ui.unit.sp
 import dev.sonata.android.R
 import dev.sonata.android.data.DesignTheme
 
-/** Core monochrome color constants referenced across shared components. */
-object LunariaColors {
-    val MoonGlow = Color.White
-    val SilverPetal = BasicPalette.DarkOnSurfaceVariant
-    val PetalLavender = Color.White
-    val LunarMist = BasicPalette.DarkOnSurfaceVariant
-
-    val EclipseBase = BasicPalette.DarkBackground
-    val EclipseSurface = BasicPalette.DarkSurface
-    val EclipseCard = BasicPalette.DarkSurfaceVariant
-
-    val AccountGradientTop = BasicPalette.DarkSurfaceVariant
-    val AccountGradientBottom = BasicPalette.DarkBackground
-
-    val SettingsBg = BasicPalette.DarkBackground
-    val SettingsCard = BasicPalette.DarkSurfaceVariant
-    val SettingsDivider = BasicPalette.DarkOutline
-
-    val PearlBase = BasicPalette.LightBackground
-    val PearlSurface = BasicPalette.LightSurface
-    val PearlCard = BasicPalette.LightSurfaceVariant
-    val PearlInk = Color.Black
-    val PearlMutedInk = BasicPalette.LightOnSurfaceVariant
-    val PetalVioletDeep = BasicPalette.AccentRed
-
-    val AccentGradient: Brush = Brush.linearGradient(
-        colors = listOf(Color.White, Color(0xFFD1D1D6)),
-    )
-}
-
 /**
  * Resolved palette & structural design tokens for Basic Light / Dark mode.
  */
@@ -89,10 +59,12 @@ data class LunariaThemeTokens(
     },
     val glassRimTopLeft: Color = Color.White.copy(alpha = if (isDark) 0.22f else 0.72f),
     val glassRimBottomRight: Color = Color.White.copy(alpha = if (isDark) 0.08f else 0.24f),
-    val glassShadowColor: Color = Color.Black.copy(alpha = if (isDark) 0.40f else 0.14f),
+    val glassShadowColor: Color = Color(0xFF0A0A0E).copy(alpha = if (isDark) 0.40f else 0.14f),
     val pillIndicatorColor: Color = Color.White.copy(alpha = if (isDark) 0.14f else 0.50f),
     val pillIndicatorRimColor: Color = Color.White.copy(alpha = if (isDark) 0.20f else 0.65f),
-    val heroCardScrimColor: Color = Color.Black,
+    val heroCardScrimColor: Color = Color(0xFF0C0C10),
+    val destructive: Color = Color(0xFFE57373),
+    val activeGlowColor: Color = Color.White.copy(alpha = if (isDark) 0.34f else 0.16f),
     val cardCornerRadius: Dp = 12.dp,
     val miniPlayerHeight: Dp = 56.dp,
     val miniPlayerShape: RoundedCornerShape = RoundedCornerShape(percent = 50),
@@ -102,39 +74,60 @@ data class LunariaThemeTokens(
     val openLatestReleaseStack: Boolean = false,
     val showTrackDividers: Boolean = true,
 ) {
-    val isViolet: Boolean get() = false
-    val isMoonflower: Boolean get() = false
-    val isBasic: Boolean get() = true
+    val isBasic: Boolean get() = designTheme == DesignTheme.BASIC
+    val isCrimsonReliquary: Boolean get() = designTheme == DesignTheme.CRIMSON_RELIQUARY
+    val isMaterial3: Boolean get() = designTheme == DesignTheme.MATERIAL_3
     val cardShape: Shape get() = RoundedCornerShape(cardCornerRadius)
 }
 
 /** CompositionLocal supplying the active [LunariaThemeTokens]. */
 val LocalLunariaColors = staticCompositionLocalOf { BasicDarkTokens }
 
-/** Basic theme uses a clean solid canvas backdrop without colored atmospheric washes. */
+/** Draws theme-specific subtle atmospheric backdrop washes (Basic remains a pure solid canvas). */
 @Suppress("UNUSED_PARAMETER")
 fun DrawScope.drawThemeAtmosphericBackdrop(
     designTheme: DesignTheme,
     isDark: Boolean,
     accent: Color,
     mist: Color,
-) = Unit
+) {
+    when (designTheme) {
+        DesignTheme.BASIC -> Unit
+        DesignTheme.CRIMSON_RELIQUARY -> drawCrimsonAtmosphericBackdrop(isDark = isDark)
+        DesignTheme.MATERIAL_3 -> drawMaterial3AtmosphericBackdrop(primaryContainer = accent, isDark = isDark)
+    }
+}
 
-/** Returns the Material 3 [ColorScheme] for the requested Basic light/dark mode. */
-@Suppress("UNUSED_PARAMETER")
+/** Returns the Material 3 [ColorScheme] for the requested design theme and light/dark mode. */
 fun lunariaColorScheme(
     darkTheme: Boolean,
     amoled: Boolean = false,
     designTheme: DesignTheme = DesignTheme.BASIC,
-): ColorScheme = if (darkTheme || amoled) BasicDarkColorScheme else BasicLightColorScheme
+): ColorScheme {
+    val effectiveDark = darkTheme || amoled
+    return when (designTheme) {
+        DesignTheme.BASIC -> if (effectiveDark) BasicDarkColorScheme else BasicLightColorScheme
+        DesignTheme.CRIMSON_RELIQUARY -> if (effectiveDark) CrimsonDarkColorScheme else CrimsonLightColorScheme
+        DesignTheme.MATERIAL_3 -> if (effectiveDark) Material3FallbackDarkColorScheme else Material3FallbackLightColorScheme
+    }
+}
 
-/** Returns the [LunariaThemeTokens] for the requested Basic light/dark mode. */
-@Suppress("UNUSED_PARAMETER")
+/** Returns the [LunariaThemeTokens] for the requested design theme and light/dark mode. */
 fun lunariaTokens(
     darkTheme: Boolean,
     amoled: Boolean = false,
     designTheme: DesignTheme = DesignTheme.BASIC,
-): LunariaThemeTokens = if (darkTheme || amoled) BasicDarkTokens else BasicLightTokens
+): LunariaThemeTokens {
+    val effectiveDark = darkTheme || amoled
+    return when (designTheme) {
+        DesignTheme.BASIC -> if (effectiveDark) BasicDarkTokens else BasicLightTokens
+        DesignTheme.CRIMSON_RELIQUARY -> if (effectiveDark) CrimsonDarkTokens else CrimsonLightTokens
+        DesignTheme.MATERIAL_3 -> material3Tokens(
+            colorScheme = if (effectiveDark) Material3FallbackDarkColorScheme else Material3FallbackLightColorScheme,
+            darkTheme = effectiveDark,
+        )
+    }
+}
 
 // =============================================================================
 // App-Wide Open-Source Font Family (Plus Jakarta Sans, SIL OFL 1.1)

@@ -140,8 +140,11 @@ internal fun MoodCategoryScreen(
                             SectionHeader(title = headerTitle)
 
                             if (cards.isNotEmpty()) {
-                                val isVideoShelf = remember(cards) {
-                                    cards.all { it.kind == AndroidHomeCardKind.VIDEO }
+                                val isMusicVideoShelf = remember(shelf.title) {
+                                    dev.sonata.android.isMusicVideoShelfTitle(shelf.title)
+                                }
+                                val isVideoShelf = remember(cards, isMusicVideoShelf) {
+                                    isMusicVideoShelf || (cards.count { it.kind == AndroidHomeCardKind.VIDEO } * 2 > cards.size)
                                 }
                                 LazyRow(
                                     contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
@@ -159,13 +162,18 @@ internal fun MoodCategoryScreen(
                                         },
                                     ) { _, card ->
                                         val current = activeTrackId != null && card.track?.id == activeTrackId
+                                        val dispatchCard = if (isVideoShelf && card.track != null && card.kind != AndroidHomeCardKind.VIDEO) {
+                                            card.copy(kind = AndroidHomeCardKind.VIDEO)
+                                        } else {
+                                            card
+                                        }
                                         when {
                                             isVideoShelf -> VideoShelfCard(
                                                 card = card,
                                                 isCurrent = current,
                                                 isPlaying = current && isPlaying,
-                                                onClick = { onOpenCard(card, tracks) },
-                                                onLongClick = { bounds -> onCardLongClick(card, "VIDEO", false, bounds) },
+                                                onClick = { onOpenCard(dispatchCard, tracks) },
+                                                onLongClick = { bounds -> onCardLongClick(dispatchCard, "VIDEO", false, bounds) },
                                             )
                                             card.kind == AndroidHomeCardKind.ARTIST -> SonataArtistCircleCard(
                                                 name = card.title,

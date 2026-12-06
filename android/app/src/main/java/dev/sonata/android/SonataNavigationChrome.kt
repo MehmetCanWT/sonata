@@ -31,6 +31,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -77,12 +79,18 @@ import dev.sonata.android.ui.PAGE_GUTTER
 import dev.sonata.android.ui.ROW_ART_PX
 import dev.sonata.android.ui.SearchField
 import dev.sonata.android.ui.SonataIcons
+import dev.sonata.android.ui.SonataThemeHeaderLogo
 import dev.sonata.android.ui.i18n.LocalSonataStrings
+import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberSafeTopInset
 import dev.sonata.android.ui.theme.SonataRadioWavesIcon
+import dev.sonata.android.ui.themes.crimson.CrimsonBottomChrome
+import dev.sonata.android.ui.themes.crimson.CrimsonTopChrome
+import dev.sonata.android.ui.themes.material3.Material3BottomChrome
+import dev.sonata.android.ui.themes.material3.Material3TopChrome
 import dev.sonata.android.viewmodel.AppNavigationUiState
 import dev.sonata.android.ui.theme.SonataTabIconSize
 import uniffi.sonata_android.AndroidAccountProfile
@@ -157,14 +165,82 @@ internal fun FloatingTopChrome(
     onHistoryClick: () -> Unit,
     onAvatarClick: () -> Unit,
     modifier: Modifier = Modifier,
+    scrollCollapseProvider: () -> Float = { 0f },
+    detailSearchActive: Boolean = false,
+    detailSearchQuery: String = "",
+    detailSortOrder: DetailTrackSortOrder = DetailTrackSortOrder.DEFAULT,
+    onToggleDetailSearch: () -> Unit = {},
+    onDetailSearchQueryChange: (String) -> Unit = {},
+    onDetailSortOrderChange: (DetailTrackSortOrder) -> Unit = {},
+    onDetailMoreClick: (() -> Unit)? = null,
 ) {
+    when (LocalLunariaColors.current.designTheme) {
+        DesignTheme.CRIMSON_RELIQUARY -> {
+            CrimsonTopChrome(
+                navigationState = navigationState,
+                collectionBrowseId = collectionBrowseId,
+                collectionTitle = collectionTitle,
+                moodCategoryTitle = moodCategoryTitle,
+                query = query,
+                signedIn = signedIn,
+                accountProfile = accountProfile,
+                showAllMoods = showAllMoods,
+                showListeningHistory = showListeningHistory,
+                onBack = onBack,
+                onQueryChange = onQueryChange,
+                onSearchSubmit = onSearchSubmit,
+                onShareCollectionClick = onShareCollectionClick,
+                onHistoryClick = onHistoryClick,
+                onAvatarClick = onAvatarClick,
+                scrollCollapseProvider = scrollCollapseProvider,
+                modifier = modifier,
+            )
+            return
+        }
+        DesignTheme.MATERIAL_3 -> {
+            Material3TopChrome(
+                navigationState = navigationState,
+                collectionBrowseId = collectionBrowseId,
+                collectionTitle = collectionTitle,
+                moodCategoryTitle = moodCategoryTitle,
+                query = query,
+                signedIn = signedIn,
+                accountProfile = accountProfile,
+                showAllMoods = showAllMoods,
+                showListeningHistory = showListeningHistory,
+                onBack = onBack,
+                onQueryChange = onQueryChange,
+                onSearchSubmit = onSearchSubmit,
+                onShareCollectionClick = onShareCollectionClick,
+                onHistoryClick = onHistoryClick,
+                onAvatarClick = onAvatarClick,
+                scrollCollapseProvider = scrollCollapseProvider,
+                modifier = modifier,
+            )
+            return
+        }
+        DesignTheme.BASIC -> Unit
+    }
     val pillShape = remember { CircleShape }
     val showBack = collectionTitle != null || moodCategoryTitle != null || showAllMoods || showListeningHistory
     val showSearch = navigationState.activeTab == AndroidTab.Search && !showBack
     val glassInk = glassContentColor()
     val backIconTint = glassInk
     val context = LocalContext.current
+    val themeTokens = LocalLunariaColors.current
     val safeTop = rememberSafeTopInset() + 8.dp
+
+    if (!showBack && !showSearch) {
+        SonataFloatingTopBar(
+            signedIn = signedIn,
+            accountProfile = accountProfile,
+            scrollCollapseProvider = scrollCollapseProvider,
+            onHistoryClick = onHistoryClick,
+            onAvatarClick = onAvatarClick,
+            modifier = modifier,
+        )
+        return
+    }
 
     Row(
         modifier = modifier
@@ -208,6 +284,21 @@ internal fun FloatingTopChrome(
                     placeholder = dev.sonata.android.ui.i18n.LocalSonataStrings.current.searchPlaceholder,
                 )
             }
+        } else if (collectionTitle != null && detailSearchActive) {
+            val strings = LocalSonataStrings.current
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                SearchField(
+                    query = detailSearchQuery,
+                    onQueryChange = onDetailSearchQueryChange,
+                    onSubmit = {},
+                    placeholder = strings.overhaulExtra.searchInPlaylist,
+                )
+            }
         } else {
             val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
             if (collectionTitle == null && moodCategoryTitle != null) {
@@ -238,63 +329,150 @@ internal fun FloatingTopChrome(
             }
         }
 
-        if (collectionTitle != null && !showBack) {
-            // Unreachable, kept for structural clarity.
-        } else if (collectionTitle != null && showBack) {
+        if (collectionTitle != null && showBack) {
             val capsuleShape = remember { SquirclePillShape() }
-            val shareChooserTitle = dev.sonata.android.ui.i18n.LocalSonataStrings.current.share
+            val strings = LocalSonataStrings.current
+            val shareChooserTitle = strings.share
             val detailShareClick = {
                 if (onShareCollectionClick != null) {
                     onShareCollectionClick()
                 } else {
                     val id = collectionBrowseId.orEmpty()
-                    val url = buildShareUrlForCollection(id, collectionTitle.orEmpty())
-                    val title = collectionTitle.orEmpty()
+                    val url = buildShareUrlForCollection(id, collectionTitle)
                     val sendIntent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
-                        putExtra(Intent.EXTRA_SUBJECT, title)
+                        putExtra(Intent.EXTRA_SUBJECT, collectionTitle)
                         putExtra(Intent.EXTRA_TEXT, url)
                     }
                     context.startActivity(Intent.createChooser(sendIntent, shareChooserTitle))
                 }
             }
-            Row(
-                modifier = Modifier
-                    .height(44.dp)
-                    .adaptiveLiquidGlass(shape = capsuleShape, chromaticAberration = false)
-                    .clip(capsuleShape)
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
+            var sortMenuExpanded by remember { mutableStateOf(false) }
+            Box {
+                Row(
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = detailShareClick),
-                    contentAlignment = Alignment.Center,
+                        .height(44.dp)
+                        .adaptiveLiquidGlass(shape = capsuleShape, chromaticAberration = false)
+                        .clip(capsuleShape)
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        imageVector = DetailShareIcon,
-                        contentDescription = dev.sonata.android.ui.i18n.LocalSonataStrings.current.share,
-                        tint = glassInk,
-                        modifier = Modifier.size(18.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (detailSearchActive) glassInk.copy(alpha = 0.16f) else Color.Transparent,
+                            )
+                            .clickable(onClick = onToggleDetailSearch),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = SonataIcons.TabSearch,
+                            contentDescription = strings.overhaulExtra.searchInPlaylist,
+                            tint = glassInk,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(18.dp)
+                            .background(glassInk.copy(alpha = 0.18f)),
                     )
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (detailSortOrder != DetailTrackSortOrder.DEFAULT) glassInk.copy(alpha = 0.16f) else Color.Transparent,
+                            )
+                            .clickable { sortMenuExpanded = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = DetailSortIcon,
+                            contentDescription = strings.overhaulExtra.sortMenuTitle,
+                            tint = glassInk,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(18.dp)
+                            .background(glassInk.copy(alpha = 0.18f)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                if (onDetailMoreClick != null) {
+                                    onDetailMoreClick()
+                                } else {
+                                    detailShareClick()
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = SonataIcons.MoreHoriz,
+                            contentDescription = strings.options,
+                            tint = glassInk,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
                 }
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(18.dp)
-                        .background(glassInk.copy(alpha = 0.22f)),
-                )
-                AvatarCircleContent(
-                    profile = accountProfile,
-                    signedIn = signedIn,
-                    size = 32.dp,
-                    onClick = onAvatarClick,
-                )
+
+                val menuShape = RoundedCornerShape(18.dp)
+                DropdownMenu(
+                    expanded = sortMenuExpanded,
+                    onDismissRequest = { sortMenuExpanded = false },
+                    shape = menuShape,
+                    containerColor = themeTokens.eclipseSurface.copy(alpha = 0.94f),
+                    border = androidx.compose.foundation.BorderStroke(0.75.dp, themeTokens.cardStroke),
+                ) {
+                    val sortOptions = listOf(
+                        DetailTrackSortOrder.DATE_ADDED to strings.overhaulExtra.sortDateAdded,
+                        DetailTrackSortOrder.DEFAULT to strings.overhaulExtra.sortDefaultOrder,
+                        DetailTrackSortOrder.TITLE_ASC to strings.overhaulExtra.sortTitleAsc,
+                        DetailTrackSortOrder.TITLE_DESC to strings.overhaulExtra.sortTitleDesc,
+                    )
+                    sortOptions.forEach { (order, label) ->
+                        val selected = detailSortOrder == order
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = themeTokens.onSurfacePrimary,
+                                )
+                            },
+                            trailingIcon = if (selected) {
+                                {
+                                    Icon(
+                                        imageVector = SonataIcons.Check,
+                                        contentDescription = null,
+                                        tint = themeTokens.onSurfacePrimary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            onClick = {
+                                onDetailSortOrderChange(order)
+                                sortMenuExpanded = false
+                            },
+                        )
+                    }
+                }
             }
-        } else {
+        } else if (!showSearch) {
             val capsuleShape = remember { SquirclePillShape() }
             Row(
                 modifier = Modifier
@@ -337,10 +515,114 @@ internal fun FloatingTopChrome(
 }
 
 @Composable
+internal fun SonataFloatingTopBar(
+    signedIn: Boolean,
+    accountProfile: AndroidAccountProfile?,
+    scrollCollapseProvider: () -> Float,
+    onHistoryClick: () -> Unit,
+    onAvatarClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val strings = LocalSonataStrings.current
+    val glassInk = glassContentColor()
+    val safeTop = rememberSafeTopInset() + 8.dp
+    val density = LocalDensity.current
+    val collapseShiftPx = with(density) { 42.dp.toPx() }
+    val capsuleShape = remember { SquirclePillShape() }
+    val isInteractive by remember(scrollCollapseProvider) {
+        androidx.compose.runtime.derivedStateOf { scrollCollapseProvider() < 0.65f }
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = safeTop)
+            .height(TopBarContentHeight)
+            .padding(horizontal = PAGE_GUTTER)
+            .graphicsLayer {
+                val p = scrollCollapseProvider().coerceIn(0f, 1f)
+                alpha = (1f - p * 1.15f).coerceIn(0f, 1f)
+                translationY = -collapseShiftPx * p
+            },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .adaptiveLiquidGlass(shape = CircleShape, chromaticAberration = false)
+                .clip(CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            SonataThemeHeaderLogo(size = 30.dp)
+        }
+
+        Row(
+            modifier = Modifier
+                .height(44.dp)
+                .adaptiveLiquidGlass(shape = capsuleShape, chromaticAberration = false)
+                .clip(capsuleShape)
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = isInteractive, onClick = onHistoryClick),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = SonataIcons.History,
+                    contentDescription = strings.listeningHistory,
+                    tint = glassInk,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(18.dp)
+                    .background(glassInk.copy(alpha = 0.18f)),
+            )
+            AvatarCircleContent(
+                profile = accountProfile,
+                signedIn = signedIn,
+                size = 34.dp,
+                enabled = isInteractive,
+                onClick = onAvatarClick,
+            )
+        }
+    }
+}
+
+private val DetailSortIcon: ImageVector by lazy(LazyThreadSafetyMode.NONE) {
+    ImageVector.Builder(
+        name = "DetailSort",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+        ) {
+            moveTo(4f, 7f); lineTo(20f, 7f)
+            moveTo(6.5f, 12f); lineTo(17.5f, 12f)
+            moveTo(9.5f, 17f); lineTo(14.5f, 17f)
+        }
+    }.build()
+}
+
+@Composable
 internal fun AvatarCircleContent(
     profile: AndroidAccountProfile?,
     signedIn: Boolean,
     size: Dp,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val avatar = if (signedIn) profile?.avatarUrl else null
@@ -351,7 +633,7 @@ internal fun AvatarCircleContent(
             .size(size)
             .clip(CircleShape)
             .background(glassInk.copy(alpha = 0.08f))
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         if (avatarRequest != null) {
@@ -420,11 +702,44 @@ internal fun SonataGlassNavBar(
     personalOnlyMode: Boolean = false,
 ) {
     val themeTokens = LocalLunariaColors.current
+    when (themeTokens.designTheme) {
+        DesignTheme.CRIMSON_RELIQUARY -> {
+            CrimsonBottomChrome(
+                selectedTab = selectedTab,
+                onTabSelected = onTabSelected,
+                activeTrack = activeTrack,
+                isPlaying = isPlaying,
+                isBuffering = isBuffering,
+                onPlayPause = onPlayPause,
+                onNext = onNext,
+                onPrevious = onPrevious,
+                onExpand = onExpand,
+                personalOnlyMode = personalOnlyMode,
+            )
+            return
+        }
+        DesignTheme.MATERIAL_3 -> {
+            Material3BottomChrome(
+                selectedTab = selectedTab,
+                onTabSelected = onTabSelected,
+                activeTrack = activeTrack,
+                isPlaying = isPlaying,
+                isBuffering = isBuffering,
+                onPlayPause = onPlayPause,
+                onNext = onNext,
+                onPrevious = onPrevious,
+                onExpand = onExpand,
+                personalOnlyMode = personalOnlyMode,
+            )
+            return
+        }
+        DesignTheme.BASIC -> Unit
+    }
     val glassSupported = LocalLiquidGlassEnabled.current && isGlassSupported()
     val reduceBlur = LocalReduceDynamicBlur.current
     val contentColor = glassContentColor()
     val selectedColor = contentColor
-    val unselectedColor = contentColor.copy(alpha = 0.62f)
+    val unselectedColor = contentColor.copy(alpha = 0.44f)
     val fallbackSurface = themeTokens.eclipseSurface
     val strings = LocalSonataStrings.current
     val visibleTabs = remember(personalOnlyMode) {
@@ -561,7 +876,13 @@ internal fun SonataGlassNavBar(
                             imageVector = spec.icon,
                             contentDescription = tabLabel,
                             tint = tint,
-                            modifier = Modifier.size(SonataTabIconSize),
+                            modifier = Modifier
+                                .size(SonataTabIconSize)
+                                .graphicsLayer {
+                                    val s = if (isSelected) 1.08f else 1f
+                                    scaleX = s
+                                    scaleY = s
+                                },
                         )
                     },
                     onClick = onClick,
@@ -581,7 +902,13 @@ internal fun SonataGlassNavBar(
                             imageVector = spec.icon,
                             contentDescription = tabLabel,
                             tint = tint,
-                            modifier = Modifier.size(SonataTabIconSize),
+                            modifier = Modifier
+                                .size(SonataTabIconSize)
+                                .graphicsLayer {
+                                    val s = if (isSelected) 1.08f else 1f
+                                    scaleX = s
+                                    scaleY = s
+                                },
                         )
                     },
                     title = {
@@ -617,7 +944,7 @@ private fun NavTabLabel(
             text = text,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontSize = fontSizeSp.sp,
-                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
             ),
             color = color,
             softWrap = false,
@@ -649,7 +976,6 @@ internal fun GlassMiniPlayer(
     modifier: Modifier = Modifier,
 ) {
     val themeTokens = LocalLunariaColors.current
-    val isViolet = themeTokens.isViolet
     val pressSource = remember { MutableInteractionSource() }
     val isPressed by pressSource.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
@@ -663,7 +989,6 @@ internal fun GlassMiniPlayer(
     }
     val artSize = when {
         isInline -> 34.dp
-        isViolet -> 44.dp
         else -> 38.dp
     }
 
@@ -714,13 +1039,13 @@ internal fun GlassMiniPlayer(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = if (isViolet) 14.dp else 12.dp,
+                    start = 12.dp,
                     end = if (isInline) 6.dp else 10.dp,
                     top = 5.dp,
                     bottom = 5.dp,
                 ),
         ) {
-            val artShape = if (isViolet) RoundedCornerShape(11.dp) else RoundedCornerShape(10.dp)
+            val artShape = RoundedCornerShape(10.dp)
             Box(
                 modifier = Modifier
                     .size(artSize)
@@ -748,7 +1073,7 @@ internal fun GlassMiniPlayer(
                 }
             }
             Spacer(Modifier.width(if (isInline) 8.dp else 12.dp))
-            if (isViolet || themeTokens.isBasic || isInline) {
+            if (themeTokens.isBasic || isInline) {
                 // Violet stacked two-line layout (`Violet.png`): Bold title above soft orchid artist.
                 Column(
                     modifier = Modifier

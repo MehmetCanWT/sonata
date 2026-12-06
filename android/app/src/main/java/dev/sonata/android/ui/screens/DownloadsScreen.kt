@@ -511,9 +511,7 @@ private fun DownloadToggleChip(
     modifier: Modifier = Modifier,
 ) {
     val themeTokens = LocalLunariaColors.current
-    val shape = remember(themeTokens.isMoonflower) {
-        if (themeTokens.isMoonflower) RoundedCornerShape(percent = 50) else RoundedCornerShape(12.dp)
-    }
+    val shape = remember { RoundedCornerShape(12.dp) }
     Box(
         modifier = modifier
             .height(36.dp)

@@ -7,6 +7,7 @@ import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.ui.lyrics.effectiveLyricsPositionMs
 import dev.sonata.android.ui.lyrics.instrumentalDotAlphas
 import dev.sonata.android.ui.lyrics.lyricSeekTargetMs
+import dev.sonata.android.ui.lyrics.nextLyricsControlsVisibility
 import dev.sonata.android.ui.player.MAX_TRACK_LYRIC_OFFSET_MS
 import dev.sonata.android.ui.player.MIN_TRACK_LYRIC_OFFSET_MS
 import dev.sonata.android.ui.player.TRACK_LYRIC_OFFSET_STEP_MS
@@ -230,5 +231,37 @@ class LyricsSyncOffsetTest {
         assertEquals(1f, late.first)
         assertEquals(1f, late.second)
         assertTrue(late.third > 0f)
+    }
+
+    @Test
+    fun lyricsScrollDirectionControlsVisibilityWithThresholdAndJitterGuard() {
+        val threshold = 24f
+
+        // Sub-pixel jitter (< 0.5f) leaves accumulated delta untouched and emits null.
+        assertEquals(Pair(-10f, null), nextLyricsControlsVisibility(-10f, -0.3f, threshold))
+        assertEquals(Pair(10f, null), nextLyricsControlsVisibility(10f, 0.4f, threshold))
+
+        // Scrolling down (negative available.y) below threshold accumulates without toggling yet.
+        val step1 = nextLyricsControlsVisibility(0f, -15f, threshold)
+        assertEquals(-15f, step1.first, 0.001f)
+        assertEquals(null, step1.second)
+
+        // Crossing -threshold hides controls and resets accumulator to 0f.
+        val step2 = nextLyricsControlsVisibility(step1.first, -12f, threshold)
+        assertEquals(0f, step2.first, 0.001f)
+        assertEquals(false, step2.second)
+
+        // Scrolling up (positive available.y) past +threshold shows controls and resets accumulator.
+        val up1 = nextLyricsControlsVisibility(0f, 14f, threshold)
+        assertEquals(14f, up1.first, 0.001f)
+        assertEquals(null, up1.second)
+        val up2 = nextLyricsControlsVisibility(up1.first, 12f, threshold)
+        assertEquals(0f, up2.first, 0.001f)
+        assertEquals(true, up2.second)
+
+        // Reversing direction resets prior accumulation before adding new delta.
+        val reversed = nextLyricsControlsVisibility(-18f, 10f, threshold)
+        assertEquals(10f, reversed.first, 0.001f)
+        assertEquals(null, reversed.second)
     }
 }

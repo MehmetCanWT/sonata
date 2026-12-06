@@ -8,7 +8,9 @@ import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
 import android.hardware.display.DisplayManager
+import android.media.AudioManager
 import android.util.Log
+import kotlin.math.roundToInt
 import android.view.Display
 import androidx.annotation.OptIn
 import androidx.lifecycle.AndroidViewModel
@@ -250,6 +252,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 runCatching { playbackController.controller?.duration?.coerceAtLeast(0L) }.getOrNull()
             },
             onStageCrossfadeNextIfEligible = { playbackController.stageCrossfadeNextIfEligible() },
+            onHostCommand = ::handleIncomingConnectHostCommand,
         )
     }
 
@@ -315,6 +318,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 playbackController.hideLyricsOnTabSwitch()
             },
             onScanLocalMusic = { serversController.scanLocalMusic() },
+            cacheDirProvider = { getApplication<Application>().cacheDir },
+            signedInHintProvider = { prefs.getBoolean("last_ytm_signed_in", false) },
+            signedInHintRecorder = { signedIn -> prefs.edit().putBoolean("last_ytm_signed_in", signedIn).apply() },
+            languageCodeProvider = { resolveEffectiveLanguageCode(preferences.state.value.appLanguage) },
         )
     }
 
@@ -351,8 +358,8 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             onUpdatePlaybackShuffleAndQueue = { shuffle, queue, origQueue, idx, plIds ->
                 playbackController.updateShuffleAndQueueFromLibrary(shuffle, queue, origQueue, idx, plIds)
             },
-            onPlayTrack = { track, queueList, preserveOrder, explicitIdx, origOverride ->
-                playbackController.playTrack(track, queueList, preserveOrder, explicitIdx, origOverride)
+            onPlayTrack = { track, queueList, preserveOrder, explicitIdx, origOverride, startInVideoMode ->
+                playbackController.playTrack(track, queueList, preserveOrder, explicitIdx, origOverride, startInVideoMode)
             },
             onToggleGlobalShuffle = { playbackController.toggleShuffle() },
             onStageCrossfadeNextIfEligible = { playbackController.stageCrossfadeNextIfEligible() },
@@ -391,6 +398,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             onCancelPrefetch = { playbackController.cancelPrefetch() },
             onFilterHomeShelvesDisliked = { dislikedIds -> searchExploreController.filterDislikedShelves(dislikedIds) },
             onRateLimitError = { searchExploreController.handleRateLimitIfNeeded(it) },
+            cacheDirProvider = { getApplication<Application>().cacheDir },
         )
     }
 
@@ -504,6 +512,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             onClearVideoState = { videoRadioController.clearVideoState() },
             onClearVideoCandidateOnPersonalOnly = { videoRadioController.clearVideoCandidateOnPersonalOnly() },
             onProbeMusicVideoForTrack = { track, gen -> videoRadioController.probeMusicVideoForTrack(track, gen) },
+            onStartDirectVideoMode = { track, gen, onFallback ->
+                videoRadioController.startDirectVideoMode(track, gen, onFallback)
+            },
+            onToggleLikeTrack = { trackId -> libraryController.toggleStarTrack(trackId) },
         )
     }
 
@@ -595,7 +607,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             val loadedSettings = preferences.ensureLoadedState()
             preferences.hasDiscordToken()
             ecosystemController.ensureConnectDeviceIdInitialized()
-            ecosystemController.connectController.setEnabled(loadedSettings.connectEnabled)
+            val shouldEnableConnect = loadedSettings.connectEnabled || ecosystemController.hasSavedCompanion()
+            if (shouldEnableConnect && !loadedSettings.connectEnabled) {
+                ecosystemController.setConnectEnabled(true)
+            } else {
+                ecosystemController.applyConnectEnabledRuntime(shouldEnableConnect)
+            }
         }
         observePreferences(supports120Hz)
         observeOutputDeviceAutoEq()
@@ -669,7 +686,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
                 val previous = prevPrefs
                 if (previous != null && previous.connectEnabled != prefsState.connectEnabled) {
-                    ecosystemController.connectController.setEnabled(prefsState.connectEnabled)
+                    ecosystemController.applyConnectEnabledRuntime(prefsState.connectEnabled)
                 }
                 if (previous != null && previous.connectDeviceName != prefsState.connectDeviceName) {
                     ecosystemController.connectController.updateDeviceName(prefsState.connectDeviceName)
@@ -700,6 +717,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 val previousLang = lastAppliedLanguageCode
                 if (previousLang != null && previousLang != effectiveLang) {
                     lastAppliedLanguageCode = effectiveLang
+                    searchExploreController.clearSwrCaches()
                     libraryController.onLanguageChanged()
                     playbackController.clearStreamCache()
                     searchExploreController.lastHomeExploreFetchAtMs = 0L
@@ -739,8 +757,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 runCatching { File(application.cacheDir, "sonata/android_home.json").delete() }
 
                 val loadedSettings = preferences.ensureLoadedState()
-                val savedFps = if (loadedSettings.fpsLimit >= 120 && supports120Hz) 120 else 60
                 val initialPersonalOnly = loadedSettings.personalOnlyMode
+                lastAppliedLanguageCode = resolveEffectiveLanguageCode(loadedSettings.appLanguage)
+                if (!initialPersonalOnly) {
+                    searchExploreController.hydrateFromSwrCacheIfEmpty()
+                }
+                val savedFps = if (loadedSettings.fpsLimit >= 120 && supports120Hz) 120 else 60
                 val restoredTrack = playbackController.loadSavedActiveTrack(emptyList())?.takeIf {
                     !initialPersonalOnly || isPersonalTrackId(it.id)
                 }
@@ -1097,8 +1119,8 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     fun prefetchStreams(tracks: List<AndroidTrack>, delayMs: Long = 1_500L, cancelPrevious: Boolean = true, expectedGeneration: Long? = null) =
         playbackController.prefetchStreams(tracks, delayMs, cancelPrevious, expectedGeneration)
     fun jumpToQueueIndex(index: Int) = playbackController.jumpToQueueIndex(index)
-    fun playTrack(track: AndroidTrack, queueList: List<AndroidTrack>? = null, preserveOrder: Boolean = false, explicitQueueIndex: Int? = null, originalQueueOverride: List<AndroidTrack>? = null) =
-        playbackController.playTrack(track, queueList, preserveOrder, explicitQueueIndex, originalQueueOverride)
+    fun playTrack(track: AndroidTrack, queueList: List<AndroidTrack>? = null, preserveOrder: Boolean = false, explicitQueueIndex: Int? = null, originalQueueOverride: List<AndroidTrack>? = null, startInVideoMode: Boolean = false) =
+        playbackController.playTrack(track, queueList, preserveOrder, explicitQueueIndex, originalQueueOverride, startInVideoMode)
     fun nextTrack() = playbackController.nextTrack()
     fun prevTrack() = playbackController.prevTrack()
     fun toggleRepeatMode() = playbackController.toggleRepeatMode()
@@ -1152,6 +1174,122 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     fun setConnectRemoteVolume(volume: Float) = ecosystemController.setConnectRemoteVolume(volume)
     fun transferQueueToConnectDevice() = ecosystemController.transferQueueToConnectDevice()
 
+    @Volatile private var lastWearCacheRefreshMs: Long = 0L
+
+    fun getLocalConnectDeviceId(): String = ecosystemController.getLocalConnectDeviceId()
+
+    fun prepareWatchSyncHostPort(): Int = ecosystemController.ensureConnectHostPort()
+
+    fun registerCompanionPeer(
+        peerDeviceId: String,
+        peerDeviceName: String,
+        sharedSecret: String,
+        peerHostAddress: String? = null,
+        peerConnectPort: Int = 0,
+        autoConnectNow: Boolean = false,
+    ) = ecosystemController.registerCompanionPeer(
+        peerDeviceId = peerDeviceId,
+        peerDeviceName = peerDeviceName,
+        sharedSecret = sharedSecret,
+        peerHostAddress = peerHostAddress,
+        peerConnectPort = peerConnectPort,
+        autoConnectNow = autoConnectNow,
+    )
+
+    fun refreshAllCachesAfterSync(force: Boolean = true) {
+        val nowMs = System.currentTimeMillis()
+        if (!force && nowMs - lastWearCacheRefreshMs < WEAR_CACHE_STALE_MS) return
+        lastWearCacheRefreshMs = nowMs
+        loadHome(forceRefresh = true)
+        refreshRadioRateLimited(forceManual = true)
+        refreshListeningHistory()
+    }
+
+    fun refreshWearCachesIfStale(maxAgeMs: Long = WEAR_CACHE_STALE_MS) {
+        if (preferences.state.value.connectEnabled || ecosystemController.hasSavedCompanion()) {
+            ecosystemController.connectController.ensureDiscoveryRunning()
+        }
+        if (!authState.value.signedIn) return
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastWearCacheRefreshMs < maxAgeMs) return
+        refreshAllCachesAfterSync(force = true)
+    }
+
+    private fun handleIncomingConnectHostCommand(cmd: ConnectCommand) {
+        // Never relay an incoming LAN host command back out through a remote Connect peer.
+        if (ecosystemController.isRemoteConnectActive()) {
+            ecosystemController.disconnectConnectDevice()
+        }
+        when (cmd) {
+            is ConnectCommand.Play -> {
+                if (!playbackController.playbackState.value.isPlaying) {
+                    playbackController.togglePlayPause()
+                }
+            }
+            is ConnectCommand.Pause -> {
+                if (playbackController.playbackState.value.isPlaying) {
+                    playbackController.togglePlayPause()
+                }
+            }
+            is ConnectCommand.Next -> playbackController.nextTrack()
+            is ConnectCommand.Prev -> playbackController.prevTrack()
+            is ConnectCommand.SeekAbsolute -> playbackController.seekTo(cmd.positionMs)
+            is ConnectCommand.SetVolume -> {
+                runCatching {
+                    val am = getApplication<Application>().getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    val max = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 0
+                    if (am != null && max > 0) {
+                        val target = (cmd.volume.coerceIn(0f, 1f) * max).roundToInt().coerceIn(0, max)
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                    }
+                }
+            }
+            is ConnectCommand.TransferQueue -> {
+                if (cmd.tracks.isEmpty()) return
+                val likedIds = libraryController.libraryState.value.likedTrackIds
+                val tracks = cmd.tracks.map { snap ->
+                    AndroidTrack(
+                        id = snap.id,
+                        title = snap.title,
+                        artist = snap.artist,
+                        album = snap.album,
+                        durationSecs = snap.durationSecs.takeIf { it > 0L }?.toULong(),
+                        thumbnailUrl = snap.thumbnailUrl,
+                        liked = snap.id in likedIds,
+                        albumId = null,
+                        isExplicit = false,
+                    )
+                }
+                val startIdx = cmd.startIndex.coerceIn(0, tracks.lastIndex)
+                playbackController.playTrack(
+                    track = tracks[startIdx],
+                    queueList = tracks,
+                    preserveOrder = true,
+                    explicitQueueIndex = startIdx,
+                )
+                if (cmd.positionMs > 0L) {
+                    viewModelScope.launch {
+                        delay(350L)
+                        if (!ecosystemController.isRemoteConnectActive()) {
+                            playbackController.seekTo(cmd.positionMs)
+                        }
+                    }
+                }
+                if (!cmd.playWhenReady) {
+                    viewModelScope.launch {
+                        delay(420L)
+                        if (!ecosystemController.isRemoteConnectActive() &&
+                            playbackController.playbackState.value.isPlaying
+                        ) {
+                            playbackController.togglePlayPause()
+                        }
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+
     override fun onCleared() {
         PlaybackAudioBridge.clearAutoProviders()
         SmartOfflineSyncCoordinator.detachRuntime(
@@ -1188,6 +1326,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         internal const val DISMISSED_LAST_PLAYED_KEY = "dismissed_last_played_v1"
         internal const val MAX_LAST_PLAYED_HISTORY = 50
         internal const val MAX_DISMISSED_LAST_PLAYED = 250
+        private const val WEAR_CACHE_STALE_MS = 15 * 60 * 1000L
         internal val YEAR_REGEX = Regex("\\b(19|20)\\d{2}\\b")
         private val KBPS_REGEX = Regex("(\\d+)\\s*kbps")
         private val PAREN_FEAT_REGEX = Regex("\\((?:feat|ft|featuring)\\b[^)]*\\)")

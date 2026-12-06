@@ -32,6 +32,8 @@ enum class AppLanguage {
  */
 enum class DesignTheme {
     BASIC,
+    CRIMSON_RELIQUARY,
+    MATERIAL_3,
 }
 
 /**
@@ -205,10 +207,15 @@ data class AutoEqResolution(
  */
 @Immutable
 data class SonataSettingsState(
+    // Onboarding & Profile
+    val onboardingCompleted: Boolean = false,
+    val userDisplayName: String = "",
+
     // Language & Appearance
     val appLanguage: AppLanguage = AppLanguage.SYSTEM,
     val designTheme: DesignTheme = DesignTheme.BASIC,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val materialDynamicColor: Boolean = true,
     val liquidGlassEnabled: Boolean = true,
     val glassPerformance: Boolean = false,
     val reduceDynamicBlur: Boolean = false,
@@ -259,6 +266,7 @@ data class SonataSettingsState(
     val lyricsRomanizationEnabled: Boolean = false,
     val lyricsOffsetMs: Long = 0L,
     val prioritizeWordSync: Boolean = true,
+    val lyricFontId: String = SonataPreferences.DEFAULT_LYRIC_FONT_ID,
 
     // Downloads
     val downloadQuality: DownloadQualityTier = DownloadQualityTier.HIGH,
@@ -312,7 +320,7 @@ data class SonataSettingsState(
     val loudnessNormEnabled: Boolean
         get() = normalizationMode != NormalizationMode.OFF
 
-    fun resolvedDesignTheme(): DesignTheme = DesignTheme.BASIC
+    fun resolvedDesignTheme(): DesignTheme = designTheme
 
     fun isDarkActive(systemDark: Boolean): Boolean = when (themeMode) {
         ThemeMode.LIGHT -> false
@@ -557,6 +565,29 @@ class SonataPreferences(
     }
 
     /**
+     * Marks first-launch onboarding as completed or pending (for Settings replay).
+     */
+    fun setOnboardingCompleted(completed: Boolean) {
+        update { it.copy(onboardingCompleted = completed) }
+    }
+
+    /**
+     * Updates the user's display name shown in Listen Together and device labels.
+     */
+    fun setUserDisplayName(name: String) {
+        val normalized = normalizeUserDisplayName(name)
+        update { it.copy(userDisplayName = normalized) }
+    }
+
+    /**
+     * Updates the active lyric font identifier (`"system"`, `"sonata_sans"`, or installed font ID).
+     */
+    fun setLyricFontId(fontId: String) {
+        val normalized = normalizeLyricFontId(fontId)
+        update { it.copy(lyricFontId = normalized) }
+    }
+
+    /**
      * Enables or disables Last.fm scrobbling.
      */
     fun setLastFmEnabled(enabled: Boolean) {
@@ -639,9 +670,15 @@ class SonataPreferences(
 
         return sanitize(
             SonataSettingsState(
+                onboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, defaults.onboardingCompleted),
+                userDisplayName = prefs.getString(KEY_USER_DISPLAY_NAME, null) ?: defaults.userDisplayName,
                 appLanguage = parseEnum(prefs.getString(KEY_APP_LANGUAGE, null), defaults.appLanguage),
                 designTheme = parseEnum(prefs.getString(KEY_DESIGN_THEME, null), defaults.designTheme),
                 themeMode = parseThemeMode(prefs.getString(KEY_THEME_MODE, null), defaults.themeMode),
+                materialDynamicColor = prefs.getBoolean(
+                    KEY_MATERIAL_DYNAMIC_COLOR,
+                    defaults.materialDynamicColor,
+                ),
                 liquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS_ENABLED, defaults.liquidGlassEnabled),
                 glassPerformance = prefs.getBoolean(KEY_GLASS_PERFORMANCE, defaults.glassPerformance),
                 reduceDynamicBlur = prefs.getBoolean(KEY_REDUCE_DYNAMIC_BLUR, defaults.reduceDynamicBlur),
@@ -714,6 +751,7 @@ class SonataPreferences(
                 ),
                 lyricsOffsetMs = prefs.getLong(KEY_LYRICS_OFFSET_MS, defaults.lyricsOffsetMs),
                 prioritizeWordSync = prefs.getBoolean(KEY_PRIORITIZE_WORD_SYNC, defaults.prioritizeWordSync),
+                lyricFontId = prefs.getString(KEY_LYRIC_FONT_ID, null) ?: defaults.lyricFontId,
 
                 downloadQuality = parseEnum(prefs.getString(KEY_DOWNLOAD_QUALITY, null), defaults.downloadQuality),
                 downloadIncludeJioSaavn = prefs.getBoolean(
@@ -814,9 +852,12 @@ class SonataPreferences(
         trackOffsetsOverride: Map<String, Long>? = null,
     ) {
         val editor = prefs.edit()
+            .putBoolean(KEY_ONBOARDING_COMPLETED, state.onboardingCompleted)
+            .putString(KEY_USER_DISPLAY_NAME, state.userDisplayName)
             .putString(KEY_APP_LANGUAGE, state.appLanguage.name)
             .putString(KEY_DESIGN_THEME, state.designTheme.name)
             .putString(KEY_THEME_MODE, state.themeMode.name)
+            .putBoolean(KEY_MATERIAL_DYNAMIC_COLOR, state.materialDynamicColor)
             .putBoolean(KEY_LIQUID_GLASS_ENABLED, state.liquidGlassEnabled)
             .putBoolean(KEY_GLASS_PERFORMANCE, state.glassPerformance)
             .putBoolean(KEY_REDUCE_DYNAMIC_BLUR, state.reduceDynamicBlur)
@@ -862,6 +903,7 @@ class SonataPreferences(
             .putBoolean(KEY_LYRICS_ROMANIZATION_ENABLED, state.lyricsRomanizationEnabled)
             .putLong(KEY_LYRICS_OFFSET_MS, state.lyricsOffsetMs)
             .putBoolean(KEY_PRIORITIZE_WORD_SYNC, state.prioritizeWordSync)
+            .putString(KEY_LYRIC_FONT_ID, state.lyricFontId)
             .putString(KEY_DOWNLOAD_QUALITY, state.downloadQuality.name)
             .putBoolean(KEY_DOWNLOAD_INCLUDE_JIOSAAVN, state.downloadIncludeJioSaavn)
             .putString(KEY_DOWNLOAD_STORAGE_LOCATION, state.downloadStorageLocation.name)
@@ -965,9 +1007,21 @@ class SonataPreferences(
 
                 val restored = sanitize(
                     SonataSettingsState(
+                        onboardingCompleted = settingsObj.optBoolean(
+                            KEY_ONBOARDING_COMPLETED,
+                            defaults.onboardingCompleted,
+                        ),
+                        userDisplayName = settingsObj.optString(
+                            KEY_USER_DISPLAY_NAME,
+                            defaults.userDisplayName,
+                        ),
                         appLanguage = parseEnum(settingsObj.optString(KEY_APP_LANGUAGE), defaults.appLanguage),
                         designTheme = parseEnum(settingsObj.optString(KEY_DESIGN_THEME), defaults.designTheme),
                         themeMode = parseThemeMode(settingsObj.optString(KEY_THEME_MODE), defaults.themeMode),
+                        materialDynamicColor = settingsObj.optBoolean(
+                            KEY_MATERIAL_DYNAMIC_COLOR,
+                            defaults.materialDynamicColor,
+                        ),
                         liquidGlassEnabled = settingsObj.optBoolean(
                             KEY_LIQUID_GLASS_ENABLED,
                             defaults.liquidGlassEnabled,
@@ -1079,6 +1133,8 @@ class SonataPreferences(
                             KEY_PRIORITIZE_WORD_SYNC,
                             defaults.prioritizeWordSync,
                         ),
+                        lyricFontId = settingsObj.optString(KEY_LYRIC_FONT_ID, defaults.lyricFontId)
+                            .ifBlank { defaults.lyricFontId },
 
                         downloadQuality = parseEnum(
                             settingsObj.optString(KEY_DOWNLOAD_QUALITY),
@@ -1275,7 +1331,7 @@ class SonataPreferences(
                 else -> 120
             }
             return state.copy(
-                designTheme = DesignTheme.BASIC,
+                userDisplayName = normalizeUserDisplayName(state.userDisplayName),
                 fpsLimit = normalizedFps,
                 crossfadeSeconds = state.crossfadeSeconds.coerceIn(MIN_CROSSFADE_SEC, MAX_CROSSFADE_SEC),
                 playbackSpeed = normalizedSpeed,
@@ -1286,6 +1342,7 @@ class SonataPreferences(
                 repeatMode = state.repeatMode.coerceIn(0, 2),
                 lyricsTranslationLang = state.lyricsTranslationLang.trim().lowercase().ifEmpty { "en" },
                 lyricsOffsetMs = state.lyricsOffsetMs.coerceIn(MIN_LYRIC_OFFSET_MS, MAX_LYRIC_OFFSET_MS),
+                lyricFontId = normalizeLyricFontId(state.lyricFontId),
                 localMusicMinDurationSecs = state.localMusicMinDurationSecs.coerceIn(0, MAX_LOCAL_MIN_DURATION_SEC),
                 localMusicFolders = normalizeLocalMusicFolders(state.localMusicFolders),
                 smartSyncStorageLimitGb = state.smartSyncStorageLimitGb.coerceIn(
@@ -1348,6 +1405,19 @@ class SonataPreferences(
 
         internal fun normalizeConnectDeviceName(raw: String?): String =
             raw?.trim()?.takeIf { it.isNotEmpty() }?.take(64) ?: DEFAULT_CONNECT_DEVICE_NAME
+
+        internal fun normalizeUserDisplayName(raw: String?): String =
+            raw?.trim()
+                ?.filter { !it.isISOControl() }
+                ?.take(MAX_USER_DISPLAY_NAME_LENGTH)
+                .orEmpty()
+
+        internal fun normalizeLyricFontId(raw: String?): String =
+            raw?.trim()
+                ?.filter { !it.isISOControl() }
+                ?.take(MAX_LYRIC_FONT_ID_LENGTH)
+                ?.takeIf { it.isNotEmpty() }
+                ?: DEFAULT_LYRIC_FONT_ID
 
         internal fun encodeBands(bands: List<Float>): String =
             JSONArray().apply { bands.forEach { put(it.toDouble()) } }.toString()
@@ -1620,6 +1690,9 @@ class SonataPreferences(
         private const val MAX_LYRIC_OFFSET_MS = 30_000L
         private const val MAX_LOCAL_MIN_DURATION_SEC = 600
         internal const val DEFAULT_CONNECT_DEVICE_NAME = "Sonata Android"
+        internal const val DEFAULT_LYRIC_FONT_ID = "system"
+        internal const val MAX_USER_DISPLAY_NAME_LENGTH = 48
+        private const val MAX_LYRIC_FONT_ID_LENGTH = 64
 
         private const val BACKUP_APP_ID = "sonata"
         private const val BACKUP_SCHEMA_VERSION = 1
@@ -1629,9 +1702,12 @@ class SonataPreferences(
         private const val BACKUP_KEY_SETTINGS = "settings"
         private const val BACKUP_KEY_TRACK_OFFSETS = "trackLyricOffsets"
 
+        private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
+        private const val KEY_USER_DISPLAY_NAME = "user_display_name"
         private const val KEY_APP_LANGUAGE = "app_language"
         private const val KEY_DESIGN_THEME = "design_theme"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_MATERIAL_DYNAMIC_COLOR = "material_dynamic_color"
         private const val KEY_LIQUID_GLASS_ENABLED = "liquid_glass_enabled"
         private const val KEY_GLASS_PERFORMANCE = "glass_performance"
         private const val KEY_REDUCE_DYNAMIC_BLUR = "reduce_dynamic_blur"
@@ -1680,6 +1756,7 @@ class SonataPreferences(
         private const val KEY_LYRICS_ROMANIZATION_ENABLED = "lyrics_romanization_enabled"
         private const val KEY_LYRICS_OFFSET_MS = "lyrics_offset_ms"
         private const val KEY_PRIORITIZE_WORD_SYNC = "prioritize_word_sync"
+        private const val KEY_LYRIC_FONT_ID = "lyric_font_id"
 
         private const val KEY_DOWNLOAD_QUALITY = "download_quality"
         private const val KEY_DOWNLOAD_INCLUDE_JIOSAAVN = "download_include_jiosaavn"
@@ -1729,9 +1806,12 @@ class SonataPreferences(
             exportedAtMs: Long = System.currentTimeMillis(),
         ): String {
             val settingsObj = JSONObject().apply {
+                put(KEY_ONBOARDING_COMPLETED, current.onboardingCompleted)
+                put(KEY_USER_DISPLAY_NAME, current.userDisplayName)
                 put(KEY_APP_LANGUAGE, current.appLanguage.name)
                 put(KEY_DESIGN_THEME, current.designTheme.name)
                 put(KEY_THEME_MODE, current.themeMode.name)
+                put(KEY_MATERIAL_DYNAMIC_COLOR, current.materialDynamicColor)
                 put(KEY_LIQUID_GLASS_ENABLED, current.liquidGlassEnabled)
                 put(KEY_GLASS_PERFORMANCE, current.glassPerformance)
                 put(KEY_REDUCE_DYNAMIC_BLUR, current.reduceDynamicBlur)
@@ -1780,6 +1860,7 @@ class SonataPreferences(
                 put(KEY_LYRICS_ROMANIZATION_ENABLED, current.lyricsRomanizationEnabled)
                 put(KEY_LYRICS_OFFSET_MS, current.lyricsOffsetMs)
                 put(KEY_PRIORITIZE_WORD_SYNC, current.prioritizeWordSync)
+                put(KEY_LYRIC_FONT_ID, current.lyricFontId)
 
                 put(KEY_DOWNLOAD_QUALITY, current.downloadQuality.name)
                 put(KEY_DOWNLOAD_INCLUDE_JIOSAAVN, current.downloadIncludeJioSaavn)

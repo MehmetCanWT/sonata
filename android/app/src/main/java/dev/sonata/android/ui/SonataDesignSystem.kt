@@ -204,12 +204,14 @@ import dev.sonata.android.ui.i18n.resolveSonataStrings
 import dev.sonata.android.lightweightLiquidGlass
 import dev.sonata.android.ui.components.SonataMoodAnimatedArt
 import dev.sonata.android.ui.player.CardCanvasSurface
-import dev.sonata.android.ui.theme.BasicPalette
+import dev.sonata.android.ui.theme.CrimsonReliquaryTypography
 import dev.sonata.android.ui.theme.LocalLunariaColors
-import dev.sonata.android.ui.theme.LunariaColors
+import dev.sonata.android.ui.theme.Material3ExpressiveTypography
 import dev.sonata.android.ui.theme.SonataAppFontFamily
 import dev.sonata.android.ui.theme.lunariaColorScheme
 import dev.sonata.android.ui.theme.lunariaTokens
+import dev.sonata.android.ui.theme.material3Tokens
+import dev.sonata.android.ui.theme.resolveMaterial3ColorScheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -236,11 +238,104 @@ import kotlin.random.Random
 // =============================================================================
 
 /** Monochrome signature accent for Basic theme interactive highlights. */
-val SonataAccent = BasicPalette.AccentRed
+val SonataAccent = Color.White
 
-/** Theme-aware crimson accent for Basic interactive highlights. */
+/** Theme-aware primary accent color for interactive highlights (pure monochrome in Basic). */
 @Composable
-fun sonataThemeAccent(): Color = BasicPalette.AccentRed
+fun sonataThemeAccent(): Color = when (LocalLunariaColors.current.designTheme) {
+    DesignTheme.BASIC -> LocalLunariaColors.current.onSurfacePrimary
+    DesignTheme.CRIMSON_RELIQUARY -> LocalLunariaColors.current.petalLavender
+    DesignTheme.MATERIAL_3 -> MaterialTheme.colorScheme.primary
+}
+
+/** Theme-aware soft luminous glow color for active controls and glass highlights. */
+@Composable
+fun sonataActiveGlowColor(): Color = LocalLunariaColors.current.activeGlowColor
+
+/**
+ * Bespoke theme-matched ornamental section divider using generated `divider_*` strip drawables
+ * with natural multi-tone rendering in Dark mode and subtle theme-adaptive toning in Light mode.
+ */
+@Composable
+fun SonataSectionDivider(
+    modifier: Modifier = Modifier,
+    alpha: Float = 1f,
+) {
+    val tokens = LocalLunariaColors.current
+    val scheme = MaterialTheme.colorScheme
+    val resId: Int
+    val tintFilter: ColorFilter?
+    val resolvedAlpha: Float
+    when (tokens.designTheme) {
+        DesignTheme.BASIC -> {
+            resId = R.drawable.divider_basic
+            tintFilter = if (tokens.isDark) {
+                null
+            } else {
+                ColorFilter.tint(tokens.onSurfacePrimary.copy(alpha = 0.72f), BlendMode.SrcIn)
+            }
+            resolvedAlpha = alpha * if (tokens.isDark) 0.96f else 1f
+        }
+        DesignTheme.CRIMSON_RELIQUARY -> {
+            resId = R.drawable.divider_crimson
+            tintFilter = if (tokens.isDark) {
+                null
+            } else {
+                ColorFilter.tint(tokens.petalLavender.copy(alpha = 0.85f), BlendMode.Modulate)
+            }
+            resolvedAlpha = alpha * if (tokens.isDark) 0.94f else 0.88f
+        }
+        DesignTheme.MATERIAL_3 -> {
+            resId = R.drawable.divider_material3
+            tintFilter = if (tokens.isDark) {
+                null
+            } else {
+                ColorFilter.tint(scheme.primary.copy(alpha = 0.80f), BlendMode.Modulate)
+            }
+            resolvedAlpha = alpha * if (tokens.isDark) 0.92f else 0.86f
+        }
+    }
+    Image(
+        painter = painterResource(resId),
+        contentDescription = null,
+        contentScale = ContentScale.Fit,
+        colorFilter = tintFilter,
+        alpha = resolvedAlpha,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = PAGE_GUTTER, vertical = 4.dp)
+            .height(if (tokens.designTheme == DesignTheme.CRIMSON_RELIQUARY) 32.dp else 24.dp),
+    )
+}
+
+/**
+ * Bespoke theme-matched header emblem mark using generated `logo_header_*` drawables,
+ * keeping natural multi-tone specular detail in Dark mode and crisp ink contrast in Basic Light mode.
+ */
+@Composable
+fun SonataThemeHeaderLogo(
+    modifier: Modifier = Modifier,
+    size: Dp = 32.dp,
+) {
+    val tokens = LocalLunariaColors.current
+    val resId = when (tokens.designTheme) {
+        DesignTheme.BASIC -> R.drawable.logo_header_basic
+        DesignTheme.CRIMSON_RELIQUARY -> R.drawable.logo_header_crimson
+        DesignTheme.MATERIAL_3 -> R.drawable.logo_header_material3
+    }
+    val tintFilter = if (tokens.designTheme == DesignTheme.BASIC && !tokens.isDark) {
+        ColorFilter.tint(tokens.onSurfacePrimary, BlendMode.SrcIn)
+    } else {
+        null
+    }
+    Image(
+        painter = painterResource(resId),
+        contentDescription = null,
+        contentScale = ContentScale.Fit,
+        colorFilter = tintFilter,
+        modifier = modifier.size(size),
+    )
+}
 
 private fun Typography.withFamily(family: FontFamily) = Typography(
     displayLarge = displayLarge.copy(fontFamily = family),
@@ -278,13 +373,36 @@ fun SonataTheme(
     amoled: Boolean = false,
     designTheme: DesignTheme = DesignTheme.BASIC,
     appLanguage: AppLanguage = AppLanguage.SYSTEM,
+    materialDynamicColor: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    val tokens = lunariaTokens(
-        darkTheme = darkTheme,
-        amoled = amoled,
-        designTheme = designTheme,
-    )
+    val colorScheme = when (designTheme) {
+        DesignTheme.MATERIAL_3 -> resolveMaterial3ColorScheme(
+            darkTheme = darkTheme || amoled,
+            dynamicColor = materialDynamicColor,
+        )
+        else -> lunariaColorScheme(
+            darkTheme = darkTheme,
+            amoled = amoled,
+            designTheme = designTheme,
+        )
+    }
+    val tokens = when (designTheme) {
+        DesignTheme.MATERIAL_3 -> material3Tokens(
+            colorScheme = colorScheme,
+            darkTheme = darkTheme || amoled,
+        )
+        else -> lunariaTokens(
+            darkTheme = darkTheme,
+            amoled = amoled,
+            designTheme = designTheme,
+        )
+    }
+    val typography = when (designTheme) {
+        DesignTheme.BASIC -> SonataTypography
+        DesignTheme.CRIMSON_RELIQUARY -> CrimsonReliquaryTypography
+        DesignTheme.MATERIAL_3 -> Material3ExpressiveTypography
+    }
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val systemLocale = configuration.locales.get(0) ?: java.util.Locale.getDefault()
     val strings = resolveSonataStrings(appLanguage = appLanguage, systemLocale = systemLocale)
@@ -293,12 +411,8 @@ fun SonataTheme(
         LocalSonataStrings provides strings,
     ) {
         MaterialTheme(
-            colorScheme = lunariaColorScheme(
-                darkTheme = darkTheme,
-                amoled = amoled,
-                designTheme = designTheme,
-            ),
-            typography = SonataTypography,
+            colorScheme = colorScheme,
+            typography = typography,
             content = content,
         )
     }
@@ -491,23 +605,6 @@ fun smoothScrimBrush(
         endY = endY,
     )
 
-/**
- * Convenience [smoothScrimBrush] ramping [color] from zero alpha to full [color].
- */
-fun artworkScrimBrush(
-    color: Color,
-    startFraction: Float = 0f,
-    endFraction: Float = 1f,
-    steps: Int = 24,
-): Brush =
-    smoothScrimBrush(
-        from = color.copy(alpha = 0f),
-        to = color,
-        startFraction = startFraction,
-        endFraction = endFraction,
-        steps = steps,
-    )
-
 @Composable
 fun MoodTile(
     mood: TopPickMood,
@@ -542,8 +639,8 @@ fun MoodTile(
                     .matchParentSize()
                     .background(
                         smoothScrimBrush(
-                            from = Color.Black.copy(alpha = 0f),
-                            to = Color.Black.copy(alpha = 0.42f),
+                            from = Color(0xFF0C0C10).copy(alpha = 0f),
+                            to = Color(0xFF0C0C10).copy(alpha = 0.42f),
                             startFraction = 0.45f,
                         ),
                     ),
@@ -570,7 +667,7 @@ fun MoodTile(
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontSize = 16.5.sp,
                     fontWeight = FontWeight.Bold,
-                    shadow = Shadow(Color.Black.copy(alpha = 0.50f), offset = Offset(0f, 1.5f), blurRadius = 8f),
+                    shadow = Shadow(Color(0xFF0C0C10).copy(alpha = 0.50f), offset = Offset(0f, 1.5f), blurRadius = 8f),
                 ),
                 color = Color.White,
                 maxLines = 1,
@@ -643,7 +740,7 @@ fun ArtistCollageArt(
                     .size(diameter)
                     .clip(CircleShape)
                     .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
-                    .background(Color.Black.copy(alpha = 0.18f)),
+                    .background(Color(0xFF0C0C10).copy(alpha = 0.18f)),
             )
         }
         if (showBrandLogo) {
@@ -677,39 +774,18 @@ fun ArtistCollageArt(
                 .padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            if (tokens.isMoonflower) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(percent = 50))
-                        .background(Color.White.copy(alpha = 0.22f))
-                        .padding(horizontal = 9.dp, vertical = 3.dp),
-                ) {
-                    Text(
-                        text = eyebrow,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.8.sp,
-                        ),
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            } else {
-                Text(
-                    text = eyebrow,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 11.5.sp,
-                        lineHeight = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp,
-                    ),
-                    color = palette.eyebrow,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Text(
+                text = eyebrow,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp,
+                ),
+                color = palette.eyebrow,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium.copy(
@@ -736,8 +812,8 @@ fun ArtistCollageArt(
 
 private val ReleaseCardShape = RoundedCornerShape(12.dp)
 private val ReleaseBottomScrim = smoothScrimBrush(
-    from = Color.Black.copy(alpha = 0f),
-    to = Color.Black.copy(alpha = 0.96f),
+    from = Color(0xFF0C0C10).copy(alpha = 0f),
+    to = Color(0xFF0C0C10).copy(alpha = 0.88f),
     startFraction = 0.42f,
 )
 
@@ -755,30 +831,18 @@ fun ReleaseArt(
     cardHeight: Dp? = null,
 ) {
     val tokens = LocalLunariaColors.current
-    val cardCorner = if (tokens.isMoonflower) 26.dp else 14.dp
+    val cardCorner = 14.dp
     val cardShape = remember(cardCorner) { RoundedCornerShape(cardCorner) }
-    val resolvedWidth = cardWidth ?: if (tokens.isMoonflower) 282.dp else 244.dp
-    val resolvedHeight = cardHeight ?: if (tokens.isMoonflower) 356.dp else 330.dp
-    val borderColor = if (tokens.isMoonflower) {
-        Color.White.copy(alpha = if (tokens.isDark) 0.34f else 0.78f)
-    } else {
-        tokens.glassRimTopLeft.copy(alpha = 0.65f)
-    }
+    val resolvedWidth = cardWidth ?: 244.dp
+    val resolvedHeight = cardHeight ?: 330.dp
+    val borderColor = tokens.glassRimTopLeft.copy(alpha = 0.65f)
     val scrimColor = tokens.heroCardScrimColor
-    val scrimBrush = remember(scrimColor, tokens.isMoonflower) {
-        if (tokens.isMoonflower) {
-            smoothScrimBrush(
-                from = scrimColor.copy(alpha = 0f),
-                to = scrimColor.copy(alpha = 0.94f),
-                startFraction = 0.42f,
-            )
-        } else {
-            smoothScrimBrush(
-                from = scrimColor.copy(alpha = 0f),
-                to = scrimColor.copy(alpha = 0.96f),
-                startFraction = 0.40f,
-            )
-        }
+    val scrimBrush = remember(scrimColor) {
+        smoothScrimBrush(
+            from = scrimColor.copy(alpha = 0f),
+            to = scrimColor.copy(alpha = 0.96f),
+            startFraction = 0.40f,
+        )
     }
     val coverUrl = remember(artworkUrl) { artworkUrl.croppedAt(CARD_ART_PX) }
     val coverRequest = rememberArtworkRequest(coverUrl, CARD_ART_PX, CARD_ART_PX)
@@ -786,22 +850,9 @@ fun ReleaseArt(
         modifier
             .width(resolvedWidth)
             .height(resolvedHeight)
-            .then(
-                if (tokens.isViolet) {
-                    Modifier.shadow(
-                        elevation = 12.dp,
-                        shape = cardShape,
-                        clip = false,
-                        ambientColor = tokens.glassShadowColor,
-                        spotColor = tokens.glassShadowColor,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             .clip(cardShape)
             .background(tokens.eclipseCard)
-            .border(if (tokens.isMoonflower) 1.25.dp else 1.dp, borderColor, cardShape),
+            .border(1.dp, borderColor, cardShape),
     ) {
         AsyncImage(
             model = coverRequest,
@@ -846,39 +897,18 @@ fun ReleaseArt(
                 .padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            if (tokens.isMoonflower) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(percent = 50))
-                        .background(Color.White.copy(alpha = 0.22f))
-                        .padding(horizontal = 9.dp, vertical = 3.dp),
-                ) {
-                    Text(
-                        text = eyebrow,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.8.sp,
-                        ),
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            } else {
-                Text(
-                    text = eyebrow,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 11.5.sp,
-                        lineHeight = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp,
-                    ),
-                    color = Color.White.copy(alpha = 0.72f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Text(
+                text = eyebrow,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp,
+                ),
+                color = Color.White.copy(alpha = 0.72f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium.copy(
@@ -918,7 +948,6 @@ fun MoodGenreSleeve(
     val resolvedAccent = accentColor ?: stripeColor?.let { Color(it.toInt()) }
     val borderColor = when {
         resolvedAccent != null -> resolvedAccent.copy(alpha = 0.55f)
-        tokens.isViolet -> tokens.petalLavender.copy(alpha = 0.28f)
         else -> tokens.glassRimTopLeft.copy(alpha = 0.45f)
     }
     Box(
@@ -949,8 +978,8 @@ fun MoodGenreSleeve(
                 .matchParentSize()
                 .background(
                     smoothScrimBrush(
-                        from = Color.Black.copy(alpha = 0f),
-                        to = Color.Black.copy(alpha = 0.44f),
+                        from = Color(0xFF0C0C10).copy(alpha = 0f),
+                        to = Color(0xFF0C0C10).copy(alpha = 0.44f),
                         startFraction = 0.4f,
                     ),
                 ),
@@ -976,7 +1005,7 @@ fun MoodGenreSleeve(
             text = title,
             style = titleStyle.copy(
                 fontSize = 16.5.sp,
-                shadow = Shadow(Color.Black.copy(alpha = 0.50f), offset = Offset(0f, 1.5f), blurRadius = 8f),
+                shadow = Shadow(Color(0xFF0C0C10).copy(alpha = 0.50f), offset = Offset(0f, 1.5f), blurRadius = 8f),
             ),
             fontWeight = FontWeight.Bold,
             color = Color.White,
@@ -1016,7 +1045,7 @@ fun ReplayCreditCard(
     val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
     val cardCorner = 16.dp
     val cardShape = remember(cardCorner) { RoundedCornerShape(cardCorner) }
-    val scrimTint = Color(0xFF000000)
+    val scrimTint = Color(0xFF0E0E13)
     val borderColor = Color.White.copy(alpha = if (tokens.isDark) 0.18f else 0.26f)
     Box(
         modifier = modifier

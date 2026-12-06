@@ -13,8 +13,10 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -48,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -72,7 +75,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -106,15 +111,25 @@ import dev.sonata.android.ui.rememberSmoothLyricClock
 import dev.sonata.android.ui.toMeshPalette
 import dev.sonata.android.data.ActiveDownload
 import dev.sonata.android.data.CanvasMedia
+import dev.sonata.android.data.DesignTheme
+import dev.sonata.android.data.LyricFontRepository
 import dev.sonata.android.data.PlayerBackdropMode
 import dev.sonata.android.data.SonataSettingsState
+import dev.sonata.android.data.rememberResolvedLyricFontFamily
+import dev.sonata.android.ui.lyrics.EnhancedLyricsPanel
+import dev.sonata.android.ui.lyrics.LyricShareLineItem
+import dev.sonata.android.ui.lyrics.LyricShareSelectionOverlay
+import dev.sonata.android.ui.lyrics.LyricShareSheet
+import dev.sonata.android.ui.lyrics.buildLyricShareLines
+import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.ui.themes.crimson.CrimsonNowPlayingScreen
+import dev.sonata.android.ui.themes.material3.Material3NowPlayingScreen
 import dev.sonata.android.playback.mapMusicToVideoMs
 import dev.sonata.android.playback.mapVideoToMusicMs
 import dev.sonata.android.ui.player.BakedArtworkMeshBackdrop
 import dev.sonata.android.ui.player.CanvasVideoSurface
 import dev.sonata.android.ui.player.CurrentLyricStrip
-import dev.sonata.android.ui.player.NowPlayingActionRowBlock
-import dev.sonata.android.ui.player.NowPlayingLyricsPanel
+import dev.sonata.android.ui.player.NowPlayingCleanBottomBar
 import dev.sonata.android.ui.player.NowPlayingOverlays
 import dev.sonata.android.ui.player.NowPlayingQueuePanel
 import dev.sonata.android.ui.player.NowPlayingScrubberAndTransportBlock
@@ -208,6 +223,8 @@ internal fun NowPlayingScreen(
     onSelectVideoQuality: (dev.sonata.android.data.VideoQualityPreference, Int?) -> Unit = { _, _ -> },
     onSetVideoFullscreen: (Boolean) -> Unit = {},
     onSuppressVideoWarning: (Boolean) -> Unit = {},
+    onSelectLyricFont: (String) -> Unit = {},
+    onStatusMessage: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     var showVideoWarningDialog by remember { mutableStateOf(false) }
@@ -249,13 +266,151 @@ internal fun NowPlayingScreen(
         )
     }
     CompositionLocalProvider(LocalNowPlayingExtras provides extras) {
+    when (LocalLunariaColors.current.designTheme) {
+        DesignTheme.CRIMSON_RELIQUARY -> {
+            CrimsonNowPlayingScreen(
+                track = track,
+                playbackState = playbackState,
+                lyricsState = lyricsState,
+                videoState = videoState,
+                isLiked = isLiked,
+                settings = settings,
+                currentCanvas = currentCanvas,
+                audioPipelineSummary = audioPipelineSummary,
+                isTrackDownloaded = isTrackDownloaded,
+                activeTrackDownload = activeTrackDownload,
+                sleepTimerRemaining = sleepTimerRemaining,
+                trackLyricOffsetMs = trackLyricOffsetMs,
+                clock = clock,
+                mixingState = mixingState,
+                connectDeviceName = connectDeviceName,
+                onOpenConnectDevices = onOpenConnectDevices,
+                onToggleLyrics = onToggleLyrics,
+                onToggleStar = onToggleStar,
+                onTogglePlayPause = onTogglePlayPause,
+                onNext = onNext,
+                onPrevious = onPrevious,
+                onToggleShuffle = onToggleShuffle,
+                onToggleRepeat = onToggleRepeat,
+                onSeekTo = onSeekTo,
+                onSeekFraction = onSeekFraction,
+                onJumpToQueueIndex = onJumpToQueueIndex,
+                onDownloadTrack = onDownloadTrack,
+                onRemoveDownload = onRemoveDownload,
+                onOpenAudioControls = onOpenAudioControls,
+                onOpenSleepTimer = onOpenSleepTimer,
+                onOpenAudioPipeline = onOpenAudioPipeline,
+                onToggleLyricsTranslation = onToggleLyricsTranslation,
+                onToggleLyricsRomanization = onToggleLyricsRomanization,
+                onStepLyricOffsetMs = onStepLyricOffsetMs,
+                onResetLyricOffsetMs = onResetLyricOffsetMs,
+                onShareInApp = onShareInApp,
+                onStartRadio = onStartRadio,
+                onPlayNext = onPlayNext,
+                onAddToQueue = onAddToQueue,
+                onOpenAlbum = onOpenAlbum,
+                onOpenArtist = onOpenArtist,
+                onAddToPlaylist = onAddToPlaylist,
+                onEnableVideoMode = onEnableVideoMode,
+                onDisableVideoMode = onDisableVideoMode,
+                onSelectVideoQuality = onSelectVideoQuality,
+                onSetVideoFullscreen = onSetVideoFullscreen,
+                onSuppressVideoWarning = onSuppressVideoWarning,
+                onDismiss = onDismiss,
+            )
+            return@CompositionLocalProvider
+        }
+        DesignTheme.MATERIAL_3 -> {
+            Material3NowPlayingScreen(
+                track = track,
+                playbackState = playbackState,
+                lyricsState = lyricsState,
+                videoState = videoState,
+                isLiked = isLiked,
+                settings = settings,
+                currentCanvas = currentCanvas,
+                audioPipelineSummary = audioPipelineSummary,
+                isTrackDownloaded = isTrackDownloaded,
+                activeTrackDownload = activeTrackDownload,
+                sleepTimerRemaining = sleepTimerRemaining,
+                trackLyricOffsetMs = trackLyricOffsetMs,
+                clock = clock,
+                mixingState = mixingState,
+                connectDeviceName = connectDeviceName,
+                onOpenConnectDevices = onOpenConnectDevices,
+                onToggleLyrics = onToggleLyrics,
+                onToggleStar = onToggleStar,
+                onTogglePlayPause = onTogglePlayPause,
+                onNext = onNext,
+                onPrevious = onPrevious,
+                onToggleShuffle = onToggleShuffle,
+                onToggleRepeat = onToggleRepeat,
+                onSeekTo = onSeekTo,
+                onSeekFraction = onSeekFraction,
+                onJumpToQueueIndex = onJumpToQueueIndex,
+                onDownloadTrack = onDownloadTrack,
+                onRemoveDownload = onRemoveDownload,
+                onOpenAudioControls = onOpenAudioControls,
+                onOpenSleepTimer = onOpenSleepTimer,
+                onOpenAudioPipeline = onOpenAudioPipeline,
+                onToggleLyricsTranslation = onToggleLyricsTranslation,
+                onToggleLyricsRomanization = onToggleLyricsRomanization,
+                onStepLyricOffsetMs = onStepLyricOffsetMs,
+                onResetLyricOffsetMs = onResetLyricOffsetMs,
+                onShareInApp = onShareInApp,
+                onStartRadio = onStartRadio,
+                onPlayNext = onPlayNext,
+                onAddToQueue = onAddToQueue,
+                onOpenAlbum = onOpenAlbum,
+                onOpenArtist = onOpenArtist,
+                onAddToPlaylist = onAddToPlaylist,
+                onEnableVideoMode = onEnableVideoMode,
+                onDisableVideoMode = onDisableVideoMode,
+                onSelectVideoQuality = onSelectVideoQuality,
+                onSetVideoFullscreen = onSetVideoFullscreen,
+                onSuppressVideoWarning = onSuppressVideoWarning,
+                onDismiss = onDismiss,
+            )
+            return@CompositionLocalProvider
+        }
+        DesignTheme.BASIC -> Unit
+    }
     var showQueue by remember { mutableStateOf(false) }
     var showPlayerOptions by remember { mutableStateOf(false) }
+    var showLyricFontPicker by remember { mutableStateOf(false) }
+    var isSelectingLyricsToShare by remember(track.id, lyricsState.showLyrics) { mutableStateOf(false) }
+    var lyricShareInitialIndex by remember(track.id, lyricsState.showLyrics) { mutableStateOf<Int?>(null) }
+    var selectedShareLines by remember { mutableStateOf<List<LyricShareLineItem>>(emptyList()) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var scrubbing by remember { mutableStateOf(false) }
+    var lyricsControlsVisible by remember(lyricsState.showLyrics) { mutableStateOf(true) }
 
+    LaunchedEffect(isSelectingLyricsToShare, scrubbing) {
+        if (isSelectingLyricsToShare || scrubbing) {
+            lyricsControlsVisible = true
+        }
+    }
+
+    val context = LocalContext.current
+    val lyricFontFamily = rememberResolvedLyricFontFamily(settings.lyricFontId)
+    val lyricTypeface = remember(settings.lyricFontId, context) {
+        LyricFontRepository.getInstance(context).resolveTypeface(settings.lyricFontId)
+    }
+    val lyricPreviewLines = remember(lyricsState.lyrics) {
+        lyricsState.lyrics.take(3).map { it.text.trim() }.filter { it.isNotEmpty() }
+    }
+
+    if (showLyricFontPicker) {
+        BackHandler { showLyricFontPicker = false }
+    }
+    if (selectedShareLines.isNotEmpty()) {
+        BackHandler { selectedShareLines = emptyList() }
+    }
     if (showQueue && !showPlayerOptions) {
         BackHandler { showQueue = false }
+    }
+    if (lyricsState.showLyrics && !showQueue && !isSelectingLyricsToShare && selectedShareLines.isEmpty() && !showLyricFontPicker && !showPlayerOptions) {
+        BackHandler { onToggleLyrics() }
     }
 
     if (showPlayerOptions) {
@@ -637,6 +792,25 @@ internal fun NowPlayingScreen(
                     onSeekTo = lyricSeekTo,
                     onJumpToQueueIndex = onJumpToQueueIndex,
                     onOpenSettings = { showPlayerOptions = true },
+                    lyricFontFamily = lyricFontFamily,
+                    isSelectingLyricsToShare = isSelectingLyricsToShare,
+                    lyricShareInitialIndex = lyricShareInitialIndex,
+                    lyricsControlsVisible = lyricsControlsVisible,
+                    onLyricsControlsVisibilityChange = { visible ->
+                        if (!isSelectingLyricsToShare && !scrubbing) {
+                            lyricsControlsVisible = visible
+                        }
+                    },
+                    onEnterLyricShareSelection = { idx ->
+                        lyricShareInitialIndex = idx
+                        isSelectingLyricsToShare = true
+                    },
+                    onCancelLyricShareSelection = { isSelectingLyricsToShare = false },
+                    onConfirmLyricShareSelection = { chosen ->
+                        isSelectingLyricsToShare = false
+                        selectedShareLines = chosen
+                    },
+                    onOpenAudioOutput = onOpenConnectDevices,
                     modifier = Modifier.weight(1f),
                 )
             } else {
@@ -674,6 +848,7 @@ internal fun NowPlayingScreen(
                         if (openingQueue && lyricsState.showLyrics) onToggleLyrics()
                     },
                     onClosePanels = {
+                        isSelectingLyricsToShare = false
                         if (showQueue) showQueue = false
                         if (lyricsState.showLyrics) onToggleLyrics()
                     },
@@ -690,6 +865,25 @@ internal fun NowPlayingScreen(
                     onSeekTo = lyricSeekTo,
                     onJumpToQueueIndex = onJumpToQueueIndex,
                     onOpenSettings = { showPlayerOptions = true },
+                    lyricFontFamily = lyricFontFamily,
+                    isSelectingLyricsToShare = isSelectingLyricsToShare,
+                    lyricShareInitialIndex = lyricShareInitialIndex,
+                    lyricsControlsVisible = lyricsControlsVisible,
+                    onLyricsControlsVisibilityChange = { visible ->
+                        if (!isSelectingLyricsToShare && !scrubbing) {
+                            lyricsControlsVisible = visible
+                        }
+                    },
+                    onEnterLyricShareSelection = { idx ->
+                        lyricShareInitialIndex = idx
+                        isSelectingLyricsToShare = true
+                    },
+                    onCancelLyricShareSelection = { isSelectingLyricsToShare = false },
+                    onConfirmLyricShareSelection = { chosen ->
+                        isSelectingLyricsToShare = false
+                        selectedShareLines = chosen
+                    },
+                    onOpenAudioOutput = onOpenConnectDevices,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -727,6 +921,11 @@ internal fun NowPlayingScreen(
             onResetLyricOffsetMs = onResetLyricOffsetMs,
             onToggleLyricsRomanization = onToggleLyricsRomanization,
             onToggleLyricsTranslation = onToggleLyricsTranslation,
+            showLyricFontPicker = showLyricFontPicker,
+            onOpenLyricsFontPicker = { showLyricFontPicker = true },
+            onDismissLyricsFontPicker = { showLyricFontPicker = false },
+            onSelectLyricFont = onSelectLyricFont,
+            lyricPreviewLines = lyricPreviewLines,
             onStartRadio = onStartRadio,
             onPlayNext = onPlayNext,
             onAddToQueue = onAddToQueue,
@@ -745,6 +944,17 @@ internal fun NowPlayingScreen(
             onDismissVideoWarning = { showVideoWarningDialog = false },
             onSelectVideoQuality = onSelectVideoQuality,
         )
+
+        if (selectedShareLines.isNotEmpty()) {
+            LyricShareSheet(
+                track = track,
+                selectedLines = selectedShareLines,
+                fontFamily = lyricFontFamily,
+                customTypeface = lyricTypeface,
+                onDismiss = { selectedShareLines = emptyList() },
+                onStatusMessage = onStatusMessage,
+            )
+        }
     }
     }
 }
@@ -862,6 +1072,15 @@ internal fun NowPlayingLandscapeLayout(
     onSeekTo: (Long) -> Unit,
     onJumpToQueueIndex: (Int) -> Unit,
     onOpenSettings: () -> Unit,
+    lyricFontFamily: FontFamily = FontFamily.Default,
+    isSelectingLyricsToShare: Boolean = false,
+    lyricShareInitialIndex: Int? = null,
+    lyricsControlsVisible: Boolean = true,
+    onLyricsControlsVisibilityChange: (Boolean) -> Unit = {},
+    onEnterLyricShareSelection: (Int?) -> Unit = {},
+    onCancelLyricShareSelection: () -> Unit = {},
+    onConfirmLyricShareSelection: (List<LyricShareLineItem>) -> Unit = {},
+    onOpenAudioOutput: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -1003,17 +1222,16 @@ internal fun NowPlayingLandscapeLayout(
                 } else {
                     Spacer(Modifier.height(if (compactLandscape) 8.dp else 14.dp))
                 }
-                NowPlayingActionRowBlock(
+                val landscapeExtras = LocalNowPlayingExtras.current
+                NowPlayingCleanBottomBar(
                     showLyrics = lyricsState.showLyrics,
-                    shuffleEnabled = playbackState.shuffleEnabled,
-                    repeatMode = playbackState.repeatMode,
                     showQueue = showQueue,
+                    connectDeviceName = landscapeExtras.connectDeviceName,
+                    userDisplayName = landscapeExtras.settings.userDisplayName,
                     compact = activePane != 0 || compactLandscape,
                     onToggleLyrics = onToggleLyrics,
+                    onOpenAudioOutput = onOpenAudioOutput,
                     onToggleQueue = onToggleQueue,
-                    onToggleShuffle = onToggleShuffle,
-                    onToggleRepeat = onToggleRepeat,
-                    onOpenSettings = onOpenSettings,
                 )
             }
         }
@@ -1030,20 +1248,62 @@ internal fun NowPlayingLandscapeLayout(
                 .padding(horizontal = colPadding),
         ) { pane ->
             when (pane) {
-                1 -> NowPlayingLyricsPanel(
-                    lyrics = lyricsState.lyrics,
-                    lyricsLoading = lyricsState.lyricsLoading,
-                    clockMs = smoothClockMs,
-                    clock = clock,
-                    onSeekTo = onSeekTo,
-                )
+                1 -> {
+                    if (isSelectingLyricsToShare && lyricsState.lyrics.isNotEmpty()) {
+                        val shareLines = remember(lyricsState.lyrics, clock.durationMs) {
+                            buildLyricShareLines(lyricsState.lyrics, clock.durationMs)
+                        }
+                        LyricShareSelectionOverlay(
+                            lines = shareLines,
+                            initialSelectedIndex = lyricShareInitialIndex,
+                            fontFamily = lyricFontFamily,
+                            onCancel = onCancelLyricShareSelection,
+                            onShareSelected = onConfirmLyricShareSelection,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        val lyricsExtras = LocalNowPlayingExtras.current
+                        EnhancedLyricsPanel(
+                            trackId = lyricsExtras.trackId,
+                            lyrics = lyricsState.lyrics,
+                            lyricsLoading = lyricsState.lyricsLoading,
+                            clockMs = smoothClockMs,
+                            clock = clock,
+                            lyricsBlurEnabled = lyricsExtras.settings.lyricsBlurEnabled,
+                            translationEnabled = lyricsExtras.settings.lyricsTranslationEnabled,
+                            translationLang = lyricsExtras.settings.lyricsTranslationLang,
+                            romanizationEnabled = lyricsExtras.settings.lyricsRomanizationEnabled,
+                            offsetMs = lyricsExtras.settings.lyricsOffsetMs + lyricsExtras.trackLyricOffsetMs,
+                            sourceLabel = lyricsExtras.activeLyricsSource,
+                            onToggleTranslation = lyricsExtras.onToggleLyricsTranslation,
+                            onToggleRomanization = lyricsExtras.onToggleLyricsRomanization,
+                            onStepOffsetMs = lyricsExtras.onStepLyricOffsetMs,
+                            onSeekTo = onSeekTo,
+                            fontFamily = lyricFontFamily,
+                            onOpenSourceInfo = onOpenSettings,
+                            onLongPressLine = { idx -> onEnterLyricShareSelection(idx) },
+                            controlsVisible = lyricsControlsVisible,
+                            onControlsVisibilityChange = onLyricsControlsVisibilityChange,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
 
-                2 -> NowPlayingQueuePanel(
-                    queue = playbackState.queue,
-                    queueIndex = playbackState.queueIndex,
-                    isPlaying = playbackState.isPlaying,
-                    onSelectIndex = onJumpToQueueIndex,
-                )
+                2 -> {
+                    val queueExtras = LocalNowPlayingExtras.current
+                    NowPlayingQueuePanel(
+                        queue = playbackState.queue,
+                        queueIndex = playbackState.queueIndex,
+                        isPlaying = playbackState.isPlaying,
+                        shuffleEnabled = playbackState.shuffleEnabled,
+                        repeatMode = playbackState.repeatMode,
+                        autoplayEnabled = queueExtras.settings.autoplayEnabled,
+                        onToggleShuffle = onToggleShuffle,
+                        onToggleRepeat = onToggleRepeat,
+                        onToggleAutoplay = queueExtras.onToggleAutoplay,
+                        onSelectIndex = onJumpToQueueIndex,
+                    )
+                }
 
                 else -> Box(
                     modifier = Modifier.fillMaxSize(),
@@ -1172,6 +1432,15 @@ internal fun NowPlayingPortraitLayout(
     onSeekTo: (Long) -> Unit,
     onJumpToQueueIndex: (Int) -> Unit,
     onOpenSettings: () -> Unit,
+    lyricFontFamily: FontFamily = FontFamily.Default,
+    isSelectingLyricsToShare: Boolean = false,
+    lyricShareInitialIndex: Int? = null,
+    lyricsControlsVisible: Boolean = true,
+    onLyricsControlsVisibilityChange: (Boolean) -> Unit = {},
+    onEnterLyricShareSelection: (Int?) -> Unit = {},
+    onCancelLyricShareSelection: () -> Unit = {},
+    onConfirmLyricShareSelection: (List<LyricShareLineItem>) -> Unit = {},
+    onOpenAudioOutput: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -1235,7 +1504,11 @@ internal fun NowPlayingPortraitLayout(
                                 }
                             }
                             Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable(onClick = onClosePanels),
+                            ) {
                                 MarqueeText(
                                     text = track.title,
                                     style = MaterialTheme.typography.titleMedium.copy(
@@ -1254,14 +1527,31 @@ internal fun NowPlayingPortraitLayout(
                                 )
                             }
                             Spacer(Modifier.width(10.dp))
-                            CircleGlyph(
-                                icon = if (isLiked) SonataIcons.StarFilled else SonataIcons.Star,
-                                contentDescription = LocalSonataStrings.current.favorite,
-                                active = isLiked,
-                                tint = if (isLiked) sonataThemeAccent() else Color.White,
-                                onClick = onToggleStar,
-                            )
-                            Spacer(Modifier.width(8.dp))
+                            if (lyricsState.showLyrics && !showQueue && lyricsState.lyrics.isNotEmpty()) {
+                                CircleGlyph(
+                                    icon = DetailShareIcon,
+                                    contentDescription = LocalSonataStrings.current.lyricShare.shareLyricsAction,
+                                    active = isSelectingLyricsToShare,
+                                    tint = Color.White,
+                                    onClick = {
+                                        if (isSelectingLyricsToShare) {
+                                            onCancelLyricShareSelection()
+                                        } else {
+                                            onEnterLyricShareSelection(null)
+                                        }
+                                    },
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            } else {
+                                CircleGlyph(
+                                    icon = if (isLiked) SonataIcons.StarFilled else SonataIcons.Star,
+                                    contentDescription = LocalSonataStrings.current.favorite,
+                                    active = isLiked,
+                                    tint = if (isLiked) sonataThemeAccent() else Color.White,
+                                    onClick = onToggleStar,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
                             CircleGlyph(
                                 icon = SonataIcons.MoreHoriz,
                                 contentDescription = LocalSonataStrings.current.options,
@@ -1276,19 +1566,55 @@ internal fun NowPlayingPortraitLayout(
                                 .fillMaxWidth(),
                         ) {
                             if (showQueue) {
+                                val queueExtras = LocalNowPlayingExtras.current
                                 NowPlayingQueuePanel(
                                     queue = playbackState.queue,
                                     queueIndex = playbackState.queueIndex,
                                     isPlaying = playbackState.isPlaying,
+                                    shuffleEnabled = playbackState.shuffleEnabled,
+                                    repeatMode = playbackState.repeatMode,
+                                    autoplayEnabled = queueExtras.settings.autoplayEnabled,
+                                    onToggleShuffle = onToggleShuffle,
+                                    onToggleRepeat = onToggleRepeat,
+                                    onToggleAutoplay = queueExtras.onToggleAutoplay,
                                     onSelectIndex = onJumpToQueueIndex,
                                 )
+                            } else if (isSelectingLyricsToShare && lyricsState.lyrics.isNotEmpty()) {
+                                val shareLines = remember(lyricsState.lyrics, clock.durationMs) {
+                                    buildLyricShareLines(lyricsState.lyrics, clock.durationMs)
+                                }
+                                LyricShareSelectionOverlay(
+                                    lines = shareLines,
+                                    initialSelectedIndex = lyricShareInitialIndex,
+                                    fontFamily = lyricFontFamily,
+                                    onCancel = onCancelLyricShareSelection,
+                                    onShareSelected = onConfirmLyricShareSelection,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
                             } else {
-                                NowPlayingLyricsPanel(
+                                val lyricsExtras = LocalNowPlayingExtras.current
+                                EnhancedLyricsPanel(
+                                    trackId = lyricsExtras.trackId,
                                     lyrics = lyricsState.lyrics,
                                     lyricsLoading = lyricsState.lyricsLoading,
                                     clockMs = smoothClockMs,
                                     clock = clock,
+                                    lyricsBlurEnabled = lyricsExtras.settings.lyricsBlurEnabled,
+                                    translationEnabled = lyricsExtras.settings.lyricsTranslationEnabled,
+                                    translationLang = lyricsExtras.settings.lyricsTranslationLang,
+                                    romanizationEnabled = lyricsExtras.settings.lyricsRomanizationEnabled,
+                                    offsetMs = lyricsExtras.settings.lyricsOffsetMs + lyricsExtras.trackLyricOffsetMs,
+                                    sourceLabel = lyricsExtras.activeLyricsSource,
+                                    onToggleTranslation = lyricsExtras.onToggleLyricsTranslation,
+                                    onToggleRomanization = lyricsExtras.onToggleLyricsRomanization,
+                                    onStepOffsetMs = lyricsExtras.onStepLyricOffsetMs,
                                     onSeekTo = onSeekTo,
+                                    fontFamily = lyricFontFamily,
+                                    onOpenSourceInfo = onOpenSettings,
+                                    onLongPressLine = { idx -> onEnterLyricShareSelection(idx) },
+                                    controlsVisible = lyricsControlsVisible,
+                                    onControlsVisibilityChange = onLyricsControlsVisibilityChange,
+                                    modifier = Modifier.fillMaxSize(),
                                 )
                             }
                         }
@@ -1434,25 +1760,53 @@ internal fun NowPlayingPortraitLayout(
             Spacer(Modifier.height(8.dp))
         }
 
-        NowPlayingScrubberAndTransportBlock(
-            playbackState = playbackState,
-            showLyrics = lyricsState.showLyrics,
-            clock = clock,
-            showQueue = showQueue,
-            includeActions = true,
-            transportTopGap = if (panelOpen) 12.dp else portraitTopGap,
-            transportBottomGap = if (panelOpen) 14.dp else portraitBottomGap,
-            onScrubbingChanged = onScrubbingChanged,
-            onSeekFraction = onSeekFraction,
-            onPrevious = onPrevious,
-            onTogglePlayPause = onTogglePlayPause,
-            onNext = onNext,
-            onToggleLyrics = onToggleLyrics,
-            onToggleQueue = onToggleQueue,
-            onToggleShuffle = onToggleShuffle,
-            onToggleRepeat = onToggleRepeat,
-            onOpenSettings = onOpenSettings,
-        )
+        AnimatedVisibility(
+            visible = !lyricsState.showLyrics || lyricsControlsVisible || isSelectingLyricsToShare,
+            enter = fadeIn(tween(220)) + expandVertically(tween(240)),
+            exit = fadeOut(tween(240)) + shrinkVertically(tween(260)),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                NowPlayingScrubberAndTransportBlock(
+                    playbackState = playbackState,
+                    showLyrics = lyricsState.showLyrics,
+                    clock = clock,
+                    showQueue = showQueue,
+                    includeActions = false,
+                    transportTopGap = if (panelOpen) 12.dp else portraitTopGap,
+                    transportBottomGap = if (panelOpen) 10.dp else portraitBottomGap,
+                    onScrubbingChanged = onScrubbingChanged,
+                    onSeekFraction = onSeekFraction,
+                    onPrevious = onPrevious,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onNext = onNext,
+                    onToggleLyrics = onToggleLyrics,
+                    onToggleQueue = onToggleQueue,
+                    onToggleShuffle = onToggleShuffle,
+                    onToggleRepeat = onToggleRepeat,
+                    onOpenSettings = onOpenSettings,
+                )
+                if (!lyricsState.showLyrics) {
+                    val portraitBottomExtras = LocalNowPlayingExtras.current
+                    Spacer(Modifier.height(6.dp))
+                    NowPlayingCleanBottomBar(
+                        showLyrics = lyricsState.showLyrics,
+                        showQueue = showQueue,
+                        connectDeviceName = portraitBottomExtras.connectDeviceName,
+                        userDisplayName = portraitBottomExtras.settings.userDisplayName,
+                        compact = panelOpen,
+                        onToggleLyrics = onToggleLyrics,
+                        onOpenAudioOutput = onOpenAudioOutput,
+                        onToggleQueue = onToggleQueue,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                } else {
+                    Spacer(Modifier.height(10.dp))
+                }
+            }
+        }
     }
 }
 

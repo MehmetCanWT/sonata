@@ -31,6 +31,9 @@ pub const AUTOMIX_MODELS_MANIFEST_FILENAME: &str = "automix-models-manifest.json
 /// Default HTTPS URL for the Automix ONNX release manifest.
 pub const AUTOMIX_MODELS_MANIFEST_URL: &str =
     "https://github.com/MehmetCanWT/sonata/releases/download/automix-models-v1/automix-models-manifest.json";
+/// Primary HTTPS URL for the Automix ONNX manifest published on the latest unified GitHub Release.
+pub const AUTOMIX_MODELS_LATEST_MANIFEST_URL: &str =
+    "https://github.com/MehmetCanWT/sonata/releases/latest/download/automix-models-manifest.json";
 /// Stable typed error code emitted when the Automix ONNX GitHub Release returns HTTP 404.
 pub const AUTOMIX_MODELS_RELEASE_MISSING_CODE: &str = "automix_models_release_missing";
 
@@ -411,12 +414,49 @@ fn automix_download_client() -> &'static reqwest::Client {
     })
 }
 
+fn is_valid_automix_release_tag(tag: &str) -> bool {
+    let trimmed = tag.trim();
+    if trimmed == AUTOMIX_MODELS_RELEASE_TAG {
+        return true;
+    }
+    let Some(rest) = trimmed.strip_prefix('v') else {
+        return false;
+    };
+    let (core, pre) = match rest.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (rest, None),
+    };
+    let mut parts = core.split('.');
+    let valid_core = matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(maj), Some(min), Some(pat), None)
+            if !maj.is_empty()
+                && !min.is_empty()
+                && !pat.is_empty()
+                && maj.bytes().all(|b| b.is_ascii_digit())
+                && min.bytes().all(|b| b.is_ascii_digit())
+                && pat.bytes().all(|b| b.is_ascii_digit())
+    );
+    if !valid_core {
+        return false;
+    }
+    match pre {
+        Some(suffix) => {
+            !suffix.is_empty()
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        }
+        None => true,
+    }
+}
+
 fn validate_manifest(manifest: &AutomixModelsManifest) -> Result<(), CoreError> {
-    if manifest.tag.trim() != AUTOMIX_MODELS_RELEASE_TAG {
+    if !is_valid_automix_release_tag(&manifest.tag) {
         return Err(CoreError::invalid_response(
             "automix-models",
             format!(
-                "unexpected automix manifest tag '{}', expected '{AUTOMIX_MODELS_RELEASE_TAG}'",
+                "unexpected automix manifest tag '{}', expected '{AUTOMIX_MODELS_RELEASE_TAG}' or 'vX.Y.Z'",
                 manifest.tag
             ),
         ));
@@ -454,7 +494,13 @@ pub async fn download_automix_models(
     models_dir: &Path,
     manifest_url: Option<&str>,
 ) -> Result<AutomixModelsStatus, CoreError> {
-    let url = validate_https_url(manifest_url.unwrap_or(AUTOMIX_MODELS_MANIFEST_URL))?;
+    let candidate_urls: Vec<reqwest::Url> = match manifest_url {
+        Some(explicit) => vec![validate_https_url(explicit)?],
+        None => vec![
+            validate_https_url(AUTOMIX_MODELS_LATEST_MANIFEST_URL)?,
+            validate_https_url(AUTOMIX_MODELS_MANIFEST_URL)?,
+        ],
+    };
     let private_dir = models_dir.to_path_buf();
     let private_dir_display = private_dir.display().to_string();
     tokio::task::spawn_blocking(move || ensure_private_dir(&private_dir))
@@ -468,32 +514,39 @@ pub async fn download_automix_models(
 
     let client = automix_download_client();
     let user_agent = crate::SONATA_USER_AGENT;
-    let manifest_resp = client
-        .get(url)
-        .header("User-Agent", user_agent)
-        .timeout(Duration::from_secs(MANIFEST_TIMEOUT_SECS))
-        .send()
-        .await
-        .map_err(|err| {
-            CoreError::io(format!(
-                "automix manifest fetch failed: {}",
-                err.without_url()
-            ))
-        })?;
-    let manifest_status = manifest_resp.status();
-    if manifest_status == reqwest::StatusCode::NOT_FOUND {
-        return Err(CoreError::not_found(AUTOMIX_MODELS_RELEASE_MISSING_CODE));
+    let mut manifest_resp = None;
+    for url in candidate_urls {
+        let resp = client
+            .get(url)
+            .header("User-Agent", user_agent)
+            .timeout(Duration::from_secs(MANIFEST_TIMEOUT_SECS))
+            .send()
+            .await
+            .map_err(|err| {
+                CoreError::io(format!(
+                    "automix manifest fetch failed: {}",
+                    err.without_url()
+                ))
+            })?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            continue;
+        }
+        if !status.is_success() {
+            return Err(CoreError::invalid_response(
+                "automix-models",
+                format!(
+                    "manifest HTTP {} ({})",
+                    status.as_u16(),
+                    status.canonical_reason().unwrap_or("error")
+                ),
+            ));
+        }
+        manifest_resp = Some(resp);
+        break;
     }
-    if !manifest_status.is_success() {
-        return Err(CoreError::invalid_response(
-            "automix-models",
-            format!(
-                "manifest HTTP {} ({})",
-                manifest_status.as_u16(),
-                manifest_status.canonical_reason().unwrap_or("error")
-            ),
-        ));
-    }
+    let manifest_resp =
+        manifest_resp.ok_or_else(|| CoreError::not_found(AUTOMIX_MODELS_RELEASE_MISSING_CODE))?;
 
     let manifest_bytes = crate::providers::read_response_bytes_limited(
         manifest_resp,
@@ -785,6 +838,39 @@ mod tests {
             serde_json::from_value(valid_json).expect("parse manifest json");
         validate_manifest(&parsed).expect("valid manifest passes");
 
+        let unified_tag = "v1.1.3";
+        let unified_json = serde_json::json!({
+            "version": 1,
+            "tag": unified_tag,
+            "models": [
+                {
+                    "kind": "beat_this",
+                    "filename": BEAT_THIS_MODEL_FILENAME,
+                    "url": format!("https://github.com/MehmetCanWT/sonata/releases/download/{unified_tag}/{BEAT_THIS_MODEL_FILENAME}"),
+                    "sha256": "a".repeat(64),
+                    "size_bytes": 100
+                },
+                {
+                    "kind": "umxhq_vocals",
+                    "filename": UMXHQ_VOCALS_MODEL_FILENAME,
+                    "url": format!("https://github.com/MehmetCanWT/sonata/releases/download/{unified_tag}/{UMXHQ_VOCALS_MODEL_FILENAME}"),
+                    "sha256": "b".repeat(64),
+                    "size_bytes": 200
+                }
+            ]
+        });
+        let parsed_unified: AutomixModelsManifest =
+            serde_json::from_value(unified_json).expect("parse unified manifest json");
+        validate_manifest(&parsed_unified).expect("unified vX.Y.Z manifest passes");
+
+        assert!(is_valid_automix_release_tag("automix-models-v1"));
+        assert!(is_valid_automix_release_tag("v1.1.3"));
+        assert!(is_valid_automix_release_tag("v1.2.0-rc1"));
+        assert!(!is_valid_automix_release_tag(""));
+        assert!(!is_valid_automix_release_tag("v1.2"));
+        assert!(!is_valid_automix_release_tag("invalid"));
+        assert!(!is_valid_automix_release_tag("v1.2.3/evil"));
+
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -850,6 +936,10 @@ mod tests {
             format!(
                 "https://github.com/MehmetCanWT/sonata/releases/download/{AUTOMIX_MODELS_RELEASE_TAG}/{BEAT_THIS_MODEL_FILENAME}"
             )
+        );
+        assert_eq!(
+            AUTOMIX_MODELS_LATEST_MANIFEST_URL,
+            "https://github.com/MehmetCanWT/sonata/releases/latest/download/automix-models-manifest.json"
         );
         assert_eq!(
             AUTOMIX_MODELS_RELEASE_MISSING_CODE,

@@ -195,18 +195,25 @@ def export_umxhq_vocals(output_dir: Path) -> Path:
     return int8_path
 
 
-def build_manifest_entry(kind: str, path: Path) -> dict[str, Any]:
+def build_manifest_entry(
+    kind: str, path: Path, release_tag: str = RELEASE_TAG
+) -> dict[str, Any]:
     filename = path.name
     return {
         "kind": kind,
         "filename": filename,
-        "url": f"{RELEASE_BASE_URL}/{filename}",
+        "url": f"https://github.com/MehmetCanWT/sonata/releases/download/{release_tag}/{filename}",
         "sha256": sha256_file(path),
         "size_bytes": path.stat().st_size,
     }
 
 
-def write_manifest(output_dir: Path, include_beat_this: bool, include_umxhq: bool) -> Path:
+def write_manifest(
+    output_dir: Path,
+    include_beat_this: bool,
+    include_umxhq: bool,
+    release_tag: str = RELEASE_TAG,
+) -> Path:
     entries: list[dict[str, Any]] = []
     candidates = [
         ("beat_this", output_dir / BEAT_THIS_FILENAME, include_beat_this),
@@ -217,14 +224,14 @@ def write_manifest(output_dir: Path, include_beat_this: bool, include_umxhq: boo
             continue
         if not path.is_file():
             raise FileNotFoundError(f"Expected exported model file not found: {path}")
-        entries.append(build_manifest_entry(kind, path))
+        entries.append(build_manifest_entry(kind, path, release_tag=release_tag))
 
     if not entries:
         raise RuntimeError("No models selected or present to record in manifest.")
 
     manifest = {
         "version": MANIFEST_VERSION,
-        "tag": RELEASE_TAG,
+        "tag": release_tag,
         "models": entries,
     }
     manifest_path = output_dir / MANIFEST_FILENAME
@@ -257,6 +264,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Only compute SHA-256 and write automix-models-manifest.json for existing ONNX files.",
     )
+    parser.add_argument(
+        "--release-tag",
+        default=RELEASE_TAG,
+        help=f"GitHub Release tag recorded in manifest URLs and tag field (default: {RELEASE_TAG}).",
+    )
     return parser.parse_args(argv)
 
 
@@ -280,6 +292,7 @@ def main(argv: list[str] | None = None) -> int:
         output_dir,
         include_beat_this=include_beat_this,
         include_umxhq=include_umxhq,
+        release_tag=args.release_tag.strip() or RELEASE_TAG,
     )
     print(f"[automix-export] Wrote manifest: {manifest_path}")
     return 0

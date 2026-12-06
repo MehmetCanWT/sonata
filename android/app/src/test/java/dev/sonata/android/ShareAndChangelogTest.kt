@@ -181,4 +181,22 @@ class ShareAndChangelogTest {
         )
         assertEquals(45_000L, afterSeek)
     }
+
+    @Test
+    fun resolveFlavorApkUrlSwapsGmsAndFossSuffixesAndPreservesLegacyUrls() {
+        val gmsUrl = "https://github.com/MehmetCanWT/sonata/releases/download/v1.1.3/Sonata-v1.1.3-GMS-arm64.apk"
+        val fossUrl = "https://github.com/MehmetCanWT/sonata/releases/download/v1.1.3/Sonata-v1.1.3-FOSS-arm64.apk"
+        val lowerGmsUrl = "https://github.com/MehmetCanWT/sonata/releases/download/v1.1.3/Sonata-v1.1.3-gms-arm64.apk"
+        val legacyUrl = "https://github.com/MehmetCanWT/sonata/releases/download/v1.1.2/Sonata-v1.1.2-arm64.apk"
+
+        assertEquals(fossUrl, ApkUpdater.resolveFlavorApkUrl(gmsUrl, "dev.sonata.android.foss"))
+        assertEquals(fossUrl, ApkUpdater.resolveFlavorApkUrl(lowerGmsUrl, "dev.sonata.android.foss"))
+        assertEquals(fossUrl, ApkUpdater.resolveFlavorApkUrl(fossUrl, "dev.sonata.android.foss"))
+
+        assertEquals(gmsUrl, ApkUpdater.resolveFlavorApkUrl(fossUrl, "dev.sonata.android"))
+        assertEquals(gmsUrl, ApkUpdater.resolveFlavorApkUrl(gmsUrl, "dev.sonata.android"))
+
+        assertEquals(legacyUrl, ApkUpdater.resolveFlavorApkUrl(legacyUrl, "dev.sonata.android.foss"))
+        assertEquals(legacyUrl, ApkUpdater.resolveFlavorApkUrl(legacyUrl, "dev.sonata.android"))
+    }
 }

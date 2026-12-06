@@ -6,10 +6,13 @@
 package dev.sonata.android.viewmodel
 
 import android.app.Application
+import android.content.Context
+import android.media.AudioManager
 import android.util.Log
 import dev.sonata.android.ApkInstallLaunchResult
 import dev.sonata.android.ApkUpdater
 import dev.sonata.android.PlaybackClockState
+import dev.sonata.android.connect.AndroidConnectHost
 import dev.sonata.android.connect.ConnectBeacon
 import dev.sonata.android.connect.ConnectCommand
 import dev.sonata.android.connect.ConnectController
@@ -19,6 +22,7 @@ import dev.sonata.android.connect.ConnectTrackSnapshot
 import dev.sonata.android.connect.ConnectUiState
 import dev.sonata.android.connect.SharedPrefsConnectSecretStore
 import dev.sonata.android.connect.SonataConnectClient
+import dev.sonata.android.ui.wear.isWatchDevice
 import dev.sonata.android.data.SonataEngineGateway
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.runSuspendCatching
@@ -92,6 +96,7 @@ internal class EcosystemAndStatsController(
     private val localControllerPositionProvider: () -> Long?,
     private val localControllerDurationProvider: () -> Long?,
     private val onStageCrossfadeNextIfEligible: () -> Unit,
+    private val onHostCommand: (ConnectCommand) -> Unit = {},
 ) {
     internal val _ecosystemState = MutableStateFlow(EcosystemStatsUiState())
     val ecosystemState: StateFlow<EcosystemStatsUiState> = _ecosystemState.asStateFlow()
@@ -106,14 +111,41 @@ internal class EcosystemAndStatsController(
             }
     }
 
+    private val connectSecretStore: SharedPrefsConnectSecretStore by lazy {
+        SharedPrefsConnectSecretStore(application)
+    }
+
     internal val connectController: ConnectController by lazy {
         ConnectController(
             client = SonataConnectClient(localDeviceIdProvider = { connectDeviceId }),
-            secretStore = SharedPrefsConnectSecretStore(application),
+            secretStore = connectSecretStore,
             scope = scope,
             deviceNameProvider = { preferences.state.value.connectDeviceName },
+            localDeviceIdProvider = { connectDeviceId },
+            autoConnectCompanion = isWatchDevice(application),
+            canAutoConnectCompanion = { !playbackStateFlow.value.isPlaying },
+            onCompanionAutoConnected = {
+                scope.launch(mainDispatcher) { onPauseLocalPlaybackForConnect() }
+            },
         )
     }
+
+    internal val connectHost: AndroidConnectHost by lazy {
+        AndroidConnectHost(
+            scope = scope,
+            deviceIdProvider = { connectDeviceId },
+            deviceNameProvider = { preferences.state.value.connectDeviceName },
+            platform = if (isWatchDevice(application)) "wear" else "android",
+            appVersionProvider = { _updateState.value.installedVersionName.ifBlank { "1.0.0" } },
+            secretStore = connectSecretStore,
+            stateSnapshotProvider = ::buildLocalConnectStateSnapshot,
+            onCommand = { cmd ->
+                scope.launch(mainDispatcher) { onHostCommand(cmd) }
+            },
+            ioDispatcher = ioDispatcher,
+        )
+    }
+
     internal val connectPlaybackRouter: ConnectPlaybackRouter by lazy {
         ConnectPlaybackRouter(connectController)
     }
@@ -152,6 +184,108 @@ internal class EcosystemAndStatsController(
 
     fun ensureConnectDeviceIdInitialized() {
         connectDeviceId
+    }
+
+    fun getLocalConnectDeviceId(): String = connectDeviceId
+
+    fun hasSavedCompanion(): Boolean = connectController.hasCompanionDevice()
+
+    fun ensureConnectHostPort(): Int {
+        if (!preferences.state.value.connectEnabled) {
+            preferences.setConnectEnabled(true)
+        }
+        connectController.setEnabled(true)
+        return connectHost.start()
+    }
+
+    fun applyConnectEnabledRuntime(enabled: Boolean) {
+        connectController.setEnabled(enabled)
+        if (enabled) {
+            connectHost.start()
+        } else {
+            connectHost.stop()
+        }
+    }
+
+    fun registerCompanionPeer(
+        peerDeviceId: String,
+        peerDeviceName: String,
+        sharedSecret: String,
+        peerHostAddress: String? = null,
+        peerConnectPort: Int = 0,
+        autoConnectNow: Boolean = false,
+    ) {
+        val cleanId = peerDeviceId.trim()
+        val cleanSecret = sharedSecret.trim()
+        if (cleanId.isEmpty() || cleanSecret.isEmpty()) return
+        val cleanName = peerDeviceName.trim().ifEmpty { SonataConnectClient.DEFAULT_DEVICE_NAME }
+        connectController.registerTrustedPeer(
+            deviceId = cleanId,
+            deviceName = cleanName,
+            sharedSecret = cleanSecret,
+            markAsCompanion = true,
+        )
+        if (!preferences.state.value.connectEnabled) {
+            preferences.setConnectEnabled(true)
+        }
+        applyConnectEnabledRuntime(true)
+        val cleanHost = peerHostAddress?.trim().orEmpty()
+        if (autoConnectNow && cleanHost.isNotEmpty() && peerConnectPort > 0) {
+            val beacon = ConnectBeacon(
+                deviceId = cleanId,
+                deviceName = cleanName,
+                platform = "android",
+                httpPort = peerConnectPort,
+                hostAddress = cleanHost,
+                protocolVersion = 1,
+            )
+            connectPairedDevice(beacon)
+        }
+    }
+
+    private fun buildLocalConnectStateSnapshot(): ConnectStateSnapshot {
+        val state = playbackStateFlow.value
+        val activeTrack = state.activeTrack?.let { t ->
+            ConnectTrackSnapshot(
+                id = t.id,
+                title = t.title,
+                artist = t.artist,
+                album = t.album,
+                durationSecs = t.durationSecs?.toLong() ?: (playbackClock.durationMs / 1000L),
+                thumbnailUrl = t.thumbnailUrl,
+            )
+        }
+        val queue = state.queue.map { t ->
+            ConnectTrackSnapshot(
+                id = t.id,
+                title = t.title,
+                artist = t.artist,
+                album = t.album,
+                durationSecs = t.durationSecs?.toLong() ?: 0L,
+                thumbnailUrl = t.thumbnailUrl,
+            )
+        }
+        val volume = runCatching {
+            val am = application.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val max = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 0
+            val cur = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+            if (max > 0) (cur.toFloat() / max.toFloat()).coerceIn(0f, 1f) else 1f
+        }.getOrDefault(1f)
+        val posMs = playbackClock.positionMs.coerceAtLeast(0L)
+        val durMs = playbackClock.durationMs.takeIf { it > 0L }
+            ?: ((state.activeTrack?.durationSecs?.toLong() ?: 0L) * 1000L)
+        return ConnectStateSnapshot(
+            deviceId = connectDeviceId,
+            deviceName = preferences.state.value.connectDeviceName.ifBlank { SonataConnectClient.DEFAULT_DEVICE_NAME },
+            isPlaying = state.isPlaying && !state.isRemoteConnectActive,
+            positionMs = posMs,
+            durationMs = durMs,
+            volume = volume,
+            activeTrack = activeTrack,
+            queue = queue,
+            queueIndex = state.queueIndex.coerceAtLeast(0),
+            timestampMs = System.currentTimeMillis(),
+        )
     }
 
     fun applyInitialVisualAndStats(
@@ -781,7 +915,7 @@ internal class EcosystemAndStatsController(
 
     fun setConnectEnabled(enabled: Boolean) {
         preferences.setConnectEnabled(enabled)
-        connectController.setEnabled(enabled)
+        applyConnectEnabledRuntime(enabled)
     }
 
     fun setConnectDeviceName(name: String) {
@@ -793,6 +927,7 @@ internal class EcosystemAndStatsController(
         if (!preferences.state.value.connectEnabled) {
             preferences.setConnectEnabled(true)
         }
+        connectHost.start()
         connectController.refreshDiscovery()
     }
 
@@ -877,6 +1012,7 @@ internal class EcosystemAndStatsController(
         automixModelsJob = null
         updateDownloadJob?.cancel()
         updateDownloadJob = null
+        connectHost.stop()
         connectController.close()
         discordRpcClient.disconnect()
     }

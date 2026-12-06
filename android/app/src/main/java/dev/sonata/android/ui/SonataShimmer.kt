@@ -191,7 +191,6 @@ import dev.sonata.android.lightweightLiquidGlass
 import dev.sonata.android.ui.components.SonataMoodAnimatedArt
 import dev.sonata.android.ui.player.CardCanvasSurface
 import dev.sonata.android.ui.theme.LocalLunariaColors
-import dev.sonata.android.ui.theme.LunariaColors
 import dev.sonata.android.ui.theme.SonataAppFontFamily
 import dev.sonata.android.ui.theme.lunariaColorScheme
 import dev.sonata.android.ui.theme.lunariaTokens
@@ -436,27 +435,6 @@ fun ShelfSkeleton(
 fun LazyListScope.feedSkeleton(sections: Int = 2) {
     items(sections, key = { "skeleton:shelf:$it" }) { index ->
         ShelfSkeleton(index = index)
-    }
-}
-
-@Composable
-fun ReplayCardRowSkeleton(modifier: Modifier = Modifier) {
-    val screenWidth = LocalConfiguration.current.screenWidthDp.dp
-    val cardCount = (((screenWidth - PAGE_GUTTER) / 312.dp).toInt() + 1).coerceIn(2, 5)
-    LazyRow(
-        modifier = modifier.padding(vertical = 6.dp),
-        contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        userScrollEnabled = false,
-    ) {
-        items(cardCount) {
-            ShimmerBox(
-                modifier = Modifier
-                    .width(300.dp)
-                    .aspectRatio(1.586f),
-                shape = RoundedCornerShape(20.dp),
-            )
-        }
     }
 }
 

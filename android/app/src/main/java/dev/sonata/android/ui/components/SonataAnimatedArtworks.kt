@@ -720,7 +720,7 @@ private fun moodPaletteFor(
         )
         MoodTheme.ENERGY, MoodTheme.PARTY -> MoodCoverPalette(
             bg = listOf(Color(0xFF1D1316), Color(0xFF382026), Color(0xFF100A0C)),
-            primary = Color(0xFFFA2D48),
+            primary = Color(0xFFE07A5F),
             secondary = Color(0xFFD1D1D6),
             highlight = Color(0xFFFFFFFF),
         )

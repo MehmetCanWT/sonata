@@ -218,6 +218,142 @@ internal class VideoAndRadioController(
         return fetched
     }
 
+    fun startDirectVideoMode(
+        track: AndroidTrack,
+        generation: Long,
+        onFallbackToAudio: () -> Unit,
+    ) {
+        musicVideoProbeJob?.cancel()
+        videoSwitchJob?.cancel()
+        cancelUpgradeJob()
+        cancelCrossfadeJobsAndAudio()
+        PlaybackAudioBridge.applyCrossfade(false, preferences.state.value.crossfadeSeconds)
+
+        val offlineVideo = downloadManager.localVideoFor(track.id)
+        val initialCandidate = AndroidMusicVideoCandidate(
+            videoId = track.id,
+            title = track.title,
+            thumbnailUrl = track.thumbnailUrl,
+            durationSecs = track.durationSecs,
+            syncSegments = offlineVideo?.syncSegments.orEmpty(),
+        )
+        musicVideoCandidateCache.put(track.id, CandidateEntry(initialCandidate))
+        _videoState.update {
+            it.copy(
+                musicVideoCandidate = initialCandidate,
+                videoModeEnabled = true,
+                videoLoading = true,
+            )
+        }
+        clearUpgradingQualityFlag()
+        statusEmitter(stringsProvider().loadingVideo)
+
+        videoSwitchJob = scope.launch(ioDispatcher) {
+            if (offlineVideo != null) {
+                val offlineItem = buildOfflineMediaItem(track, offlineVideo.videoUri)
+                val startedOffline = withContext(mainDispatcher) {
+                    if (!isGenerationActive(generation, track.id)) false
+                    else PlaybackAudioBridge.playVideoStream(
+                        videoUrl = offlineVideo.videoUri,
+                        audioUrl = offlineVideo.audioUri,
+                        mediaItem = offlineItem,
+                        startPositionMs = 0L,
+                        playWhenReady = true,
+                    )
+                }
+                if (startedOffline && isActive && isGenerationActive(generation, track.id)) {
+                    val offlineHeight = offlineVideo.qualityHeight.takeIf { it > 0 } ?: 720
+                    val cachedQualities = resolvedMusicVideoCache.get(track.id)?.qualities.orEmpty()
+                    val qualities = if (cachedQualities.any { it.height.toInt() == offlineHeight }) {
+                        cachedQualities
+                    } else {
+                        val syntheticOffline = AndroidVideoQualityStream(
+                            qualityLabel = offlineVideo.qualityLabel,
+                            height = offlineHeight.toUInt(),
+                            fps = 30u,
+                            videoUrl = offlineVideo.videoUri,
+                            mimeType = "video/mp4",
+                            bitrateBps = 0uL,
+                            isMuxed = offlineVideo.audioUri == null,
+                        )
+                        (listOf(syntheticOffline) + cachedQualities).sortedByDescending { it.height.toInt() }
+                    }
+                    val offlineLabel = stringsProvider().offlineLabel
+                    _videoState.update {
+                        it.copy(
+                            videoModeEnabled = true,
+                            videoLoading = false,
+                            availableVideoQualities = qualities,
+                            activeVideoQualityLabel = offlineVideo.qualityLabel,
+                            activeVideoQualityHeight = offlineHeight,
+                        )
+                    }
+                    updateStreamBadge("$offlineLabel · ${offlineVideo.qualityLabel}")
+                    statusEmitter("${stringsProvider().videoMode} · $offlineLabel · ${offlineVideo.qualityLabel}")
+                    return@launch
+                }
+            }
+
+            val resolved = resolveOrFetchMusicVideo(track.id)
+            if (!isActive || !isGenerationActive(generation, track.id)) return@launch
+            val selected = resolved?.qualities?.takeIf { it.isNotEmpty() }?.let { qualities ->
+                SonataViewModel.selectVideoQualityStream(
+                    qualities = qualities,
+                    preference = preferences.state.value.videoQuality,
+                )
+            }
+            if (resolved == null || selected == null) {
+                if (isGenerationActive(generation, track.id)) {
+                    _videoState.update {
+                        it.copy(videoLoading = false, videoModeEnabled = false, videoFullscreen = false)
+                    }
+                    PlaybackAudioBridge.setVideoModePlayback(false)
+                    applyAudioSettings(preferences.state.value)
+                    onFallbackToAudio()
+                }
+                return@launch
+            }
+
+            val mediaItem = buildMediaItem(
+                track,
+                AndroidResolvedStream(url = selected.videoUrl, badge = resolved.audioBadge, headers = resolved.headers),
+            )
+            val audioForVideo = if (selected.isMuxed) null else resolved.audioUrl
+            val badgeLabel = "${selected.qualityLabel} · ${resolved.audioBadge}".trim(' ', '·')
+            val started = withContext(mainDispatcher) {
+                if (!isGenerationActive(generation, track.id)) false
+                else PlaybackAudioBridge.playVideoStream(
+                    videoUrl = selected.videoUrl,
+                    audioUrl = audioForVideo,
+                    mediaItem = mediaItem,
+                    startPositionMs = 0L,
+                    playWhenReady = true,
+                )
+            }
+            if (!isActive || !isGenerationActive(generation, track.id)) return@launch
+            if (!started) {
+                _videoState.update {
+                    it.copy(videoLoading = false, videoModeEnabled = false, videoFullscreen = false)
+                }
+                PlaybackAudioBridge.setVideoModePlayback(false)
+                applyAudioSettings(preferences.state.value)
+                onFallbackToAudio()
+                return@launch
+            }
+            _videoState.update {
+                it.copy(
+                    videoModeEnabled = true,
+                    videoLoading = false,
+                    availableVideoQualities = resolved.qualities,
+                    activeVideoQualityLabel = selected.qualityLabel,
+                    activeVideoQualityHeight = selected.height.toInt(),
+                )
+            }
+            updateStreamBadge(badgeLabel)
+            statusEmitter("${stringsProvider().videoMode} · ${selected.qualityLabel}")
+        }
+    }
+
     fun enableVideoMode() {
         val playbackState = playbackStateProvider()
         val track = playbackState.activeTrack ?: return

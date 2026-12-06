@@ -214,6 +214,36 @@ fn print_help() {
     );
 }
 
+#[cfg(unix)]
+fn stdin_has_hangup() -> bool {
+    let mut pfd = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLHUP | libc::POLLERR | libc::POLLNVAL,
+        revents: 0,
+    };
+    // SAFETY: `pfd` is a valid stack-allocated `pollfd` with count 1 and 0ms timeout.
+    let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+    if rc > 0 {
+        (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0
+    } else {
+        rc < 0 && io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)
+    }
+}
+
+#[cfg(not(unix))]
+fn stdin_has_hangup() -> bool {
+    false
+}
+
+fn draw_frame(term_guard: &mut TerminalGuard, app: &mut App) -> bool {
+    if let Err(error) = term_guard.terminal_mut().draw(|f| ui::render(f, app)) {
+        tracing::warn!(%error, "terminal draw failed; shutting down TUI");
+        app.should_quit = true;
+        return false;
+    }
+    true
+}
+
 fn dispatch_term_event(app: &mut App, ev: Event, had_resize: &mut bool) -> bool {
     match ev {
         Event::Key(key) if key.kind == KeyEventKind::Press => {
@@ -297,6 +327,9 @@ async fn main() -> Result<()> {
         .name("sonata-tui-input".into())
         .spawn(move || {
             while !input_shutdown_flag.load(Ordering::Relaxed) {
+                if stdin_has_hangup() {
+                    break;
+                }
                 match event::poll(std::time::Duration::from_millis(100)) {
                     Ok(true) => match event::read() {
                         Ok(ev) => {
@@ -306,7 +339,11 @@ async fn main() -> Result<()> {
                         }
                         Err(_) => break,
                     },
-                    Ok(false) => {}
+                    Ok(false) => {
+                        if stdin_has_hangup() {
+                            break;
+                        }
+                    }
                     Err(_) => break,
                 }
             }
@@ -322,144 +359,162 @@ async fn main() -> Result<()> {
     calm_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     #[cfg(unix)]
-    let (mut sigterm, mut sighup) = (
+    let (mut sigterm, mut sighup, mut sigint) = (
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?,
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?,
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?,
     );
 
-    term_guard
-        .terminal_mut()
-        .draw(|f| ui::render(f, &mut app))?;
+    if draw_frame(&mut term_guard, &mut app) {
+        while !app.should_quit {
+            #[cfg(unix)]
+            let term_sig = async {
+                tokio::select! {
+                    _ = sigterm.recv() => {}
+                    _ = sighup.recv() => {}
+                    _ = sigint.recv() => {}
+                }
+            };
+            #[cfg(not(unix))]
+            let term_sig = std::future::pending::<()>();
 
-    while !app.should_quit {
-        #[cfg(unix)]
-        let term_sig = async {
+            let playing = !app.playback.paused
+                && !app.playback.loading_track
+                && app.playback.current_track().is_some();
+            let has_synced_lyrics = matches!(
+                app.lyrics,
+                sonata_core::lyrics::LyricsState::Synced(ref lines) if !lines.is_empty()
+            );
+            let needs_fast_tick = app.fx.is_running()
+                || app.is_lyrics_scrolling()
+                || (playing
+                    && !app.anim_art_frames.is_empty()
+                    && app.config.motion_covers
+                    && !app.config.reduce_motion)
+                || (playing && has_synced_lyrics);
+
             tokio::select! {
-                _ = sigterm.recv() => {}
-                _ = sighup.recv() => {}
-            }
-        };
-        #[cfg(not(unix))]
-        let term_sig = std::future::pending::<()>();
-
-        let playing = !app.playback.paused
-            && !app.playback.loading_track
-            && app.playback.current_track().is_some();
-        let has_synced_lyrics = matches!(
-            app.lyrics,
-            sonata_core::lyrics::LyricsState::Synced(ref lines) if !lines.is_empty()
-        );
-        let needs_fast_tick = app.fx.is_running()
-            || app.is_lyrics_scrolling()
-            || (playing
-                && !app.anim_art_frames.is_empty()
-                && app.config.motion_covers
-                && !app.config.reduce_motion)
-            || (playing && has_synced_lyrics);
-
-        tokio::select! {
-            _ = term_sig => {
-                app.should_quit = true;
-            }
-            _ = fast_tick.tick(), if needs_fast_tick => {
-                let prev_sec = app.playback.position_secs.floor() as i64;
-                let playback_dirty = if playing { app.tick_playback() } else { false };
-                if playback_dirty || app.fx.is_running() || app.is_lyrics_scrolling() {
-                    term_guard.terminal_mut().draw(|f| ui::render(f, &mut app))?;
-                    app.sync_kitty_artwork();
-                    if (app.playback.position_secs.floor() as i64) != prev_sec {
+                _ = term_sig => {
+                    app.should_quit = true;
+                }
+                _ = fast_tick.tick(), if needs_fast_tick => {
+                    let prev_sec = app.playback.position_secs.floor() as i64;
+                    let playback_dirty = if playing { app.tick_playback() } else { false };
+                    if playback_dirty || app.fx.is_running() || app.is_lyrics_scrolling() {
+                        if !draw_frame(&mut term_guard, &mut app) {
+                            break;
+                        }
+                        app.sync_kitty_artwork();
+                        if (app.playback.position_secs.floor() as i64) != prev_sec {
+                            app.export_now_playing();
+                        }
+                    }
+                }
+                _ = calm_tick.tick(), if (playing || app.sleep_timer_deadline.is_some()) && !needs_fast_tick => {
+                    let tick_dirty = if playing { app.tick_playback() } else { false };
+                    if tick_dirty || app.sleep_timer_deadline.is_some() {
+                        if !draw_frame(&mut term_guard, &mut app) {
+                            break;
+                        }
+                        app.sync_kitty_artwork();
                         app.export_now_playing();
                     }
                 }
-            }
-            _ = calm_tick.tick(), if (playing || app.sleep_timer_deadline.is_some()) && !needs_fast_tick => {
-                let tick_dirty = if playing { app.tick_playback() } else { false };
-                if tick_dirty || app.sleep_timer_deadline.is_some() {
-                    term_guard.terminal_mut().draw(|f| ui::render(f, &mut app))?;
+                Some(ccmd) = app::recv_connect_cmd(&mut app.connect_cmd_rx) => {
+                    app.handle_connect_command(ccmd);
+                    app.flush_session_commands().await;
+                    app.publish_connect_snapshot();
+                    if !draw_frame(&mut term_guard, &mut app) {
+                        break;
+                    }
                     app.sync_kitty_artwork();
                     app.export_now_playing();
                 }
-            }
-            Some(ccmd) = app::recv_connect_cmd(&mut app.connect_cmd_rx) => {
-                app.handle_connect_command(ccmd);
-                app.flush_session_commands().await;
-                app.publish_connect_snapshot();
-                term_guard.terminal_mut().draw(|f| ui::render(f, &mut app))?;
-                app.sync_kitty_artwork();
-                app.export_now_playing();
-            }
-            Ok(()) = app::recv_connect_pair_change(&mut app.connect_pair_rx) => {
-                app.refresh_connect_pair_state();
-                term_guard.terminal_mut().draw(|f| ui::render(f, &mut app))?;
-                app.sync_kitty_artwork();
-            }
-            Some(ev) = term_rx.recv() => {
-                let mut had_resize = false;
-                let mut handled = dispatch_term_event(&mut app, ev, &mut had_resize);
-                while !app.should_quit {
-                    match term_rx.try_recv() {
-                        Ok(more) => {
-                            if dispatch_term_event(&mut app, more, &mut had_resize) {
-                                handled = true;
-                            }
-                        }
-                        Err(_) => break,
+                Ok(()) = app::recv_connect_pair_change(&mut app.connect_pair_rx) => {
+                    app.refresh_connect_pair_state();
+                    if !draw_frame(&mut term_guard, &mut app) {
+                        break;
                     }
+                    app.sync_kitty_artwork();
                 }
-                if !handled {
-                    continue;
+                ev = term_rx.recv() => {
+                    let Some(ev) = ev else {
+                        app.should_quit = true;
+                        break;
+                    };
+                    let mut had_resize = false;
+                    let mut handled = dispatch_term_event(&mut app, ev, &mut had_resize);
+                    while !app.should_quit {
+                        match term_rx.try_recv() {
+                            Ok(more) => {
+                                if dispatch_term_event(&mut app, more, &mut had_resize) {
+                                    handled = true;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    if !handled {
+                        continue;
+                    }
+                    if had_resize {
+                        app.clear_kitty_images();
+                        let _ = term_guard.terminal_mut().clear();
+                        app.kitty_drawn_track = None;
+                    }
+                    app.flush_session_commands().await;
+                    if app.connect_sync_needed {
+                        app.sync_connect_server().await;
+                    }
+                    app.publish_connect_snapshot();
+                    if !draw_frame(&mut term_guard, &mut app) {
+                        break;
+                    }
+                    app.sync_kitty_artwork();
+                    app.export_now_playing();
                 }
-                if had_resize {
-                    app.clear_kitty_images();
-                    let _ = term_guard.terminal_mut().clear();
-                    app.kitty_drawn_track = None;
+                Some(sev) = session_rx.recv() => {
+                    app.handle_session_event(sev);
+                    while let Ok(more) = session_rx.try_recv() {
+                        app.handle_session_event(more);
+                    }
+                    app.flush_session_commands().await;
+                    app.publish_connect_snapshot();
+                    if !draw_frame(&mut term_guard, &mut app) {
+                        break;
+                    }
+                    app.sync_kitty_artwork();
+                    app.export_now_playing();
                 }
-                app.flush_session_commands().await;
-                if app.connect_sync_needed {
-                    app.sync_connect_server().await;
+                Some(aev) = app_rx.recv() => {
+                    app.handle_app_event(aev);
+                    // Drain queued updates so we don't redraw like a caffeinated squirrel
+                    while let Ok(more) = app_rx.try_recv() {
+                        app.handle_app_event(more);
+                    }
+                    app.flush_session_commands().await;
+                    if app.connect_sync_needed {
+                        app.sync_connect_server().await;
+                    }
+                    app.publish_connect_snapshot();
+                    if !draw_frame(&mut term_guard, &mut app) {
+                        break;
+                    }
+                    app.sync_kitty_artwork();
+                    app.export_now_playing();
                 }
-                app.publish_connect_snapshot();
-                term_guard.terminal_mut().draw(|f| ui::render(f, &mut app))?;
-                app.sync_kitty_artwork();
-                app.export_now_playing();
+                else => break,
             }
-            Some(sev) = session_rx.recv() => {
-                app.handle_session_event(sev);
-                while let Ok(more) = session_rx.try_recv() {
-                    app.handle_session_event(more);
-                }
-                app.flush_session_commands().await;
-                app.publish_connect_snapshot();
-                term_guard.terminal_mut().draw(|f| ui::render(f, &mut app))?;
-                app.sync_kitty_artwork();
-                app.export_now_playing();
-            }
-            Some(aev) = app_rx.recv() => {
-                app.handle_app_event(aev);
-                // Drain queued updates so we don't redraw like a caffeinated squirrel
-                while let Ok(more) = app_rx.try_recv() {
-                    app.handle_app_event(more);
-                }
-                app.flush_session_commands().await;
-                if app.connect_sync_needed {
-                    app.sync_connect_server().await;
-                }
-                app.publish_connect_snapshot();
-                term_guard.terminal_mut().draw(|f| ui::render(f, &mut app))?;
-                app.sync_kitty_artwork();
-                app.export_now_playing();
-            }
-            else => break,
         }
     }
 
     input_guard.shutdown_and_join();
+    app.shutdown_playback_tasks().await;
     app.clear_kitty_images();
     app.clear_now_playing();
     app.restore_hyprland_opacity().await;
     let final_cfg = app.config.clone();
     let _ = tokio::task::spawn_blocking(move || final_cfg.save()).await;
-    app.shutdown_playback_tasks().await;
     term_guard.restore();
 
     Ok(())

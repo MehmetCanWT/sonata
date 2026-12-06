@@ -139,7 +139,7 @@ fun ServersScreen(
 
     val pageBg = if (tokens.isDark) BasicPalette.DarkBackground else BasicPalette.LightBackground
     val cardBg = if (tokens.isDark) BasicPalette.DarkSurfaceVariant else BasicPalette.LightSurfaceVariant
-    val primaryText = if (tokens.isDark) Color.White else Color.Black
+    val primaryText = if (tokens.isDark) Color.White else BasicPalette.NeutralInk
     val secondaryText = if (tokens.isDark) BasicPalette.DarkOnSurfaceVariant else BasicPalette.LightOnSurfaceVariant
     val dividerColor = if (tokens.isDark) BasicPalette.DarkOutline else BasicPalette.LightOutline
 
@@ -179,7 +179,7 @@ fun ServersScreen(
                         onDeleteServer(target.id)
                     },
                 ) {
-                    Text(strings.remove, color = BasicPalette.AccentRed, fontWeight = FontWeight.SemiBold)
+                    Text(strings.remove, color = tokens.destructive, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
@@ -294,7 +294,7 @@ fun ServersScreen(
                         )
                     }
                 } else {
-                    val addBtnFg = if (accent.luminance() > 0.5f) Color.Black else Color.White
+                    val addBtnFg = if (accent.luminance() > 0.5f) BasicPalette.NeutralInk else Color.White
                     Box(
                         modifier = Modifier
                             .size(40.dp)
@@ -398,7 +398,7 @@ private fun ServersListContent(
     ) {
         if (servers.isEmpty()) {
             item(key = "servers_empty") {
-                val primaryBtnFg = if (accent.luminance() > 0.5f) Color.Black else Color.White
+                val primaryBtnFg = if (accent.luminance() > 0.5f) BasicPalette.NeutralInk else Color.White
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -642,16 +642,17 @@ private fun ServerProfileCard(
                     }
                 }
                 health != null && !health.alive || diagnostic.healthError != null -> {
+                    val destructiveColor = LocalLunariaColors.current.destructive
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(BasicPalette.AccentRed.copy(alpha = 0.14f))
+                            .background(destructiveColor.copy(alpha = 0.14f))
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                     ) {
                         Text(
                             text = src.statusOffline,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = BasicPalette.AccentRed,
+                            color = destructiveColor,
                         )
                     }
                 }
@@ -676,7 +677,7 @@ private fun ServerProfileCard(
                 Text(
                     text = diagnostic.rescanError,
                     style = MaterialTheme.typography.labelSmall,
-                    color = BasicPalette.AccentRed,
+                    color = LocalLunariaColors.current.destructive,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -752,17 +753,18 @@ private fun ServerProfileCard(
                     color = primaryText,
                 )
             }
+            val destructiveColor = LocalLunariaColors.current.destructive
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .background(BasicPalette.AccentRed.copy(alpha = 0.14f))
+                    .background(destructiveColor.copy(alpha = 0.14f))
                     .clickable(onClick = onDelete)
                     .padding(horizontal = 10.dp, vertical = 6.dp),
             ) {
                 Text(
                     text = strings.remove,
                     style = MaterialTheme.typography.labelSmall,
-                    color = BasicPalette.AccentRed,
+                    color = destructiveColor,
                 )
             }
         }
@@ -809,7 +811,7 @@ private fun ServerBrowserContent(
             Text(
                 text = s.serverSearchError(browserState.error),
                 style = MaterialTheme.typography.bodySmall,
-                color = BasicPalette.AccentRed,
+                color = LocalLunariaColors.current.destructive,
                 modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 4.dp),
             )
         }
@@ -1476,7 +1478,7 @@ private fun ServerTrackRow(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.45f)),
+                        .background(Color(0xFF0C0C10).copy(alpha = 0.45f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -1547,7 +1549,7 @@ private fun ServerEditorScreen(
     val strings = LocalSonataStrings.current
     val s = strings.servers
     val isEditing = initialProfile != null
-    val accentFg = if (accent.luminance() > 0.5f) Color.Black else Color.White
+    val accentFg = if (accent.luminance() > 0.5f) BasicPalette.NeutralInk else Color.White
     val parsedSmb = remember(initialProfile?.id) {
         if (initialProfile?.kind == AndroidServerKind.SMB) {
             SmbClient.parseEndpoint(initialProfile).getOrNull()
@@ -2081,7 +2083,7 @@ private fun ServerEditorScreen(
                                 Text(
                                     text = s.allowInsecureLanHttpWarning,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = BasicPalette.AccentRed,
+                                    color = LocalLunariaColors.current.destructive,
                                 )
                             }
                             Switch(
@@ -2130,18 +2132,19 @@ private fun ServerEditorScreen(
                 Text(
                     text = errText,
                     style = MaterialTheme.typography.bodySmall,
-                    color = BasicPalette.AccentRed,
+                    color = LocalLunariaColors.current.destructive,
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
 
             if (!testResultMessage.isNullOrBlank()) {
+                val destructiveColor = LocalLunariaColors.current.destructive
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(EditorGroupShape)
                         .background(
-                            if (testResultIsError) BasicPalette.AccentRed.copy(alpha = 0.14f)
+                            if (testResultIsError) destructiveColor.copy(alpha = 0.14f)
                             else Color(0xFF34C759).copy(alpha = 0.14f),
                         )
                         .padding(14.dp),
@@ -2149,7 +2152,7 @@ private fun ServerEditorScreen(
                     Text(
                         text = testResultMessage,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (testResultIsError) BasicPalette.AccentRed else Color(0xFF34C759),
+                        color = if (testResultIsError) destructiveColor else Color(0xFF34C759),
                     )
                 }
             }

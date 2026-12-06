@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-06
+
+### Added
+
+- **Android GMS / FOSS Flavors & Wear OS Sync (`android`, `sonata-core`)**:
+  - Split Android builds into side-by-side installable `foss` (`dev.sonata.android.foss`) and `gms` (`dev.sonata.android`) product flavors with GMS-preferred APK asset selection in `sonata-core::updater` and `ApkUpdater.kt`.
+  - Added Wear OS Companion / session sync support (`WearSessionSync`, `WatchSessionSyncDialog`, `ui/wear/`, `WearStrings`), theme-matched dynamic launcher icons (`LauncherIconManager` for Basic, Crimson, Material 3), lyric share/video export (`LyricShareSheet`, `LyricVideoExporter`), and lyric font customization (`LyricFontRepository`, `LyricFontPickerSheet`).
+- **Unique Keyframe-Only Mood & Radio Station WebP Artwork (`android`)**:
+  - Generated 23 unique seamless 3.0s (`320x180`, keyframe-only `VP8`, zero `ALPH` delta frames) animated WebP loops and static JPEG posters (`mood_*` + `radio_mood_*`), plus `RadioMoodStationArtwork` for Radio mood stations.
+
+### Changed
+
+- **BitChord-Parity Home Layout & Fast SWR Caching (`android`, `sonata-core`)**:
+  - Aligned Basic, Crimson Reliquary, and Material 3 Home screens (`HomeShelfLayout` 4-row track pagers, widescreen video shelves, unified `Recents`, `Find Your Mood` after lead shelf, and direct video launch for Music Videos).
+  - Decoupled Home cold-start fetches, added bounded YTM ID/playlist/home-chip caches in `sonata-core`, and added `HomeFeedSwrCache` (`0o600`) with instant cached hydration for Home, playlists, albums, and artists.
+- **CI & Release Packaging Updates (`.github/workflows/`)**:
+  - Updated `ci.yml` Android Gradle tasks for `foss`/`gms` flavors (`testFossDebugUnitTest`, `testGmsDebugUnitTest`, `connectedFossDebugAndroidTest`), added manual SemVer bump/hotfix support in `release.yml`, and hardened `sdkmanager` `build-tools;35.0.0` provisioning.
+
+### Fixed
+
+- **Android UI, Lyrics Controls & WebP Decoding (`android`)**:
+  - Locked floating Romanize/Translate lyrics buttons to neutral dark translucent glass with white borders (`EnhancedLyricsPanel`), fixed scroll-hiding player controls behavior, replaced theme dividers, and ensured `AnimatedWebpPosterView` restarts recycled `AnimatedImageDrawable` instances cleanly without black block tearing.
+- **TUI Shutdown & Automix ONNX Manifests (`sonata-tui`, `sonata-core`, `scripts/`)**:
+  - Handled TTY hangup (`POLLHUP`/`POLLERR`/`POLLNVAL`) and `SIGINT` alongside terminal draw error guards in `sonata-tui`, and supported `releases/latest` `automix-models-manifest.json` tag validation in `sonata-core`.
+
 ## [1.1.2] - 2026-12-01
 
 ### Added

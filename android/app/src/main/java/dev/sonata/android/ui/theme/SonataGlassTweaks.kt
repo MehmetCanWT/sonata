@@ -9,13 +9,10 @@ package dev.sonata.android.ui.theme
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -28,7 +25,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.Dp
@@ -38,48 +34,8 @@ import dev.sonata.android.LocalReduceDynamicBlur
 import dev.sonata.android.isGlassSupported
 import dev.sonata.android.liquidGlass
 
-/** Neutral obsidian tint for dark frosted glass surfaces. */
-val SonataObsidianGlass = Color(0xFF121212)
-
-/** Neutral alabaster tint for light frosted glass surfaces. */
-val SonataPearlGlass = Color(0xFFFAFAFA)
-
-/** Subtle crimson-tinted halo used sparingly on active Sonata pills. */
-val SonataAccentHalo = BasicPalette.AccentRed.copy(alpha = 0.20f)
-
 /** Standard uniform size for bottom navigation tab icons (equal across all 5 tabs). */
 val SonataTabIconSize: Dp = 22.dp
-
-/** Neutral dark obsidian palette for flat modal menus (zero Liquid Glass). */
-object SonataLunariaTokens {
-    val SheetTop = Color(0xFF161618)
-    val SheetMid = Color(0xFF101012)
-    val SheetBottom = Color(0xFF0A0A0C)
-    val CardSurface = Color(0xFF1C1C1E)
-    val CardSurfaceElevated = Color(0xFF242428)
-    val HairlineBorder = Color(0xFF2C2C2E)
-    val MoonAccent = Color.White
-    val TextPrimary = Color.White
-    val TextSecondary = Color(0xFF8E8E93)
-
-    val SheetGradient: Brush
-        get() = Brush.verticalGradient(
-            colors = listOf(SheetTop, SheetMid, SheetBottom),
-        )
-}
-
-/** Flat neutral gray palette for the full-screen Settings experience (zero Liquid Glass). */
-object SonataSettingsTokens {
-    val Background = Color(0xFF000000)
-    val SearchBar = Color(0xFF161618)
-    val Card = Color(0xFF161618)
-    val CardPressed = Color(0xFF202024)
-    val Hairline = Color(0xFF262629)
-    val TextPrimary = Color(0xFFFFFFFF)
-    val TextSecondary = Color(0xFF8E8E93)
-    val ToggleActive = Color(0xFF34C759)
-    val ToggleInactive = Color(0xFF39393D)
-}
 
 /**
  * Crisp Radio Waves `((•))` vector glyph matching the 24x24 optical grid used across
@@ -187,7 +143,6 @@ fun Modifier.sonataGlassSurface(
     val tokens = LocalLunariaColors.current
     val glassOn = LocalLiquidGlassEnabled.current && isGlassSupported()
     val reduceBlur = LocalReduceDynamicBlur.current
-    val baseTint = tintOverride ?: tokens.glassTint
 
     if (liveBackdrop && glassOn && !reduceBlur) {
         return liquidGlass(
@@ -217,27 +172,6 @@ fun SonataGlassCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
-        modifier = modifier.sonataGlassSurface(
-            shape = shape,
-            liveBackdrop = liveBackdrop,
-            tintOverride = tintOverride,
-            accentGlow = accentGlow,
-        ),
-        content = content,
-    )
-}
-
-/** Clean pill container applying [Modifier.sonataGlassSurface]. */
-@Composable
-fun SonataGlassPillBox(
-    modifier: Modifier = Modifier,
-    shape: CornerBasedShape = RoundedCornerShape(percent = 50),
-    liveBackdrop: Boolean = false,
-    tintOverride: Color? = null,
-    accentGlow: Boolean = false,
-    content: @Composable BoxScope.() -> Unit,
-) {
-    Box(
         modifier = modifier.sonataGlassSurface(
             shape = shape,
             liveBackdrop = liveBackdrop,

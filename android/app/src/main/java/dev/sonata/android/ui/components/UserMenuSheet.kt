@@ -61,6 +61,7 @@ import dev.sonata.android.LocalAppBackdrop
 import dev.sonata.android.LocalLiquidGlassEnabled
 import dev.sonata.android.LocalReduceDynamicBlur
 import dev.sonata.android.backdrop.Backdrop
+import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.ThemeMode
 import dev.sonata.android.isGlassSupported
@@ -96,6 +97,7 @@ fun UserMenuSheet(
     onToggleLiquidGlass: () -> Unit,
     onToggleAnimatedArt: () -> Unit,
     onCycleThemeMode: () -> Unit,
+    onSelectDesignTheme: (DesignTheme) -> Unit = {},
     onRefreshLibrary: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -155,7 +157,7 @@ fun UserMenuSheet(
                         .heightIn(max = 680.dp)
                         .shadow(24.dp, sheetShape, clip = false, ambientColor = tokens.glassShadowColor, spotColor = tokens.glassShadowColor)
                         .clip(sheetShape)
-                        .background(tokens.eclipseSurface.copy(alpha = 0.96f), sheetShape)
+                        .background(tokens.eclipseSurface.copy(alpha = 0.90f), sheetShape)
                         .border(0.75.dp, tokens.cardStroke, sheetShape)
                 }
 
@@ -258,7 +260,7 @@ fun UserMenuSheet(
                         }
 
                         val signInBg = tokens.petalLavender
-                        val signInFg = if (signInBg.luminance() > 0.5f) Color.Black else Color.White
+                        val signInFg = if (signInBg.luminance() > 0.5f) Color(0xFF111114) else Color.White
                         Box(
                             modifier = Modifier
                                 .clip(pillShape)
@@ -381,6 +383,31 @@ fun UserMenuSheet(
                                 active = true,
                                 onClick = onCycleThemeMode,
                                 modifier = Modifier.weight(1.25f),
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            val activeDesign = settings.resolvedDesignTheme()
+                            QuickTogglePill(
+                                label = strings.themeBasicName,
+                                active = activeDesign == DesignTheme.BASIC,
+                                onClick = { onSelectDesignTheme(DesignTheme.BASIC) },
+                                modifier = Modifier.weight(1f),
+                            )
+                            QuickTogglePill(
+                                label = strings.themeCrimsonShort,
+                                active = activeDesign == DesignTheme.CRIMSON_RELIQUARY,
+                                onClick = { onSelectDesignTheme(DesignTheme.CRIMSON_RELIQUARY) },
+                                modifier = Modifier.weight(1f),
+                            )
+                            QuickTogglePill(
+                                label = strings.themeMaterial3Short,
+                                active = activeDesign == DesignTheme.MATERIAL_3,
+                                onClick = { onSelectDesignTheme(DesignTheme.MATERIAL_3) },
+                                modifier = Modifier.weight(1f),
                             )
                         }
 

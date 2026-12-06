@@ -33,11 +33,15 @@ interface ConnectSecretStore {
     fun saveDeviceName(deviceId: String, deviceName: String) = Unit
     fun trustedDevices(): Map<String, String> =
         pairedDeviceIds().associateWith { getDeviceName(it).orEmpty() }
+
+    fun getCompanionDeviceId(): String? = null
+    fun setCompanionDeviceId(deviceId: String?) = Unit
 }
 
 class InMemoryConnectSecretStore : ConnectSecretStore {
     private val secrets = LinkedHashMap<String, String>()
     private val names = LinkedHashMap<String, String>()
+    private var companionDeviceId: String? = null
 
     @Synchronized
     override fun getSecret(deviceId: String): String? = secrets[deviceId]
@@ -53,6 +57,9 @@ class InMemoryConnectSecretStore : ConnectSecretStore {
     override fun removeSecret(deviceId: String) {
         secrets.remove(deviceId)
         names.remove(deviceId)
+        if (companionDeviceId == deviceId) {
+            companionDeviceId = null
+        }
     }
 
     @Synchronized
@@ -73,6 +80,14 @@ class InMemoryConnectSecretStore : ConnectSecretStore {
     @Synchronized
     override fun trustedDevices(): Map<String, String> =
         secrets.keys.associateWith { names[it].orEmpty() }
+
+    @Synchronized
+    override fun getCompanionDeviceId(): String? = companionDeviceId
+
+    @Synchronized
+    override fun setCompanionDeviceId(deviceId: String?) {
+        companionDeviceId = deviceId?.trim()?.takeIf { it.isNotEmpty() }
+    }
 }
 
 class SharedPrefsConnectSecretStore(
@@ -108,10 +123,13 @@ class SharedPrefsConnectSecretStore(
     @Synchronized
     override fun removeSecret(deviceId: String) {
         val cleanId = deviceId.trim()
-        prefs.edit()
+        val editor = prefs.edit()
             .remove(keyFor(cleanId))
             .remove(nameKeyFor(cleanId))
-            .apply()
+        if (prefs.getString(COMPANION_DEVICE_KEY, null)?.trim() == cleanId) {
+            editor.remove(COMPANION_DEVICE_KEY)
+        }
+        editor.apply()
     }
 
     @Synchronized
@@ -137,10 +155,27 @@ class SharedPrefsConnectSecretStore(
     override fun trustedDevices(): Map<String, String> =
         pairedDeviceIds().associateWith { getDeviceName(it).orEmpty() }
 
+    @Synchronized
+    override fun getCompanionDeviceId(): String? =
+        prefs.getString(COMPANION_DEVICE_KEY, null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    @Synchronized
+    override fun setCompanionDeviceId(deviceId: String?) {
+        val cleanId = deviceId?.trim()?.takeIf { it.isNotEmpty() }
+        val editor = prefs.edit()
+        if (cleanId == null) {
+            editor.remove(COMPANION_DEVICE_KEY)
+        } else {
+            editor.putString(COMPANION_DEVICE_KEY, cleanId)
+        }
+        editor.apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "sonata_connect_secrets"
         private const val KEY_PREFIX = "secret_"
         private const val NAME_PREFIX = "name_"
+        private const val COMPANION_DEVICE_KEY = "companion_device_id"
         private fun keyFor(deviceId: String): String = "$KEY_PREFIX$deviceId"
         private fun nameKeyFor(deviceId: String): String = "$NAME_PREFIX$deviceId"
     }
@@ -183,6 +218,10 @@ class ConnectController(
     private val pairPollIntervalMs: Long = PAIR_POLL_INTERVAL_MS,
     private val pairTimeoutMs: Long = PAIR_TIMEOUT_MS,
     private val statePollIntervalMs: Long = STATE_POLL_INTERVAL_MS,
+    private val localDeviceIdProvider: () -> String = { "" },
+    private val autoConnectCompanion: Boolean = false,
+    private val canAutoConnectCompanion: () -> Boolean = { true },
+    private val onCompanionAutoConnected: (() -> Unit)? = null,
 ) {
     private val _state = MutableStateFlow(
         ConnectUiState(
@@ -194,6 +233,9 @@ class ConnectController(
     private var discoveryObserverJob: Job? = null
     private var statePollJob: Job? = null
     private var pairingJob: Job? = null
+    private var companionAutoConnectJob: Job? = null
+    @Volatile private var companionManuallyDisconnected: Boolean = false
+    @Volatile private var lastCompanionAutoAttemptAtMs: Long = 0L
 
     init {
         scope.launch(ioDispatcher) {
@@ -207,8 +249,15 @@ class ConnectController(
             }
         }
         discoveryObserverJob = scope.launch {
-            client.discoveredDevices.collect { devices ->
-                // Passive recognition only: NEVER auto-connect when a trusted host appears on LAN.
+            client.discoveredDevices.collect { rawDevices ->
+                val localId = localDeviceIdProvider().trim()
+                val devices = if (localId.isNotEmpty()) {
+                    rawDevices.filterNot { it.deviceId == localId }
+                } else {
+                    rawDevices
+                }
+                // Passive recognition for ordinary trusted hosts; only an explicitly paired
+                // Phone↔Watch companion may auto-reconnect when `autoConnectCompanion` is enabled.
                 val pairedIds = _state.value.pairedDeviceIds
                 var namesUpdated = false
                 for (beacon in devices) {
@@ -234,8 +283,59 @@ class ConnectController(
                         trustedDeviceNames = updatedNames ?: current.trustedDeviceNames,
                     )
                 }
+                maybeAutoConnectCompanion(devices)
             }
         }
+    }
+
+    private fun maybeAutoConnectCompanion(devices: List<ConnectBeacon>) {
+        if (!autoConnectCompanion) return
+        val current = _state.value
+        if (!current.enabled || current.activePeer != null || companionManuallyDisconnected) return
+        if (!canAutoConnectCompanion()) return
+        if (companionAutoConnectJob?.isActive == true) return
+        val companionId = secretStore.getCompanionDeviceId() ?: return
+        val match = devices.firstOrNull { it.deviceId == companionId } ?: return
+        if (secretStore.getSecret(companionId).isNullOrBlank()) return
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastCompanionAutoAttemptAtMs < COMPANION_AUTO_RETRY_COOLDOWN_MS) return
+        lastCompanionAutoAttemptAtMs = nowMs
+        companionAutoConnectJob = scope.launch(ioDispatcher) {
+            if (connectToPaired(match)) {
+                onCompanionAutoConnected?.invoke()
+            }
+        }
+    }
+
+    fun registerTrustedPeer(
+        deviceId: String,
+        deviceName: String,
+        sharedSecret: String,
+        markAsCompanion: Boolean = false,
+    ) {
+        val cleanId = deviceId.trim()
+        val cleanSecret = sharedSecret.trim()
+        if (cleanId.isEmpty() || cleanSecret.isEmpty()) return
+        val cleanName = deviceName.trim().ifEmpty { SonataConnectClient.DEFAULT_DEVICE_NAME }
+        secretStore.saveSecret(cleanId, cleanSecret)
+        secretStore.saveDeviceName(cleanId, cleanName)
+        if (markAsCompanion) {
+            secretStore.setCompanionDeviceId(cleanId)
+            companionManuallyDisconnected = false
+            lastCompanionAutoAttemptAtMs = 0L
+        }
+        _state.update {
+            it.copy(
+                pairedDeviceIds = secretStore.pairedDeviceIds(),
+                trustedDeviceNames = secretStore.trustedDevices(),
+                pairingError = null,
+            )
+        }
+    }
+
+    fun hasCompanionDevice(): Boolean {
+        val id = secretStore.getCompanionDeviceId() ?: return false
+        return !secretStore.getSecret(id).isNullOrBlank()
     }
 
     fun setEnabled(enabled: Boolean) {
@@ -530,6 +630,9 @@ class ConnectController(
         return stateResult.fold(
             onSuccess = { snapshot ->
                 secretStore.saveDeviceName(beacon.deviceId, beacon.deviceName)
+                if (beacon.deviceId == secretStore.getCompanionDeviceId()) {
+                    companionManuallyDisconnected = false
+                }
                 _state.update {
                     it.copy(
                         activePeer = beacon,
@@ -553,7 +656,12 @@ class ConnectController(
         )
     }
 
-    fun disconnect() {
+    fun disconnect(userInitiated: Boolean = true) {
+        if (userInitiated && _state.value.activePeer?.deviceId == secretStore.getCompanionDeviceId()) {
+            companionManuallyDisconnected = true
+        }
+        companionAutoConnectJob?.cancel()
+        companionAutoConnectJob = null
         statePollJob?.cancel()
         statePollJob = null
         _state.update {
@@ -661,11 +769,13 @@ class ConnectController(
     private fun startPollingPeer(beacon: ConnectBeacon, secret: String) {
         statePollJob?.cancel()
         statePollJob = scope.launch(ioDispatcher) {
+            var consecutiveFailures = 0
             while (isActive && _state.value.activePeer?.deviceId == beacon.deviceId) {
                 delay(statePollIntervalMs)
                 if (_state.value.activePeer?.deviceId != beacon.deviceId) break
                 val poll = client.fetchState(beacon.baseUrl(), secret)
                 poll.onSuccess { snapshot ->
+                    consecutiveFailures = 0
                     _state.update { current ->
                         if (current.activePeer?.deviceId == beacon.deviceId) {
                             current.copy(remoteState = snapshot)
@@ -678,12 +788,19 @@ class ConnectController(
                         revokeLocalTrust(beacon.deviceId)
                         return@launch
                     }
+                    consecutiveFailures += 1
+                    if (consecutiveFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
+                        disconnect(userInitiated = false)
+                        return@launch
+                    }
                 }
             }
         }
     }
 
     fun close() {
+        companionAutoConnectJob?.cancel()
+        companionAutoConnectJob = null
         pairingJob?.cancel()
         pairingJob = null
         statePollJob?.cancel()
@@ -697,6 +814,8 @@ class ConnectController(
         private const val STATE_POLL_INTERVAL_MS = 1_500L
         private const val PAIR_POLL_INTERVAL_MS = 600L
         private const val PAIR_TIMEOUT_MS = 60_000L
+        private const val COMPANION_AUTO_RETRY_COOLDOWN_MS = 5_000L
+        private const val MAX_CONSECUTIVE_POLL_FAILURES = 4
     }
 }
 

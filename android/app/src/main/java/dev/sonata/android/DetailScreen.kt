@@ -74,17 +74,26 @@ import dev.sonata.android.ui.SHELF_CARD_WIDTH
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.sonataThemeAccent
 import dev.sonata.android.ui.SonataShimmerHost
+import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.ui.themes.crimson.CrimsonDetailScreen
+import dev.sonata.android.ui.themes.material3.Material3DetailScreen
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.detailSkeleton
 import dev.sonata.android.ui.rememberArtworkPalette
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberLayoutBoundsHolder
-import dev.sonata.android.ui.components.SonataSplitHeroHeader
 import dev.sonata.android.viewmodel.CollectionDetailUiState
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidTrack
 
+
+enum class DetailTrackSortOrder {
+    DEFAULT,
+    DATE_ADDED,
+    TITLE_ASC,
+    TITLE_DESC,
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -319,12 +328,15 @@ internal fun VideoShelfCard(
     isPlaying: Boolean,
     onClick: () -> Unit,
     onLongClick: ((Rect?) -> Unit)? = null,
-    modifier: Modifier = Modifier.width(248.dp),
+    squareThumbnails: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     val haptics = LocalHapticFeedback.current
     val cardBounds = rememberLayoutBoundsHolder()
     Column(
-        modifier = modifier
+        modifier = Modifier
+            .width(if (squareThumbnails) 150.dp else 248.dp)
+            .then(modifier)
             .onGloballyPositioned { cardBounds.coordinates = it }
             .combinedClickable(
                 onClick = onClick,
@@ -339,16 +351,15 @@ internal fun VideoShelfCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 9f)
+                .aspectRatio(if (squareThumbnails) 1f else 16f / 9f)
                 .clip(LocalLunariaColors.current.cardShape)
                 .background(LocalLunariaColors.current.eclipseCard)
                 .border(0.75.dp, LocalLunariaColors.current.cardStroke, LocalLunariaColors.current.cardShape),
             contentAlignment = Alignment.Center,
         ) {
-            val videoThumbRequest = rememberArtworkRequest(card.thumbnailUrl, 480, 270)
-            if (videoThumbRequest != null) {
+            if (!card.thumbnailUrl.isNullOrBlank()) {
                 AsyncImage(
-                    model = videoThumbRequest,
+                    model = card.thumbnailUrl,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -370,11 +381,11 @@ internal fun VideoShelfCard(
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         Text(
             text = card.title,
             style = MaterialTheme.typography.titleSmall.copy(
-                fontSize = 14.sp,
+                fontSize = 14.5.sp,
                 fontWeight = FontWeight.Medium,
             ),
             color = MaterialTheme.colorScheme.onBackground,
@@ -408,6 +419,8 @@ internal fun DetailScreen(
     isReordering: Boolean = false,
     fullScreenDetailCover: Boolean = false,
     artworkTintedPages: Boolean = true,
+    searchQuery: String = "",
+    sortOrder: DetailTrackSortOrder = DetailTrackSortOrder.DEFAULT,
     onPlayTrack: (AndroidTrack) -> Unit,
     onTrackOptions: (AndroidTrack, Rect?) -> Unit = { _, _ -> },
     onTrackLongClick: (AndroidTrack, Int, Rect?) -> Unit = { _, _, _ -> },
@@ -421,11 +434,92 @@ internal fun DetailScreen(
     onExitReordering: () -> Unit = {},
 ) {
     val themeTokens = LocalLunariaColors.current
+    when (themeTokens.designTheme) {
+        DesignTheme.CRIMSON_RELIQUARY -> {
+            CrimsonDetailScreen(
+                detailState = detailState,
+                activeTrackId = activeTrackId,
+                isPlaying = isPlaying,
+                listState = listState,
+                contentPadding = contentPadding,
+                isDownloading = isDownloading,
+                isSynced = isSynced,
+                allDownloaded = allDownloaded,
+                isPlaylistShuffleEnabled = isPlaylistShuffleEnabled,
+                isReordering = isReordering,
+                onPlayTrack = onPlayTrack,
+                onTrackOptions = onTrackOptions,
+                onTrackLongClick = onTrackLongClick,
+                onPlayAll = onPlayAll,
+                onTogglePlaylistShuffle = onTogglePlaylistShuffle,
+                onDownloadAll = onDownloadAll,
+                onMoreOptions = onMoreOptions,
+                onOpenArtist = onOpenArtist,
+                onMoveTrack = onMoveTrack,
+                onRemoveTrack = onRemoveTrack,
+                onExitReordering = onExitReordering,
+                modifier = modifier,
+            )
+            return
+        }
+        DesignTheme.MATERIAL_3 -> {
+            Material3DetailScreen(
+                detailState = detailState,
+                activeTrackId = activeTrackId,
+                isPlaying = isPlaying,
+                listState = listState,
+                contentPadding = contentPadding,
+                isDownloading = isDownloading,
+                isSynced = isSynced,
+                allDownloaded = allDownloaded,
+                isPlaylistShuffleEnabled = isPlaylistShuffleEnabled,
+                isReordering = isReordering,
+                onPlayTrack = onPlayTrack,
+                onTrackOptions = onTrackOptions,
+                onTrackLongClick = onTrackLongClick,
+                onPlayAll = onPlayAll,
+                onTogglePlaylistShuffle = onTogglePlaylistShuffle,
+                onDownloadAll = onDownloadAll,
+                onMoreOptions = onMoreOptions,
+                onOpenArtist = onOpenArtist,
+                onMoveTrack = onMoveTrack,
+                onRemoveTrack = onRemoveTrack,
+                onExitReordering = onExitReordering,
+                modifier = modifier,
+            )
+            return
+        }
+        DesignTheme.BASIC -> Unit
+    }
     LaunchedEffect(isReordering, detailState.loading, detailState.collectionTracks.isEmpty()) {
         if (isReordering && !detailState.loading && detailState.collectionTracks.isEmpty()) {
             onExitReordering()
         }
     }
+    val displayedTracks = remember(detailState.collectionTracks, searchQuery, sortOrder) {
+        val q = searchQuery.trim().lowercase(java.util.Locale.ROOT)
+        val filtered = if (q.isEmpty()) {
+            detailState.collectionTracks
+        } else {
+            detailState.collectionTracks.filter {
+                it.title.lowercase(java.util.Locale.ROOT).contains(q) ||
+                    it.artist.lowercase(java.util.Locale.ROOT).contains(q)
+            }
+        }
+        when (sortOrder) {
+            DetailTrackSortOrder.DEFAULT -> filtered
+            DetailTrackSortOrder.DATE_ADDED -> filtered.asReversed()
+            DetailTrackSortOrder.TITLE_ASC -> filtered.sortedBy { it.title.lowercase(java.util.Locale.ROOT) }
+            DetailTrackSortOrder.TITLE_DESC -> filtered.sortedByDescending { it.title.lowercase(java.util.Locale.ROOT) }
+        }
+    }
+    val collageCoverUrls = remember(detailState.collectionTracks) {
+        detailState.collectionTracks.mapNotNull { it.thumbnailUrl?.takeIf(String::isNotBlank) }.distinct().take(4)
+    }
+    val effectiveReordering = isReordering &&
+        onMoveTrack != null &&
+        sortOrder == DetailTrackSortOrder.DEFAULT &&
+        searchQuery.isBlank()
     val useArtworkTint = artworkTintedPages && !themeTokens.isBasic
     val rawPalette = rememberArtworkPalette(
         artworkUrl = if (useArtworkTint) detailState.collectionCoverUrl else null,
@@ -524,52 +618,29 @@ internal fun DetailScreen(
                             detailState.collectionKindLabel != "Offline Library" &&
                             detailState.collectionKindLabel != strings.offlineLibrary
                     }
-                    if (themeTokens.isBasic) {
-                        dev.sonata.android.ui.screens.BasicDetailHeroHeader(
-                            title = detailState.collectionTitle.orEmpty(),
-                            subtitle = detailState.collectionSubtitle,
-                            kindLabel = detailState.collectionKindLabel,
-                            year = detailState.collectionYear,
-                            trackCount = detailState.collectionTracks.size,
-                            artworkUrl = detailState.collectionCoverUrl,
-                            topInset = detailTopInset,
-                            onPlayAll = onPlayAll,
-                            isShuffleEnabled = isPlaylistShuffleEnabled,
-                            onToggleShuffle = onTogglePlaylistShuffle,
-                            onDownloadAll = onDownloadAll?.takeIf { detailState.collectionTracks.isNotEmpty() || isSynced || isDownloading },
-                            isDownloading = isDownloading,
-                            isSynced = isSynced,
-                            allDownloaded = allDownloaded,
-                            onMoreOptions = onMoreOptions,
-                            onOpenArtist = subtitleArtist?.let { artist -> { onOpenArtist?.invoke(artist) } },
-                            fullScreenDetailCover = fullScreenDetailCover,
-                        )
-                    } else {
-                        SonataSplitHeroHeader(
-                            title = detailState.collectionTitle.orEmpty(),
-                            subtitle = detailState.collectionSubtitle,
-                            kindLabel = detailState.collectionKindLabel,
-                            year = detailState.collectionYear,
-                            trackCount = detailState.collectionTracks.size,
-                            artworkUrl = detailState.collectionCoverUrl,
-                            accentColor = palette.accent,
-                            contentColor = palette.onBackground,
-                            washColor = palette.wash,
-                            topInset = detailTopInset,
-                            onPlayAll = onPlayAll,
-                            isShuffleEnabled = isPlaylistShuffleEnabled,
-                            onToggleShuffle = onTogglePlaylistShuffle,
-                            onDownloadAll = onDownloadAll?.takeIf { detailState.collectionTracks.isNotEmpty() || isSynced || isDownloading },
-                            isDownloading = isDownloading,
-                            isSynced = isSynced,
-                            allDownloaded = allDownloaded,
-                            onMoreOptions = onMoreOptions,
-                            onOpenArtist = subtitleArtist?.let { artist -> { onOpenArtist?.invoke(artist) } },
-                        )
-                    }
+                    dev.sonata.android.ui.screens.BasicDetailHeroHeader(
+                        title = detailState.collectionTitle.orEmpty(),
+                        subtitle = detailState.collectionSubtitle,
+                        kindLabel = detailState.collectionKindLabel,
+                        year = detailState.collectionYear,
+                        trackCount = detailState.collectionTracks.size,
+                        artworkUrl = detailState.collectionCoverUrl,
+                        topInset = detailTopInset,
+                        onPlayAll = onPlayAll,
+                        isShuffleEnabled = isPlaylistShuffleEnabled,
+                        onToggleShuffle = onTogglePlaylistShuffle,
+                        onDownloadAll = onDownloadAll?.takeIf { detailState.collectionTracks.isNotEmpty() || isSynced || isDownloading },
+                        isDownloading = isDownloading,
+                        isSynced = isSynced,
+                        allDownloaded = allDownloaded,
+                        onMoreOptions = onMoreOptions,
+                        onOpenArtist = subtitleArtist?.let { artist -> { onOpenArtist?.invoke(artist) } },
+                        fullScreenDetailCover = fullScreenDetailCover,
+                        collageCoverUrls = collageCoverUrls,
+                    )
                 }
 
-                if (isReordering && onMoveTrack != null && detailState.collectionTracks.isNotEmpty()) {
+                if (effectiveReordering && detailState.collectionTracks.isNotEmpty()) {
                     item(key = "detail_reorder_banner", contentType = "reorder_banner") {
                         val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
                         Row(
@@ -647,34 +718,34 @@ internal fun DetailScreen(
                         }
                     }
                 } else {
-                    val stableTrackKeys = buildList(detailState.collectionTracks.size) {
-                        val seen = HashMap<String, Int>(detailState.collectionTracks.size)
-                        for (t in detailState.collectionTracks) {
+                    val stableTrackKeys = buildList(displayedTracks.size) {
+                        val seen = HashMap<String, Int>(displayedTracks.size)
+                        for (t in displayedTracks) {
                             val occ = seen.getOrDefault(t.id, 0)
                             seen[t.id] = occ + 1
                             add(if (occ == 0) t.id else "${t.id}#$occ")
                         }
                     }
                     itemsIndexed(
-                        items = detailState.collectionTracks,
+                        items = displayedTracks,
                         key = { idx, _ -> stableTrackKeys[idx] },
-                        contentType = { _, _ -> if (isReordering) "detail_track_reorder" else "detail_track" },
+                        contentType = { _, _ -> if (effectiveReordering) "detail_track_reorder" else "detail_track" },
                     ) { idx, track ->
                         val activeId = activeTrackId
                         val current = activeId != null && track.id == activeId
-                        if (isReordering && onMoveTrack != null) {
+                        if (effectiveReordering) {
                             ReorderableDetailTrackRow(
                                 stableKey = stableTrackKeys[idx],
                                 track = track,
                                 index = idx,
-                                totalCount = detailState.collectionTracks.size,
+                                totalCount = displayedTracks.size,
                                 isCurrent = current,
                                 accentColor = palette.accent,
                                 primaryInk = if (themeTokens.isDark) Color.White else MaterialTheme.colorScheme.onBackground,
                                 secondaryInk = if (themeTokens.isDark) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant,
                                 dividerColor = palette.divider,
-                                showDivider = themeTokens.isMoonflower || themeTokens.isBasic,
-                                onMove = onMoveTrack,
+                                showDivider = themeTokens.isBasic,
+                                onMove = onMoveTrack!!,
                                 onRemove = onRemoveTrack?.let { remove -> { remove(track) } },
                             )
                         } else {
@@ -690,9 +761,9 @@ internal fun DetailScreen(
                                     onOptionsClick = { bounds -> onTrackOptions(track, bounds) },
                                     onLongClick = { bounds -> onTrackLongClick(track, idx + 1, bounds) },
                                 )
-                                if (themeTokens.isMoonflower || themeTokens.isBasic) {
+                                if (themeTokens.isBasic) {
                                     HorizontalDivider(
-                                        color = palette.divider,
+                                        color = palette.divider.copy(alpha = 0.45f),
                                         thickness = 0.5.dp,
                                         modifier = Modifier.padding(start = 84.dp),
                                     )
@@ -739,7 +810,7 @@ internal fun DetailScreen(
 }
 
 @Composable
-private fun ReorderableDetailTrackRow(
+internal fun ReorderableDetailTrackRow(
     stableKey: String,
     track: AndroidTrack,
     index: Int,

@@ -684,13 +684,7 @@ private fun ShareTargetArtworkVisual(
             }
         }
         is SonataShareTarget.Collection -> {
-            val coverShape = RoundedCornerShape(
-                when {
-                    theme.isMoonflower -> 20.dp
-                    theme.isBasic -> 12.dp
-                    else -> 14.dp
-                },
-            )
+            val coverShape = RoundedCornerShape(if (theme.isBasic) 12.dp else 14.dp)
             Box(
                 modifier = Modifier.size(width = artSize + 36.dp, height = artSize + 14.dp),
                 contentAlignment = Alignment.Center,
@@ -754,13 +748,7 @@ private fun ShareTargetArtworkVisual(
             }
         }
         is SonataShareTarget.Track -> {
-            val coverShape = RoundedCornerShape(
-                when {
-                    theme.isMoonflower -> 22.dp
-                    theme.isBasic -> 14.dp
-                    else -> 16.dp
-                },
-            )
+            val coverShape = RoundedCornerShape(if (theme.isBasic) 14.dp else 16.dp)
             Box(
                 modifier = Modifier
                     .size(artSize)
@@ -936,7 +924,7 @@ private fun renderShareCardPngBitmap(
         val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 2.5f
-            color = Color.White.copy(alpha = if (theme.isMoonflower) 0.12f else 0.14f).toArgb()
+            color = Color.White.copy(alpha = 0.14f).toArgb()
         }
         canvas.drawCircle(w * 0.5f, h * 0.38f, w * 0.39f, ringPaint)
     }
@@ -1011,11 +999,7 @@ private fun renderShareCardPngBitmap(
             )
         }
         is SonataShareTarget.Collection -> {
-            val coverCorner = when {
-                theme.isMoonflower -> 54f
-                theme.isBasic -> 34f
-                else -> 40f
-            }
+            val coverCorner = if (theme.isBasic) 34f else 40f
             val leftOffset = if (target.isAlbum) -34f else 0f
             if (target.isAlbum) {
                 val discR = artSize * 0.44f
@@ -1066,11 +1050,7 @@ private fun renderShareCardPngBitmap(
             )
         }
         is SonataShareTarget.Track -> {
-            val coverCorner = when {
-                theme.isMoonflower -> 58f
-                theme.isBasic -> 36f
-                else -> 42f
-            }
+            val coverCorner = if (theme.isBasic) 36f else 42f
             val rect = RectF(
                 w / 2f - artSize / 2f,
                 centerY - artSize / 2f,

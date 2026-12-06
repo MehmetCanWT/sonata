@@ -69,7 +69,10 @@ import dev.sonata.android.ui.PillSegmentedControl
 import dev.sonata.android.ui.ROW_ART_PX
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.sonataThemeAccent
+import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.ui.themes.crimson.CrimsonSearchScreen
+import dev.sonata.android.ui.themes.material3.Material3SearchScreen
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberLayoutBoundsHolder
@@ -103,6 +106,55 @@ internal fun SearchTabContent(
     onOpenPlaylist: (AndroidPlaylist) -> Unit,
     onOpenAlbumOrPlaylist: (String, String, String?, String?, String?) -> Unit = { _, _, _, _, _ -> },
 ) {
+    when (LocalLunariaColors.current.designTheme) {
+        DesignTheme.CRIMSON_RELIQUARY -> {
+            CrimsonSearchScreen(
+                searchState = searchState,
+                homeState = homeState,
+                libraryState = libraryState,
+                serversState = serversState,
+                activeTrackId = activeTrackId,
+                isPlaying = isPlaying,
+                listState = listState,
+                contentPadding = contentPadding,
+                appLanguage = appLanguage,
+                onSearchQuery = onSearchQuery,
+                onRemoveRecentSearch = onRemoveRecentSearch,
+                onClearRecentSearches = onClearRecentSearches,
+                onPlayTrack = onPlayTrack,
+                onTrackOptions = onTrackOptions,
+                onTrackLongClick = onTrackLongClick,
+                onOpenPlaylist = onOpenPlaylist,
+                onOpenAlbumOrPlaylist = onOpenAlbumOrPlaylist,
+                modifier = modifier,
+            )
+            return
+        }
+        DesignTheme.MATERIAL_3 -> {
+            Material3SearchScreen(
+                searchState = searchState,
+                homeState = homeState,
+                libraryState = libraryState,
+                serversState = serversState,
+                activeTrackId = activeTrackId,
+                isPlaying = isPlaying,
+                listState = listState,
+                contentPadding = contentPadding,
+                appLanguage = appLanguage,
+                onSearchQuery = onSearchQuery,
+                onRemoveRecentSearch = onRemoveRecentSearch,
+                onClearRecentSearches = onClearRecentSearches,
+                onPlayTrack = onPlayTrack,
+                onTrackOptions = onTrackOptions,
+                onTrackLongClick = onTrackLongClick,
+                onOpenPlaylist = onOpenPlaylist,
+                onOpenAlbumOrPlaylist = onOpenAlbumOrPlaylist,
+                modifier = modifier,
+            )
+            return
+        }
+        DesignTheme.BASIC -> Unit
+    }
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val recentCols = when {
         screenWidthDp >= 900 -> 6

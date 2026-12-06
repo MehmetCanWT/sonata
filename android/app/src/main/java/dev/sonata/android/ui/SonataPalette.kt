@@ -190,9 +190,7 @@ import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.lightweightLiquidGlass
 import dev.sonata.android.ui.components.SonataMoodAnimatedArt
 import dev.sonata.android.ui.player.CardCanvasSurface
-import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.LocalLunariaColors
-import dev.sonata.android.ui.theme.LunariaColors
 import dev.sonata.android.ui.theme.SonataAppFontFamily
 import dev.sonata.android.ui.theme.lunariaColorScheme
 import dev.sonata.android.ui.theme.lunariaTokens
@@ -335,12 +333,12 @@ fun rememberArtworkPalette(
         seed = extracted
     }
 
-    val target = remember(seed, dark, scheme, tokens.isBasic) {
+    val target = remember(seed, dark, scheme, tokens.isBasic, tokens.onSurfacePrimary) {
         seed?.toPalette(dark) ?: ArtworkPalette(
             background = scheme.background,
             wash = scheme.background,
             elevated = scheme.surfaceVariant,
-            accent = if (tokens.isBasic) BasicPalette.AccentRed else SonataAccent,
+            accent = if (tokens.isBasic) tokens.onSurfacePrimary else SonataAccent,
             onBackground = scheme.onBackground,
             onBackgroundVariant = scheme.onSurfaceVariant,
             divider = scheme.outline,
@@ -501,12 +499,12 @@ private fun ArtworkSeed.toPalette(dark: Boolean): ArtworkPalette = if (dark) {
             saturation = { adaptedChromaticSaturation(it, 0.55f, 1f) },
             lightness = { it.coerceIn(0.30f, 0.44f) },
         ),
-        onBackground = Color.Black,
+        onBackground = Color(0xFF111114),
         onBackgroundVariant = dominant.withHsl(
             saturation = { adaptedChromaticSaturation(it, 0.22f, 0.55f) },
             lightness = { 0.34f },
         ),
-        divider = Color.Black.copy(alpha = 0.10f),
+        divider = Color(0xFF111114).copy(alpha = 0.10f),
         meshColors = meshColors,
     )
 }
@@ -527,8 +525,8 @@ private val MeshSmoothAlphaSteps = FloatArray(FADE_CURVE_STOPS + 1) { i ->
 }
 private val MeshReadabilityScrim = Brush.verticalGradient(
     colors = listOf(
-        Color.Black.copy(alpha = 0.10f),
-        Color.Black.copy(alpha = 0.38f),
+        Color(0xFF0A0A0E).copy(alpha = 0.10f),
+        Color(0xFF0A0A0E).copy(alpha = 0.38f),
     ),
 )
 
@@ -668,9 +666,9 @@ fun MeshGradientBackground(
 private val FullArtworkBlurCache = LruCache<String, ImageBitmap>(8)
 private val FullArtworkBackdropFallback = Color(0xFF121212)
 private val FullArtworkScrim = Brush.verticalGradient(
-    0f to Color.Black.copy(alpha = 0.34f),
-    0.55f to Color.Black.copy(alpha = 0.48f),
-    1f to Color.Black.copy(alpha = 0.64f),
+    0f to Color(0xFF0A0A0E).copy(alpha = 0.34f),
+    0.55f to Color(0xFF0A0A0E).copy(alpha = 0.48f),
+    1f to Color(0xFF0A0A0E).copy(alpha = 0.64f),
 )
 
 @Composable

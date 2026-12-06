@@ -39,3 +39,9 @@
 # ONNX Runtime Android (Automix)
 -keep class ai.onnxruntime.** { *; }
 -dontwarn ai.onnxruntime.**
+
+# GMS flavor Cast OptionsProvider & Play Services / MediaRouter
+-keep class dev.sonata.android.gms.SonataCastOptionsProvider { *; }
+-keep class * implements com.google.android.gms.cast.framework.OptionsProvider { *; }
+-dontwarn com.google.android.gms.**
+-dontwarn androidx.mediarouter.**

@@ -5,14 +5,21 @@ import dev.sonata.android.data.AudioQualityTier
 import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.data.DownloadQualityTier
 import dev.sonata.android.data.DownloadStorageLocation
+import dev.sonata.android.data.LyricFontRepository
+import dev.sonata.android.data.LyricFontSource
 import dev.sonata.android.data.PlayerBackdropMode
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.ThemeMode
 import dev.sonata.android.ui.theme.BasicDarkTokens
 import dev.sonata.android.ui.theme.BasicLightTokens
+import dev.sonata.android.ui.theme.BasicPalette
+import dev.sonata.android.ui.theme.SonataAppFontFamily
 import dev.sonata.android.ui.theme.lunariaColorScheme
 import dev.sonata.android.ui.theme.lunariaTokens
+import kotlinx.coroutines.runBlocking
+import java.nio.file.Files
+import androidx.compose.ui.text.font.FontFamily
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -135,9 +142,12 @@ class SonataThemeAndPreferencesTest {
         assertEquals(BasicLightTokens, lunariaTokens(darkTheme = false, amoled = false, designTheme = DesignTheme.BASIC))
         assertEquals(BasicDarkTokens, lunariaTokens(darkTheme = true, amoled = false, designTheme = DesignTheme.BASIC))
         assertEquals(BasicDarkTokens, lunariaTokens(darkTheme = true, amoled = true, designTheme = DesignTheme.BASIC))
-        assertEquals(Color.Black, BasicDarkTokens.eclipseBase)
+        assertEquals(BasicPalette.DarkBackground, BasicDarkTokens.eclipseBase)
         assertEquals(Color.White, BasicLightTokens.eclipseBase)
-        assertEquals(Color.Black, lunariaColorScheme(darkTheme = true, amoled = false, designTheme = DesignTheme.BASIC).background)
+        val basicDarkScheme = lunariaColorScheme(darkTheme = true, amoled = false, designTheme = DesignTheme.BASIC)
+        assertEquals(BasicPalette.DarkBackground, basicDarkScheme.background)
+        assertEquals(Color.White, basicDarkScheme.primary)
+        assertEquals(BasicPalette.DestructiveCoral, BasicDarkTokens.destructive)
         assertEquals(Color.White, lunariaColorScheme(darkTheme = false, amoled = false, designTheme = DesignTheme.BASIC).background)
 
         // Crystal-clear neutral Liquid Glass (zero pink/purple tint) in both Light & Dark.
@@ -154,7 +164,12 @@ class SonataThemeAndPreferencesTest {
     @Test
     fun backupJsonExcludesAllSessionCookiesAndCredentials() {
         val json = SonataPreferences.formatBackupJson(
-            current = SonataSettingsState(jioSaavnEnabled = true),
+            current = SonataSettingsState(
+                onboardingCompleted = true,
+                userDisplayName = "Alex",
+                lyricFontId = "inter",
+                jioSaavnEnabled = true,
+            ),
             offsets = mapOf("vid_123" to 250L),
             exportedAtMs = 1_700_000_000_000L,
         )
@@ -182,9 +197,9 @@ class SonataThemeAndPreferencesTest {
         assertEquals(BasicDarkTokens, lunariaTokens(darkTheme = true, amoled = false, designTheme = DesignTheme.BASIC))
         assertEquals(BasicLightTokens, lunariaTokens(darkTheme = false, amoled = false, designTheme = DesignTheme.BASIC))
         assertTrue(BasicDarkTokens.isBasic)
-        assertFalse(BasicDarkTokens.isViolet)
-        assertFalse(BasicDarkTokens.isMoonflower)
-        assertEquals(Color.Black, BasicDarkTokens.eclipseBase)
+        assertFalse(BasicDarkTokens.isCrimsonReliquary)
+        assertFalse(BasicDarkTokens.isMaterial3)
+        assertEquals(BasicPalette.DarkBackground, BasicDarkTokens.eclipseBase)
         assertEquals(Color.White, BasicLightTokens.eclipseBase)
 
         val basicDark = SonataSettingsState(themeMode = ThemeMode.DARK)
@@ -399,5 +414,180 @@ class SonataThemeAndPreferencesTest {
         val parsed = SonataPreferences.parseBackupJson(backup)
         assertTrue(parsed != null)
         assertEquals(ids, parsed!!.first.shuffledPlaylistIds)
+    }
+
+    @Test
+    fun designThemeSelectionPersistsAndSanitizesAcrossAllThreeThemes() {
+        for (theme in DesignTheme.entries) {
+            val state = SonataSettingsState(designTheme = theme)
+            assertEquals(theme, state.resolvedDesignTheme())
+            val sanitized = SonataPreferences.sanitize(state)
+            assertEquals(theme, sanitized.designTheme)
+            assertEquals(theme, sanitized.resolvedDesignTheme())
+
+            val backup = SonataPreferences.formatBackupJson(sanitized, emptyMap(), 1_700_000_000_000L)
+            val parsed = SonataPreferences.parseBackupJson(backup)
+            assertTrue(parsed != null)
+            assertEquals(theme, parsed!!.first.designTheme)
+        }
+    }
+
+    @Test
+    fun materialDynamicColorDefaultsTrueAndRoundtripsInBackupJson() {
+        val defaults = SonataSettingsState()
+        assertTrue(defaults.materialDynamicColor)
+
+        val disabled = defaults.copy(
+            designTheme = DesignTheme.MATERIAL_3,
+            materialDynamicColor = false,
+        )
+        val backup = SonataPreferences.formatBackupJson(disabled, emptyMap(), 1_700_000_000_000L)
+        assertTrue(backup.contains("\"material_dynamic_color\": false"))
+        val parsed = SonataPreferences.parseBackupJson(backup)
+        assertTrue(parsed != null)
+        assertFalse(parsed!!.first.materialDynamicColor)
+        assertEquals(DesignTheme.MATERIAL_3, parsed.first.designTheme)
+    }
+
+    @Test
+    fun crimsonReliquaryAndMaterial3ProduceDistinctLightAndDarkTokensAndColorSchemes() {
+        val basicDark = lunariaTokens(darkTheme = true, designTheme = DesignTheme.BASIC)
+        val crimsonDark = lunariaTokens(darkTheme = true, designTheme = DesignTheme.CRIMSON_RELIQUARY)
+        val crimsonLight = lunariaTokens(darkTheme = false, designTheme = DesignTheme.CRIMSON_RELIQUARY)
+        val m3Dark = lunariaTokens(darkTheme = true, designTheme = DesignTheme.MATERIAL_3)
+        val m3Light = lunariaTokens(darkTheme = false, designTheme = DesignTheme.MATERIAL_3)
+
+        assertTrue(basicDark.isBasic && !basicDark.isCrimsonReliquary && !basicDark.isMaterial3)
+        assertTrue(crimsonDark.isCrimsonReliquary && !crimsonDark.isBasic && !crimsonDark.isMaterial3)
+        assertTrue(m3Dark.isMaterial3 && !m3Dark.isBasic && !m3Dark.isCrimsonReliquary)
+
+        assertTrue(crimsonDark.isDark)
+        assertFalse(crimsonLight.isDark)
+        assertTrue(m3Dark.isDark)
+        assertFalse(m3Light.isDark)
+
+        assertTrue(basicDark.eclipseBase != crimsonDark.eclipseBase)
+        assertTrue(crimsonDark.eclipseBase != m3Dark.eclipseBase)
+        assertTrue(crimsonDark.petalLavender != m3Dark.petalLavender)
+        assertTrue(crimsonLight.eclipseBase != m3Light.eclipseBase)
+
+        val crimsonSchemeDark = lunariaColorScheme(darkTheme = true, designTheme = DesignTheme.CRIMSON_RELIQUARY)
+        val crimsonSchemeLight = lunariaColorScheme(darkTheme = false, designTheme = DesignTheme.CRIMSON_RELIQUARY)
+        val m3SchemeDark = lunariaColorScheme(darkTheme = true, designTheme = DesignTheme.MATERIAL_3)
+        assertTrue(crimsonSchemeDark.background != crimsonSchemeLight.background)
+        assertTrue(crimsonSchemeDark.primary != m3SchemeDark.primary)
+    }
+
+    @Test
+    fun onboardingAndLyricFontPreferencesSanitizeAndRoundtripInBackupJson() {
+        val defaults = SonataSettingsState()
+        assertFalse(defaults.onboardingCompleted)
+        assertEquals("", defaults.userDisplayName)
+        assertEquals("system", defaults.lyricFontId)
+
+        val dirty = defaults.copy(
+            onboardingCompleted = true,
+            userDisplayName = "  Alex\u0000 " + "x".repeat(64),
+            lyricFontId = "   ",
+        )
+        val clean = SonataPreferences.sanitize(dirty)
+        assertTrue(clean.onboardingCompleted)
+        assertEquals(SonataPreferences.MAX_USER_DISPLAY_NAME_LENGTH, clean.userDisplayName.length)
+        assertFalse(clean.userDisplayName.contains('\u0000'))
+        assertEquals(SonataPreferences.DEFAULT_LYRIC_FONT_ID, clean.lyricFontId)
+
+        val configured = defaults.copy(
+            onboardingCompleted = true,
+            userDisplayName = "Test Listener",
+            lyricFontId = "playfair_display",
+        )
+        val backup = SonataPreferences.formatBackupJson(configured, emptyMap(), 1_700_000_000_000L)
+        assertTrue(backup.contains("\"onboarding_completed\": true"))
+        assertTrue(backup.contains("\"user_display_name\": \"Test Listener\""))
+        assertTrue(backup.contains("\"lyric_font_id\": \"playfair_display\""))
+
+        val parsed = SonataPreferences.parseBackupJson(backup)
+        assertTrue(parsed != null)
+        assertTrue(parsed!!.first.onboardingCompleted)
+        assertEquals("Test Listener", parsed.first.userDisplayName)
+        assertEquals("playfair_display", parsed.first.lyricFontId)
+    }
+
+    @Test
+    fun lyricFontRepositoryCatalogCss2ParserAndLocalStorageLifecycleWork() = runBlocking {
+        val catalog = LyricFontRepository.CURATED_GOOGLE_FONTS
+        assertTrue(catalog.size >= 24)
+        assertEquals(catalog.size, catalog.map { it.id }.toSet().size)
+        assertTrue(catalog.all { it.familyName.isNotBlank() })
+
+        val sampleCss = """
+            @font-face {
+              font-family: 'Inter';
+              font-style: italic;
+              font-weight: 400;
+              src: url(https://fonts.gstatic.com/s/inter/v20/italic400.ttf) format('truetype');
+            }
+            @font-face {
+              font-family: 'Inter';
+              font-style: normal;
+              font-weight: 400;
+              src: url(https://fonts.gstatic.com/s/inter/v20/regular400.ttf) format('truetype');
+            }
+            @font-face {
+              font-family: 'Inter';
+              font-style: normal;
+              font-weight: 600;
+              src: url(https://fonts.gstatic.com/s/inter/v20/semi600.ttf) format('truetype');
+            }
+            @font-face {
+              font-family: 'Inter';
+              font-style: normal;
+              font-weight: 700;
+              src: url(https://fonts.gstatic.com/s/inter/v20/bold700.ttf) format('truetype');
+            }
+        """.trimIndent()
+        val parsedCss = LyricFontRepository.parseGoogleFontsCss2(sampleCss)
+        assertTrue(parsedCss != null)
+        assertEquals("Inter", parsedCss!!.resolvedFamily)
+        assertEquals("https://fonts.gstatic.com/s/inter/v20/regular400.ttf", parsedCss.regularUrl)
+        assertEquals("https://fonts.gstatic.com/s/inter/v20/semi600.ttf", parsedCss.semiBoldUrl)
+        assertEquals("https://fonts.gstatic.com/s/inter/v20/bold700.ttf", parsedCss.boldUrl)
+
+        assertEquals("ttf", LyricFontRepository.detectFontExtension(byteArrayOf(0x00, 0x01, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0)))
+        assertEquals("otf", LyricFontRepository.detectFontExtension(byteArrayOf(0x4F, 0x54, 0x54, 0x4F, 0, 0, 0, 0, 0, 0, 0, 0)))
+        assertEquals(null, LyricFontRepository.detectFontExtension("<html>not a font</html>".toByteArray()))
+
+        val tempDir = Files.createTempDirectory("sonata_font_repo_test").toFile()
+        try {
+            val repo = LyricFontRepository(fontsDir = tempDir)
+            assertEquals(FontFamily.Default, repo.resolveFontFamily(LyricFontRepository.FONT_ID_SYSTEM))
+            assertEquals(SonataAppFontFamily, repo.resolveFontFamily(LyricFontRepository.FONT_ID_SONATA_SANS))
+
+            val invalidResult = repo.importLocalFontBytes("bad.txt", "not a font payload".toByteArray())
+            assertTrue(invalidResult.isFailure)
+
+            val fakeTtfHeader = ByteArray(32).apply {
+                this[0] = 0x00
+                this[1] = 0x01
+                this[2] = 0x00
+                this[3] = 0x00
+            }
+            val imported = repo.importLocalFontBytes("Test_Lyric-Font.ttf", fakeTtfHeader).getOrThrow()
+            assertEquals("Test Lyric Font", imported.displayName)
+            assertEquals(LyricFontSource.LOCAL_IMPORT, imported.source)
+            assertTrue(java.io.File(tempDir, imported.regularFileName).isFile)
+
+            // Reloading from disk preserves persisted catalog metadata
+            val reloaded = LyricFontRepository(fontsDir = tempDir)
+            assertEquals(1, reloaded.getInstalledFonts().size)
+            assertEquals(imported.id, reloaded.getInstalledFonts().first().id)
+
+            // Deletion removes both file and metadata
+            assertTrue(reloaded.deleteFont(imported.id))
+            assertTrue(reloaded.getInstalledFonts().isEmpty())
+            assertFalse(java.io.File(tempDir, imported.regularFileName).exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

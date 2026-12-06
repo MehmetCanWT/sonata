@@ -258,7 +258,9 @@ fn parse_release_json(
         .trim()
         .to_string();
 
-    let mut apk_download_url = None;
+    let mut gms_apk_url = None;
+    let mut foss_apk_url = None;
+    let mut fallback_apk_url = None;
     let mut appimage_download_url = None;
     if let Some(assets) = payload.get("assets").and_then(Value::as_array) {
         for asset in assets {
@@ -271,13 +273,24 @@ fn parse_release_json(
                 continue;
             };
             let lower = url.to_ascii_lowercase();
-            if apk_download_url.is_none() && lower.ends_with(".apk") {
-                apk_download_url = Some(url.to_string());
+            if lower.ends_with("-gms-arm64.apk") {
+                if gms_apk_url.is_none() {
+                    gms_apk_url = Some(url.to_string());
+                }
+            } else if lower.ends_with("-foss-arm64.apk") {
+                if foss_apk_url.is_none() {
+                    foss_apk_url = Some(url.to_string());
+                }
+            } else if lower.ends_with(".apk") {
+                if fallback_apk_url.is_none() {
+                    fallback_apk_url = Some(url.to_string());
+                }
             } else if appimage_download_url.is_none() && lower.ends_with(".appimage") {
                 appimage_download_url = Some(url.to_string());
             }
         }
     }
+    let apk_download_url = gms_apk_url.or(foss_apk_url).or(fallback_apk_url);
 
     let update_available = is_newer_version(&latest_version, current_version);
     UpdateCheckResult {
@@ -538,5 +551,55 @@ mod tests {
         assert!(is_trusted_asset_url(
             "https://release-assets.githubusercontent.com/abc/Sonata.AppImage"
         ));
+    }
+
+    #[test]
+    fn prefers_gms_apk_over_foss_and_fallback_regardless_of_asset_order() {
+        let foss_first = json!([
+            {
+                "tag_name": "v1.1.3",
+                "html_url": "https://github.com/MehmetCanWT/sonata/releases/tag/v1.1.3",
+                "body": "Dual flavor release",
+                "assets": [
+                    {
+                        "name": "Sonata-v1.1.3-FOSS-arm64.apk",
+                        "browser_download_url": "https://github.com/MehmetCanWT/sonata/releases/download/v1.1.3/Sonata-v1.1.3-FOSS-arm64.apk"
+                    },
+                    {
+                        "name": "Sonata-v1.1.3-GMS-arm64.apk",
+                        "browser_download_url": "https://github.com/MehmetCanWT/sonata/releases/download/v1.1.3/Sonata-v1.1.3-GMS-arm64.apk"
+                    }
+                ]
+            }
+        ]);
+        let res = parse_releases_for_target(&foss_first, UpdateTarget::Android, "1.1.2");
+        assert_eq!(
+            res.apk_download_url.as_deref(),
+            Some("https://github.com/MehmetCanWT/sonata/releases/download/v1.1.3/Sonata-v1.1.3-GMS-arm64.apk")
+        );
+
+        let foss_with_generic = json!([
+            {
+                "tag_name": "v1.1.3",
+                "html_url": "https://github.com/MehmetCanWT/sonata/releases/tag/v1.1.3",
+                "body": "FOSS + fallback",
+                "assets": [
+                    {
+                        "name": "Sonata-v1.1.3-universal.apk",
+                        "browser_download_url": "https://github.com/MehmetCanWT/sonata/releases/download/v1.1.3/Sonata-v1.1.3-universal.apk"
+                    },
+                    {
+                        "name": "Sonata-v1.1.3-FOSS-arm64.apk",
+                        "browser_download_url": "https://github.com/MehmetCanWT/sonata/releases/download/v1.1.3/Sonata-v1.1.3-FOSS-arm64.apk"
+                    }
+                ]
+            }
+        ]);
+        let res_foss =
+            parse_releases_for_target(&foss_with_generic, UpdateTarget::Android, "1.1.2");
+        assert_eq!(
+            res_foss.apk_download_url.as_deref(),
+            Some("https://github.com/MehmetCanWT/sonata/releases/download/v1.1.3/Sonata-v1.1.3-FOSS-arm64.apk")
+        );
     }
 }

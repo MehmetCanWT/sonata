@@ -52,8 +52,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -68,13 +70,14 @@ import dev.sonata.android.ui.ArtistCollageArt
 import dev.sonata.android.ui.CARD_ART_PX
 import dev.sonata.android.ui.MeshGradientBackground
 import dev.sonata.android.ui.MeshPalette
-import dev.sonata.android.ui.MoodGenreSleeve
-import dev.sonata.android.ui.MoodTile
 import dev.sonata.android.ui.PAGE_GUTTER
 import dev.sonata.android.ui.ReleaseArt
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.SonataShimmerHost
+import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.ui.themes.crimson.CrimsonHomeScreen
+import dev.sonata.android.ui.themes.material3.Material3HomeScreen
 import dev.sonata.android.ui.TopPickMood
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.feedSkeleton
@@ -84,6 +87,7 @@ import dev.sonata.android.ui.topPicksSkeleton
 import dev.sonata.android.data.CanvasResolver
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.isPersonalTrackId
+import dev.sonata.android.ui.components.MoodCoverArtwork
 import dev.sonata.android.ui.components.PERSONAL_PLAYLIST_ID_PREFIX
 import dev.sonata.android.ui.components.ScrollActivityTracker
 import dev.sonata.android.ui.components.SonataArtistCircleCard
@@ -104,6 +108,118 @@ import uniffi.sonata_android.AndroidHomeShelf
 import uniffi.sonata_android.AndroidPlaylist
 import uniffi.sonata_android.AndroidTrack
 
+
+internal fun isMusicVideoShelfTitle(title: String): Boolean {
+    val t = title.trim().lowercase(java.util.Locale.ROOT)
+    return "music video" in t ||
+        "müzik video" in t ||
+        "muzik video" in t ||
+        "видеоклип" in t ||
+        "музыкальные клипы" in t ||
+        "музыкальные видео" in t
+}
+
+private val ALL_MOOD_DRAWABLES = intArrayOf(
+    R.drawable.mood_energy,
+    R.drawable.mood_workout,
+    R.drawable.mood_party,
+    R.drawable.mood_feel_good,
+    R.drawable.mood_romance,
+    R.drawable.mood_relax,
+    R.drawable.mood_focus,
+    R.drawable.mood_blue,
+    R.drawable.mood_heartbreak,
+    R.drawable.mood_sleep,
+    R.drawable.mood_commute,
+    R.drawable.mood_gaming,
+    R.drawable.mood_festive,
+    R.drawable.mood_hiphop,
+    R.drawable.mood_rock,
+    R.drawable.mood_pop,
+)
+
+/**
+ * Resolves the bespoke mood cover drawable resource for [titleOrId], returning null if unmatched.
+ */
+@androidx.annotation.DrawableRes
+fun resolveMoodDrawableRes(titleOrId: String): Int? {
+    val norm = titleOrId.trim().lowercase(java.util.Locale.ROOT)
+    return when {
+        "energ" in norm || "enerji" in norm || "энерг" in norm || "patlama" in norm -> R.drawable.mood_energy
+        "workout" in norm || "antrenman" in norm || "egzersiz" in norm || "fitness" in norm ||
+            "тренир" in norm || "спорт" in norm -> R.drawable.mood_workout
+        "party" in norm || "parti" in norm || "вечерин" in norm -> R.drawable.mood_party
+        "commute" in norm || "yolculuk" in norm || "işe gidip" in norm || "дорог" in norm -> R.drawable.mood_commute
+        "gaming" in norm || "oyun" in norm || "игр" in norm -> R.drawable.mood_gaming
+        "hanukkah" in norm || "holiday" in norm || "festiv" in norm || "christmas" in norm ||
+            "bayram" in norm || "yılbaşı" in norm || "праздн" in norm -> R.drawable.mood_festive
+        "hip" in norm || "rap" in norm || "trap" in norm || "r&b" in norm -> R.drawable.mood_hiphop
+        "rock" in norm || "metal" in norm || "indie" in norm || "punk" in norm || "рок" in norm -> R.drawable.mood_rock
+        "pop" in norm || "dance" in norm || "elektronik" in norm || "electronic" in norm ||
+            "edm" in norm || "поп" in norm -> R.drawable.mood_pop
+        "feel good" in norm || "feel_good" in norm || "iyi hisset" in norm || "havam" in norm ||
+            "хорош" in norm -> R.drawable.mood_feel_good
+        "romanc" in norm || "romant" in norm || "романт" in norm || "love" in norm || "aşk" in norm -> R.drawable.mood_romance
+        "relax" in norm || "chill" in norm || "rahatla" in norm || "dinlen" in norm || "gevşe" in norm ||
+            "расслаб" in norm || "отдых" in norm || "спокой" in norm -> R.drawable.mood_relax
+        "focus" in norm || "odak" in norm || "konsantr" in norm || "концентр" in norm ||
+            "фокус" in norm || "study" in norm -> R.drawable.mood_focus
+        "heartbreak" in norm || "kalp" in norm || "ayrılık" in norm || "разбит" in norm -> R.drawable.mood_heartbreak
+        "blue" in norm || "sad" in norm || "hüzün" in norm || "üzgün" in norm ||
+            "груст" in norm || "печал" in norm -> R.drawable.mood_blue
+        "sleep" in norm || "uyku" in norm || "сон" in norm || "ночь" in norm -> R.drawable.mood_sleep
+        else -> null
+    }
+}
+
+internal enum class HomeShelfLayout {
+    LIST,
+    VIDEO,
+    CAROUSEL,
+}
+
+internal fun isListLayoutShelfTitle(title: String): Boolean {
+    val norm = title.trim().lowercase(java.util.Locale.ROOT)
+    return norm == "recents" ||
+        norm == "recently played" ||
+        "listen again" in norm ||
+        "quick picks" in norm ||
+        "son çalınan" in norm ||
+        "tekrar dinle" in norm ||
+        "hızlı seçim" in norm ||
+        "недавн" in norm ||
+        "послушать снова" in norm ||
+        "быстрый выбор" in norm
+}
+
+internal fun resolveShelfTrackItems(shelf: AndroidHomeShelf): List<AndroidTrack> =
+    if (shelf.tracks.isNotEmpty()) shelf.tracks else shelf.cards.mapNotNull { it.track }
+
+internal fun classifyHomeShelfLayout(
+    shelf: AndroidHomeShelf,
+    visibleCards: List<AndroidHomeCard> = shelf.cards.filter { it.kind != AndroidHomeCardKind.MOOD },
+): HomeShelfLayout {
+    val videoCount = visibleCards.count { it.kind == AndroidHomeCardKind.VIDEO }
+    if (isMusicVideoShelfTitle(shelf.title) || (visibleCards.isNotEmpty() && videoCount * 2 > visibleCards.size)) {
+        return HomeShelfLayout.VIDEO
+    }
+    val trackItems = resolveShelfTrackItems(shelf)
+    val onlyTrackCards = visibleCards.isNotEmpty() && visibleCards.all { it.kind == AndroidHomeCardKind.SONG }
+    if ((shelf.tracks.isNotEmpty() && visibleCards.isEmpty()) ||
+        (isListLayoutShelfTitle(shelf.title) && trackItems.isNotEmpty()) ||
+        onlyTrackCards
+    ) {
+        return HomeShelfLayout.LIST
+    }
+    return HomeShelfLayout.CAROUSEL
+}
+
+@androidx.annotation.DrawableRes
+internal fun resolveMoodDrawableFallback(titleOrId: String): Int {
+    resolveMoodDrawableRes(titleOrId)?.let { return it }
+    val idx = (titleOrId.hashCode() and Int.MAX_VALUE) % ALL_MOOD_DRAWABLES.size
+    return ALL_MOOD_DRAWABLES[idx]
+}
 
 internal fun isNewReleaseShelfTitle(title: String): Boolean {
     val t = title.trim().lowercase()
@@ -222,22 +338,80 @@ internal fun HomeTabContent(
     onOpenPlaylist: (AndroidPlaylist) -> Unit,
     onOpenPinnedCollection: (PinnedCollectionEntry) -> Unit = {},
     onOpenMood: (String) -> Unit,
-    onSelectHomeMoodChip: (String?) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onSelectHomeMoodChip: (String?) -> Unit = {},
     onOpenMoodCategory: (String, String, String) -> Unit = { title, _, _ -> onOpenMood(title) },
     onShowAllMoods: () -> Unit,
     onStartPersonalStation: () -> Unit = {},
     onStartDiscoveryStation: () -> Unit = {},
     onOpenServers: (String?) -> Unit = {},
 ) {
+    when (LocalLunariaColors.current.designTheme) {
+        DesignTheme.CRIMSON_RELIQUARY -> {
+            CrimsonHomeScreen(
+                homeState = homeState,
+                libraryState = libraryState,
+                authState = authState,
+                serversState = serversState,
+                activeTrackId = activeTrackId,
+                isPlaying = isPlaying,
+                settings = settings,
+                listState = listState,
+                contentPadding = contentPadding,
+                modifier = modifier,
+                onRefresh = onRefresh,
+                onSignIn = onSignIn,
+                onPlayTrack = onPlayTrack,
+                onTrackOptions = onTrackOptions,
+                onTrackLongClick = onTrackLongClick,
+                onCardLongClick = onCardLongClick,
+                onOpenCard = onOpenCard,
+                onOpenPlaylist = onOpenPlaylist,
+                onOpenPinnedCollection = onOpenPinnedCollection,
+                onOpenMood = onOpenMood,
+                onOpenMoodCategory = onOpenMoodCategory,
+                onShowAllMoods = onShowAllMoods,
+                onStartPersonalStation = onStartPersonalStation,
+                onStartDiscoveryStation = onStartDiscoveryStation,
+            )
+            return
+        }
+        DesignTheme.MATERIAL_3 -> {
+            Material3HomeScreen(
+                homeState = homeState,
+                libraryState = libraryState,
+                authState = authState,
+                serversState = serversState,
+                activeTrackId = activeTrackId,
+                isPlaying = isPlaying,
+                settings = settings,
+                listState = listState,
+                contentPadding = contentPadding,
+                modifier = modifier,
+                onRefresh = onRefresh,
+                onSignIn = onSignIn,
+                onPlayTrack = onPlayTrack,
+                onTrackOptions = onTrackOptions,
+                onTrackLongClick = onTrackLongClick,
+                onCardLongClick = onCardLongClick,
+                onOpenCard = onOpenCard,
+                onOpenPlaylist = onOpenPlaylist,
+                onOpenPinnedCollection = onOpenPinnedCollection,
+                onOpenMood = onOpenMood,
+                onOpenMoodCategory = onOpenMoodCategory,
+                onShowAllMoods = onShowAllMoods,
+                onStartPersonalStation = onStartPersonalStation,
+                onStartDiscoveryStation = onStartDiscoveryStation,
+            )
+            return
+        }
+        DesignTheme.BASIC -> Unit
+    }
     val haptics = LocalHapticFeedback.current
     val visibleShelves = remember(homeState.shelves) { homeState.shelves }
     val recentsShelf = remember(visibleShelves) {
         visibleShelves.firstOrNull { shelf ->
-            shelf.tracks.isNotEmpty() || (
-                shelf.cards.isNotEmpty() && shelf.cards.all {
-                    it.kind == AndroidHomeCardKind.SONG || it.kind == AndroidHomeCardKind.VIDEO
-                }
-                )
+            val t = shelf.title.trim().lowercase()
+            t == "recents" || t == "recently played"
         }
     }
     val fallbackHomeTracks = homeState.tracks.takeIf { homeState.shelves.isEmpty() }.orEmpty()
@@ -356,8 +530,8 @@ internal fun HomeTabContent(
         entries += TopPickEntry.DiscoveryStation
         entries
     }
-    val remainingShelves = remember(visibleShelves, recentsShelf) {
-        // Preserve YouTube Music's own personalized Home shelf order and keep track-only shelves too.
+    val remainingShelves = remember(visibleShelves, recentsShelf, libraryState.lastPlayedTracks.isNotEmpty()) {
+        // BitChord parity: preserve YTM's original personalized shelf ordering without duplicating explicit Recents.
         val rawRemaining = visibleShelves.filter { shelf ->
             shelf !== recentsShelf && (
                 shelf.cards.any { it.kind != AndroidHomeCardKind.MOOD } ||
@@ -370,15 +544,8 @@ internal fun HomeTabContent(
     }
 
     val recentsTracks = remember(recentsShelf) {
-        if (recentsShelf == null) {
-            emptyList()
-        } else if (recentsShelf.tracks.isNotEmpty()) {
-            recentsShelf.tracks
-        } else {
-            recentsShelf.cards.mapNotNull { it.track }
-        }
+        recentsShelf?.let(::resolveShelfTrackItems).orEmpty()
     }
-    val recentsColumns = remember(recentsTracks) { recentsTracks.chunked(4) }
     val lastPlayedTracks = remember(libraryState.lastPlayedTracks, recentsTracks, fallbackHomeTracks, serversState.personalOnlyMode) {
         if (serversState.personalOnlyMode) {
             libraryState.lastPlayedTracks
@@ -398,18 +565,16 @@ internal fun HomeTabContent(
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val availableWidth = (screenWidthDp.dp - PAGE_GUTTER * 2).coerceAtLeast(240.dp)
 
-    // Exact integer column count for Top Picks for You & Find Your Mood so cards never overflow the right edge.
-    val topPickCols = when {
-        screenWidthDp >= 960 -> 4
-        screenWidthDp >= 600 -> 3
-        else -> 2
-    }
+    // Hero sizing for Top Picks for You so cards carry rich editorial presence with a peeking next card.
     val topPickSpacing = PAGE_GUTTER
-    val topPickCardWidth = (availableWidth - topPickSpacing * (topPickCols - 1)) / topPickCols
-    val topPickCardHeight = if (tokens.isMoonflower) {
-        (topPickCardWidth * 1.28f).coerceIn(240.dp, 356.dp)
-    } else {
-        (topPickCardWidth * 1.32f).coerceIn(248.dp, 344.dp)
+    val topPickCardWidth = when {
+        screenWidthDp >= 960 -> ((availableWidth - topPickSpacing * 2) / 3.2f).coerceIn(260.dp, 316.dp)
+        screenWidthDp >= 600 -> ((availableWidth - topPickSpacing) / 2.25f).coerceIn(260.dp, 324.dp)
+        else -> (availableWidth * 0.76f).coerceIn(252.dp, 308.dp)
+    }
+    val topPickCardHeight = when {
+        screenWidthDp >= 600 -> (topPickCardWidth * 1.24f).coerceIn(322.dp, 396.dp)
+        else -> (topPickCardWidth * 1.28f).coerceIn(322.dp, 392.dp)
     }
     val topPicksRowState = rememberLazyListState()
     val topPicksSnap = rememberSnapFlingBehavior(lazyListState = topPicksRowState)
@@ -508,7 +673,10 @@ internal fun HomeTabContent(
                         item(key = "home_sign_in_banner", contentType = "sign_in_banner") {
                             SignInBanner(
                                 onSignIn = onSignIn,
-                                modifier = Modifier.padding(top = 56.dp, bottom = 14.dp),
+                                modifier = Modifier.padding(
+                                    top = if (isBasicHome) 8.dp else 56.dp,
+                                    bottom = 14.dp,
+                                ),
                             )
                         }
                     }
@@ -606,56 +774,6 @@ internal fun HomeTabContent(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = tokens.onSurfaceSecondary,
                                     )
-                                }
-                            }
-                        }
-                    }
-
-                    if (!serversState.personalOnlyMode && homeState.homeMoodChips.isNotEmpty()) {
-                        item(key = "home_mood_chips", contentType = "home_mood_chips") {
-                            val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = PAGE_GUTTER, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 14.dp),
-                            ) {
-                                itemsIndexed(
-                                    items = homeState.homeMoodChips,
-                                    key = { idx, chip -> "home_chip_${idx}_${chip.params}_${chip.label}" },
-                                    contentType = { _, _ -> "home_mood_chip" },
-                                ) { _, chip ->
-                                    val selected = homeState.selectedHomeMoodParams == chip.params
-                                    val chipBg = if (selected) {
-                                        tokens.petalLavender
-                                    } else {
-                                        tokens.eclipseSurface.copy(alpha = 0.78f)
-                                    }
-                                    val chipInk = if (selected) {
-                                        if (tokens.isBasic && !tokens.isDark) Color.White else if (tokens.isBasic) Color.Black else Color.White
-                                    } else {
-                                        tokens.onSurfacePrimary
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CapsulePillShape)
-                                            .background(chipBg)
-                                            .border(
-                                                0.75.dp,
-                                                if (selected) tokens.petalLavender else tokens.cardStroke,
-                                                CapsulePillShape,
-                                            )
-                                            .clickable { onSelectHomeMoodChip(chip.params) }
-                                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                                    ) {
-                                        Text(
-                                            text = dev.sonata.android.ui.i18n.localizeMoodTitle(chip.label, strings),
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                            color = chipInk,
-                                            maxLines = 1,
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -764,13 +882,8 @@ internal fun HomeTabContent(
                                         TopPickEntry.PersonalStation -> {
                                             val stationW = topPickCardWidth
                                             val stationH = topPickCardHeight
-                                            val stationCorner = if (tokens.isMoonflower) 26.dp else 14.dp
-                                            val stationShape = RoundedCornerShape(stationCorner)
-                                            val borderColor = if (tokens.isMoonflower) {
-                                                Color.White.copy(alpha = if (tokens.isDark) 0.34f else 0.78f)
-                                            } else {
-                                                tokens.glassRimTopLeft.copy(alpha = 0.65f)
-                                            }
+                                            val stationShape = RoundedCornerShape(14.dp)
+                                            val borderColor = tokens.glassRimTopLeft.copy(alpha = 0.65f)
                                             val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
                                             val name = authState.accountProfile?.name?.takeIf { it.isNotBlank() }
                                             val stationTitle = if (name != null) strings.userStationSuffix(name) else strings.myStation
@@ -778,21 +891,8 @@ internal fun HomeTabContent(
                                                 modifier = Modifier
                                                     .width(stationW)
                                                     .height(stationH)
-                                                    .then(
-                                                        if (tokens.isViolet) {
-                                                            Modifier.shadow(
-                                                                elevation = 12.dp,
-                                                                shape = stationShape,
-                                                                clip = false,
-                                                                ambientColor = tokens.glassShadowColor,
-                                                                spotColor = tokens.glassShadowColor,
-                                                            )
-                                                        } else {
-                                                            Modifier
-                                                        },
-                                                    )
                                                     .clip(stationShape)
-                                                    .border(if (tokens.isMoonflower) 1.25.dp else 1.dp, borderColor, stationShape)
+                                                    .border(1.dp, borderColor, stationShape)
                                                     .clickable(onClick = onStartPersonalStation),
                                             ) {
                                                 SonataPersonalStationArt(
@@ -826,33 +926,14 @@ internal fun HomeTabContent(
                                                         .padding(18.dp),
                                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                                 ) {
-                                                    if (tokens.isMoonflower) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .clip(RoundedCornerShape(percent = 50))
-                                                                .background(Color.White.copy(alpha = 0.22f))
-                                                                .padding(horizontal = 9.dp, vertical = 3.dp),
-                                                        ) {
-                                                            Text(
-                                                                text = dev.sonata.android.ui.i18n.LocalSonataStrings.current.personalizedStationEyebrow,
-                                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                                    fontSize = 10.sp,
-                                                                    fontWeight = FontWeight.Bold,
-                                                                    letterSpacing = 0.8.sp,
-                                                                ),
-                                                                color = Color.White,
-                                                            )
-                                                        }
-                                                    } else {
-                                                        Text(
-                                                            text = dev.sonata.android.ui.i18n.LocalSonataStrings.current.personalizedStationEyebrow,
-                                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                                fontWeight = FontWeight.Bold,
-                                                                letterSpacing = 1.1.sp,
-                                                            ),
-                                                            color = Color.White.copy(alpha = 0.82f),
-                                                        )
-                                                    }
+                                                    Text(
+                                                        text = dev.sonata.android.ui.i18n.LocalSonataStrings.current.personalizedStationEyebrow,
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontWeight = FontWeight.Bold,
+                                                            letterSpacing = 1.1.sp,
+                                                        ),
+                                                        color = Color.White.copy(alpha = 0.82f),
+                                                    )
                                                     Text(
                                                         text = stationTitle,
                                                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
@@ -865,32 +946,14 @@ internal fun HomeTabContent(
                                         TopPickEntry.DiscoveryStation -> {
                                             val stationW = topPickCardWidth
                                             val stationH = topPickCardHeight
-                                            val stationCorner = if (tokens.isMoonflower) 26.dp else 14.dp
-                                            val stationShape = RoundedCornerShape(stationCorner)
-                                            val borderColor = if (tokens.isMoonflower) {
-                                                Color.White.copy(alpha = if (tokens.isDark) 0.34f else 0.78f)
-                                            } else {
-                                                tokens.glassRimTopLeft.copy(alpha = 0.65f)
-                                            }
+                                            val stationShape = RoundedCornerShape(14.dp)
+                                            val borderColor = tokens.glassRimTopLeft.copy(alpha = 0.65f)
                                             Box(
                                                 modifier = Modifier
                                                     .width(stationW)
                                                     .height(stationH)
-                                                    .then(
-                                                        if (tokens.isViolet) {
-                                                            Modifier.shadow(
-                                                                elevation = 12.dp,
-                                                                shape = stationShape,
-                                                                clip = false,
-                                                                ambientColor = tokens.glassShadowColor,
-                                                                spotColor = tokens.glassShadowColor,
-                                                            )
-                                                        } else {
-                                                            Modifier
-                                                        },
-                                                    )
                                                     .clip(stationShape)
-                                                    .border(if (tokens.isMoonflower) 1.25.dp else 1.dp, borderColor, stationShape)
+                                                    .border(1.dp, borderColor, stationShape)
                                                     .clickable(onClick = onStartDiscoveryStation),
                                             ) {
                                                 SonataDiscoveryStationArt(Modifier.fillMaxSize())
@@ -921,33 +984,14 @@ internal fun HomeTabContent(
                                                         .padding(18.dp),
                                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                                 ) {
-                                                    if (tokens.isMoonflower) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .clip(RoundedCornerShape(percent = 50))
-                                                                .background(Color.White.copy(alpha = 0.22f))
-                                                                .padding(horizontal = 9.dp, vertical = 3.dp),
-                                                        ) {
-                                                            Text(
-                                                                text = dev.sonata.android.ui.i18n.LocalSonataStrings.current.curatedForYou,
-                                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                                    fontSize = 10.sp,
-                                                                    fontWeight = FontWeight.Bold,
-                                                                    letterSpacing = 0.8.sp,
-                                                                ),
-                                                                color = Color.White,
-                                                            )
-                                                        }
-                                                    } else {
-                                                        Text(
-                                                            text = dev.sonata.android.ui.i18n.LocalSonataStrings.current.curatedForYou,
-                                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                                fontWeight = FontWeight.Bold,
-                                                                letterSpacing = 1.1.sp,
-                                                            ),
-                                                            color = Color.White.copy(alpha = 0.84f),
-                                                        )
-                                                    }
+                                                    Text(
+                                                        text = dev.sonata.android.ui.i18n.LocalSonataStrings.current.curatedForYou,
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontWeight = FontWeight.Bold,
+                                                            letterSpacing = 1.1.sp,
+                                                        ),
+                                                        color = Color.White.copy(alpha = 0.84f),
+                                                    )
                                                     Text(
                                                         text = dev.sonata.android.ui.i18n.LocalSonataStrings.current.discoveryStation,
                                                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
@@ -963,15 +1007,20 @@ internal fun HomeTabContent(
                     }
                     }
 
-                    // Shelf 2a: Last Played (4-row column pager matching Recently Played)
+                    // Shelf 2: Unified Recents 4-rows-per-column snap pager (BitChord RecentShelf parity)
                     if (!settings.hideRecents && lastPlayedColumns.isNotEmpty()) {
                         item(key = "last_played_square_strip", contentType = "last_played_strip") {
                             val tokens = LocalLunariaColors.current
                             val activeId = activeTrackId
                             val colWidth = trackColumnWidth(LocalConfiguration.current.screenWidthDp.dp)
+                            val recentRowState = rememberLazyListState()
+                            val recentSnap = rememberSnapFlingBehavior(lazyListState = recentRowState)
                             Column(Modifier.padding(bottom = 26.dp)) {
-                                SectionHeader(title = dev.sonata.android.ui.i18n.LocalSonataStrings.current.lastPlayed)
+                                dev.sonata.android.ui.SonataSectionDivider(modifier = Modifier.padding(bottom = 8.dp))
+                                SectionHeader(title = dev.sonata.android.ui.i18n.LocalSonataStrings.current.recentlyPlayedFallback)
                                 LazyRow(
+                                    state = recentRowState,
+                                    flingBehavior = recentSnap,
                                     contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
@@ -1006,7 +1055,73 @@ internal fun HomeTabContent(
                         }
                     }
 
-                    // Shelf 2a-pin: Pinned playlists & collections directly beneath Last Played
+                    // Shelf 3: Find Your Mood immediately after lead Recents shelf (BitChord parity; hidden in Personal Only Mode)
+                    if (!settings.hideHomeMoods && !serversState.personalOnlyMode) {
+                    item(key = "find_your_mood_shelf", contentType = "mood_shelf") {
+                        val isBasicTheme = LocalLunariaColors.current.isBasic
+                        Column(Modifier.padding(bottom = 26.dp)) {
+                            dev.sonata.android.ui.SonataSectionDivider(modifier = Modifier.padding(bottom = 8.dp))
+                            val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
+                            SectionHeader(
+                                title = strings.findYourMood,
+                                onShowAll = onShowAllMoods,
+                            )
+                            LazyRow(
+                                state = moodRowState,
+                                flingBehavior = moodSnap,
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
+                                horizontalArrangement = Arrangement.spacedBy(moodSpacing),
+                            ) {
+                                if (homeState.moodCategories.isNotEmpty()) {
+                                    itemsIndexed(
+                                        items = homeState.moodCategories,
+                                        key = { idx, cat -> "cat_${idx}_${cat.browseId}_${cat.params}_${cat.title}" },
+                                        contentType = { _, _ -> if (isBasicTheme) "basic_mood_tile" else "mood_tile" },
+                                    ) { idx, cat ->
+                                        val localizedMood = dev.sonata.android.ui.i18n.localizeMoodTitle(cat.title, strings)
+                                        val tileWidth = if (isBasicTheme) 196.dp else moodTileWidth
+                                        val tileHeight = if (isBasicTheme) 114.dp else moodTileHeight
+                                        HomeAnimatedMoodCard(
+                                            titleOrId = cat.title,
+                                            displayTitle = localizedMood,
+                                            animated = settings.animatedArtwork,
+                                            slotIndex = idx,
+                                            shape = if (isBasicTheme) Shape12 else RoundedCornerShape(18.dp),
+                                            onClick = { onOpenMoodCategory(cat.title, cat.browseId, cat.params) },
+                                            modifier = Modifier
+                                                .width(tileWidth)
+                                                .height(tileHeight),
+                                        )
+                                    }
+                                } else {
+                                    itemsIndexed(
+                                        items = TopPickMood.entries,
+                                        key = { _, it -> it.name },
+                                        contentType = { _, _ -> if (isBasicTheme) "basic_mood_tile" else "mood_tile" },
+                                    ) { idx, mood ->
+                                        val localizedMood = dev.sonata.android.ui.i18n.localizeMoodTitle(mood.displayName, strings)
+                                        val tileWidth = if (isBasicTheme) 196.dp else moodTileWidth
+                                        val tileHeight = if (isBasicTheme) 114.dp else moodTileHeight
+                                        HomeAnimatedMoodCard(
+                                            titleOrId = mood.displayName,
+                                            displayTitle = localizedMood,
+                                            animated = settings.animatedArtwork,
+                                            slotIndex = idx,
+                                            shape = if (isBasicTheme) Shape12 else RoundedCornerShape(18.dp),
+                                            onClick = { onOpenMoodCategory(mood.displayName, "", "") },
+                                            modifier = Modifier
+                                                .width(tileWidth)
+                                                .height(tileHeight),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    }
+
+                    // Pinned collections when the listener explicitly pinned items
                     if (visiblePinned.isNotEmpty()) {
                         item(key = "home_pinned_shelf", contentType = "home_pinned_shelf") {
                             val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
@@ -1016,6 +1131,7 @@ internal fun HomeTabContent(
                                 }
                             }
                             Column(Modifier.padding(bottom = 24.dp)) {
+                                dev.sonata.android.ui.SonataSectionDivider(modifier = Modifier.padding(bottom = 8.dp))
                                 SectionHeader(title = strings.pinned)
                                 LazyRow(
                                     contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
@@ -1046,164 +1162,11 @@ internal fun HomeTabContent(
                         }
                     }
 
-                    // Shelf 2b: Smooth Classic "Recently Played" 4-rows-per-column pager (hidden in Personal Only Mode)
-                    if (!serversState.personalOnlyMode && !settings.hideRecents && recentsShelf != null && recentsColumns.isNotEmpty()) {
-                        item(key = "recents_shelf", contentType = "recents_shelf") {
-                            val tokens = LocalLunariaColors.current
-                            val activeId = activeTrackId
-                            val colWidth = trackColumnWidth(LocalConfiguration.current.screenWidthDp.dp)
-                            Column(Modifier.padding(bottom = 26.dp)) {
-                                val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-                                SectionHeader(
-                                    title = if (recentsShelf.title.isBlank()) {
-                                        strings.recentlyPlayedFallback
-                                    } else {
-                                        dev.sonata.android.ui.i18n.localizeShelfTitle(recentsShelf.title, strings)
-                                    },
-                                )
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    itemsIndexed(
-                                        items = recentsColumns,
-                                        key = { idx, col -> "recents_col_${idx}_${col.joinToString("_") { it.id }}" },
-                                        contentType = { _, _ -> "recents_col" },
-                                    ) { _, column ->
-                                        val colModifier = if (tokens.isViolet) {
-                                            val containerShape = RoundedCornerShape(16.dp)
-                                            Modifier
-                                                .width(colWidth)
-                                                .clip(containerShape)
-                                                .background(
-                                                    tokens.eclipseSurface.copy(alpha = if (tokens.isDark) 0.56f else 0.72f),
-                                                    containerShape,
-                                                )
-                                                .border(0.75.dp, tokens.cardStroke, containerShape)
-                                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                                        } else {
-                                            Modifier.width(colWidth)
-                                        }
-                                        Column(colModifier) {
-                                            column.forEachIndexed { rowIdx, track ->
-                                                val current = activeId != null && track.id == activeId
-                                                CompactTrackRow(
-                                                    track = track,
-                                                    isCurrent = current,
-                                                    isPlaying = current && isPlaying,
-                                                    onClick = { onPlayTrack(track, recentsTracks) },
-                                                    onOptionsClick = { bounds -> onTrackOptions(track, bounds) },
-                                                    onLongClick = { bounds -> onTrackLongClick(track, bounds) },
-                                                )
-                                                if (tokens.showTrackDividers && rowIdx < column.lastIndex) {
-                                                    HorizontalDivider(
-                                                        color = tokens.cardStroke.copy(alpha = 0.55f),
-                                                        thickness = 0.5.dp,
-                                                        modifier = Modifier.padding(start = 60.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Shelf 3: Find Your Mood (hidden in Personal Only Mode)
-                    if (!settings.hideHomeMoods && !serversState.personalOnlyMode) {
-                    item(key = "find_your_mood_shelf", contentType = "mood_shelf") {
-                        val isBasicTheme = LocalLunariaColors.current.isBasic
-                        val homeArtPool = remember(homeState.shelves, homeState.tracks) {
-                            (
-                                homeState.shelves.flatMap { s -> s.cards.mapNotNull { it.thumbnailUrl } } +
-                                    homeState.tracks.mapNotNull { it.thumbnailUrl }
-                                ).distinct()
-                        }
-                        Column(Modifier.padding(bottom = 26.dp)) {
-                            val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-                            SectionHeader(
-                                title = strings.findYourMood,
-                                onShowAll = onShowAllMoods,
-                            )
-                            LazyRow(
-                                state = moodRowState,
-                                flingBehavior = moodSnap,
-                                modifier = Modifier.fillMaxWidth(),
-                                contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
-                                horizontalArrangement = Arrangement.spacedBy(moodSpacing),
-                            ) {
-                                if (homeState.moodCategories.isNotEmpty()) {
-                                    itemsIndexed(
-                                        items = homeState.moodCategories,
-                                        key = { idx, cat -> "cat_${idx}_${cat.browseId}_${cat.params}_${cat.title}" },
-                                        contentType = { _, _ -> if (isBasicTheme) "basic_mood_tile" else "mood_tile" },
-                                    ) { idx, cat ->
-                                        val localizedMood = dev.sonata.android.ui.i18n.localizeMoodTitle(cat.title, strings)
-                                        val catAccent = cat.accentColor.takeIf { it != 0u }?.let { Color(it.toInt()) }
-                                        if (isBasicTheme) {
-                                            val art = homeArtPool.getOrNull(
-                                                idx % homeArtPool.size.coerceAtLeast(1),
-                                            )
-                                            dev.sonata.android.ui.screens.BasicMoodSleeveCard(
-                                                title = localizedMood,
-                                                artworkUrl = art,
-                                                accentColor = catAccent,
-                                                onClick = { onOpenMoodCategory(cat.title, cat.browseId, cat.params) },
-                                                modifier = Modifier
-                                                    .width(196.dp)
-                                                    .height(114.dp),
-                                            )
-                                        } else {
-                                            MoodGenreSleeve(
-                                                title = localizedMood,
-                                                accentColor = catAccent,
-                                                modifier = Modifier
-                                                    .width(moodTileWidth)
-                                                    .height(moodTileHeight)
-                                                    .clickable { onOpenMoodCategory(cat.title, cat.browseId, cat.params) },
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    items(
-                                        items = TopPickMood.entries,
-                                        key = { it.name },
-                                        contentType = { if (isBasicTheme) "basic_mood_tile" else "mood_tile" },
-                                    ) { mood ->
-                                        val localizedMood = dev.sonata.android.ui.i18n.localizeMoodTitle(mood.displayName, strings)
-                                        if (isBasicTheme) {
-                                            val art = homeArtPool.getOrNull(
-                                                mood.ordinal % homeArtPool.size.coerceAtLeast(1),
-                                            )
-                                            dev.sonata.android.ui.screens.BasicMoodSleeveCard(
-                                                title = localizedMood,
-                                                artworkUrl = art,
-                                                onClick = { onOpenMoodCategory(mood.displayName, "", "") },
-                                                modifier = Modifier
-                                                    .width(196.dp)
-                                                    .height(114.dp),
-                                            )
-                                        } else {
-                                            MoodTile(
-                                                mood = mood,
-                                                tileWidth = moodTileWidth,
-                                                tileHeight = moodTileHeight,
-                                                displayTitle = localizedMood,
-                                                onClick = { _, label -> onOpenMoodCategory(label, "", "") },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    }
-
-                    // Shelf 4: Personal Playlists
-                    if (visibleHomePlaylists.isNotEmpty()) {
+                    // Personal Playlists shown on Home only in Personal Only Mode (otherwise owned by Library, matching BitChord)
+                    if (serversState.personalOnlyMode && visibleHomePlaylists.isNotEmpty()) {
                         item(key = "personal_playlists_shelf", contentType = "personal_playlists_shelf") {
                             Column(Modifier.padding(bottom = 26.dp)) {
+                                dev.sonata.android.ui.SonataSectionDivider(modifier = Modifier.padding(bottom = 8.dp))
                                 val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
                                 SectionHeader(title = strings.yourPlaylists)
                                 LazyRow(
@@ -1259,12 +1222,60 @@ internal fun HomeTabContent(
                                 }.distinctBy { "${it.kind}_${it.id}_${it.title}" }
                             }
                         }
-                        if (cards.isNotEmpty()) {
-                            val isVideoShelf = remember(cards) {
-                                cards.all { it.kind == AndroidHomeCardKind.VIDEO }
+                        val shelfLayout = remember(shelf, cards) {
+                            classifyHomeShelfLayout(shelf, cards)
+                        }
+                        if (shelfLayout == HomeShelfLayout.LIST) {
+                            val listTracks = remember(shelf) { resolveShelfTrackItems(shelf) }
+                            val trackColumns = remember(listTracks) { listTracks.chunked(4) }
+                            if (trackColumns.isNotEmpty()) {
+                                val colWidth = trackColumnWidth(LocalConfiguration.current.screenWidthDp.dp)
+                                val pagerState = rememberLazyListState()
+                                val snap = rememberSnapFlingBehavior(lazyListState = pagerState)
+                                val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
+                                Column(Modifier.padding(bottom = 26.dp)) {
+                                    dev.sonata.android.ui.SonataSectionDivider(modifier = Modifier.padding(bottom = 8.dp))
+                                    SectionHeader(title = dev.sonata.android.ui.i18n.localizeShelfTitle(shelf.title, strings))
+                                    LazyRow(
+                                        state = pagerState,
+                                        flingBehavior = snap,
+                                        contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        itemsIndexed(
+                                            items = trackColumns,
+                                            key = { colIdx, col -> "list_col_${colIdx}_${col.firstOrNull()?.id.orEmpty()}" },
+                                            contentType = { _, _ -> "home_list_col" },
+                                        ) { _, column ->
+                                            Column(Modifier.width(colWidth)) {
+                                                column.forEachIndexed { rowIdx, track ->
+                                                    val current = activeTrackId != null && track.id == activeTrackId
+                                                    CompactTrackRow(
+                                                        track = track,
+                                                        isCurrent = current,
+                                                        isPlaying = current && isPlaying,
+                                                        onClick = { onPlayTrack(track, listTracks) },
+                                                        onOptionsClick = { bounds -> onTrackOptions(track, bounds) },
+                                                        onLongClick = { bounds -> onTrackLongClick(track, bounds) },
+                                                    )
+                                                    if (tokens.showTrackDividers && rowIdx < column.lastIndex) {
+                                                        HorizontalDivider(
+                                                            color = tokens.cardStroke.copy(alpha = 0.55f),
+                                                            thickness = 0.5.dp,
+                                                            modifier = Modifier.padding(start = 60.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
+                        } else if (cards.isNotEmpty()) {
+                            val isVideoShelf = shelfLayout == HomeShelfLayout.VIDEO
                             val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
                             Column(Modifier.padding(bottom = 26.dp)) {
+                                dev.sonata.android.ui.SonataSectionDivider(modifier = Modifier.padding(bottom = 8.dp))
                                 SectionHeader(title = dev.sonata.android.ui.i18n.localizeShelfTitle(shelf.title, strings))
                                 LazyRow(
                                     contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
@@ -1274,26 +1285,24 @@ internal fun HomeTabContent(
                                         items = cards,
                                         key = { idx, card -> "${idx}_${card.kind}_${card.id}_${card.title}" },
                                         contentType = { _, _ ->
-                                            if (isVideoShelf && !settings.squareVideoThumbnails) "video_card" else "home_card"
+                                            if (isVideoShelf) "video_card" else "home_card"
                                         },
                                     ) { _, card ->
                                         val activeId = activeTrackId
                                         val current = activeId != null && card.track?.id == activeId
-                                        if (isVideoShelf && !settings.squareVideoThumbnails) {
+                                        val dispatchCard = if (isVideoShelf && card.track != null && card.kind != AndroidHomeCardKind.VIDEO) {
+                                            card.copy(kind = AndroidHomeCardKind.VIDEO)
+                                        } else {
+                                            card
+                                        }
+                                        if (isVideoShelf) {
                                             VideoShelfCard(
                                                 card = card,
                                                 isCurrent = current,
                                                 isPlaying = current && isPlaying,
-                                                onClick = { onOpenCard(card, shelf.tracks) },
-                                                onLongClick = { bounds -> onCardLongClick(card, "VIDEO", false, bounds) },
-                                            )
-                                        } else if (isVideoShelf) {
-                                            ShelfCard(
-                                                card = card,
-                                                isCurrent = current,
-                                                isPlaying = current && isPlaying,
-                                                onClick = { onOpenCard(card, shelf.tracks) },
-                                                onLongClick = { bounds -> onCardLongClick(card, "VIDEO", false, bounds) },
+                                                onClick = { onOpenCard(dispatchCard, shelf.tracks) },
+                                                onLongClick = { bounds -> onCardLongClick(dispatchCard, "VIDEO", false, bounds) },
+                                                squareThumbnails = settings.squareVideoThumbnails,
                                             )
                                         } else if (card.kind == AndroidHomeCardKind.ARTIST) {
                                             SonataArtistCircleCard(
@@ -1302,17 +1311,11 @@ internal fun HomeTabContent(
                                                 onClick = { onOpenCard(card, shelf.tracks) },
                                             )
                                         } else {
-                                            SonataEditorialCard(
-                                                title = card.title,
-                                                subtitle = card.subtitle,
-                                                artworkUrl = card.thumbnailUrl,
-                                                badgeLabel = when (card.kind) {
-                                                    AndroidHomeCardKind.ALBUM -> strings.albumLabel
-                                                    AndroidHomeCardKind.PLAYLIST -> strings.playlistLabel
-                                                    else -> null
-                                                },
+                                            ShelfCard(
+                                                card = card,
+                                                isCurrent = current,
+                                                isPlaying = current && isPlaying,
                                                 onClick = { onOpenCard(card, shelf.tracks) },
-                                                onPlayClick = { onOpenCard(card, shelf.tracks) },
                                                 onLongClick = { bounds ->
                                                     onCardLongClick(
                                                         card,
@@ -1369,16 +1372,6 @@ internal fun SectionHeader(
             .fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (tokens.isViolet) {
-            Box(
-                modifier = Modifier
-                    .width(4.dp)
-                    .height(18.dp)
-                    .clip(RoundedCornerShape(percent = 50))
-                    .background(tokens.accentGradient),
-            )
-            Spacer(Modifier.width(9.dp))
-        }
         Column(Modifier.weight(1f)) {
             Text(
                 text = title,
@@ -1401,31 +1394,14 @@ internal fun SectionHeader(
             }
         }
         if (onShowAll != null) {
-            if (tokens.isViolet) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(percent = 50))
-                        .background(tokens.petalLavender.copy(alpha = 0.14f))
-                        .clickable(onClick = onShowAll)
-                        .padding(horizontal = 12.dp, vertical = 5.dp),
-                ) {
-                    val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-                    Text(
-                        text = strings.seeAll,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = tokens.petalLavender,
-                    )
-                }
-            } else {
-                Text(
-                    text = "${dev.sonata.android.ui.i18n.LocalSonataStrings.current.seeAll} ›",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = tokens.petalLavender,
-                    modifier = Modifier
-                        .clickable(onClick = onShowAll)
-                        .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
-                )
-            }
+            Text(
+                text = "${dev.sonata.android.ui.i18n.LocalSonataStrings.current.seeAll} ›",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = tokens.petalLavender,
+                modifier = Modifier
+                    .clickable(onClick = onShowAll)
+                    .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
+            )
         }
     }
 }
@@ -1665,6 +1641,61 @@ internal fun ListeningHistoryScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HomeAnimatedMoodCard(
+    titleOrId: String,
+    displayTitle: String,
+    animated: Boolean,
+    shape: RoundedCornerShape,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    slotIndex: Int = -1,
+) {
+    val tokens = LocalLunariaColors.current
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .border(0.75.dp, tokens.cardStroke, shape)
+            .clickable(onClick = onClick),
+    ) {
+        MoodCoverArtwork(
+            titleOrId = titleOrId,
+            animated = animated,
+            slotIndex = slotIndex,
+            modifier = Modifier.fillMaxSize(),
+            contentDescription = displayTitle,
+        )
+        Box(
+            Modifier
+                .matchParentSize()
+                .background(
+                    dev.sonata.android.ui.smoothScrimBrush(
+                        from = Color.Black.copy(alpha = 0.04f),
+                        to = Color.Black.copy(alpha = 0.60f),
+                        startFraction = 0.35f,
+                    ),
+                ),
+        )
+        Text(
+            text = displayTitle,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontWeight = FontWeight.Bold,
+                shadow = Shadow(
+                    color = Color.Black.copy(alpha = 0.45f),
+                    offset = Offset(0f, 1f),
+                    blurRadius = 6f,
+                ),
+            ),
+            color = Color.White,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        )
     }
 }
 

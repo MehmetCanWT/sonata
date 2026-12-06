@@ -102,8 +102,11 @@ import dev.sonata.android.ui.rememberArtworkPalette
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberLayoutBoundsHolder
 import dev.sonata.android.ui.rememberSafeTopInset
+import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.theme.sonataGlassSurface
+import dev.sonata.android.ui.themes.crimson.CrimsonArtistScreen
+import dev.sonata.android.ui.themes.material3.Material3ArtistScreen
 import kotlinx.coroutines.flow.distinctUntilChanged
 import uniffi.sonata_android.AndroidTrack
 
@@ -149,9 +152,6 @@ data class ArtistScreenData(
     val similarArtists: List<ArtistSimilarItem> = emptyList(),
 )
 
-private val ArtistCardNeutral = Color(0xFF242428)
-private val ArtistButtonMuted = Color(0xFF2C2C30)
-
 /**
  * Full-screen Artist profile page with full-bleed hero artwork, floating Liquid Glass
  * navigation chrome, Play/Shuffle/Subscribe actions, Latest Release, Top Songs,
@@ -185,6 +185,55 @@ fun ArtistScreen(
 ) {
     val statusTop = rememberSafeTopInset()
     val themeTokens = LocalLunariaColors.current
+    when (themeTokens.designTheme) {
+        DesignTheme.CRIMSON_RELIQUARY -> {
+            CrimsonArtistScreen(
+                artist = artist,
+                loading = loading,
+                activeTrackId = activeTrackId,
+                userAvatarUrl = userAvatarUrl,
+                contentBottomPadding = contentBottomPadding,
+                onBack = onBack,
+                onShareArtist = onShareArtist,
+                onAvatarClick = onAvatarClick,
+                onPlayTopSongs = onPlayTopSongs,
+                onShuffleTopSongs = onShuffleTopSongs,
+                onToggleSubscribe = onToggleSubscribe,
+                onOpenRelease = onOpenRelease,
+                onPlayTrack = onPlayTrack,
+                onTrackOptions = onTrackOptions,
+                onTrackLongClick = onTrackLongClick,
+                onOpenSimilarArtist = onOpenSimilarArtist,
+                backdrop = backdrop,
+                modifier = modifier,
+            )
+            return
+        }
+        DesignTheme.MATERIAL_3 -> {
+            Material3ArtistScreen(
+                artist = artist,
+                loading = loading,
+                activeTrackId = activeTrackId,
+                userAvatarUrl = userAvatarUrl,
+                contentBottomPadding = contentBottomPadding,
+                onBack = onBack,
+                onShareArtist = onShareArtist,
+                onAvatarClick = onAvatarClick,
+                onPlayTopSongs = onPlayTopSongs,
+                onShuffleTopSongs = onShuffleTopSongs,
+                onToggleSubscribe = onToggleSubscribe,
+                onOpenRelease = onOpenRelease,
+                onPlayTrack = onPlayTrack,
+                onTrackOptions = onTrackOptions,
+                onTrackLongClick = onTrackLongClick,
+                onOpenSimilarArtist = onOpenSimilarArtist,
+                backdrop = backdrop,
+                modifier = modifier,
+            )
+            return
+        }
+        DesignTheme.BASIC -> Unit
+    }
     val useArtworkTint = artworkTintedPages && !themeTokens.isBasic
     val resolvedHeroUrl = remember(artist) {
         artist?.avatarUrl?.takeIf { it.isNotBlank() }
@@ -872,7 +921,7 @@ private fun ArtistHeroHeader(
 @Composable
 private fun LatestReleaseCard(
     release: ArtistReleaseItem,
-    washColor: Color = ArtistCardNeutral,
+    washColor: Color = Color(0xFF242428),
     onClick: () -> Unit,
     onLongClick: (Rect?) -> Unit = {},
     onSaveClick: () -> Unit,
@@ -896,35 +945,19 @@ private fun LatestReleaseCard(
         )
     }
 
-    val containerModifier = if (themeTokens.isViolet) {
-        // Violet editorial open layout (`violet artist.png`): no boxed card around the double-sleeve stack.
-        modifier
-            .onGloballyPositioned { cardBounds.coordinates = it }
-            .clip(cardShape)
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onLongClick(cardBounds.boundsInRoot())
-                },
-            )
-            .padding(horizontal = 4.dp, vertical = 8.dp)
-    } else {
-        // Moonflower frosted petal card container.
-        modifier
-            .onGloballyPositioned { cardBounds.coordinates = it }
-            .clip(cardShape)
-            .background(cardBg)
-            .border(0.75.dp, themeTokens.cardStroke, cardShape)
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onLongClick(cardBounds.boundsInRoot())
-                },
-            )
-            .padding(horizontal = 16.dp, vertical = 14.dp)
-    }
+    val containerModifier = modifier
+        .onGloballyPositioned { cardBounds.coordinates = it }
+        .clip(cardShape)
+        .background(cardBg)
+        .border(0.75.dp, themeTokens.cardStroke, cardShape)
+        .combinedClickable(
+            onClick = onClick,
+            onLongClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onLongClick(cardBounds.boundsInRoot())
+            },
+        )
+        .padding(horizontal = 16.dp, vertical = 14.dp)
 
     Row(
         modifier = containerModifier,
@@ -1664,7 +1697,7 @@ private fun AboutArtistSection(
 }
 
 @Composable
-private fun ArtistLoadingSkeleton(
+internal fun ArtistLoadingSkeleton(
     artistName: String?,
     heroUrl: String?,
     statusTop: androidx.compose.ui.unit.Dp,

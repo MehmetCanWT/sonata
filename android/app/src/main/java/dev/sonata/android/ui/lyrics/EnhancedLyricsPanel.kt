@@ -16,14 +16,18 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -44,6 +48,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,6 +60,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -62,19 +68,34 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.sonata.android.LocalReduceDynamicBlur
@@ -82,6 +103,7 @@ import dev.sonata.android.PlaybackClockState
 import dev.sonata.android.data.LyricsTranslator
 import dev.sonata.android.ui.LYRIC_SYNC_LEAD_MS
 import dev.sonata.android.ui.LyricsSkeleton
+import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.SweptKaraokeLyricText
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import uniffi.sonata_android.AndroidLyricLine
@@ -91,6 +113,25 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 
 private const val INSTRUMENTAL_BREAK_MIN_GAP_MS = 5_000L
+
+internal fun nextLyricsControlsVisibility(
+    accumulatedDeltaPx: Float,
+    scrollDeltaY: Float,
+    thresholdPx: Float,
+): Pair<Float, Boolean?> {
+    if (abs(scrollDeltaY) < 0.5f) return accumulatedDeltaPx to null
+    val base = if (accumulatedDeltaPx != 0f && (accumulatedDeltaPx > 0f) != (scrollDeltaY > 0f)) {
+        0f
+    } else {
+        accumulatedDeltaPx
+    }
+    val next = base + scrollDeltaY
+    return when {
+        next <= -thresholdPx -> 0f to false
+        next >= thresholdPx -> 0f to true
+        else -> next to null
+    }
+}
 
 private fun easedDotWindow(t: Float, winStart: Float, winEnd: Float): Float {
     if (t <= winStart) return 0f
@@ -121,6 +162,7 @@ internal fun effectiveLyricsPositionMs(positionMs: Long, offsetMs: Long): Long =
 internal fun lyricSeekTargetMs(lineStartMs: Long, offsetMs: Long): Long =
     (lineStartMs + offsetMs).coerceAtLeast(0L)
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun EnhancedLyricsPanel(
     trackId: String,
@@ -136,17 +178,28 @@ fun EnhancedLyricsPanel(
     sourceLabel: String = "",
     onToggleTranslation: () -> Unit,
     onToggleRomanization: () -> Unit,
-    onStepOffsetMs: (Long) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onStepOffsetMs: (Long) -> Unit,
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier,
     prioritizeWordSync: Boolean = dev.sonata.android.LocalNowPlayingExtras.current.settings.prioritizeWordSync,
+    fontFamily: FontFamily = FontFamily.Default,
+    onOpenSourceInfo: (() -> Unit)? = null,
+    onLongPressLine: ((Int) -> Unit)? = null,
+    controlsVisible: Boolean = true,
+    onControlsVisibilityChange: (Boolean) -> Unit = {},
 ) {
+    val currentControlsVisible by rememberUpdatedState(controlsVisible)
+    val currentOnControlsVisibilityChange by rememberUpdatedState(onControlsVisibilityChange)
+
     if (lyricsLoading) {
         LyricsSkeleton(modifier = modifier.fillMaxSize())
         return
     }
     if (lyrics.isEmpty()) {
-        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
             Text(
                 text = dev.sonata.android.ui.i18n.LocalSonataStrings.current.noLyricsAvailable,
                 style = MaterialTheme.typography.titleMedium,
@@ -351,6 +404,27 @@ fun EnhancedLyricsPanel(
         derivedStateOf { listState.isScrollInProgress }
     }
     val headlineStyle = MaterialTheme.typography.headlineMedium
+    val haptics = LocalHapticFeedback.current
+    val lyricsScrollConnection = remember(density) {
+        val thresholdPx = with(density) { 12.dp.toPx() }
+        var accumulatedDeltaPx = 0f
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput) {
+                    val (nextAccum, visibility) = nextLyricsControlsVisibility(
+                        accumulatedDeltaPx = accumulatedDeltaPx,
+                        scrollDeltaY = available.y,
+                        thresholdPx = thresholdPx,
+                    )
+                    accumulatedDeltaPx = nextAccum
+                    if (visibility != null) {
+                        currentOnControlsVisibilityChange(visibility)
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isWidePane = maxWidth >= 460.dp
@@ -365,26 +439,32 @@ fun EnhancedLyricsPanel(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .onSizeChanged { panelHeightPx = it.height }
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                    .drawWithCache {
-                        val topFade = 16.dp.toPx().coerceAtMost(size.height * 0.12f)
-                        val bottomFade = 44.dp.toPx().coerceAtMost(size.height * 0.22f)
-                        val mask = Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            (topFade / size.height.coerceAtLeast(1f)).coerceIn(0.01f, 0.15f) to Color.Black,
-                            (1f - bottomFade / size.height.coerceAtLeast(1f)).coerceIn(0.75f, 0.99f) to Color.Black,
-                            1f to Color.Transparent,
-                        )
-                        onDrawWithContent {
-                            drawContent()
-                            drawRect(brush = mask, blendMode = BlendMode.DstIn)
-                        }
-                    },
+                    .onSizeChanged { panelHeightPx = it.height },
             ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithCache {
+                            val topFade = 16.dp.toPx().coerceAtMost(size.height * 0.12f)
+                            val bottomFade = 44.dp.toPx().coerceAtMost(size.height * 0.22f)
+                            val mask = Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                (topFade / size.height.coerceAtLeast(1f)).coerceIn(0.01f, 0.15f) to Color.Black,
+                                (1f - bottomFade / size.height.coerceAtLeast(1f)).coerceIn(0.75f, 0.99f) to Color.Black,
+                                1f to Color.Transparent,
+                            )
+                            onDrawWithContent {
+                                drawContent()
+                                drawRect(brush = mask, blendMode = BlendMode.DstIn)
+                            }
+                        },
+                ) {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .nestedScroll(lyricsScrollConnection),
                     contentPadding = PaddingValues(
                         top = topPadDp,
                         bottom = bottomPadDp,
@@ -532,8 +612,10 @@ fun EnhancedLyricsPanel(
                             bgLineHeightSp,
                             mainLineHeightSp,
                             headlineStyle,
+                            fontFamily,
                         ) {
                             headlineStyle.copy(
+                                fontFamily = fontFamily,
                                 fontSize = if (isBackground) bgFontSp else mainFontSp,
                                 lineHeight = if (isBackground) bgLineHeightSp else mainLineHeightSp,
                                 fontWeight = if (isBackground) FontWeight.SemiBold else FontWeight.Bold,
@@ -566,14 +648,25 @@ fun EnhancedLyricsPanel(
                                     },
                                 )
                                 .then(
-                                    if (isSyncedLyrics) {
-                                        Modifier.clickable(
+                                    if (isSyncedLyrics || onLongPressLine != null) {
+                                        Modifier.combinedClickable(
                                             interactionSource = interactionSource,
                                             indication = null,
-                                        ) {
-                                            autoFollow = true
-                                            onSeekTo(lyricSeekTargetMs(lineStartMs, offsetMs))
-                                        }
+                                            onClick = {
+                                                if (isSyncedLyrics) {
+                                                    autoFollow = true
+                                                    onSeekTo(lyricSeekTargetMs(lineStartMs, offsetMs))
+                                                } else {
+                                                    currentOnControlsVisibilityChange(!currentControlsVisible)
+                                                }
+                                            },
+                                            onLongClick = onLongPressLine?.let { cb ->
+                                                {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    cb(index)
+                                                }
+                                            },
+                                        )
                                     } else {
                                         Modifier
                                     },
@@ -621,6 +714,7 @@ fun EnhancedLyricsPanel(
                                     Text(
                                         text = rom,
                                         style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontFamily = fontFamily,
                                             fontSize = 15.sp,
                                             lineHeight = 20.sp,
                                             fontWeight = FontWeight.Medium,
@@ -641,6 +735,7 @@ fun EnhancedLyricsPanel(
                                     Text(
                                         text = trans,
                                         style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontFamily = fontFamily,
                                             fontSize = 15.sp,
                                             lineHeight = 20.sp,
                                             fontWeight = FontWeight.Normal,
@@ -701,9 +796,160 @@ fun EnhancedLyricsPanel(
                         }
                     }
                 }
+                } // end masked scroll Box
+
+                // Bottom-left floating Globe / Romanize Liquid Glass circle
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = controlsVisible,
+                    enter = fadeIn(tween(220)),
+                    exit = fadeOut(tween(260)),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 6.dp, bottom = 10.dp),
+                ) {
+                    LyricsFloatingGlassButton(
+                        icon = LyricsGlobeIcon,
+                        contentDescription = strings.romanizeLyrics,
+                        active = romanizationEnabled,
+                        onClick = onToggleRomanization,
+                    )
+                }
+
+                // Bottom-right floating Translate (文A) Liquid Glass circle
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = controlsVisible,
+                    enter = fadeIn(tween(220)),
+                    exit = fadeOut(tween(260)),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 6.dp, bottom = 10.dp),
+                ) {
+                    LyricsFloatingGlassButton(
+                        icon = SonataIcons.Translate,
+                        contentDescription = strings.translateLyrics,
+                        active = translationEnabled,
+                        onClick = onToggleTranslation,
+                    )
+                }
+            }
+
+            if (sourceLabel.isNotBlank()) {
+                AnimatedVisibility(
+                    visible = controlsVisible,
+                    enter = fadeIn(tween(220)) + expandVertically(tween(220)),
+                    exit = fadeOut(tween(260)) + shrinkVertically(tween(260)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, bottom = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = strings.overhaulExtra.lyricsSourceLink(sourceLabel),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                textDecoration = TextDecoration.Underline,
+                            ),
+                            color = Color.White.copy(alpha = 0.62f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = if (onOpenSourceInfo != null) {
+                                Modifier
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onOpenSourceInfo)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            } else {
+                                Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            },
+                        )
+                    }
+                }
             }
         }
     }
+}
+
+@Composable
+private fun LyricsFloatingGlassButton(
+    icon: ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .size(44.dp)
+            .then(
+                if (active) {
+                    Modifier.drawBehind {
+                        val glowRadius = size.maxDimension * 0.66f
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                0f to Color.White.copy(alpha = 0.09f),
+                                0.55f to Color.White.copy(alpha = 0.035f),
+                                1f to Color.Transparent,
+                                center = center,
+                                radius = glowRadius,
+                            ),
+                            radius = glowRadius,
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            )
+            .background(
+                color = if (active) Color.White.copy(alpha = 0.18f) else Color(0xFF141418).copy(alpha = 0.56f),
+                shape = CircleShape,
+            )
+            .clip(CircleShape)
+            .border(
+                width = if (active) 1.dp else 0.75.dp,
+                color = if (active) Color.White.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.22f),
+                shape = CircleShape,
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (active) Color.White else Color.White.copy(alpha = 0.84f),
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+private val LyricsGlobeIcon: ImageVector by lazy(LazyThreadSafetyMode.NONE) {
+    ImageVector.Builder(
+        name = "LyricsGlobe",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.85f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(12f, 3f)
+            arcTo(9f, 9f, 0f, true, true, 11.99f, 3f)
+            close()
+            moveTo(3.5f, 9f)
+            lineTo(20.5f, 9f)
+            moveTo(3.5f, 15f)
+            lineTo(20.5f, 15f)
+            moveTo(12f, 3f)
+            curveTo(14.8f, 6.2f, 14.8f, 17.8f, 12f, 21f)
+            moveTo(12f, 3f)
+            curveTo(9.2f, 6.2f, 9.2f, 17.8f, 12f, 21f)
+        }
+    }.build()
 }
 
 @Composable

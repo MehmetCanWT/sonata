@@ -11,6 +11,8 @@
  */
 package dev.sonata.android.ui.screens
 
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -59,6 +61,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -67,6 +70,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import dev.sonata.android.isMusicVideoShelfTitle
+import dev.sonata.android.resolveMoodDrawableFallback
 import dev.sonata.android.ui.CARD_ART_PX
 import dev.sonata.android.ui.HEADER_ART_PX
 import dev.sonata.android.ui.PAGE_GUTTER
@@ -88,11 +93,11 @@ private const val BasicMoodCardAspect = 1.72f
 private const val BasicMoodStripeFraction = 0.09f
 private val BasicMoodSpacing = 12.dp
 
-private val BasicSleeveShape = RoundedCornerShape(12.dp)
+private val BasicSleeveShape = RoundedCornerShape(16.dp)
 private val BasicActionPillShape = RoundedCornerShape(12.dp)
-private val BasicReleaseSideButton = 50.dp
-private val BasicReleaseActionGap = 14.dp
-private val BasicReleaseActionsMaxWidth = 420.dp
+private val BasicReleaseSideButton = 52.dp
+private val BasicReleaseActionGap = 12.dp
+private val BasicReleaseActionsMaxWidth = 360.dp
 
 private val BasicArtistPlayButton = 70.dp
 private val BasicArtistSideButton = 52.dp
@@ -134,6 +139,7 @@ fun BasicMoodSleeveCard(
     artworkUrl: String?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    @DrawableRes artworkDrawableRes: Int? = null,
     accentColor: Color? = null,
     titleStyle: TextStyle = MaterialTheme.typography.titleMedium,
 ) {
@@ -147,34 +153,54 @@ fun BasicMoodSleeveCard(
             .background(tone.stripe)
             .clickable(onClick = onClick),
     ) {
-        Box(
-            Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxHeight()
-                .fillMaxWidth(1f - BasicMoodStripeFraction)
-                .background(tone.placeholder),
-        ) {
-            if (req != null) {
-                AsyncImage(
-                    model = req,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    colorFilter = tone.duotone,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        }
-        Box(
-            Modifier
-                .matchParentSize()
-                .background(
-                    dev.sonata.android.ui.smoothScrimBrush(
-                        from = Color.Black.copy(alpha = 0.24f),
-                        to = Color.Black.copy(alpha = 0f),
-                        endFraction = 0.62f,
+        if (artworkDrawableRes != null) {
+            Image(
+                painter = painterResource(artworkDrawableRes),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .background(
+                        dev.sonata.android.ui.smoothScrimBrush(
+                            from = Color.Black.copy(alpha = 0.34f),
+                            to = Color.Black.copy(alpha = 0.06f),
+                            endFraction = 0.72f,
+                        ),
                     ),
-                ),
-        )
+            )
+        } else {
+            Box(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .fillMaxWidth(1f - BasicMoodStripeFraction)
+                    .background(tone.placeholder),
+            ) {
+                if (req != null) {
+                    AsyncImage(
+                        model = req,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        colorFilter = tone.duotone,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .background(
+                        dev.sonata.android.ui.smoothScrimBrush(
+                            from = Color.Black.copy(alpha = 0.24f),
+                            to = Color.Black.copy(alpha = 0f),
+                            endFraction = 0.62f,
+                        ),
+                    ),
+            )
+        }
         Text(
             text = title,
             style = titleStyle.copy(
@@ -203,7 +229,7 @@ fun BasicMoodSleeveCard(
 @Composable
 fun BasicExploreScreen(
     moodCards: List<AndroidHomeCard>,
-    artPool: List<String>,
+    @Suppress("UNUSED_PARAMETER") artPool: List<String>,
     listState: LazyListState,
     refreshing: Boolean,
     onRefresh: () -> Unit,
@@ -402,6 +428,9 @@ fun BasicExploreScreen(
                         shelf.cards.filter { it.kind != AndroidHomeCardKind.MOOD }
                     }
                     if (shelfCards.isNotEmpty()) {
+                        val isVideoExploreShelf = remember(shelf.title) {
+                            isMusicVideoShelfTitle(shelf.title)
+                        }
                         Column(Modifier.padding(bottom = 18.dp)) {
                             Text(
                                 text = shelf.title,
@@ -417,11 +446,16 @@ fun BasicExploreScreen(
                                     items = shelfCards,
                                     key = { idx, c -> "basic_shelf_${shelfIdx}_${shelf.title}_${idx}_${c.id}" },
                                 ) { _, card ->
+                                    val dispatchCard = if (isVideoExploreShelf && card.track != null && card.kind != AndroidHomeCardKind.VIDEO) {
+                                        card.copy(kind = AndroidHomeCardKind.VIDEO)
+                                    } else {
+                                        card
+                                    }
                                     SonataEditorialCard(
                                         title = card.title,
                                         subtitle = card.subtitle,
                                         artworkUrl = card.thumbnailUrl,
-                                        onClick = { onOpenCard(card) },
+                                        onClick = { onOpenCard(dispatchCard) },
                                         width = 148.dp,
                                     )
                                 }
@@ -441,15 +475,13 @@ fun BasicExploreScreen(
                             .padding(horizontal = PAGE_GUTTER)
                             .padding(bottom = BasicMoodSpacing),
                     ) {
-                        row.forEachIndexed { idx, cat ->
-                            val art = artPool.getOrNull(
-                                ((cat.title.hashCode() and Int.MAX_VALUE) + idx) % artPool.size.coerceAtLeast(1),
-                            )
+                        row.forEach { cat ->
                             val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
                             val catAccent = cat.accentColor.takeIf { it != 0u }?.let { Color(it.toInt()) }
                             BasicMoodSleeveCard(
                                 title = dev.sonata.android.ui.i18n.localizeMoodTitle(cat.title, strings),
-                                artworkUrl = art,
+                                artworkUrl = null,
+                                artworkDrawableRes = resolveMoodDrawableFallback(cat.title),
                                 accentColor = catAccent,
                                 onClick = { onOpenMoodCategory(cat.title, cat.browseId, cat.params) },
                                 modifier = Modifier
@@ -489,9 +521,10 @@ fun BasicDetailHeroHeader(
     isDownloading: Boolean,
     isSynced: Boolean = false,
     allDownloaded: Boolean,
-    onMoreOptions: (() -> Unit)? = null,
+    @Suppress("UNUSED_PARAMETER") onMoreOptions: (() -> Unit)? = null,
     onOpenArtist: (() -> Unit)?,
     fullScreenDetailCover: Boolean = false,
+    collageCoverUrls: List<String> = emptyList(),
 ) {
     val tokens = LocalLunariaColors.current
     val config = LocalConfiguration.current
@@ -579,7 +612,7 @@ fun BasicDetailHeroHeader(
                 )
             }
         } else {
-            // Framed square sleeve with soft elevation shadow
+            // Centered framed square sleeve or 2x2 collage with rounded corners and soft elevation shadow
             Box(
                 modifier = Modifier
                     .size(sleeveSize)
@@ -596,6 +629,29 @@ fun BasicDetailHeroHeader(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
+                } else if (collageCoverUrls.size >= 4) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        for (rowIdx in 0 until 2) {
+                            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                for (colIdx in 0 until 2) {
+                                    val cellUrl = remember(collageCoverUrls, rowIdx, colIdx) {
+                                        collageCoverUrls[rowIdx * 2 + colIdx].artworkAt(CARD_ART_PX)
+                                    }
+                                    val cellReq = rememberArtworkRequest(cellUrl, 360, 360)
+                                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                        if (cellReq != null) {
+                                            AsyncImage(
+                                                model = cellReq,
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } else {
                     Icon(
                         imageVector = SonataIcons.MusicNote,
@@ -617,7 +673,7 @@ fun BasicDetailHeroHeader(
             Text(
                 text = title,
                 style = MaterialTheme.typography.headlineMedium.copy(
-                    fontSize = 23.sp,
+                    fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.25).sp,
                 ),
@@ -631,8 +687,11 @@ fun BasicDetailHeroHeader(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
-                    color = if (onOpenArtist != null) BasicPalette.AccentRed else secondaryText,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 15.5.sp,
+                        fontWeight = if (onOpenArtist != null) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                    color = if (onOpenArtist != null) primaryText.copy(alpha = 0.88f) else secondaryText,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -655,19 +714,19 @@ fun BasicDetailHeroHeader(
                 )
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(20.dp))
 
-            // Balanced centered action row: [Shuffle Toggle] [Compact Play] [Download] [⋯ More]
-            val buttonHeight = 44.dp
-            val iconButtonSize = 44.dp
-            val shuffleInactiveTint = if (tokens.isDark) Color(0xFF8E8E93) else Color(0xFF767680)
-            val shuffleActiveBg = if (tokens.isDark) Color.White.copy(alpha = 0.22f) else Color.Black
-            val shuffleActiveBorder = if (tokens.isDark) Color.White.copy(alpha = 0.90f) else Color.Black
+            // Spacious centered action row: [Shuffle Circle] [Wide White Pill Play] [+ Add/Sync Circle]
+            val buttonHeight = 50.dp
+            val iconButtonSize = BasicReleaseSideButton
+            val shuffleInactiveTint = if (tokens.isDark) Color(0xFFA0A0A8) else Color(0xFF6C6C76)
+            val shuffleActiveBg = if (tokens.isDark) Color.White.copy(alpha = 0.12f) else Color.Black
+            val shuffleActiveBorder = if (tokens.isDark) Color.White.copy(alpha = 0.36f) else Color.Black
             Row(
                 modifier = Modifier
                     .widthIn(max = BasicReleaseActionsMaxWidth)
                     .fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                horizontalArrangement = Arrangement.spacedBy(BasicReleaseActionGap, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
@@ -677,11 +736,11 @@ fun BasicDetailHeroHeader(
                         .then(
                             if (isShuffleEnabled && tokens.isDark) {
                                 Modifier.drawBehind {
-                                    val glowRadius = size.maxDimension * 0.86f
+                                    val glowRadius = size.maxDimension * 0.64f
                                     drawCircle(
                                         brush = Brush.radialGradient(
-                                            0f to Color.White.copy(alpha = 0.18f),
-                                            0.55f to Color.White.copy(alpha = 0.11f),
+                                            0f to Color.White.copy(alpha = 0.07f),
+                                            0.55f to Color.White.copy(alpha = 0.03f),
                                             1f to Color.Transparent,
                                             center = center,
                                             radius = glowRadius,
@@ -693,13 +752,13 @@ fun BasicDetailHeroHeader(
                                 Modifier
                             },
                         )
-                        .clip(BasicActionPillShape)
+                        .clip(CircleShape)
                         .background(if (isShuffleEnabled) shuffleActiveBg else secondaryFill)
                         .then(
                             if (isShuffleEnabled) {
-                                Modifier.border(1.25.dp, shuffleActiveBorder, BasicActionPillShape)
+                                Modifier.border(0.85.dp, shuffleActiveBorder, CircleShape)
                             } else {
-                                Modifier
+                                Modifier.border(0.75.dp, tokens.cardStroke, CircleShape)
                             },
                         )
                         .clickable(onClick = onToggleShuffle),
@@ -709,18 +768,18 @@ fun BasicDetailHeroHeader(
                         imageVector = SonataIcons.Shuffle,
                         contentDescription = strings.shuffle,
                         tint = if (isShuffleEnabled) Color.White else shuffleInactiveTint,
-                        modifier = Modifier.size(19.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
 
                 Row(
                     modifier = Modifier
+                        .weight(1f)
                         .height(buttonHeight)
-                        .widthIn(min = 108.dp, max = 148.dp)
-                        .clip(BasicActionPillShape)
+                        .clip(CircleShape)
                         .background(primaryFill)
                         .clickable(onClick = onPlayAll)
-                        .padding(horizontal = 22.dp),
+                        .padding(horizontal = 24.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -728,14 +787,14 @@ fun BasicDetailHeroHeader(
                         imageVector = SonataIcons.Play,
                         contentDescription = null,
                         tint = primaryContent,
-                        modifier = Modifier.size(17.dp),
+                        modifier = Modifier.size(18.dp),
                     )
-                    Spacer(Modifier.width(7.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = strings.play,
                         style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold,
                         ),
                         color = primaryContent,
                         maxLines = 1,
@@ -746,8 +805,9 @@ fun BasicDetailHeroHeader(
                     Box(
                         modifier = Modifier
                             .size(iconButtonSize)
-                            .clip(BasicActionPillShape)
+                            .clip(CircleShape)
                             .background(secondaryFill)
+                            .border(0.75.dp, tokens.cardStroke, CircleShape)
                             .clickable(onClick = onDownloadAll),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -755,39 +815,21 @@ fun BasicDetailHeroHeader(
                             isDownloading -> CircularProgressIndicator(
                                 color = primaryText,
                                 strokeWidth = 2.dp,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            isSynced || allDownloaded -> Icon(
-                                imageVector = SonataIcons.DownloadDone,
-                                contentDescription = if (isSynced) strings.removePlaylistDownloads else strings.downloaded,
-                                tint = Color(0xFF34C759),
-                                modifier = Modifier.size(20.dp),
-                            )
-                            else -> Icon(
-                                imageVector = SonataIcons.Download,
-                                contentDescription = strings.downloadAll,
-                                tint = primaryText,
                                 modifier = Modifier.size(19.dp),
                             )
+                            isSynced || allDownloaded -> Icon(
+                                imageVector = SonataIcons.Check,
+                                contentDescription = if (isSynced) strings.removePlaylistDownloads else strings.downloaded,
+                                tint = primaryText,
+                                modifier = Modifier.size(21.dp),
+                            )
+                            else -> Icon(
+                                imageVector = SonataIcons.Add,
+                                contentDescription = strings.downloadAll,
+                                tint = primaryText,
+                                modifier = Modifier.size(22.dp),
+                            )
                         }
-                    }
-                }
-
-                if (onMoreOptions != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(iconButtonSize)
-                            .clip(BasicActionPillShape)
-                            .background(secondaryFill)
-                            .clickable(onClick = onMoreOptions),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = SonataIcons.MoreHoriz,
-                            contentDescription = strings.options,
-                            tint = primaryText,
-                            modifier = Modifier.size(20.dp),
-                        )
                     }
                 }
             }
@@ -944,19 +986,19 @@ fun BasicArtistHeroHeader(
             }
 
             val followInactiveTint = if (tokens.isDark) Color(0xFF8E8E93) else Color(0xFF767680)
-            val followActiveBg = if (tokens.isDark) Color.White.copy(alpha = 0.24f) else Color.Black
-            val followActiveBorder = if (tokens.isDark) Color.White.copy(alpha = 0.95f) else Color.Black
+            val followActiveBg = if (tokens.isDark) Color.White.copy(alpha = 0.12f) else Color.Black
+            val followActiveBorder = if (tokens.isDark) Color.White.copy(alpha = 0.36f) else Color.Black
             Box(
                 modifier = Modifier
                     .size(BasicArtistSideButton)
                     .then(
                         if (artist.isSubscribed && tokens.isDark) {
                             Modifier.shadow(
-                                elevation = 12.dp,
+                                elevation = 4.dp,
                                 shape = CircleShape,
                                 clip = false,
-                                ambientColor = Color.White.copy(alpha = 0.78f),
-                                spotColor = Color.White.copy(alpha = 0.78f),
+                                ambientColor = Color.White.copy(alpha = 0.24f),
+                                spotColor = Color.White.copy(alpha = 0.24f),
                             )
                         } else {
                             Modifier
@@ -966,7 +1008,7 @@ fun BasicArtistHeroHeader(
                     .background(if (artist.isSubscribed) followActiveBg else secondaryFill)
                     .then(
                         if (artist.isSubscribed) {
-                            Modifier.border(1.4.dp, followActiveBorder, CircleShape)
+                            Modifier.border(0.85.dp, followActiveBorder, CircleShape)
                         } else {
                             Modifier
                         },

@@ -3,21 +3,42 @@
  */
 package dev.sonata.android.ui.screens.settings
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.data.SonataDownloadManager
 import dev.sonata.android.data.SonataSettingsState
@@ -27,6 +48,10 @@ import dev.sonata.android.ui.PillSegmentedControl
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.EcosystemStrings
 import dev.sonata.android.ui.i18n.LocalSonataStrings
+import dev.sonata.android.ui.theme.BasicPalette
+import dev.sonata.android.ui.theme.CrimsonPalette
+import dev.sonata.android.ui.theme.Material3FallbackDarkColorScheme
+import dev.sonata.android.ui.theme.Material3FallbackLightColorScheme
 import uniffi.sonata_android.AndroidStatsSummary
 import kotlin.math.roundToInt
 
@@ -41,9 +66,55 @@ internal fun AppearanceCategoryContent(
     accentTint: Color,
     onUpdateSettings: ((SonataSettingsState) -> SonataSettingsState) -> Unit,
     onOpenChoice: (SettingsChoiceKind) -> Unit,
+    onShowWelcomeScreen: () -> Unit = {},
 ) {
     val strings = LocalSonataStrings.current
     val activeDesign = settings.resolvedDesignTheme()
+
+    if (search.matches("Display Name", "Name", "Welcome", "Onboarding", "Görünen Ad", "Karşılama", "Имя", "Приветствие")) {
+        var displayNameDraft by remember(settings.userDisplayName) { mutableStateOf(settings.userDisplayName) }
+        SettingsGroup(
+            cardBg = cardBg,
+            dividerColor = dividerColor,
+            header = strings.onboarding.displayNameSettingTitle,
+            footer = strings.onboarding.displayNameSettingDesc,
+            secondaryText = secondaryText,
+        ) {
+            addRow(dividerStart = ROW_INSET) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = ROW_INSET, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = displayNameDraft,
+                        onValueChange = { displayNameDraft = it },
+                        placeholder = { Text(strings.onboarding.displayNamePlaceholder) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            val cleaned = displayNameDraft.trim()
+                            onUpdateSettings { it.copy(userDisplayName = cleaned) }
+                        },
+                    ) {
+                        Text(strings.save, color = primaryText, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+            SettingsActionRow(
+                title = strings.onboarding.showWelcomeScreen,
+                subtitle = strings.onboarding.showWelcomeScreenDesc,
+                titleColor = primaryText,
+                secondaryText = secondaryText,
+                onClick = onShowWelcomeScreen,
+            )
+        }
+        Spacer(Modifier.height(14.dp))
+    }
 
     if (search.matches("Language", "Dil", "Язык", "Turkish", "Türkçe", "Russian", "Русский", "English", "System", "Appearance", "Görünüm")) {
         SettingsGroup(
@@ -65,7 +136,8 @@ internal fun AppearanceCategoryContent(
         Spacer(Modifier.height(14.dp))
     }
 
-    if (search.matches("Theme", "Tema", "Basic", "Dark", "Light", "Appearance", "Görünüm")) {
+    if (search.matches("Theme", "Tema", "Basic", "Crimson", "Material", "Dark", "Light", "Appearance", "Görünüm", "Dynamic")) {
+        val isDarkPreview = settings.isDarkActive(androidx.compose.foundation.isSystemInDarkTheme())
         SettingsGroup(
             cardBg = cardBg,
             dividerColor = dividerColor,
@@ -73,6 +145,57 @@ internal fun AppearanceCategoryContent(
             footer = strings.footerAppearanceTheme,
             secondaryText = secondaryText,
         ) {
+            addRow(dividerStart = ROW_INSET) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = ROW_INSET, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(strings.designTheme, style = MaterialTheme.typography.bodyLarge, color = primaryText)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        DesignThemePreviewCard(
+                            theme = DesignTheme.BASIC,
+                            title = strings.themeBasicName,
+                            subtitle = strings.themeBasicDesc,
+                            selected = activeDesign == DesignTheme.BASIC,
+                            darkPreview = isDarkPreview,
+                            primaryText = primaryText,
+                            secondaryText = secondaryText,
+                            accentTint = accentTint,
+                            onClick = { onUpdateSettings { it.copy(designTheme = DesignTheme.BASIC) } },
+                            modifier = Modifier.weight(1f),
+                        )
+                        DesignThemePreviewCard(
+                            theme = DesignTheme.CRIMSON_RELIQUARY,
+                            title = strings.themeCrimsonShort,
+                            subtitle = strings.themeCrimsonDesc,
+                            selected = activeDesign == DesignTheme.CRIMSON_RELIQUARY,
+                            darkPreview = isDarkPreview,
+                            primaryText = primaryText,
+                            secondaryText = secondaryText,
+                            accentTint = accentTint,
+                            onClick = { onUpdateSettings { it.copy(designTheme = DesignTheme.CRIMSON_RELIQUARY) } },
+                            modifier = Modifier.weight(1f),
+                        )
+                        DesignThemePreviewCard(
+                            theme = DesignTheme.MATERIAL_3,
+                            title = strings.themeMaterial3Short,
+                            subtitle = strings.themeMaterial3Desc,
+                            selected = activeDesign == DesignTheme.MATERIAL_3,
+                            darkPreview = isDarkPreview,
+                            primaryText = primaryText,
+                            secondaryText = secondaryText,
+                            accentTint = accentTint,
+                            onClick = { onUpdateSettings { it.copy(designTheme = DesignTheme.MATERIAL_3) } },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
             addRow(dividerStart = ROW_INSET) {
                 Column(
                     modifier = Modifier
@@ -100,11 +223,23 @@ internal fun AppearanceCategoryContent(
                                 1 -> ThemeMode.LIGHT
                                 else -> ThemeMode.DARK
                             }
-                            onUpdateSettings { it.copy(designTheme = DesignTheme.BASIC, themeMode = nextMode) }
+                            onUpdateSettings { it.copy(themeMode = nextMode) }
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+            }
+            if (activeDesign == DesignTheme.MATERIAL_3) {
+                SettingsSwitchRow(
+                    title = strings.materialDynamicColor,
+                    subtitle = strings.materialDynamicColorDesc,
+                    checked = settings.materialDynamicColor,
+                    primaryText = primaryText,
+                    secondaryText = secondaryText,
+                    onCheckedChange = { enabled ->
+                        onUpdateSettings { it.copy(materialDynamicColor = enabled) }
+                    },
+                )
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -494,10 +629,7 @@ internal fun YourDataCategoryContent(
     primaryText: Color,
     secondaryText: Color,
     onOpenStats: () -> Unit,
-    onExportBackup: () -> Unit,
-    onImportBackup: () -> Unit,
 ) {
-    val strings = LocalSonataStrings.current
     SettingsGroup(
         cardBg = cardBg,
         dividerColor = dividerColor,
@@ -513,31 +645,6 @@ internal fun YourDataCategoryContent(
             primaryText = primaryText,
             secondaryText = secondaryText,
             onClick = onOpenStats,
-        )
-    }
-
-    Spacer(Modifier.height(14.dp))
-
-    SettingsGroup(
-        cardBg = cardBg,
-        dividerColor = dividerColor,
-        header = strings.hdrBackupRestore,
-        footer = strings.footerBackupRestore,
-        secondaryText = secondaryText,
-    ) {
-        SettingsActionRow(
-            title = strings.exportBackup,
-            subtitle = strings.exportBackupDesc,
-            titleColor = primaryText,
-            secondaryText = secondaryText,
-            onClick = onExportBackup,
-        )
-        SettingsActionRow(
-            title = strings.importBackup,
-            subtitle = strings.importBackupDesc,
-            titleColor = primaryText,
-            secondaryText = secondaryText,
-            onClick = onImportBackup,
         )
     }
 }
@@ -599,5 +706,209 @@ internal fun MiscellaneousCategoryContent(
                 onCheckedChange = { enabled -> onUpdateSettings { it.copy(showNerdStats = enabled) } },
             )
         }
+    }
+}
+
+@Composable
+private fun DesignThemePreviewCard(
+    theme: DesignTheme,
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    darkPreview: Boolean,
+    primaryText: Color,
+    secondaryText: Color,
+    accentTint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bgColor: Color
+    val surfaceColor: Color
+    val accentColor: Color
+    val mutedColor: Color
+    val borderColor: Color
+    when (theme) {
+        DesignTheme.BASIC -> {
+            bgColor = if (darkPreview) BasicPalette.DarkBackground else BasicPalette.LightBackground
+            surfaceColor = if (darkPreview) BasicPalette.DarkSurfaceVariant else BasicPalette.LightSurfaceVariant
+            accentColor = if (darkPreview) Color.White else BasicPalette.NeutralInk
+            mutedColor = if (darkPreview) BasicPalette.DarkOnSurfaceVariant else BasicPalette.LightOnSurfaceVariant
+            borderColor = if (darkPreview) BasicPalette.DarkOutline else BasicPalette.LightOutline
+        }
+        DesignTheme.CRIMSON_RELIQUARY -> {
+            bgColor = if (darkPreview) CrimsonPalette.DarkBackground else CrimsonPalette.LightBackground
+            surfaceColor = if (darkPreview) CrimsonPalette.DarkSurfaceCard else CrimsonPalette.LightSurfaceCard
+            accentColor = if (darkPreview) CrimsonPalette.CrimsonPrimary else CrimsonPalette.LightCrimsonPrimary
+            mutedColor = if (darkPreview) CrimsonPalette.AntiqueGold else CrimsonPalette.LightTextSecondary
+            borderColor = if (darkPreview) CrimsonPalette.DarkHairline else CrimsonPalette.LightHairline
+        }
+        DesignTheme.MATERIAL_3 -> {
+            val scheme = if (darkPreview) Material3FallbackDarkColorScheme else Material3FallbackLightColorScheme
+            bgColor = scheme.background
+            surfaceColor = scheme.surfaceContainerHigh
+            accentColor = scheme.primary
+            mutedColor = scheme.secondaryContainer
+            borderColor = scheme.outlineVariant
+        }
+    }
+
+    val cardShape = RoundedCornerShape(14.dp)
+    val previewShape = RoundedCornerShape(10.dp)
+    val strokeColor = if (selected) accentTint else primaryText.copy(alpha = 0.14f)
+    val strokeWidth = if (selected) 1.75.dp else 0.75.dp
+
+    Column(
+        modifier = modifier
+            .clip(cardShape)
+            .background(
+                if (selected) accentTint.copy(alpha = 0.10f) else primaryText.copy(alpha = 0.04f),
+                cardShape,
+            )
+            .border(strokeWidth, strokeColor, cardShape)
+            .clickable(onClick = onClick)
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        // Abstract geometric miniature wireframe preview (no fake song/artist copy)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(84.dp)
+                .clip(previewShape)
+                .background(bgColor)
+                .border(0.75.dp, borderColor, previewShape)
+                .padding(7.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            when (theme) {
+                DesignTheme.BASIC -> {
+                    // Monochrome editorial: header bar + tall square tile + floating capsule nav
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Box(Modifier.width(24.dp).height(5.dp).clip(CircleShape).background(mutedColor.copy(alpha = 0.75f)))
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(surfaceColor))
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(Modifier.size(28.dp).clip(RoundedCornerShape(6.dp)).background(surfaceColor))
+                        Box(Modifier.size(28.dp).clip(RoundedCornerShape(6.dp)).background(surfaceColor.copy(alpha = 0.75f)))
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(14.dp)
+                            .clip(CircleShape)
+                            .background(surfaceColor)
+                            .padding(horizontal = 4.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Box(Modifier.width(14.dp).height(6.dp).clip(CircleShape).background(accentColor))
+                    }
+                }
+                DesignTheme.CRIMSON_RELIQUARY -> {
+                    // Gothic asymmetric showcase + crimson filigree line + 3-col tiles + grounded bar
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(26.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(surfaceColor)
+                                .border(0.6.dp, accentColor.copy(alpha = 0.65f), RoundedCornerShape(5.dp)),
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Box(Modifier.width(24.dp).height(4.dp).clip(CircleShape).background(mutedColor))
+                            Box(Modifier.size(10.dp).clip(CircleShape).background(accentColor))
+                        }
+                    }
+                    // Filigree divider line + center diamond dot
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f).height(0.8.dp).background(accentColor.copy(alpha = 0.45f)))
+                        Box(Modifier.padding(horizontal = 3.dp).size(4.dp).clip(CircleShape).background(accentColor))
+                        Box(Modifier.weight(1f).height(0.8.dp).background(accentColor.copy(alpha = 0.45f)))
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        repeat(3) {
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(14.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(surfaceColor)
+                                    .border(0.5.dp, borderColor, RoundedCornerShape(4.dp)),
+                            )
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().height(9.dp).clip(RoundedCornerShape(4.dp)).background(surfaceColor))
+                }
+                DesignTheme.MATERIAL_3 -> {
+                    // Expressive M3 hero card + tonal quick-resume tiles + pill nav with indicator
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(26.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(surfaceColor)
+                            .padding(5.dp),
+                        contentAlignment = Alignment.BottomEnd,
+                    ) {
+                        Box(Modifier.size(11.dp).clip(RoundedCornerShape(4.dp)).background(accentColor))
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(Modifier.weight(1f).height(13.dp).clip(RoundedCornerShape(6.dp)).background(mutedColor))
+                        Box(Modifier.weight(1f).height(13.dp).clip(RoundedCornerShape(6.dp)).background(surfaceColor))
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(14.dp)
+                            .clip(CircleShape)
+                            .background(surfaceColor)
+                            .padding(horizontal = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Box(Modifier.width(16.dp).height(7.dp).clip(CircleShape).background(accentColor.copy(alpha = 0.85f)))
+                        Box(Modifier.size(5.dp).clip(CircleShape).background(mutedColor))
+                        Box(Modifier.size(5.dp).clip(CircleShape).background(mutedColor))
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontFamily = if (theme == DesignTheme.CRIMSON_RELIQUARY) FontFamily.Serif else MaterialTheme.typography.labelLarge.fontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                ),
+                color = primaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (selected) {
+                Icon(
+                    imageVector = SonataIcons.Check,
+                    contentDescription = null,
+                    tint = accentTint,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp, lineHeight = 13.sp),
+            color = secondaryText,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

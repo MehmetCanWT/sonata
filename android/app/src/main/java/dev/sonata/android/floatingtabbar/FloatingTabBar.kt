@@ -499,6 +499,7 @@ private fun SharedTransitionScope.InlineTab(
     modifier: Modifier,
     tabBarContentModifier: @Composable () -> Modifier
 ) {
+    val glassPill = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
     Box(
         modifier = modifier
             .sharedElement(
@@ -514,7 +515,7 @@ private fun SharedTransitionScope.InlineTab(
                 },
             )
             .background(
-                color = colors.backgroundColor,
+                color = if (glassPill) Color.Transparent else colors.backgroundColor,
                 shape = shapes.tabBarShape
             )
             .then(tabBarContentModifier())
@@ -524,7 +525,7 @@ private fun SharedTransitionScope.InlineTab(
                     onInlineTabClick()
                     inlineTab.onClick()
                 },
-                indication = inlineTab.indication?.invoke(),
+                indication = if (glassPill) null else inlineTab.indication?.invoke(),
                 interactionSource = remember { MutableInteractionSource() }
             )
             .padding(sizes.tabInlineContentPadding)
@@ -557,6 +558,7 @@ private fun SharedTransitionScope.InlineStandaloneTab(
     modifier: Modifier,
     tabBarContentModifier: @Composable () -> Modifier
 ) {
+    val glassPill = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
     Tab(
         icon = standaloneTab.icon,
         title = standaloneTab.title,
@@ -576,14 +578,14 @@ private fun SharedTransitionScope.InlineStandaloneTab(
                 },
             )
             .background(
-                color = colors.backgroundColor,
+                color = if (glassPill) Color.Transparent else colors.backgroundColor,
                 shape = shapes.standaloneTabShape
             )
             .then(tabBarContentModifier())
             .clip(shapes.standaloneTabShape)
             .clickable(
                 onClick = standaloneTab.onClick,
-                indication = standaloneTab.indication?.invoke(),
+                indication = if (glassPill) null else standaloneTab.indication?.invoke(),
                 interactionSource = remember { MutableInteractionSource() }
             )
     )
@@ -840,7 +842,8 @@ private fun SharedTransitionScope.ExpandedTabs(
         val x = position * tabStepPx + tabWidthPx / 2f
         Offset(if (isRtl) rowSize.width - x else x, rowHeightPx / 2f)
     }
-    val showPill = selectedTabIndex >= 0 && tabWidthPx > 0f
+    // Intentionally disabled: active tab emphasis uses icon scale + high-contrast tint instead of a pill backdrop.
+    val showPill = false
 
     LaunchedEffect(selectedTabIndex) {
         if (selectedTabIndex >= 0) {
@@ -877,20 +880,16 @@ private fun SharedTransitionScope.ExpandedTabs(
                         },
                     )
                     .background(
-                        color = colors.backgroundColor,
+                        color = if (glassPill) Color.Transparent else colors.backgroundColor,
                         shape = shapes.tabBarShape
                     )
                     .then(tabBarContentModifier())
                     .clip(shapes.tabBarShape)
                     .padding(contentPadding)
             ) {
-                if (showPill && (!glassPill || pill.isFlat)) {
-                    val themeTokens = LocalLunariaColors.current
-                    val pillShape = if (themeTokens.isViolet) {
-                        RoundedCornerShape(20.dp)
-                    } else {
-                        RoundedCornerShape(percent = 50)
-                    }
+                val themeTokens = LocalLunariaColors.current
+                val pillShape = RoundedCornerShape(percent = 50)
+                if (showPill && !glassPill) {
                     FlatSelectionPill(
                         color = colors.indicatorColor,
                         shape = pillShape,
@@ -900,6 +899,38 @@ private fun SharedTransitionScope.ExpandedTabs(
                             .pillPlacement(
                                 center = { pillCenterInRow(pill.position) },
                                 size = { pill.liveSize(restSize, liftedSize) },
+                            ),
+                    )
+                } else if (showPill && glassPill && pill.isFlat) {
+                    // Clean luminous glass capsule at rest with soft theme-token glow (zero opaque Material fill)
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .pillPlacement(
+                                center = { pillCenterInRow(pill.position) },
+                                size = { pill.liveSize(restSize, liftedSize) },
+                            )
+                            .clip(pillShape)
+                            .background(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        themeTokens.activeGlowColor.copy(alpha = (themeTokens.activeGlowColor.alpha * 0.85f).coerceIn(0.10f, 0.34f)),
+                                        themeTokens.activeGlowColor.copy(alpha = 0.06f),
+                                        Color.Transparent,
+                                    ),
+                                ),
+                                shape = pillShape,
+                            )
+                            .border(
+                                width = 0.9.dp,
+                                brush = Brush.linearGradient(
+                                    listOf(
+                                        themeTokens.glassRimTopLeft.copy(alpha = 0.72f),
+                                        themeTokens.pillIndicatorRimColor.copy(alpha = 0.45f),
+                                        themeTokens.glassRimBottomRight.copy(alpha = 0.45f),
+                                    ),
+                                ),
+                                shape = pillShape,
                             ),
                     )
                 }
@@ -1018,7 +1049,7 @@ private fun SharedTransitionScope.ExpandedTabs(
                                 .clip(shapes.tabShape)
                                 .clickable(
                                     onClick = tab.onClick,
-                                    indication = tab.indication?.invoke(),
+                                    indication = if (glassPill) null else tab.indication?.invoke(),
                                     interactionSource = remember { MutableInteractionSource() }
                                 )
                                 .padding(sizes.tabExpandedContentPadding)
@@ -1031,7 +1062,7 @@ private fun SharedTransitionScope.ExpandedTabs(
         if (glassPill && showPill && !pill.isFlat) {
             GlassSelectionPill(
                 motion = pill,
-                fillColor = colors.indicatorColor,
+                fillColor = Color.Transparent,
                 barGlass = barGlass,
                 tabRow = tabRow,
                 modifier = Modifier
@@ -1055,6 +1086,7 @@ private fun SharedTransitionScope.ExpandedStandaloneTab(
     modifier: Modifier,
     tabBarContentModifier: @Composable () -> Modifier
 ) {
+    val glassPill = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
     Tab(
         icon = standaloneTab.icon,
         title = standaloneTab.title,
@@ -1074,14 +1106,14 @@ private fun SharedTransitionScope.ExpandedStandaloneTab(
                 },
             )
             .background(
-                color = colors.backgroundColor,
+                color = if (glassPill) Color.Transparent else colors.backgroundColor,
                 shape = shapes.standaloneTabShape
             )
             .then(tabBarContentModifier())
             .clip(shapes.standaloneTabShape)
             .clickable(
                 onClick = standaloneTab.onClick,
-                indication = standaloneTab.indication?.invoke(),
+                indication = if (glassPill) null else standaloneTab.indication?.invoke(),
                 interactionSource = remember { MutableInteractionSource() }
             )
     )

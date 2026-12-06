@@ -96,6 +96,7 @@ fun NowPlayingOptionsMenu(
     translationEnabled: Boolean = false,
     pipelineSummary: String? = null,
     connectDeviceName: String? = null,
+    activeLyricFontName: String? = null,
     appLanguage: AppLanguage = AppLanguage.SYSTEM,
     backdrop: Backdrop? = null,
     onDismiss: () -> Unit,
@@ -112,6 +113,7 @@ fun NowPlayingOptionsMenu(
     onResetLyricOffset: () -> Unit = {},
     onToggleRomanization: () -> Unit,
     onToggleTranslation: () -> Unit,
+    onOpenLyricsFontPicker: () -> Unit = {},
     onStartRadio: () -> Unit,
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
@@ -149,8 +151,8 @@ fun NowPlayingOptionsMenu(
         ) {
             CompositionLocalProvider(LocalAppBackdrop provides targetBackdrop) {
             val themeTokens = LocalLunariaColors.current
-            val menuShape = remember(themeTokens.isViolet) {
-                RoundedCornerShape(if (themeTokens.isViolet) 20.dp else 26.dp)
+            val menuShape = remember {
+                RoundedCornerShape(26.dp)
             }
             val dividerColor = themeTokens.cardStroke
             val glassOn = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
@@ -341,6 +343,17 @@ fun NowPlayingOptionsMenu(
                     title = strings.translateLyrics,
                     checked = translationEnabled,
                     onCheckedChange = { onToggleTranslation() },
+                )
+
+                // Custom Lyrics Font picker
+                PopoverActionRow(
+                    icon = SonataIcons.LyricsQuote,
+                    title = strings.fontPicker.title,
+                    subtitle = activeLyricFontName?.takeIf { it.isNotBlank() },
+                    onClick = {
+                        onDismiss()
+                        onOpenLyricsFontPicker()
+                    },
                 )
 
                 HorizontalDivider(

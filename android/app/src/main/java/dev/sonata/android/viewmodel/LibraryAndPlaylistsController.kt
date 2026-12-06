@@ -5,12 +5,14 @@
  */
 package dev.sonata.android.viewmodel
 
+import android.os.SystemClock
 import android.util.Log
 import dev.sonata.android.PinnedCollectionEntry
 import dev.sonata.android.SavedExternalPlaylist
 import dev.sonata.android.ServerSourceSummary
 import dev.sonata.android.SonataViewModel
 import dev.sonata.android.data.DownloadedTrackRecord
+import dev.sonata.android.data.HomeFeedSwrCache
 import dev.sonata.android.data.LocalMusicLibrary
 import dev.sonata.android.data.SmbClient
 import dev.sonata.android.data.SonataDownloadManager
@@ -51,6 +53,7 @@ import uniffi.sonata_android.AndroidPlaylist
 import uniffi.sonata_android.AndroidServerKind
 import uniffi.sonata_android.AndroidServerProfile
 import uniffi.sonata_android.AndroidTrack
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -98,6 +101,7 @@ internal class LibraryAndPlaylistsController(
         preserveOrder: Boolean,
         explicitQueueIndex: Int?,
         originalQueueOverride: List<AndroidTrack>?,
+        startInVideoMode: Boolean,
     ) -> Unit,
     private val onToggleGlobalShuffle: () -> Unit,
     private val onStageCrossfadeNextIfEligible: () -> Unit,
@@ -119,6 +123,7 @@ internal class LibraryAndPlaylistsController(
     private val onCancelPrefetch: () -> Unit,
     private val onFilterHomeShelvesDisliked: (Set<String>) -> Unit,
     private val onRateLimitError: (Throwable) -> Unit,
+    private val cacheDirProvider: (() -> File)? = null,
 ) {
     internal val _libraryState = MutableStateFlow(LibraryUiState())
     val libraryState: StateFlow<LibraryUiState> = _libraryState.asStateFlow()
@@ -139,6 +144,8 @@ internal class LibraryAndPlaylistsController(
     internal val jioToYtmIdCache = ConcurrentHashMap<String, String>()
     internal val trackCollectionContext = ConcurrentHashMap<String, String>()
     internal val autoPlaylistTracksCache = ConcurrentHashMap<String, List<AndroidTrack>>()
+    internal val collectionFetchedAtMs = ConcurrentHashMap<String, Long>()
+    internal val albumBrowseIdCache = ConcurrentHashMap<String, String>()
 
     internal val pendingLikeOverrides = ConcurrentHashMap<String, Pair<Boolean, Long>>()
     internal val pendingLikedTrackSnapshots = ConcurrentHashMap<String, AndroidTrack>()
@@ -507,6 +514,9 @@ internal class LibraryAndPlaylistsController(
         }
         if (queryName.isNotBlank()) {
             artistPageCache.put("name:${queryName.trim().lowercase()}", page)
+        }
+        cacheDirProvider?.invoke()?.let { dir ->
+            HomeFeedSwrCache.saveArtistPageSwr(dir, page, queryName)
         }
         val primaryKey = page.name.trim().lowercase()
         if (primaryKey.isNotBlank() && page.id.startsWith("UC")) {
@@ -1406,17 +1416,17 @@ internal class LibraryAndPlaylistsController(
             preferences.update { it.copy(shuffleEnabled = true) }
             onUpdatePlaybackShuffleAndQueue(true, null, shuffled.originalQueue, null, null)
             val first = shuffled.queue.firstOrNull() ?: return
-            onPlayTrack(first, shuffled.queue, true, 0, shuffled.originalQueue)
+            onPlayTrack(first, shuffled.queue, true, 0, shuffled.originalQueue, false)
         } else {
             preferences.update { it.copy(shuffleEnabled = false) }
             onUpdatePlaybackShuffleAndQueue(false, null, tracks, null, null)
-            onPlayTrack(tracks.first(), tracks, true, 0, tracks)
+            onPlayTrack(tracks.first(), tracks, true, 0, tracks, false)
         }
     }
 
     fun playCollectionTrack(track: AndroidTrack, tracks: List<AndroidTrack>, browseId: String?) {
         if (tracks.isEmpty()) {
-            onPlayTrack(track, null, false, null, null)
+            onPlayTrack(track, null, false, null, null, false)
             return
         }
         val wantsShuffle = isPlaylistShuffleEnabled(browseId)
@@ -1425,12 +1435,12 @@ internal class LibraryAndPlaylistsController(
             val shuffled = PlaybackQueueShuffler.shuffleForPlay(tracks, startIndex = startIdx)
             preferences.update { it.copy(shuffleEnabled = true) }
             onUpdatePlaybackShuffleAndQueue(true, null, shuffled.originalQueue, null, null)
-            onPlayTrack(shuffled.queue.firstOrNull() ?: track, shuffled.queue, true, 0, shuffled.originalQueue)
+            onPlayTrack(shuffled.queue.firstOrNull() ?: track, shuffled.queue, true, 0, shuffled.originalQueue, false)
         } else {
             preferences.update { it.copy(shuffleEnabled = false) }
             onUpdatePlaybackShuffleAndQueue(false, null, tracks, null, null)
             val idx = tracks.indexOfFirst { it.id == track.id }.takeIf { it >= 0 }
-            onPlayTrack(track, tracks, true, idx, tracks)
+            onPlayTrack(track, tracks, true, idx, tracks, false)
         }
     }
 
@@ -2026,7 +2036,7 @@ internal class LibraryAndPlaylistsController(
             val existingQueue = queueProvider()
             val active = activeTrackProvider()
             if (existingQueue.isEmpty() || active == null) {
-                onPlayTrack(tracks.first(), tracks, false, null, null)
+                onPlayTrack(tracks.first(), tracks, false, null, null, false)
                 return@launch
             }
             val currentIdx = queueIndexProvider()
@@ -2089,7 +2099,7 @@ internal class LibraryAndPlaylistsController(
     private fun enqueueSingleTrack(track: AndroidTrack, isPlayNext: Boolean) {
         val queue = queueProvider()
         if (queue.isEmpty() || activeTrackProvider() == null) {
-            onPlayTrack(track, listOf(track), false, null, null)
+            onPlayTrack(track, listOf(track), false, null, null, false)
             return
         }
         val mutated = PlaybackQueueShuffler.insertPlayNext(
@@ -2121,7 +2131,7 @@ internal class LibraryAndPlaylistsController(
         preferences.update { it.copy(shuffleEnabled = true) }
         onUpdatePlaybackShuffleAndQueue(true, null, shuffled.originalQueue, null, null)
         val start = shuffled.queue.firstOrNull() ?: return
-        onPlayTrack(start, shuffled.queue, true, 0, shuffled.originalQueue)
+        onPlayTrack(start, shuffled.queue, true, 0, shuffled.originalQueue, false)
     }
 
     fun isCollectionPinned(browseId: String?): Boolean {
@@ -2417,6 +2427,18 @@ internal class LibraryAndPlaylistsController(
             return
         }
         onCancelPrefetch()
+        val albumCacheKey = "${cleanTitle.lowercase()}|${artistName.lowercase()}"
+        albumBrowseIdCache[albumCacheKey]?.let { cachedAlbumId ->
+            openCollectionById(
+                id = cachedAlbumId,
+                title = cleanTitle,
+                coverUrl = coverUrl,
+                subtitle = artistName.takeIf { sub -> sub.isNotBlank() },
+                kindLabel = "Album",
+                year = year,
+            )
+            return
+        }
         scope.launch(ioDispatcher) {
             val engine = engineProvider() ?: run {
                 _detailState.update { it.copy(loading = false) }
@@ -2442,6 +2464,7 @@ internal class LibraryAndPlaylistsController(
                 engine.resolveAlbumBrowseId(cleanTitle, artistName)
             }.getOrNull()
             if (!resolvedId.isNullOrBlank()) {
+                putBounded(albumBrowseIdCache, albumCacheKey, resolvedId, MAX_ARTIST_CARD_CACHE_ENTRIES)
                 openCollectionById(
                     id = resolvedId,
                     title = cleanTitle,
@@ -2620,6 +2643,32 @@ internal class LibraryAndPlaylistsController(
                 }
                 if (isPersonalOnly || isPersonalArtistRequest) {
                     _detailState.update { it.copy(artistLoading = false, artistPage = null) }
+                    return@launch
+                }
+            }
+
+            // Disk SWR fast-path for Artist pages after app restart
+            val diskLookupKey = canonicalBrowseId.takeIf { it.startsWith("UC") }
+                ?: cleanBrowseId.takeIf { it.startsWith("UC") }
+                ?: rawName.takeIf { it.isNotBlank() }?.let { "name:$it" }
+            val diskCached = diskLookupKey?.let { key ->
+                HomeFeedSwrCache.loadArtistPageSwr(cacheDirProvider?.invoke(), key)
+            }
+            if (diskCached != null) {
+                val (savedAtMs, cachedArtist) = diskCached
+                val cacheKey = canonicalArtistSubscriptionKey(cachedArtist.id, cachedArtist.channelId)
+                val mergedSubscribed = resolveArtistSubscriptionState(
+                    canonicalKey = cacheKey,
+                    remoteIsSubscribed = cachedArtist.isSubscribed,
+                    signedIn = signedInProvider(),
+                    localSubscribedIds = _libraryState.value.subscribedArtistIds,
+                    pendingOverrides = pendingArtistSubscriptionOverrides,
+                )
+                val resolvedCachedArtist = cachedArtist.copy(isSubscribed = mergedSubscribed)
+                putCachedArtistPage(resolvedCachedArtist, rawName)
+                _detailState.update { it.copy(artistLoading = false, artistPage = resolvedCachedArtist) }
+                statusMessageFlow.value = resolvedCachedArtist.name
+                if ((System.currentTimeMillis() - savedAtMs) <= ARTIST_CACHE_TTL_MS) {
                     return@launch
                 }
             }
@@ -2842,7 +2891,7 @@ internal class LibraryAndPlaylistsController(
             AndroidHomeCardKind.SONG, AndroidHomeCardKind.VIDEO -> {
                 card.track?.let { track ->
                     val queueSource = shelfTracks.ifEmpty { listOf(track) }
-                    onPlayTrack(track, queueSource, false, null, null)
+                    onPlayTrack(track, queueSource, false, null, null, card.kind == AndroidHomeCardKind.VIDEO)
                 }
             }
             AndroidHomeCardKind.MOOD -> onOpenMoodCategory(card.title, card.id, "")
@@ -2994,27 +3043,56 @@ internal class LibraryAndPlaylistsController(
             return
         }
         collectionJob?.cancel()
-        collectionJob = scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
-                _detailState.update { it.copy(loading = false) }
-                statusMessageFlow.value = engineUnavailableMessage()
-                return@launch
-            }
+        val cachedCollection = autoPlaylistTracksCache[id]
+        val hasCachedTracks = !cachedCollection.isNullOrEmpty()
+        val fetchedAgeMs = SystemClock.elapsedRealtime() - (collectionFetchedAtMs[id] ?: 0L)
+        if (hasCachedTracks) {
+            val cachedTracks = cachedCollection!!
+            val firstCachedCover = cachedTracks.firstNotNullOfOrNull { resolveTrackCoverUrl(it) }
+            val resolvedCover = coverUrl ?: firstCachedCover
             _detailState.update {
                 it.copy(
                     artistPage = null,
                     artistLoading = false,
                     collectionBrowseId = id,
                     collectionTitle = title,
-                    collectionCoverUrl = coverUrl,
+                    collectionCoverUrl = resolvedCover,
                     collectionSubtitle = subtitle,
                     collectionKindLabel = kindLabel,
                     collectionYear = year,
-                    collectionTracks = emptyList(),
-                    loading = true,
+                    collectionTracks = cachedTracks,
+                    loading = false,
                 )
             }
-            statusMessageFlow.value = s.loadingNamedStatus(title)
+            statusMessageFlow.value = s.tracksInCollectionStatus(cachedTracks.size, title)
+            onPrefetchTracks(cachedTracks.take(2), 1_000L)
+            if (fetchedAgeMs in 0..120_000L) {
+                return
+            }
+        }
+        collectionJob = scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: run {
+                _detailState.update { it.copy(loading = false) }
+                statusMessageFlow.value = engineUnavailableMessage()
+                return@launch
+            }
+            if (!hasCachedTracks) {
+                _detailState.update {
+                    it.copy(
+                        artistPage = null,
+                        artistLoading = false,
+                        collectionBrowseId = id,
+                        collectionTitle = title,
+                        collectionCoverUrl = coverUrl,
+                        collectionSubtitle = subtitle,
+                        collectionKindLabel = kindLabel,
+                        collectionYear = year,
+                        collectionTracks = emptyList(),
+                        loading = true,
+                    )
+                }
+                statusMessageFlow.value = s.loadingNamedStatus(title)
+            }
             runSuspendCatching {
                 if (id.startsWith("smb:")) {
                     val srvId = id.removePrefix("smb:").substringBefore(':')
@@ -3024,9 +3102,10 @@ internal class LibraryAndPlaylistsController(
                 } else if (isSelfHostedId(id)) {
                     engine.getServerPlaylistTracks(id)
                 } else {
-                    engine.fetchCollectionTracksFresh(id)
+                    engine.fetchCollectionTracks(id)
                 }
             }.onSuccess { rawTracks ->
+                collectionFetchedAtMs[id] = SystemClock.elapsedRealtime()
                 val firstLiveTrackCover = rawTracks.firstNotNullOfOrNull { resolveTrackCoverUrl(it) }
                 val fallbackCover = if (isLikedMusicPlaylistId(id)) {
                     firstLiveTrackCover ?: coverUrl
@@ -3113,6 +3192,9 @@ internal class LibraryAndPlaylistsController(
         pendingArtistSubscriptionOverrides.clear()
         pendingSavedPlaylistOverrides.clear()
         autoPlaylistTracksCache.clear()
+        collectionFetchedAtMs.clear()
+        albumBrowseIdCache.clear()
+        HomeFeedSwrCache.clearArtistsSwr(cacheDirProvider?.invoke())
         latestLikedCoverUrl = null
         synchronized(storage.pinnedSavedLock) {
             storage.cachedSavedExternalPlaylists = emptyList()
@@ -3153,6 +3235,8 @@ internal class LibraryAndPlaylistsController(
     fun onLanguageChanged() {
         artistPageCache.clear()
         resolvedArtistCardCache.clear()
+        albumBrowseIdCache.clear()
+        HomeFeedSwrCache.clearArtistsSwr(cacheDirProvider?.invoke())
     }
 
     fun onCleared() {

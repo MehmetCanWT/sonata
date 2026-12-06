@@ -85,10 +85,10 @@ cargo test --offline -p sonata-core -p sonata-runtime -p sonata-desktop -p sonat
 For Android changes (Kotlin/Compose and UniFFI integration — run with JDK 21):
 
 ```sh
-cd android && ./gradlew testDebugUnitTest --console=plain
+cd android && ./gradlew testFossDebugUnitTest testGmsDebugUnitTest --console=plain
 ```
 
-When updating or verifying on a **physical Android device**, always build and install a **signed release APK in-place** (`adb -s <serial> install -r -d android/app/build/outputs/apk/release/app-release.apk`) and verify via `am start` / `logcat` so user data and signed-in sessions are preserved. **Never** run `connectedDebugAndroidTest` or install a `debug` APK on a user's physical device (`debug` and `release` share `dev.sonata.android`, so switching build types uninstalls the app and wipes `/data/data/dev.sonata.android`). Run `./gradlew connectedDebugAndroidTest --console=plain` only on an emulator (or when explicitly requested by the user).
+When updating or verifying on a **physical Android device**, always build and install a **signed release APK in-place** (`adb -s <serial> install -r -d android/app/build/outputs/apk/release/app-release.apk`) and verify via `am start` / `logcat` so user data and signed-in sessions are preserved. **Never** run `connectedFossDebugAndroidTest` (or `connectedGmsDebugAndroidTest`) or install a `debug` APK on a user's physical device (`debug` and `release` share `dev.sonata.android`, so switching build types uninstalls the app and wipes `/data/data/dev.sonata.android`). Run `./gradlew connectedFossDebugAndroidTest --console=plain` only on an emulator (or when explicitly requested by the user).
 
 When modifying `crates/sonata-android/src/lib.rs` UniFFI exports, also regenerate `android/app/src/main/java/uniffi/sonata_android/sonata_android.kt` from an unstripped debug cdylib (`target/debug/libsonata_android.so`) and rebuild `jniLibs` via `cargo ndk -t arm64-v8a -P 31 -o android/app/src/main/jniLibs build -p sonata-android --release --locked`.
 

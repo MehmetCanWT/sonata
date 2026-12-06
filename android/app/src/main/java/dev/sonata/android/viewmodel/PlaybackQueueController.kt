@@ -15,6 +15,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
+import androidx.media3.common.HeartRating
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -138,6 +139,8 @@ internal class PlaybackQueueController(
     private val onClearVideoState: () -> Unit,
     private val onClearVideoCandidateOnPersonalOnly: () -> Unit,
     private val onProbeMusicVideoForTrack: (AndroidTrack, Long) -> Unit,
+    private val onStartDirectVideoMode: (AndroidTrack, Long, () -> Unit) -> Unit = { _, _, onFallback -> onFallback() },
+    private val onToggleLikeTrack: (String) -> Unit = {},
 ) {
     internal val _playbackState = MutableStateFlow(PlaybackUiState())
     val playbackState: StateFlow<PlaybackUiState> = _playbackState.asStateFlow()
@@ -837,6 +840,21 @@ internal class PlaybackQueueController(
             scope.launch { onTrackEnded(gen) }
         }
         PlaybackQueueBridge.onCrossfadeCommitted = { trackId -> handleCrossfadeCommitted(trackId) }
+        PlaybackQueueBridge.onExternalSeek = { positionMs ->
+            if (!isRemoteConnectActive()) {
+                playbackClock.onSeek(positionMs.coerceAtLeast(0L))
+                onNotifyDiscordSeek()
+            }
+        }
+        PlaybackQueueBridge.onSetCurrentTrackLiked = { desiredLiked ->
+            scope.launch(mainDispatcher) {
+                val active = _playbackState.value.activeTrack ?: return@launch
+                val currentlyLiked = active.id in likedTrackIdsProvider() || active.liked
+                if (currentlyLiked != desiredLiked) {
+                    onToggleLikeTrack(active.id)
+                }
+            }
+        }
     }
 
     private fun scheduleDeferredCipherWarmupAndPrefetch(candidates: List<AndroidTrack>) {
@@ -1313,6 +1331,7 @@ internal class PlaybackQueueController(
         preserveOrder: Boolean = false,
         explicitQueueIndex: Int? = null,
         originalQueueOverride: List<AndroidTrack>? = null,
+        startInVideoMode: Boolean = false,
     ) {
         val personalOnly = preferences.state.value.personalOnlyMode
         if (personalOnly && !isPersonalTrackId(track.id)) return
@@ -1430,11 +1449,58 @@ internal class PlaybackQueueController(
         }
         _lyricsState.update { it.copy(lyrics = emptyList(), lyricsLoading = true, lyricsUnavailable = false) }
         playbackClock.resetForTrack((track.durationSecs?.toLong() ?: 0L) * 1000L)
+        if (startInVideoMode && !personalOnly) {
+            lyricsFetchedForTrackId = null
+            if ((track.durationSecs ?: 0uL) > 0uL || track.id.startsWith("smb:") || track.id.startsWith("local:")) {
+                fetchLyricsInBackground(track, generation)
+            }
+            scope.launch(ioDispatcher) {
+                onRecordLastPlayed(track)
+                val playbackPlaylistId = resolvePlaybackPlaylistId(track, scopedQueueList)
+                if (isNewExplicitQueue) activeQueuePlaylistId = playbackPlaylistId
+                maybePrefetchEndlessAutoplay(updatedQueue, updatedIndex, generation)
+            }
+            onStartDirectVideoMode(track, generation) {
+                if (isGenerationActive(generation, track.id)) {
+                    resolveCanvasForTrack(track, generation)
+                    onProbeMusicVideoForTrack(track, generation)
+                    launchAudioPlaybackForTrack(
+                        track = track,
+                        generation = generation,
+                        updatedQueue = updatedQueue,
+                        updatedIndex = updatedIndex,
+                        scopedQueueList = scopedQueueList,
+                        isNewExplicitQueue = isNewExplicitQueue,
+                    )
+                }
+            }
+            return
+        }
         if (!personalOnly) {
             resolveCanvasForTrack(track, generation)
             onProbeMusicVideoForTrack(track, generation)
         }
 
+        launchAudioPlaybackForTrack(
+            track = track,
+            generation = generation,
+            updatedQueue = updatedQueue,
+            updatedIndex = updatedIndex,
+            scopedQueueList = scopedQueueList,
+            isNewExplicitQueue = isNewExplicitQueue,
+        )
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun launchAudioPlaybackForTrack(
+        track: AndroidTrack,
+        generation: Long,
+        updatedQueue: List<AndroidTrack>,
+        updatedIndex: Int,
+        scopedQueueList: List<AndroidTrack>?,
+        isNewExplicitQueue: Boolean,
+    ) {
+        val personalOnly = preferences.state.value.personalOnlyMode
         playJob = scope.launch(ioDispatcher) {
             onRecordLastPlayed(track)
             val playbackPlaylistId = resolvePlaybackPlaylistId(track, scopedQueueList)
@@ -1788,7 +1854,12 @@ internal class PlaybackQueueController(
                     .setTitle(track.title)
                     .setArtist(track.artist)
                     .setAlbumTitle(track.album)
-                    .apply { track.thumbnailUrl?.let { setArtworkUri(Uri.parse(it)) } }
+                    .setIsPlayable(true)
+                    .setUserRating(HeartRating(track.liked || track.id in likedTrackIdsProvider()))
+                    .apply {
+                        track.durationSecs?.takeIf { it > 0uL }?.let { setDurationMs(it.toLong() * 1000L) }
+                        track.thumbnailUrl?.let { setArtworkUri(Uri.parse(it)) }
+                    }
                     .build(),
             )
             .build()
@@ -1817,7 +1888,12 @@ internal class PlaybackQueueController(
                     .setTitle(track.title)
                     .setArtist(track.artist)
                     .setAlbumTitle(track.album)
-                    .apply { track.thumbnailUrl?.let { setArtworkUri(Uri.parse(it)) } }
+                    .setIsPlayable(true)
+                    .setUserRating(HeartRating(track.liked || track.id in likedTrackIdsProvider()))
+                    .apply {
+                        track.durationSecs?.takeIf { it > 0uL }?.let { setDurationMs(it.toLong() * 1000L) }
+                        track.thumbnailUrl?.let { setArtworkUri(Uri.parse(it)) }
+                    }
                     .build(),
             )
             .build()

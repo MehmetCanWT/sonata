@@ -137,6 +137,8 @@ internal object PlaybackQueueBridge {
     private val defaultFalse: () -> Boolean = { false }
     private val defaultUnit: () -> Unit = {}
     private val defaultStringUnit: (String) -> Unit = {}
+    private val defaultLongUnit: (Long) -> Unit = {}
+    private val defaultBooleanUnit: (Boolean) -> Unit = {}
 
     @Volatile
     var canSkipNext: () -> Boolean = defaultFalse
@@ -165,6 +167,12 @@ internal object PlaybackQueueBridge {
     @Volatile
     var onCrossfadeCommitted: (String) -> Unit = defaultStringUnit
 
+    @Volatile
+    var onExternalSeek: (Long) -> Unit = defaultLongUnit
+
+    @Volatile
+    var onSetCurrentTrackLiked: (Boolean) -> Unit = defaultBooleanUnit
+
     fun reset() {
         canSkipNext = defaultFalse
         canSkipPrevious = defaultFalse
@@ -175,6 +183,8 @@ internal object PlaybackQueueBridge {
         onTrackEnded = defaultUnit
         onPlayMediaId = defaultStringUnit
         onCrossfadeCommitted = defaultStringUnit
+        onExternalSeek = defaultLongUnit
+        onSetCurrentTrackLiked = defaultBooleanUnit
     }
 
     fun hasActiveCallbacks(): Boolean {
@@ -186,7 +196,9 @@ internal object PlaybackQueueBridge {
             onPlayFromEmpty !== defaultUnit ||
             onTrackEnded !== defaultUnit ||
             onPlayMediaId !== defaultStringUnit ||
-            onCrossfadeCommitted !== defaultStringUnit
+            onCrossfadeCommitted !== defaultStringUnit ||
+            onExternalSeek !== defaultLongUnit ||
+            onSetCurrentTrackLiked !== defaultBooleanUnit
     }
 }
 
@@ -776,6 +788,7 @@ class PlaybackService : MediaLibraryService() {
             ownPackage = packageName,
             autoBrowser = PlaybackAudioBridge.autoBrowser,
             onPlayMediaId = { mediaId -> PlaybackQueueBridge.onPlayMediaId(mediaId) },
+            onSetCurrentTrackLiked = { liked -> PlaybackQueueBridge.onSetCurrentTrackLiked(liked) },
         )
         val sessionPlayer = createSessionPlayer(exoPlayer)
         val sessionActivityIntent = PendingIntent.getActivity(
@@ -870,6 +883,7 @@ class PlaybackService : MediaLibraryService() {
             onPauseOverride = { crossfadeController?.handleOverlapPause() },
             onPlayOverride = { crossfadeController?.handleOverlapPlay() },
             onCancelOverlapOverride = { crossfadeController?.cancelActiveOverlap() },
+            onSeekOverride = { positionMs -> PlaybackQueueBridge.onExternalSeek(positionMs) },
         )
 
     @OptIn(UnstableApi::class)

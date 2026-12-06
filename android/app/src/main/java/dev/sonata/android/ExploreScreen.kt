@@ -46,8 +46,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
@@ -61,13 +63,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.sonata.android.ui.HEADER_ART_PX
-import dev.sonata.android.ui.MoodGenreSleeve
-import dev.sonata.android.ui.MoodTile
 import dev.sonata.android.ui.PAGE_GUTTER
 import dev.sonata.android.ui.ROW_ART_PX
 import dev.sonata.android.ui.SonataIcons
+import dev.sonata.android.ui.components.MoodCoverArtwork
 import dev.sonata.android.ui.sonataThemeAccent
+import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.ui.themes.crimson.CrimsonExploreScreen
+import dev.sonata.android.ui.themes.material3.Material3ExploreScreen
 import dev.sonata.android.ui.TopPickMood
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.rememberArtworkRequest
@@ -85,11 +89,14 @@ internal fun AllMoodsScreen(
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
     moodCategories: List<AndroidMoodCategory> = emptyList(),
+    animatedArtwork: Boolean = true,
     onOpenMood: (String) -> Unit,
     onOpenMoodCategory: (String, String, String) -> Unit = { title, _, _ -> onOpenMood(title) },
 ) {
     val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-    val isBasic = LocalLunariaColors.current.isBasic
+    val tokens = LocalLunariaColors.current
+    val isBasic = tokens.isBasic
+    val tileShape = if (isBasic) Shape12 else RoundedCornerShape(18.dp)
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 160.dp),
         modifier = modifier
@@ -104,46 +111,95 @@ internal fun AllMoodsScreen(
                 items = moodCategories,
                 key = { idx, cat -> "all_cat_${idx}_${cat.browseId}_${cat.params}_${cat.title}" },
                 contentType = { _, _ -> "mood_grid_tile" },
-            ) { _, cat ->
+            ) { idx, cat ->
                 val title = dev.sonata.android.ui.i18n.localizeMoodTitle(cat.title, strings)
-                val catAccent = cat.accentColor.takeIf { it != 0u }?.let { Color(it.toInt()) }
-                if (isBasic) {
-                    dev.sonata.android.ui.screens.BasicMoodSleeveCard(
-                        title = title,
-                        artworkUrl = null,
-                        accentColor = catAccent,
-                        onClick = { onOpenMoodCategory(cat.title, cat.browseId, cat.params) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(1.72f),
-                    )
-                } else {
-                    MoodGenreSleeve(
-                        title = title,
-                        accentColor = catAccent,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(1.6f)
-                            .clip(Shape12)
-                            .clickable { onOpenMoodCategory(cat.title, cat.browseId, cat.params) },
-                    )
-                }
+                MoodCoverTile(
+                    titleOrId = cat.title,
+                    displayTitle = title,
+                    animated = animatedArtwork,
+                    slotIndex = idx,
+                    shape = tileShape,
+                    onClick = { onOpenMoodCategory(cat.title, cat.browseId, cat.params) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(if (isBasic) 1.72f else 1.6f),
+                )
             }
         } else {
-            items(
+            gridItemsIndexed(
                 items = TopPickMood.entries,
-                key = { it.name },
-                contentType = { "mood_grid_tile" },
-            ) { mood ->
+                key = { _, it -> it.name },
+                contentType = { _, _ -> "mood_grid_tile" },
+            ) { idx, mood ->
                 val localizedMood = dev.sonata.android.ui.i18n.localizeMoodTitle(mood.displayName, strings)
-                MoodTile(
-                    mood = mood,
+                MoodCoverTile(
+                    titleOrId = mood.displayName,
                     displayTitle = localizedMood,
-                    onClick = { _, label -> onOpenMoodCategory(label, "", "") },
-                    modifier = Modifier.fillMaxWidth(),
+                    animated = animatedArtwork,
+                    slotIndex = idx,
+                    shape = tileShape,
+                    onClick = { onOpenMoodCategory(mood.displayName, "", "") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(if (isBasic) 1.72f else 1.6f),
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun MoodCoverTile(
+    titleOrId: String,
+    displayTitle: String,
+    animated: Boolean,
+    shape: RoundedCornerShape,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    slotIndex: Int = -1,
+) {
+    val tokens = LocalLunariaColors.current
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .border(0.75.dp, tokens.cardStroke, shape)
+            .clickable(onClick = onClick),
+    ) {
+        MoodCoverArtwork(
+            titleOrId = titleOrId,
+            animated = animated,
+            slotIndex = slotIndex,
+            modifier = Modifier.fillMaxSize(),
+            contentDescription = displayTitle,
+        )
+        Box(
+            Modifier
+                .matchParentSize()
+                .background(
+                    dev.sonata.android.ui.smoothScrimBrush(
+                        from = Color.Black.copy(alpha = 0.04f),
+                        to = Color.Black.copy(alpha = 0.62f),
+                        startFraction = 0.35f,
+                    ),
+                ),
+        )
+        Text(
+            text = displayTitle,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontWeight = FontWeight.Bold,
+                shadow = Shadow(
+                    color = Color.Black.copy(alpha = 0.45f),
+                    offset = Offset(0f, 1f),
+                    blurRadius = 6f,
+                ),
+            ),
+            color = Color.White,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        )
     }
 }
 
@@ -161,6 +217,8 @@ internal fun ExploreTabContent(
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
     appLanguage: dev.sonata.android.data.AppLanguage = dev.sonata.android.data.AppLanguage.SYSTEM,
+    animatedArtwork: Boolean = true,
+    squareVideoThumbnails: Boolean = false,
     onRefresh: () -> Unit = {},
     onOpenMood: (String) -> Unit,
     onOpenMoodCategory: (String, String, String) -> Unit = { title, _, _ -> onOpenMood(title) },
@@ -170,7 +228,67 @@ internal fun ExploreTabContent(
     onTrackOptions: (AndroidTrack, Rect?) -> Unit = { _, _ -> },
     onTrackLongClick: (AndroidTrack, Int, Rect?) -> Unit = { _, _, _ -> },
     onStartDiscoveryStation: () -> Unit = {},
+    activeTrack: AndroidTrack? = null,
+    onStartQuickRadio: (AndroidTrack?) -> Unit = {},
+    onStartPersonalStation: () -> Unit = {},
 ) {
+    when (LocalLunariaColors.current.designTheme) {
+        DesignTheme.CRIMSON_RELIQUARY -> {
+            CrimsonExploreScreen(
+                homeState = homeState,
+                personalOnlyMode = personalOnlyMode,
+                lastPlayedTracks = lastPlayedTracks,
+                activeTrack = activeTrack,
+                activeTrackId = activeTrackId,
+                isPlaying = isPlaying,
+                listState = listState,
+                contentPadding = contentPadding,
+                appLanguage = appLanguage,
+                onRefresh = onRefresh,
+                onOpenMood = onOpenMood,
+                onOpenMoodCategory = onOpenMoodCategory,
+                onOpenCard = onOpenCard,
+                onCardLongClick = onCardLongClick,
+                onPlayTrack = onPlayTrack,
+                onTrackOptions = onTrackOptions,
+                onTrackLongClick = onTrackLongClick,
+                onStartQuickRadio = onStartQuickRadio,
+                onStartPersonalStation = onStartPersonalStation,
+                onStartDiscoveryStation = onStartDiscoveryStation,
+                modifier = modifier,
+                animatedArtwork = animatedArtwork,
+            )
+            return
+        }
+        DesignTheme.MATERIAL_3 -> {
+            Material3ExploreScreen(
+                homeState = homeState,
+                personalOnlyMode = personalOnlyMode,
+                lastPlayedTracks = lastPlayedTracks,
+                activeTrack = activeTrack,
+                activeTrackId = activeTrackId,
+                isPlaying = isPlaying,
+                listState = listState,
+                contentPadding = contentPadding,
+                appLanguage = appLanguage,
+                onRefresh = onRefresh,
+                onOpenMood = onOpenMood,
+                onOpenMoodCategory = onOpenMoodCategory,
+                onOpenCard = onOpenCard,
+                onCardLongClick = onCardLongClick,
+                onPlayTrack = onPlayTrack,
+                onTrackOptions = onTrackOptions,
+                onTrackLongClick = onTrackLongClick,
+                onStartQuickRadio = onStartQuickRadio,
+                onStartPersonalStation = onStartPersonalStation,
+                onStartDiscoveryStation = onStartDiscoveryStation,
+                modifier = modifier,
+                animatedArtwork = animatedArtwork,
+            )
+            return
+        }
+        DesignTheme.BASIC -> Unit
+    }
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val moodColumns = if (screenWidthDp >= 780) 3 else 2
     val heroCardWidth = when {
@@ -550,6 +668,7 @@ internal fun ExploreTabContent(
 
         // 2. Moods & Genres section (always-animated SonataMoodAnimatedArt)
         item(key = "explore_moods_header", contentType = "section_header") {
+            dev.sonata.android.ui.SonataSectionDivider(modifier = Modifier.padding(bottom = 8.dp))
             SectionHeader(title = dev.sonata.android.ui.i18n.LocalSonataStrings.current.allMoodsAndGenres)
         }
 
@@ -557,24 +676,25 @@ internal fun ExploreTabContent(
             items = moodRows,
             key = { rowIdx, row -> "mood_row_${rowIdx}_${row.firstOrNull()?.title.orEmpty()}" },
             contentType = { _, _ -> "explore_mood_row" },
-        ) { _, rowItems ->
+        ) { rowIdx, rowItems ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                rowItems.forEach { cat ->
+                rowItems.forEachIndexed { colIdx, cat ->
                     val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-                    val catAccent = cat.accentColor.takeIf { it != 0u }?.let { Color(it.toInt()) }
-                    MoodGenreSleeve(
-                        title = dev.sonata.android.ui.i18n.localizeMoodTitle(cat.title, strings),
-                        accentColor = catAccent,
+                    MoodCoverTile(
+                        titleOrId = cat.title,
+                        displayTitle = dev.sonata.android.ui.i18n.localizeMoodTitle(cat.title, strings),
+                        animated = animatedArtwork,
+                        slotIndex = rowIdx * moodColumns + colIdx,
+                        shape = Shape12,
+                        onClick = { onOpenMoodCategory(cat.title, cat.browseId, cat.params) },
                         modifier = Modifier
                             .weight(1f)
-                            .aspectRatio(1.9f)
-                            .clip(Shape12)
-                            .clickable { onOpenMoodCategory(cat.title, cat.browseId, cat.params) },
+                            .aspectRatio(1.9f),
                     )
                 }
                 repeat(moodColumns - rowItems.size) {
@@ -595,8 +715,12 @@ internal fun ExploreTabContent(
                     .distinctBy { "${it.kind}_${it.id}_${it.title}" }
             }
             if (cards.isNotEmpty()) {
-                val isVideoShelf = remember(cards) { cards.all { it.kind == AndroidHomeCardKind.VIDEO } }
-                Column(Modifier.padding(top = 18.dp, bottom = 10.dp)) {
+                val isMusicVideoShelf = remember(shelf.title) { isMusicVideoShelfTitle(shelf.title) }
+                val isVideoShelf = remember(cards, isMusicVideoShelf) {
+                    isMusicVideoShelf || (cards.count { it.kind == AndroidHomeCardKind.VIDEO } * 2 > cards.size)
+                }
+                Column(Modifier.padding(top = 10.dp, bottom = 10.dp)) {
+                    dev.sonata.android.ui.SonataSectionDivider(modifier = Modifier.padding(bottom = 8.dp))
                     SectionHeader(
                         title = dev.sonata.android.ui.i18n.localizeShelfTitle(
                             shelf.title,
@@ -614,13 +738,19 @@ internal fun ExploreTabContent(
                         ) { _, card ->
                             val activeId = activeTrackId
                             val current = activeId != null && card.track?.id == activeId
+                            val dispatchCard = if (isVideoShelf && card.track != null && card.kind != AndroidHomeCardKind.VIDEO) {
+                                card.copy(kind = AndroidHomeCardKind.VIDEO)
+                            } else {
+                                card
+                            }
                             if (isVideoShelf) {
                                 VideoShelfCard(
                                     card = card,
                                     isCurrent = current,
                                     isPlaying = current && isPlaying,
-                                    onClick = { onOpenCard(card, shelf.tracks) },
-                                    onLongClick = { bounds -> onCardLongClick(card, bounds) },
+                                    onClick = { onOpenCard(dispatchCard, shelf.tracks) },
+                                    onLongClick = { bounds -> onCardLongClick(dispatchCard, bounds) },
+                                    squareThumbnails = squareVideoThumbnails,
                                 )
                             } else {
                                 ShelfCard(

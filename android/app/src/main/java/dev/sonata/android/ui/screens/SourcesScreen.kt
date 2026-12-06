@@ -130,7 +130,7 @@ fun SourcesScreen(
     val pageBg = if (tokens.isDark) BasicPalette.DarkBackground else BasicPalette.LightBackground
     val cardBg = if (tokens.isDark) BasicPalette.DarkSurfaceVariant else BasicPalette.LightSurfaceVariant
     val dividerColor = if (tokens.isDark) BasicPalette.DarkOutline else BasicPalette.LightOutline
-    val primaryText = if (tokens.isDark) Color.White else Color.Black
+    val primaryText = if (tokens.isDark) Color.White else BasicPalette.NeutralInk
     val secondaryText = if (tokens.isDark) BasicPalette.DarkOnSurfaceVariant else BasicPalette.LightOnSurfaceVariant
 
     Box(
@@ -388,7 +388,7 @@ fun SourcesHubContent(
                         SourcesPillButton(
                             label = src.grantPermission,
                             containerColor = primaryText,
-                            contentColor = if (primaryText == Color.White) Color.Black else Color.White,
+                            contentColor = if (primaryText == Color.White) BasicPalette.NeutralInk else Color.White,
                             onClick = onRequestLocalPermission,
                         )
                     }
@@ -644,7 +644,7 @@ fun SourcesHubContent(
                             SourcesPillButton(
                                 label = src.addFolder,
                                 containerColor = primaryText,
-                                contentColor = if (primaryText == Color.White) Color.Black else Color.White,
+                                contentColor = if (primaryText == Color.White) BasicPalette.NeutralInk else Color.White,
                                 onClick = onAddLocalMusicFolder,
                             )
                             if (settings.localMusicFolders.isNotEmpty()) {
@@ -881,16 +881,17 @@ private fun SourceServerDiagnosticRow(
                     }
                 }
                 health != null && !health.alive || diagnostic.healthError != null -> {
+                    val destructiveColor = LocalLunariaColors.current.destructive
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(BasicPalette.AccentRed.copy(alpha = 0.14f))
+                            .background(destructiveColor.copy(alpha = 0.14f))
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                     ) {
                         Text(
                             text = src.statusOffline,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = BasicPalette.AccentRed,
+                            color = destructiveColor,
                         )
                     }
                 }
@@ -931,7 +932,7 @@ private fun SourceServerDiagnosticRow(
             Text(
                 text = speedErr,
                 style = MaterialTheme.typography.bodySmall,
-                color = BasicPalette.AccentRed,
+                color = LocalLunariaColors.current.destructive,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -939,7 +940,7 @@ private fun SourceServerDiagnosticRow(
             Text(
                 text = diagnostic.healthError,
                 style = MaterialTheme.typography.bodySmall,
-                color = BasicPalette.AccentRed,
+                color = LocalLunariaColors.current.destructive,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -949,7 +950,7 @@ private fun SourceServerDiagnosticRow(
             Text(
                 text = diagnostic.rescanError,
                 style = MaterialTheme.typography.bodySmall,
-                color = BasicPalette.AccentRed,
+                color = LocalLunariaColors.current.destructive,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1141,7 +1142,7 @@ private fun SourcesSwitchRow(
                     .size(26.dp)
                     .clip(CircleShape)
                     .background(Color.White)
-                    .border(0.5.dp, Color.Black.copy(alpha = 0.08f), CircleShape),
+                    .border(0.5.dp, Color(0xFF111114).copy(alpha = 0.08f), CircleShape),
             )
         }
     }

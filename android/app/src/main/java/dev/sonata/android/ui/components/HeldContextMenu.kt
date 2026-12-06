@@ -151,8 +151,6 @@ fun HeldContextMenu(
     onToggleSaveCollectionToLibrary: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
     onEditCollection: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
     onReorderCollectionTracks: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
-    onExportCollectionM3u8: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
-    onExportCollectionJson: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
     onDeduplicateCollection: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -183,9 +181,9 @@ fun HeldContextMenu(
         val density = LocalDensity.current
         val outsideInteraction = remember { MutableInteractionSource() }
         val overlayDim = when {
-            themeTokens.isDark -> Color(0x9C06060A)
-            themeTokens.isBasic -> Color(0x52000000)
-            else -> Color(0x521B142B)
+            themeTokens.isDark -> Color(0x8A0D0D12)
+            themeTokens.isBasic -> Color(0x48141418)
+            else -> Color(0x4C1B142B)
         }
         val overlayFallback = themeTokens.eclipseBase.copy(alpha = 0.90f)
 
@@ -276,8 +274,6 @@ fun HeldContextMenu(
                         onToggleSaveCollectionToLibrary = onToggleSaveCollectionToLibrary,
                         onEditCollection = onEditCollection,
                         onReorderCollectionTracks = onReorderCollectionTracks,
-                        onExportCollectionM3u8 = onExportCollectionM3u8,
-                        onExportCollectionJson = onExportCollectionJson,
                         onDeduplicateCollection = onDeduplicateCollection,
                     )
                     HeldLiftedPreviewCard(target = activeTarget)
@@ -321,8 +317,6 @@ fun HeldContextMenu(
                         onToggleSaveCollectionToLibrary = onToggleSaveCollectionToLibrary,
                         onEditCollection = onEditCollection,
                         onReorderCollectionTracks = onReorderCollectionTracks,
-                        onExportCollectionM3u8 = onExportCollectionM3u8,
-                        onExportCollectionJson = onExportCollectionJson,
                         onDeduplicateCollection = onDeduplicateCollection,
                     )
                 }
@@ -335,8 +329,8 @@ fun HeldContextMenu(
 private fun HeldLiftedPreviewCard(target: HeldContextTarget) {
     val themeTokens = LocalLunariaColors.current
     val glassOn = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
-    val previewShape = remember(themeTokens.isViolet) {
-        RoundedCornerShape(if (themeTokens.isViolet) 16.dp else 22.dp)
+    val previewShape = remember {
+        RoundedCornerShape(22.dp)
     }
     val cardInteraction = remember { MutableInteractionSource() }
     val blockClickModifier = Modifier.clickable(
@@ -365,7 +359,7 @@ private fun HeldLiftedPreviewCard(target: HeldContextTarget) {
                 spotColor = themeTokens.glassShadowColor,
             )
             .clip(previewShape)
-            .background(themeTokens.eclipseSurface.copy(alpha = 0.96f), previewShape)
+            .background(themeTokens.eclipseSurface.copy(alpha = 0.88f), previewShape)
             .border(0.75.dp, themeTokens.cardStroke, previewShape)
     }
 
@@ -631,14 +625,12 @@ private fun HeldActionMenuCard(
     onToggleSaveCollectionToLibrary: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
     onEditCollection: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
     onReorderCollectionTracks: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
-    onExportCollectionM3u8: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
-    onExportCollectionJson: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
     onDeduplicateCollection: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
 ) {
     val themeTokens = LocalLunariaColors.current
     val glassOn = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
-    val menuShape = remember(themeTokens.isViolet) {
-        RoundedCornerShape(if (themeTokens.isViolet) 20.dp else 26.dp)
+    val menuShape = remember {
+        RoundedCornerShape(26.dp)
     }
     val cardInteraction = remember { MutableInteractionSource() }
     val baseModifier = Modifier
@@ -657,7 +649,7 @@ private fun HeldActionMenuCard(
     } else {
         baseModifier
             .clip(menuShape)
-            .background(themeTokens.eclipseSurface.copy(alpha = 0.96f), menuShape)
+            .background(themeTokens.eclipseSurface.copy(alpha = 0.88f), menuShape)
             .border(0.75.dp, themeTokens.cardStroke, menuShape)
     }
 
@@ -844,7 +836,7 @@ private fun HeldActionMenuCard(
                     TrackMenuRow(
                         icon = TrackTrashIcon,
                         title = strings.removeFromLastPlayed,
-                        tint = Color(0xFFFF453A),
+                        tint = themeTokens.destructive,
                         onClick = {
                             onDismiss()
                             onRemoveFromLastPlayed(track)
@@ -963,26 +955,6 @@ private fun HeldActionMenuCard(
                         onClick = {
                             onDismiss()
                             onDeduplicateCollection(target)
-                        },
-                    )
-                }
-                if (onExportCollectionM3u8 != null) {
-                    TrackMenuRow(
-                        icon = SonataIcons.Download,
-                        title = strings.exportM3u8,
-                        onClick = {
-                            onDismiss()
-                            onExportCollectionM3u8(target)
-                        },
-                    )
-                }
-                if (onExportCollectionJson != null) {
-                    TrackMenuRow(
-                        icon = SonataIcons.Download,
-                        title = strings.exportJson,
-                        onClick = {
-                            onDismiss()
-                            onExportCollectionJson(target)
                         },
                     )
                 }
