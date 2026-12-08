@@ -598,7 +598,7 @@ jobs:
           Recommends: yt-dlp, nodejs, xdg-utils
           Description: Cross-platform Tauri desktop & terminal music player for YouTube Music and Spotify
           EOF
-          dpkg-deb --build "${DEB_ROOT}" "dist/sonata-v${DV}-amd64.deb"
+          dpkg-deb --root-owner-group --build "${DEB_ROOT}" "dist/sonata-v${DV}-amd64.deb"
 
           # Package Fedora/RHEL/openSUSE .rpm
           RPM_TOP="${PWD}/rpmbuild"
