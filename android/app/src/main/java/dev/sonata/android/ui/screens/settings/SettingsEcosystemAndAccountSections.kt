@@ -829,9 +829,18 @@ internal fun SettingsChoicePage(
                 secondaryText = secondaryText,
             ) {
                 TranslationLangs.forEach { (code, _) ->
+                    val effectiveCode = if (code == dev.sonata.android.data.SonataPreferences.LYRICS_TRANSLATION_LANG_AUTO) {
+                        settings.effectiveLyricsTranslationLang()
+                    } else {
+                        code
+                    }
                     SettingsChoiceRow(
                         title = strings.translationLangName(code),
-                        subtitle = code.uppercase(Locale.US),
+                        subtitle = if (code == dev.sonata.android.data.SonataPreferences.LYRICS_TRANSLATION_LANG_AUTO) {
+                            "${strings.translationLangName(effectiveCode)} (${effectiveCode.uppercase(Locale.US)})"
+                        } else {
+                            code.uppercase(Locale.US)
+                        },
                         selected = settings.lyricsTranslationLang == code,
                         primaryText = primaryText,
                         secondaryText = secondaryText,

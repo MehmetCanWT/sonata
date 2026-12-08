@@ -213,6 +213,41 @@ object PlaybackEligibility {
             }
         }.distinctBy { it.id }
     }
+
+    /**
+     * Selects adjacent queue tracks to keep warm and quality-upgraded in cache:
+     * next track first (critical for instant skip & Automix), then previous track, then extra lookahead.
+     */
+    fun selectAdjacentPrecacheCandidates(
+        queue: List<AndroidTrack>,
+        currentIndex: Int,
+        lookaheadCount: Int = 2,
+        includePrevious: Boolean = true,
+        repeatMode: Int = Player.REPEAT_MODE_OFF,
+    ): List<AndroidTrack> {
+        if (queue.isEmpty() || currentIndex !in queue.indices) return emptyList()
+        val upcoming = selectUpcomingPrecacheCandidates(
+            queue = queue,
+            currentIndex = currentIndex,
+            lookaheadCount = lookaheadCount,
+            repeatMode = repeatMode,
+        )
+        val prevTrack = if (includePrevious) {
+            val prevIdx = when {
+                currentIndex - 1 in queue.indices -> currentIndex - 1
+                repeatMode == Player.REPEAT_MODE_ALL && queue.size > 1 -> queue.lastIndex
+                else -> -1
+            }
+            if (prevIdx in queue.indices && prevIdx != currentIndex) queue[prevIdx] else null
+        } else {
+            null
+        }
+        return buildList {
+            upcoming.firstOrNull()?.let(::add)
+            if (prevTrack != null) add(prevTrack)
+            upcoming.drop(1).forEach(::add)
+        }.distinctBy { it.id }
+    }
 }
 
 /**
@@ -748,6 +783,19 @@ class PlaybackOrchestrationController(
 
     fun nextTrack(isAutoAdvance: Boolean = false): Boolean {
         val snapshot = _state.value
+        val wrappingShuffledRepeatAll = snapshot.shuffleEnabled &&
+            snapshot.repeatMode == Player.REPEAT_MODE_ALL &&
+            snapshot.queue.size > 1 &&
+            snapshot.queueIndex == snapshot.queue.lastIndex
+        if (wrappingShuffledRepeatAll) {
+            val nextCycle = PlaybackQueueShuffler.reshuffleForRepeatCycle(
+                queue = snapshot.queue,
+                lastTrack = snapshot.queue.lastOrNull(),
+                random = random,
+            )
+            playTrack(nextCycle[0], nextCycle)
+            return true
+        }
         val nextIdx = PlaybackQueueShuffler.nextIndex(
             queueSize = snapshot.queue.size,
             queueIndex = snapshot.queueIndex,

@@ -283,13 +283,39 @@ impl PlaybackState {
     }
 
     fn pick_shuffled_other_index(&self, cur: usize) -> usize {
-        let others = self.queue.len() - 1;
-        let pick = (random_u64() as usize) % others;
-        if pick >= cur {
-            pick + 1
+        // Cycle-aware, artist-spread shuffle: prefer tracks not played in the current cycle
+        // and avoid repeating the current track's artist back-to-back when another artist exists.
+        let cur_artist = self
+            .queue
+            .get(cur)
+            .map(|t| t.artist.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let cycle_window = self.queue.len().saturating_sub(1);
+        let recent_start = self.history.len().saturating_sub(cycle_window);
+        let recent = &self.history[recent_start..];
+
+        let unplayed: Vec<usize> = (0..self.queue.len())
+            .filter(|&i| i != cur && !recent.contains(&i))
+            .collect();
+        let pool: Vec<usize> = if unplayed.is_empty() {
+            (0..self.queue.len()).filter(|&i| i != cur).collect()
         } else {
-            pick
-        }
+            unplayed
+        };
+        let distinct_artist: Vec<usize> = if cur_artist.is_empty() {
+            Vec::new()
+        } else {
+            pool.iter()
+                .copied()
+                .filter(|&i| self.queue[i].artist.trim().to_ascii_lowercase() != cur_artist)
+                .collect()
+        };
+        let candidates = if distinct_artist.is_empty() {
+            &pool
+        } else {
+            &distinct_artist
+        };
+        candidates[(random_u64() as usize) % candidates.len()]
     }
 
     pub fn manual_next_index(&mut self) -> Option<usize> {

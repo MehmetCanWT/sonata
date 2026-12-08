@@ -367,4 +367,62 @@ class QueueShuffleReorderAndDownloadNotifTest {
         )
         assertTrue(precacheNoWrap.isEmpty())
     }
+
+    @Test
+    fun smartShuffleSpreadsArtistsAndReshuffleForRepeatCycleCreatesFreshBoundarySafeOrder() {
+        val tracks = listOf(
+            AndroidTrack("t1", "Song 1", "Artist A", "Album", null, null, false),
+            AndroidTrack("t2", "Song 2", "Artist A", "Album", null, null, false),
+            AndroidTrack("t3", "Song 3", "Artist A", "Album", null, null, false),
+            AndroidTrack("t4", "Song 4", "Artist B", "Album", null, null, false),
+            AndroidTrack("t5", "Song 5", "Artist B", "Album", null, null, false),
+            AndroidTrack("t6", "Song 6", "Artist C", "Album", null, null, false),
+        )
+        val firstCycle = PlaybackQueueShuffler.smartShuffle(tracks, random = kotlin.random.Random(7))
+        assertEquals(tracks.map { it.id }.toSet(), firstCycle.map { it.id }.toSet())
+        val adjacentSameArtist = (1 until firstCycle.size).count {
+            firstCycle[it].artist == firstCycle[it - 1].artist
+        }
+        assertEquals(0, adjacentSameArtist)
+
+        val secondCycle = PlaybackQueueShuffler.reshuffleForRepeatCycle(
+            queue = firstCycle,
+            lastTrack = firstCycle.last(),
+            random = kotlin.random.Random(19),
+        )
+        assertEquals(tracks.map { it.id }.toSet(), secondCycle.map { it.id }.toSet())
+        assertTrue(secondCycle.first().id != firstCycle.last().id)
+        assertTrue(secondCycle.map { it.id } != firstCycle.map { it.id })
+    }
+
+    @Test
+    fun adjacentPrecacheCandidatesPrioritizeNextThenPreviousAndWrapUnderRepeatAll() {
+        val tracks = (1..4).map(::testTrack)
+        val mid = PlaybackEligibility.selectAdjacentPrecacheCandidates(
+            queue = tracks,
+            currentIndex = 1,
+            lookaheadCount = 2,
+            includePrevious = true,
+            repeatMode = Player.REPEAT_MODE_OFF,
+        )
+        assertEquals(listOf("test-track-3", "test-track-1", "test-track-4"), mid.map { it.id })
+
+        val headWrap = PlaybackEligibility.selectAdjacentPrecacheCandidates(
+            queue = tracks,
+            currentIndex = 0,
+            lookaheadCount = 1,
+            includePrevious = true,
+            repeatMode = Player.REPEAT_MODE_ALL,
+        )
+        assertEquals(listOf("test-track-2", "test-track-4"), headWrap.map { it.id })
+
+        val headNoWrap = PlaybackEligibility.selectAdjacentPrecacheCandidates(
+            queue = tracks,
+            currentIndex = 0,
+            lookaheadCount = 1,
+            includePrevious = true,
+            repeatMode = Player.REPEAT_MODE_OFF,
+        )
+        assertEquals(listOf("test-track-2"), headNoWrap.map { it.id })
+    }
 }

@@ -720,4 +720,72 @@ class PlaybackOrchestrationTest {
         assertEquals("t1", orchestrator.state.value.activeTrack?.id)
         assertEquals(0, orchestrator.state.value.queueIndex)
     }
+
+    @Test
+    fun repeatAllWithShuffle_reshufflesOnCycleWrapAndNeverRepeatsLastTrack() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val gateway = FakeSonataEngineGateway()
+        val player = FakeSwapPlayer()
+        val tracks = (1..5).map { i -> track("t$i") }
+
+        gateway.resolveStreamHandler = { t ->
+            stream("https://stream.test/${t.id}", "OPUS 160kbps · HQ")
+        }
+
+        val orchestrator = PlaybackOrchestrationController(
+            scope = this,
+            gateway = gateway,
+            player = player,
+            ioDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+            random = kotlin.random.Random(11),
+        )
+        orchestrator.playTrack(tracks[0], tracks, attemptHifiUpgrade = false)
+        advanceUntilIdle()
+        orchestrator.setQueueOptions(
+            repeatMode = Player.REPEAT_MODE_ALL,
+            shuffleEnabled = true,
+            autoplayEnabled = false,
+        )
+        val cycle1 = orchestrator.state.value.queue.map { it.id }
+        val lastOfCycle1 = cycle1.last()
+
+        repeat(tracks.size - 1) {
+            orchestrator.onUnderlyingPlaybackEnded()
+            advanceUntilIdle()
+        }
+        assertEquals(lastOfCycle1, orchestrator.state.value.activeTrack?.id)
+
+        // Wrapping past the end of cycle 1 must reshuffle into a new cycle starting on a different track.
+        orchestrator.onUnderlyingPlaybackEnded()
+        advanceUntilIdle()
+        val cycle2 = orchestrator.state.value.queue.map { it.id }
+        assertEquals(0, orchestrator.state.value.queueIndex)
+        assertEquals(cycle1.toSet(), cycle2.toSet())
+        assertTrue(cycle2.first() != lastOfCycle1)
+        assertTrue(cycle2 != cycle1)
+    }
+
+    @Test
+    fun queueAwarePlayerLogicalRepeatListener_declaresExplicitForwardersForMedia3DefaultMethods() {
+        val listenerClass = Class.forName("dev.sonata.android.playback.QueueAwarePlayer\$LogicalRepeatListener")
+        val declaredNames = listenerClass.declaredMethods.map { it.name }.toSet()
+        val required = listOf(
+            "onEvents",
+            "onPlaybackStateChanged",
+            "onIsPlayingChanged",
+            "onPositionDiscontinuity",
+            "onTimelineChanged",
+            "onMediaItemTransition",
+            "onAvailableCommandsChanged",
+            "onPlayerError",
+            "onRepeatModeChanged",
+        )
+        for (method in required) {
+            assertTrue(
+                "LogicalRepeatListener must explicitly declare $method to avoid Kotlin Java-default delegation trap",
+                method in declaredNames,
+            )
+        }
+    }
 }

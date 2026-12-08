@@ -732,7 +732,6 @@ class PlaybackService : MediaLibraryService() {
     @OptIn(UnstableApi::class)
     private var cachedSimpleCache: SimpleCache? = null
     @OptIn(UnstableApi::class)
-    private var sharedLoadControl: DefaultLoadControl? = null
     private var sharedMediaDataSourceFactory: DataSource.Factory? = null
     private var attachedTextureView: TextureView? = null
     private var playerHandler: Handler? = null
@@ -784,16 +783,6 @@ class PlaybackService : MediaLibraryService() {
                 CacheDataSink.Factory().setCache(simpleCache),
             )
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-
-        sharedLoadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 50_000,
-                /* bufferForPlaybackMs = */ 350,
-                /* bufferForPlaybackAfterRebufferMs = */ 800,
-            )
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
 
         sharedMediaDataSourceFactory = SmbAwareDataSourceFactory(
             smbFactory = SmbDataSourceFactory(),
@@ -936,8 +925,24 @@ class PlaybackService : MediaLibraryService() {
             onPauseOverride = { crossfadeController?.handleOverlapPause() },
             onPlayOverride = { crossfadeController?.handleOverlapPlay() },
             onCancelOverlapOverride = { crossfadeController?.cancelActiveOverlap() },
-            onSeekOverride = { positionMs -> PlaybackQueueBridge.onExternalSeek(positionMs) },
+            onSeekOverride = { positionMs ->
+                crossfadeController?.onSeekKeepStandby()
+                PlaybackQueueBridge.onExternalSeek(positionMs)
+            },
         )
+
+    @OptIn(UnstableApi::class)
+    private fun createDeckLoadControl(): DefaultLoadControl =
+        // Each ExoPlayer uses its own internal playback thread; Media3 forbids sharing a LoadControl across players.
+        DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 50_000,
+                /* bufferForPlaybackMs = */ 350,
+                /* bufferForPlaybackAfterRebufferMs = */ 800,
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
 
     @OptIn(UnstableApi::class)
     private fun buildDeckPlayer(handleAudioFocus: Boolean): Pair<ExoPlayer, SonataDspAudioProcessor> {
@@ -957,7 +962,7 @@ class PlaybackService : MediaLibraryService() {
         }
         val simpleCache = cachedSimpleCache ?: getOrCreateCache(this).also { cachedSimpleCache = it }
         val dataSourceFactory = requireNotNull(sharedMediaDataSourceFactory)
-        val loadControl = requireNotNull(sharedLoadControl)
+        val loadControl = createDeckLoadControl()
         val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setLoadControl(loadControl)

@@ -1912,7 +1912,7 @@ private fun M3NowPlayingStage(
                 clock = clock,
                 lyricsBlurEnabled = lyricsExtras.settings.lyricsBlurEnabled,
                 translationEnabled = lyricsExtras.settings.lyricsTranslationEnabled,
-                translationLang = lyricsExtras.settings.lyricsTranslationLang,
+                translationLang = lyricsExtras.settings.effectiveLyricsTranslationLang(),
                 romanizationEnabled = lyricsExtras.settings.lyricsRomanizationEnabled,
                 offsetMs = lyricsExtras.settings.lyricsOffsetMs + lyricsExtras.trackLyricOffsetMs,
                 sourceLabel = lyricsExtras.activeLyricsSource,

@@ -443,7 +443,12 @@ internal fun AppearanceCategoryContent(
                     onCheckedChange = { enabled -> onUpdateSettings { it.copy(lyricsTranslationEnabled = enabled) } },
                 )
                 if (settings.lyricsTranslationEnabled) {
-                    val langName = strings.translationLangName(settings.lyricsTranslationLang)
+                    val effectiveLang = settings.effectiveLyricsTranslationLang()
+                    val langName = if (settings.lyricsTranslationLang == dev.sonata.android.data.SonataPreferences.LYRICS_TRANSLATION_LANG_AUTO) {
+                        "${strings.translationLangName("auto")} · ${strings.translationLangName(effectiveLang)}"
+                    } else {
+                        strings.translationLangName(settings.lyricsTranslationLang)
+                    }
                     SettingsRow(
                         icon = SonataIcons.Translate,
                         title = strings.translationLanguage,

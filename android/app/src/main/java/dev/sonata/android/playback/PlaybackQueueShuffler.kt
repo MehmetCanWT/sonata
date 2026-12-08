@@ -15,13 +15,17 @@ data class ShuffledQueueState(
 )
 
 /**
- * Pure, deterministic single-shuffle and LIFO play-next queue shuffler.
+ * Smart artist-spread Fisher-Yates shuffler and LIFO play-next queue shuffler.
  *
- * Shuffling happens ONCE when shuffle is enabled or a shuffled collection is started;
- * subsequent [nextIndex] and [prevIndex] transitions are strictly linear (`+1` / `-1`)
- * so pressing Previous always returns to the exact track that just played.
+ * Shuffling produces a full cycle permutation (every track once per cycle with artist
+ * de-clustering so consecutive tracks avoid repeating the same artist when possible) so
+ * Previous returns to the exact track that just played, while Repeat All reshuffles into
+ * a fresh cycle at the wrap boundary via [reshuffleForRepeatCycle].
  */
 object PlaybackQueueShuffler {
+
+    private fun normalizedArtist(track: AndroidTrack): String =
+        track.artist.trim().lowercase()
 
     fun fisherYatesShuffle(
         items: List<AndroidTrack>,
@@ -36,6 +40,84 @@ object PlaybackQueueShuffler {
             out[j] = tmp
         }
         return out
+    }
+
+    /**
+     * Apple Music-style smart shuffle: Fisher-Yates permutation followed by an O(n) artist
+     * de-clustering pass and boundary guard so [leadOutTrack] is neither immediately repeated
+     * nor followed by the same artist when another choice exists.
+     */
+    fun smartShuffle(
+        items: List<AndroidTrack>,
+        leadOutTrack: AndroidTrack? = null,
+        random: Random = Random.Default,
+    ): List<AndroidTrack> {
+        if (items.size <= 1) return items.toList()
+        val out = fisherYatesShuffle(items, random).toMutableList()
+
+        if (leadOutTrack != null) {
+            val leadId = leadOutTrack.id
+            val leadArtist = normalizedArtist(leadOutTrack)
+            val firstBadId = out[0].id == leadId
+            val firstSameArtist = leadArtist.isNotEmpty() && normalizedArtist(out[0]) == leadArtist
+            if (firstBadId || firstSameArtist) {
+                val swapIdx = out.indices.drop(1).firstOrNull { j ->
+                    out[j].id != leadId && (leadArtist.isEmpty() || normalizedArtist(out[j]) != leadArtist)
+                } ?: if (firstBadId) {
+                    out.indices.drop(1).firstOrNull { j -> out[j].id != leadId }
+                } else {
+                    null
+                }
+                if (swapIdx != null) {
+                    val tmp = out[0]
+                    out[0] = out[swapIdx]
+                    out[swapIdx] = tmp
+                }
+            }
+        }
+
+        // Single-pass artist de-clustering so consecutive tracks spread across artists.
+        for (i in 1 until out.size) {
+            val prevArtist = normalizedArtist(out[i - 1])
+            if (prevArtist.isEmpty() || normalizedArtist(out[i]) != prevArtist) continue
+            val swapIdx = ((i + 1) until out.size).firstOrNull { j ->
+                val candArtist = normalizedArtist(out[j])
+                candArtist != prevArtist
+            }
+            if (swapIdx != null) {
+                val tmp = out[i]
+                out[i] = out[swapIdx]
+                out[swapIdx] = tmp
+            }
+        }
+        return out
+    }
+
+    /**
+     * Generates a brand-new smart-shuffled cycle when Repeat All wraps past the end of a
+     * shuffled queue, avoiding back-to-back repeats of [lastTrack] and avoiding replaying
+     * the exact previous cycle order when `queue.size >= 3`.
+     */
+    fun reshuffleForRepeatCycle(
+        queue: List<AndroidTrack>,
+        lastTrack: AndroidTrack? = queue.lastOrNull(),
+        random: Random = Random.Default,
+    ): List<AndroidTrack> {
+        if (queue.size <= 1) return queue.toList()
+        val prevIds = queue.map { it.id }
+        var candidate = smartShuffle(queue, leadOutTrack = lastTrack, random = random)
+        if (queue.size >= 3 && candidate.map { it.id } == prevIds) {
+            // Re-roll once; if still identical on a tiny 3-track list, swap trailing elements.
+            candidate = smartShuffle(queue, leadOutTrack = lastTrack, random = random)
+            if (candidate.map { it.id } == prevIds) {
+                val mut = candidate.toMutableList()
+                val tmp = mut[mut.lastIndex]
+                mut[mut.lastIndex] = mut[mut.lastIndex - 1]
+                mut[mut.lastIndex - 1] = tmp
+                candidate = mut
+            }
+        }
+        return candidate
     }
 
     fun enableShuffle(
@@ -67,7 +149,7 @@ object PlaybackQueueShuffler {
         return if (queueIndex in queue.indices) {
             val current = queue[queueIndex]
             val remaining = queue.filterIndexed { idx, _ -> idx != queueIndex }
-            val shuffled = listOf(current) + fisherYatesShuffle(remaining, random)
+            val shuffled = listOf(current) + smartShuffle(remaining, leadOutTrack = current, random = random)
             ShuffledQueueState(
                 queue = shuffled,
                 originalQueue = savedOriginal,
@@ -75,7 +157,7 @@ object PlaybackQueueShuffler {
                 shuffleEnabled = true,
             )
         } else {
-            val shuffled = fisherYatesShuffle(queue, random)
+            val shuffled = smartShuffle(queue, random = random)
             ShuffledQueueState(
                 queue = shuffled,
                 originalQueue = savedOriginal,
@@ -102,9 +184,9 @@ object PlaybackQueueShuffler {
         val shuffled = if (startIndex != null && startIndex in tracks.indices) {
             val pinned = tracks[startIndex]
             val remaining = tracks.filterIndexed { idx, _ -> idx != startIndex }
-            listOf(pinned) + fisherYatesShuffle(remaining, random)
+            listOf(pinned) + smartShuffle(remaining, leadOutTrack = pinned, random = random)
         } else {
-            fisherYatesShuffle(tracks, random)
+            smartShuffle(tracks, random = random)
         }
         return ShuffledQueueState(
             queue = shuffled,

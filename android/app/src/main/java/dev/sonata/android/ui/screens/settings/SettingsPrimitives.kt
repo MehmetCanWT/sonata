@@ -141,8 +141,10 @@ internal sealed interface SettingsRoute {
 
 internal val EqPresets = EqDefaults.BUILTIN_EQ_PRESETS.map { it.first }
 internal val TranslationLangs = listOf(
+    "auto" to "Auto",
     "en" to "English",
     "tr" to "Turkish",
+    "ru" to "Russian",
     "es" to "Spanish",
     "ja" to "Japanese",
     "ko" to "Korean",

@@ -822,7 +822,7 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
         private const val SOFT_LIMIT_KNEE = 0.92
         private const val SOFT_LIMIT_HEADROOM = SOFT_LIMIT_CEILING - SOFT_LIMIT_KNEE
         private const val PCM_16_FULL_SCALE = 32768.0
-        private const val GAIN_SLEW_SECONDS = 0.010
+        private const val GAIN_SLEW_SECONDS = 0.020
         private const val RMS_ATTACK_SECONDS = 0.015
         private const val RMS_RELEASE_SECONDS = 0.050
         private const val GATE_RELEASE_SECONDS = 0.008

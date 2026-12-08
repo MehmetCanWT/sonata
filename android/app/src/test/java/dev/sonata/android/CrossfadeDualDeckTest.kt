@@ -299,4 +299,24 @@ class CrossfadeDualDeckTest {
         assertEquals(0.0f, zeroDurOut, 0.0001f)
         assertEquals(1.0f, zeroDurIn, 0.0001f)
     }
+
+    @Test
+    fun `computePeakSafeOverlapPair keeps dual-deck sum at or below unity to prevent AudioFlinger clipping`() {
+        val durationMs = 8_000L
+        val (startOut, startIn) = dev.sonata.android.playback.computePeakSafeOverlapPair(0L, durationMs)
+        assertEquals(1.0f, startOut, 0.0001f)
+        assertEquals(0.0f, startIn, 0.0001f)
+
+        val (midOut, midIn) = dev.sonata.android.playback.computePeakSafeOverlapPair(4_000L, durationMs)
+        assertEquals(0.5f, midOut, 0.001f)
+        assertEquals(0.5f, midIn, 0.001f)
+
+        for (step in 0..40) {
+            val elapsed = (durationMs * step) / 40L
+            val (outGain, inGain) = dev.sonata.android.playback.computePeakSafeOverlapPair(elapsed, durationMs)
+            assertTrue(outGain in 0f..1f)
+            assertTrue(inGain in 0f..1f)
+            assertTrue("Sum must never exceed 1.0f: ${outGain + inGain}", outGain + inGain <= 1.0001f)
+        }
+    }
 }

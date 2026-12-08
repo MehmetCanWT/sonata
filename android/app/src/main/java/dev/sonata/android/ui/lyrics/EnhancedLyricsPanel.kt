@@ -654,6 +654,7 @@ fun EnhancedLyricsPanel(
                                             indication = null,
                                             onClick = {
                                                 if (isSyncedLyrics) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     autoFollow = true
                                                     onSeekTo(lyricSeekTargetMs(lineStartMs, offsetMs))
                                                 } else {

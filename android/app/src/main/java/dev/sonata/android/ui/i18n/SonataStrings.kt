@@ -2394,6 +2394,7 @@ val EnglishSonataStrings = SonataStrings(
         quickToggleAuto = "Auto",
         translationLangName = { code ->
             when (code.lowercase(Locale.ROOT)) {
+                "auto" -> "Auto (App Language)"
                 "en" -> "English"
                 "tr" -> "Turkish"
                 "ru" -> "Russian"
@@ -3225,6 +3226,7 @@ val TurkishSonataStrings = SonataStrings(
         quickToggleAuto = "Otomatik",
         translationLangName = { code ->
             when (code.lowercase(Locale.ROOT)) {
+                "auto" -> "Otomatik (Uygulama Dili)"
                 "en" -> "İngilizce"
                 "tr" -> "Türkçe"
                 "ru" -> "Rusça"
@@ -4071,6 +4073,7 @@ val RussianSonataStrings = SonataStrings(
         quickToggleAuto = "Авто",
         translationLangName = { code ->
             when (code.lowercase(Locale.ROOT)) {
+                "auto" -> "Авто (язык приложения)"
                 "en" -> "Английский"
                 "tr" -> "Турецкий"
                 "ru" -> "Русский"

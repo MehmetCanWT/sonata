@@ -30,6 +30,22 @@ enum class AppLanguage {
     RUSSIAN,
 }
 
+fun defaultLyricsTranslationLang(
+    appLanguage: AppLanguage,
+    deviceLocale: Locale = Locale.getDefault(),
+): String = when (appLanguage) {
+    AppLanguage.TURKISH -> "tr"
+    AppLanguage.RUSSIAN -> "ru"
+    AppLanguage.ENGLISH -> "en"
+    AppLanguage.SYSTEM -> {
+        val code = deviceLocale.language.lowercase(Locale.ROOT)
+        when (code) {
+            "tr", "ru", "es", "ja", "ko", "de", "fr", "pt", "it", "ar", "hi", "zh", "en" -> code
+            else -> "en"
+        }
+    }
+}
+
 /**
  * Structural & aesthetic design theme family for Sonata Android (monochrome Basic theme).
  */
@@ -266,7 +282,7 @@ data class SonataSettingsState(
     // Lyrics
     val lyricsBlurEnabled: Boolean = true,
     val lyricsTranslationEnabled: Boolean = false,
-    val lyricsTranslationLang: String = "en",
+    val lyricsTranslationLang: String = SonataPreferences.LYRICS_TRANSLATION_LANG_AUTO,
     val lyricsRomanizationEnabled: Boolean = false,
     val lyricsOffsetMs: Long = 0L,
     val prioritizeWordSync: Boolean = true,
@@ -336,6 +352,15 @@ data class SonataSettingsState(
         downloadStorageLocation == DownloadStorageLocation.EXTERNAL || exportDownloads
 
     fun isStreamingEnabled(): Boolean = SonataPreferences.isStreamingEnabled(personalOnlyMode)
+
+    fun effectiveLyricsTranslationLang(deviceLocale: Locale = Locale.getDefault()): String {
+        val clean = lyricsTranslationLang.trim().lowercase(Locale.ROOT)
+        return if (clean.isEmpty() || clean == SonataPreferences.LYRICS_TRANSLATION_LANG_AUTO) {
+            defaultLyricsTranslationLang(appLanguage, deviceLocale)
+        } else {
+            clean
+        }
+    }
 
     fun effectiveJioSaavnEnabled(): Boolean =
         SonataPreferences.effectiveJioSaavnEnabled(personalOnlyMode, jioSaavnEnabled)
@@ -774,9 +799,17 @@ class SonataPreferences(
                     KEY_LYRICS_TRANSLATION_ENABLED,
                     defaults.lyricsTranslationEnabled,
                 ),
-                lyricsTranslationLang = prefs.getString(KEY_LYRICS_TRANSLATION_LANG, defaults.lyricsTranslationLang)
-                    ?.takeIf { it.isNotBlank() }
-                    ?: defaults.lyricsTranslationLang,
+                lyricsTranslationLang = run {
+                    val hasCustomLang = prefs.getBoolean(KEY_LYRICS_TRANSLATION_LANG_CUSTOM, false)
+                    val stored = prefs.getString(KEY_LYRICS_TRANSLATION_LANG, null)
+                        ?.trim()
+                        ?.lowercase(Locale.ROOT)
+                    when {
+                        stored.isNullOrEmpty() -> SonataPreferences.LYRICS_TRANSLATION_LANG_AUTO
+                        !hasCustomLang && stored == "en" -> SonataPreferences.LYRICS_TRANSLATION_LANG_AUTO
+                        else -> stored
+                    }
+                },
                 lyricsRomanizationEnabled = prefs.getBoolean(
                     KEY_LYRICS_ROMANIZATION_ENABLED,
                     defaults.lyricsRomanizationEnabled,
@@ -933,6 +966,10 @@ class SonataPreferences(
             .putBoolean(KEY_LYRICS_BLUR_ENABLED, state.lyricsBlurEnabled)
             .putBoolean(KEY_LYRICS_TRANSLATION_ENABLED, state.lyricsTranslationEnabled)
             .putString(KEY_LYRICS_TRANSLATION_LANG, state.lyricsTranslationLang)
+            .putBoolean(
+                KEY_LYRICS_TRANSLATION_LANG_CUSTOM,
+                state.lyricsTranslationLang != LYRICS_TRANSLATION_LANG_AUTO,
+            )
             .putBoolean(KEY_LYRICS_ROMANIZATION_ENABLED, state.lyricsRomanizationEnabled)
             .putLong(KEY_LYRICS_OFFSET_MS, state.lyricsOffsetMs)
             .putBoolean(KEY_PRIORITIZE_WORD_SYNC, state.prioritizeWordSync)
@@ -1383,7 +1420,7 @@ class SonataPreferences(
                 customEqPresets = normalizedCustomPresets,
                 deviceEqProfiles = normalizedDeviceProfiles,
                 repeatMode = state.repeatMode.coerceIn(0, 2),
-                lyricsTranslationLang = state.lyricsTranslationLang.trim().lowercase().ifEmpty { "en" },
+                lyricsTranslationLang = state.lyricsTranslationLang.trim().lowercase().ifEmpty { LYRICS_TRANSLATION_LANG_AUTO },
                 lyricsOffsetMs = state.lyricsOffsetMs.coerceIn(MIN_LYRIC_OFFSET_MS, MAX_LYRIC_OFFSET_MS),
                 lyricFontId = normalizeLyricFontId(state.lyricFontId),
                 localMusicMinDurationSecs = state.localMusicMinDurationSecs.coerceIn(0, MAX_LOCAL_MIN_DURATION_SEC),
@@ -1781,7 +1818,9 @@ class SonataPreferences(
 
         private const val KEY_LYRICS_BLUR_ENABLED = "lyrics_blur_enabled"
         private const val KEY_LYRICS_TRANSLATION_ENABLED = "lyrics_translation_enabled"
+        const val LYRICS_TRANSLATION_LANG_AUTO = "auto"
         private const val KEY_LYRICS_TRANSLATION_LANG = "lyrics_translation_lang"
+        private const val KEY_LYRICS_TRANSLATION_LANG_CUSTOM = "lyrics_translation_lang_custom"
         private const val KEY_LYRICS_ROMANIZATION_ENABLED = "lyrics_romanization_enabled"
         private const val KEY_LYRICS_OFFSET_MS = "lyrics_offset_ms"
         private const val KEY_PRIORITIZE_WORD_SYNC = "prioritize_word_sync"

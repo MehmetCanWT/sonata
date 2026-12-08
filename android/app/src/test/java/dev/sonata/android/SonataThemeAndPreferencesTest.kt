@@ -106,8 +106,23 @@ class SonataThemeAndPreferencesTest {
         assertEquals(60, slow.fpsLimit)
         assertEquals(1, slow.crossfadeSeconds)
         assertEquals(1.0f, slow.playbackSpeed, 0.001f)
-        assertEquals("en", slow.lyricsTranslationLang)
+        assertEquals(SonataPreferences.LYRICS_TRANSLATION_LANG_AUTO, slow.lyricsTranslationLang)
         assertEquals(30_000L, slow.lyricsOffsetMs)
+    }
+
+    @Test
+    fun lyricsTranslationDefaultsToAppLanguageAndHonorsExplicitOverride() {
+        val defaults = SonataSettingsState()
+        assertEquals(SonataPreferences.LYRICS_TRANSLATION_LANG_AUTO, defaults.lyricsTranslationLang)
+        assertEquals("tr", defaults.effectiveLyricsTranslationLang(java.util.Locale("tr", "TR")))
+        assertEquals("ru", defaults.effectiveLyricsTranslationLang(java.util.Locale("ru", "RU")))
+        assertEquals("en", defaults.effectiveLyricsTranslationLang(java.util.Locale.US))
+
+        val explicitTurkishApp = defaults.copy(appLanguage = dev.sonata.android.data.AppLanguage.TURKISH)
+        assertEquals("tr", explicitTurkishApp.effectiveLyricsTranslationLang(java.util.Locale.US))
+
+        val explicitOverride = explicitTurkishApp.copy(lyricsTranslationLang = "de")
+        assertEquals("de", explicitOverride.effectiveLyricsTranslationLang(java.util.Locale("tr", "TR")))
     }
 
     @Test

@@ -7,8 +7,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -67,7 +68,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -127,7 +132,26 @@ fun EqualizerStudioSheet(
     val context = LocalContext.current
     val strings = LocalSonataStrings.current
     val themeTokens = LocalLunariaColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var verticalControlDragging by remember { mutableStateOf(false) }
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { !verticalControlDragging },
+    )
+    val sheetDragBlocker = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
+                if (verticalControlDragging) available else Offset.Zero
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+                if (verticalControlDragging) available else Offset.Zero
+
+            override suspend fun onPreFling(available: Velocity): Velocity =
+                if (verticalControlDragging) available else Velocity.Zero
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+                if (verticalControlDragging) available else Velocity.Zero
+        }
+    }
 
     val eqState = remember(
         settings.eqEnabled,
@@ -144,6 +168,7 @@ fun EqualizerStudioSheet(
     var showSaveDialog by rememberSaveable { mutableStateOf(false) }
     var draftPresetName by rememberSaveable { mutableStateOf("") }
     var importNotice by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    val scrollState = rememberScrollState()
 
     val spectrumValues = remember { FloatArray(SonataDspAudioProcessor.SPECTRUM_BAR_COUNT) }
     var spectrumFrameTick by remember { mutableIntStateOf(0) }
@@ -216,7 +241,8 @@ fun EqualizerStudioSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
+                .nestedScroll(sheetDragBlocker)
+                .verticalScroll(scrollState, enabled = !verticalControlDragging)
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 22.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -305,6 +331,7 @@ fun EqualizerStudioSheet(
                 primaryText = primaryText,
                 secondaryText = secondaryText,
                 onSelectBand = { selectedBandIndex = it },
+                onVerticalDragActiveChange = { verticalControlDragging = it },
                 onDragBand = { idx, nextFreq, nextGain ->
                     onUpdateEqualizer { current ->
                         val updatedBands = current.bands.mapIndexed { i, band ->
@@ -497,6 +524,7 @@ fun EqualizerStudioSheet(
                         primaryText = primaryText,
                         secondaryText = secondaryText,
                         strings = strings,
+                        onVerticalDragActiveChange = { verticalControlDragging = it },
                         onUpdateEqualizer = { transform ->
                             abBypass = false
                             onUpdateEqualizer(transform)
@@ -633,6 +661,7 @@ private fun InteractiveEqSpectrumCanvas(
     primaryText: Color,
     secondaryText: Color,
     onSelectBand: (Int) -> Unit,
+    onVerticalDragActiveChange: (Boolean) -> Unit,
     onDragBand: (index: Int, freqHz: Float?, gainDb: Float) -> Unit,
 ) {
     val curveDb = remember(eqState) {
@@ -644,6 +673,11 @@ private fun InteractiveEqSpectrumCanvas(
         )
     }
     var draggedIndex by remember { mutableIntStateOf(-1) }
+    val currentEqState by rememberUpdatedState(eqState)
+    val currentAllowHorizontal by rememberUpdatedState(allowHorizontalFreqDrag)
+    val currentOnSelectBand by rememberUpdatedState(onSelectBand)
+    val currentOnDragBand by rememberUpdatedState(onDragBand)
+    val currentOnVerticalDragActiveChange by rememberUpdatedState(onVerticalDragActiveChange)
 
     Box(
         modifier = Modifier
@@ -656,47 +690,58 @@ private fun InteractiveEqSpectrumCanvas(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(eqState.bands, allowHorizontalFreqDrag) {
-                    detectDragGestures(
-                        onDragStart = { offset ->
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        currentOnVerticalDragActiveChange(true)
+                        try {
                             val w = size.width.toFloat().coerceAtLeast(1f)
                             val h = size.height.toFloat().coerceAtLeast(1f)
                             val padX = 24f
                             val padY = 20f
+                            val bands = currentEqState.bands
                             var bestIdx = 0
                             var bestDist = Float.MAX_VALUE
-                            eqState.bands.forEachIndexed { i, b ->
+                            bands.forEachIndexed { i, b ->
                                 val bx = freqToX(b.freqHz, w, padX)
-                                val by = dbToY(b.gainDb + eqState.preampDb, h, padY)
-                                val d = (bx - offset.x) * (bx - offset.x) + (by - offset.y) * (by - offset.y)
+                                val by = dbToY(b.gainDb + currentEqState.preampDb, h, padY)
+                                val d = (bx - down.position.x) * (bx - down.position.x) +
+                                    (by - down.position.y) * (by - down.position.y)
                                 if (d < bestDist) {
                                     bestDist = d
                                     bestIdx = i
                                 }
                             }
                             draggedIndex = bestIdx
-                            onSelectBand(bestIdx)
-                        },
-                        onDrag = { change, _ ->
-                            change.consume()
-                            val idx = draggedIndex
-                            if (idx !in eqState.bands.indices) return@detectDragGestures
-                            val w = size.width.toFloat().coerceAtLeast(1f)
-                            val h = size.height.toFloat().coerceAtLeast(1f)
-                            val padX = 24f
-                            val padY = 20f
-                            val rawGain = yToDb(change.position.y, h, padY) - eqState.preampDb
-                            val snappedGain = clampEqGainDb((rawGain * 2f).roundToInt() / 2f)
-                            val nextFreq = if (allowHorizontalFreqDrag) {
-                                xToFreq(change.position.x, w, padX)
-                            } else {
-                                null
+                            currentOnSelectBand(bestIdx)
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    change.consume()
+                                    break
+                                }
+                                if (change.positionChanged()) {
+                                    change.consume()
+                                    val idx = draggedIndex
+                                    if (idx in currentEqState.bands.indices) {
+                                        val rawGain = yToDb(change.position.y, h, padY) - currentEqState.preampDb
+                                        val snappedGain = clampEqGainDb((rawGain * 2f).roundToInt() / 2f)
+                                        val nextFreq = if (currentAllowHorizontal) {
+                                            xToFreq(change.position.x, w, padX)
+                                        } else {
+                                            null
+                                        }
+                                        currentOnDragBand(idx, nextFreq, snappedGain)
+                                    }
+                                }
                             }
-                            onDragBand(idx, nextFreq, snappedGain)
-                        },
-                        onDragEnd = { draggedIndex = -1 },
-                        onDragCancel = { draggedIndex = -1 },
-                    )
+                        } finally {
+                            draggedIndex = -1
+                            currentOnVerticalDragActiveChange(false)
+                        }
+                    }
                 },
         ) {
             @Suppress("UNUSED_EXPRESSION")
@@ -824,6 +869,7 @@ private fun GraphicTabContent(
     primaryText: Color,
     secondaryText: Color,
     strings: SonataStrings,
+    onVerticalDragActiveChange: (Boolean) -> Unit,
     onUpdateEqualizer: ((EqualizerState) -> EqualizerState) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -849,6 +895,7 @@ private fun GraphicTabContent(
                     secondaryText = secondaryText,
                     cardBorder = cardBorder,
                     modifier = Modifier.weight(1f),
+                    onVerticalDragActiveChange = onVerticalDragActiveChange,
                     onGainChange = { nextDb ->
                         onUpdateEqualizer { current ->
                             val updated = current.bands.mapIndexed { i, b ->
@@ -1232,8 +1279,11 @@ private fun VerticalEqFaderColumn(
     secondaryText: Color,
     cardBorder: Color,
     modifier: Modifier = Modifier,
+    onVerticalDragActiveChange: (Boolean) -> Unit,
     onGainChange: (Float) -> Unit,
 ) {
+    val currentOnGainChange by rememberUpdatedState(onGainChange)
+    val currentOnVerticalDragActiveChange by rememberUpdatedState(onVerticalDragActiveChange)
     Column(
         modifier = modifier.padding(horizontal = 1.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1250,23 +1300,51 @@ private fun VerticalEqFaderColumn(
                 .height(128.dp)
                 .fillMaxWidth()
                 .pointerInput(Unit) {
-                    detectTapGestures(
-                        onDoubleTap = { onGainChange(0f) },
-                        onTap = { offset ->
-                            val h = size.height.toFloat().coerceAtLeast(1f)
-                            val rel = 1f - (offset.y / h).coerceIn(0f, 1f)
-                            val db = EqDefaults.MIN_DB + rel * (EqDefaults.MAX_DB - EqDefaults.MIN_DB)
-                            onGainChange(clampEqGainDb((db * 2f).roundToInt() / 2f))
-                        },
-                    )
-                }
-                .pointerInput(Unit) {
-                    detectDragGestures { change, _ ->
-                        change.consume()
+                    var lastTapUptimeMs = 0L
+                    fun yToSnappedDb(y: Float): Float {
                         val h = size.height.toFloat().coerceAtLeast(1f)
-                        val rel = 1f - (change.position.y / h).coerceIn(0f, 1f)
+                        val rel = 1f - (y / h).coerceIn(0f, 1f)
                         val db = EqDefaults.MIN_DB + rel * (EqDefaults.MAX_DB - EqDefaults.MIN_DB)
-                        onGainChange(clampEqGainDb((db * 2f).roundToInt() / 2f))
+                        return clampEqGainDb((db * 2f).roundToInt() / 2f)
+                    }
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        currentOnVerticalDragActiveChange(true)
+                        var dragged = false
+                        val startY = down.position.y
+                        val slop = viewConfiguration.touchSlop
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    change.consume()
+                                    if (!dragged) {
+                                        val now = change.uptimeMillis
+                                        if (now - lastTapUptimeMs <= viewConfiguration.doubleTapTimeoutMillis) {
+                                            lastTapUptimeMs = 0L
+                                            currentOnGainChange(0f)
+                                        } else {
+                                            lastTapUptimeMs = now
+                                            currentOnGainChange(yToSnappedDb(change.position.y))
+                                        }
+                                    }
+                                    break
+                                }
+                                if (change.positionChanged()) {
+                                    change.consume()
+                                    if (!dragged && abs(change.position.y - startY) >= slop * 0.35f) {
+                                        dragged = true
+                                    }
+                                    if (dragged) {
+                                        currentOnGainChange(yToSnappedDb(change.position.y))
+                                    }
+                                }
+                            }
+                        } finally {
+                            currentOnVerticalDragActiveChange(false)
+                        }
                     }
                 },
             contentAlignment = Alignment.Center,

@@ -23,18 +23,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- **Repeat All Playlist Looping & Repeat UI Parity (`android`, `sonata-core`, `desktop-ui`)**:
-  - Mapped `PlaybackService` / `QueueAwarePlayer` so single-item `ExoPlayer` stays at `REPEAT_MODE_OFF` during `REPEAT_MODE_ALL` (and when `sleepAtEndOfTrack` is active), allowing `onTrackEnded()` and `DualDeckCrossfadeController` to advance and loop the full playlist queue instead of replaying the active item infinitely; wrapped `selectUpcomingPrecacheCandidates` across the queue boundary under `REPEAT_MODE_ALL`.
+- **Repeat All Playlist Looping, Smart Shuffle & Repeat UI Parity (`android`, `sonata-core`, `desktop-ui`)**:
+  - Mapped `PlaybackService` / `QueueAwarePlayer` (with explicit Media3 `Player.Listener` forwarding) so single-item `ExoPlayer` stays at `REPEAT_MODE_OFF` during `REPEAT_MODE_ALL` (and when `sleepAtEndOfTrack` is active), allowing `onTrackEnded()` and `DualDeckCrossfadeController` to advance and loop the full playlist queue cleanly without swallowing playback state/clock events; wrapped `selectUpcomingPrecacheCandidates` across the queue boundary under `REPEAT_MODE_ALL`.
+  - Upgraded Shuffle to Apple Music–style smart artist-spread Fisher-Yates (`PlaybackQueueShuffler.smartShuffle` / `reshuffleForRepeatCycle` on Android, cycle-aware artist-spread shuffle in `sonata-core`), reshuffling into a fresh boundary-safe cycle when Repeat All wraps instead of replaying the initial order, and shifted Endless Autoplay seeds (`buildEndlessSeeds`) to a recent sliding vibe window.
+  - Added adjacent next + previous track pre-caching and background quality pre-upgrading (`selectAdjacentPrecacheCandidates` + `resolveQualityUpgradeForTrack`) so instant skips and Automix transitions use already-upgraded streams.
   - Updated manual `Next` across `sonata-core` (`PlaybackState::manual_next_index`) and Android (`PlaybackQueueShuffler.nextIndex(isAutoAdvance = false)`) so `RepeatMode::One` / `REPEAT_MODE_ONE` loops the current track on natural completion while letting manual Next advance in the queue, and preserved history/upcoming index remapping on queue mutations.
   - Fixed `RepeatMode` snake_case serialization parity (`"off"` / `"all"` / `"one"`) across `desktop-ui` components (`PlayerDock`, `QueuePanel`, `ImmersiveLyricsView`, `CommandPalette`) and localized playlist/track repeat tooltips and labels.
 
 - **End-to-End Automix Early Transitions & Streaming Analysis (`android`, `sonata-core`, `sonata-runtime`)**:
   - Enabled beat-aligned Automix transitions with a default `8s` overlap (`DEFAULT_AUTOMIX_OVERLAP_SECS`) even when the standalone plain Crossfade toggle is OFF across `sonata-core`, `sonata-runtime`, and Android `PlaybackQueueController`/`AndroidAutomixEngine`.
+  - Isolated per-deck `DefaultLoadControl` instances in `PlaybackService`, preserved standby pre-buffering on manual seeks near the end (`onSeekKeepStandby`), removed 50 Hz Sonic WSOLA tempo-ramp/loop-seek jitter, and added peak-safe dual-deck headroom scaling (`computePeakSafeOverlapPair`) with `20 ms` DSP gain slewing for artifact-free mixes.
   - Extended Android `MediaCodecAutomixPcmDecoder` to analyze online HTTP/HTTPS streams (`YTM`, `JioSaavn`, self-hosted) with bounded private `0o600` temp-file fallback, cross-origin redirect header stripping, truncated outro fallback, and guaranteed cleanup; fixed `mergeTrackAnalyses` outro vocal splicing across Rust and Android, eliminated `inFlightPrefetch` race drops via shared `CompletableDeferred` stream resolution, deferred transient bypass caching while `durationMs` is still `0`, and added `10s` early muted `standbyPlayer` pre-buffering with `20ms` near-cue polling in `DualDeckCrossfadeController`.
 
 - **Cross-Platform DSP, Server Editor, UI & Equalizer Fixes (`sonata-runtime`, `sonata-desktop`, `desktop-ui`, `sonata-tui`, `android`)**:
   - Applied EQ `preamp_db` in `DualDeckMpvDriver`, fixed EQ trim algebraic cancellation and canonical `"Harman"` preset cycling in TUI, fixed Windows `yt-dlp` cookie argument formatting and Windows Discord named-pipe discovery, preserved existing server credentials and `enabled` state when editing profiles in Desktop `serverEditor` (plus wired SMB `share`), fixed Desktop `PlayerDock` lyrics toggle, `TrackRow` double-click duplicate playback, and `Modals` YTM playlist filter.
-  - Fixed Android `EqualizerStudioSheet` losing edits on dismiss, spinning its spectrum `LaunchedEffect` while paused, and rendering low-contrast switches/filter chips in Basic Dark theme.
+  - Fixed Android `EqualizerStudioSheet` losing edits on dismiss, spinning its spectrum `LaunchedEffect` while paused, rendering low-contrast switches/filter chips in Basic Dark theme, and scrolling the parent sheet while dragging vertical EQ sliders/curve; defaulted Android lyrics translation (`"auto"`) to follow the active app/device language.
 
 ## [1.1.3] - 2026-12-06
 

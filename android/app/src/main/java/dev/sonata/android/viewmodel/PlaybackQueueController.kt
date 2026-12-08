@@ -175,6 +175,7 @@ internal class PlaybackQueueController(
         ttlMs = STREAM_CACHE_TTL_MS,
     )
     private val inFlightStreamResolutions = ConcurrentHashMap<String, CompletableDeferred<AndroidResolvedStream?>>()
+    private val upgradedStreamQualityByTrackId = ConcurrentHashMap<String, String>()
     @Volatile private var currentOutgoingResolvedStream: Pair<String, AndroidResolvedStream>? = null
     internal val baseStreamBadges = ConcurrentHashMap<String, String>()
     internal val activeCacheKeysByTrackId = ConcurrentHashMap<String, String>()
@@ -195,7 +196,8 @@ internal class PlaybackQueueController(
     @Volatile internal var activeQueuePlaylistId: String? = null
     private val playedTrackIdsInCurrentQueue = linkedSetOf<String>()
     @Volatile private var crossfadeStagedTargetKey: String? = null
-    @Volatile private var pendingCrossfadeShuffledTrackId: String? = null
+    @Volatile private var pendingRepeatReshuffleKey: String? = null
+    @Volatile private var pendingRepeatReshuffleQueue: List<AndroidTrack>? = null
     @Volatile internal var prefetchedAutoplaySeedKey: String? = null
     @Volatile internal var prefetchedAutoplayTracks: List<AndroidTrack> = emptyList()
     @Volatile internal var sleepAtEndOfTrack: Boolean = false
@@ -234,9 +236,13 @@ internal class PlaybackQueueController(
         streamCache.put(trackId, stream)
     }
 
-    fun removeCachedStream(trackId: String): AndroidResolvedStream? = streamCache.remove(trackId)
+    fun removeCachedStream(trackId: String): AndroidResolvedStream? {
+        upgradedStreamQualityByTrackId.remove(trackId)
+        return streamCache.remove(trackId)
+    }
 
     fun clearStreamCache() {
+        upgradedStreamQualityByTrackId.clear()
         streamCache.clear()
     }
 
@@ -354,6 +360,29 @@ internal class PlaybackQueueController(
         } else if (_currentCanvas.value == null) {
             _playbackState.value.activeTrack?.let { resolveCanvasForTrack(it) }
         }
+        if (previous != null && (
+                previous.audioQuality != prefsState.audioQuality ||
+                    previous.preferHighQuality != prefsState.preferHighQuality ||
+                    previous.jioSaavnEnabled != prefsState.jioSaavnEnabled
+                )
+        ) {
+            upgradedStreamQualityByTrackId.clear()
+            val curState = _playbackState.value
+            val adj = selectPrecacheTracks(
+                queue = curState.queue,
+                currentIndex = curState.queueIndex,
+                repeatMode = curState.repeatMode,
+                shuffleEnabled = curState.shuffleEnabled,
+            )
+            if (adj.isNotEmpty()) {
+                prefetchStreams(
+                    tracks = adj,
+                    delayMs = 250L,
+                    cancelPrevious = true,
+                    expectedGeneration = playbackGeneration.current,
+                )
+            }
+        }
         if (previous == null ||
             previous.playbackSpeed != prefsState.playbackSpeed ||
             previous.skipSilenceEnabled != prefsState.skipSilenceEnabled ||
@@ -430,7 +459,7 @@ internal class PlaybackQueueController(
         crossfadeStageJob?.cancel()
         crossfadeStageJob = null
         crossfadeStagedTargetKey = null
-        pendingCrossfadeShuffledTrackId = null
+        clearPendingRepeatReshuffle()
         PlaybackAudioBridge.cancelActiveCrossfade()
         PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
     }
@@ -552,6 +581,7 @@ internal class PlaybackQueueController(
     }
 
     fun handleAuthChangeDropGuestPlayback(isSignOut: Boolean) {
+        upgradedStreamQualityByTrackId.clear()
         streamCache.clear()
         baseStreamBadges.clear()
         activeCacheKeysByTrackId.clear()
@@ -1107,6 +1137,7 @@ internal class PlaybackQueueController(
                     }
                     return@launch
                 }
+                upgradedStreamQualityByTrackId.remove(active.id)
                 streamCache.remove(active.id)
                 if (rawCacheKey != null) PlaybackService.evictCacheKey(rawCacheKey)
                 if (oldBadge.isNotBlank()) PlaybackService.evictCacheKey("${active.id}:$oldBadge")
@@ -1291,33 +1322,165 @@ internal class PlaybackQueueController(
         }
     }
 
+    private fun qualityUpgradeSignature(settings: SonataSettingsState): String =
+        "${settings.audioQuality.name}|${settings.preferHighQuality}|${settings.effectiveJioSaavnEnabled()}"
+
+    private fun selectPrecacheTracks(
+        queue: List<AndroidTrack>,
+        currentIndex: Int,
+        repeatMode: Int,
+        shuffleEnabled: Boolean,
+    ): List<AndroidTrack> {
+        if (queue.isEmpty() || currentIndex !in queue.indices) return emptyList()
+        val adjacent = PlaybackEligibility.selectAdjacentPrecacheCandidates(
+            queue = queue,
+            currentIndex = currentIndex,
+            lookaheadCount = 2,
+            includePrevious = true,
+            repeatMode = repeatMode,
+        )
+        val wrappingShuffledRepeatAll = shuffleEnabled &&
+            repeatMode == Player.REPEAT_MODE_ALL &&
+            queue.size > 1 &&
+            currentIndex == queue.lastIndex
+        if (!wrappingShuffledRepeatAll) return adjacent
+        val nextCycleFirst = resolveOrPrepareRepeatReshuffle(queue, queue.getOrNull(currentIndex)).firstOrNull()
+        return buildList {
+            if (nextCycleFirst != null && nextCycleFirst.id != queue[currentIndex].id) add(nextCycleFirst)
+            adjacent.forEach(::add)
+        }.distinctBy { it.id }
+    }
+
+    private suspend fun resolveQualityUpgradeForTrack(
+        engine: SonataEngineGateway,
+        track: AndroidTrack,
+        currentStream: AndroidResolvedStream,
+        settings: SonataSettingsState,
+    ): AndroidResolvedStream? {
+        if (settings.personalOnlyMode || isPersonalTrackId(track.id)) return null
+        val qualityTier = settings.audioQuality
+        if (!settings.preferHighQuality || qualityTier == AudioQualityTier.LOW) return null
+
+        val lowerBadge = currentStream.badge.lowercase()
+        val initialIsLossless = lowerBadge.contains("flac") ||
+            lowerBadge.contains("lossless") ||
+            lowerBadge.contains("alac")
+        if (initialIsLossless) return null
+
+        val isOfflinePlayback = lowerBadge.startsWith("offline")
+        val rawKbps = SonataViewModel.parseBitrateKbps(currentStream.badge)
+        val baselineKbps = if (rawKbps > 0) rawKbps else if (isOfflinePlayback) 160 else 0
+        val ceilingKbps = when (qualityTier) {
+            AudioQualityTier.LOW -> 96
+            AudioQualityTier.MEDIUM -> 160
+            AudioQualityTier.HIGH -> 320
+            AudioQualityTier.LOSSLESS -> 2000
+        }
+        if (baselineKbps >= ceilingKbps) return null
+
+        val signedIn = signedInProvider()
+        val allowYtmUpgrade = !track.id.startsWith("jiosaavn:") && when (qualityTier) {
+            AudioQualityTier.LOW -> false
+            AudioQualityTier.MEDIUM -> baselineKbps in 1..135
+            AudioQualityTier.HIGH -> baselineKbps < 240 || (!isOfflinePlayback && SonataViewModel.shouldUpgradeStreamBadge(currentStream.badge, signedIn))
+            AudioQualityTier.LOSSLESS -> baselineKbps < 256 || (!isOfflinePlayback && SonataViewModel.shouldUpgradeStreamBadge(currentStream.badge, signedIn))
+        }
+        val allowJioSaavnUpgrade = settings.effectiveJioSaavnEnabled() &&
+            !track.id.startsWith("jiosaavn:") &&
+            (qualityTier == AudioQualityTier.HIGH || qualityTier == AudioQualityTier.LOSSLESS) &&
+            baselineKbps < 320
+        if (!allowYtmUpgrade && !allowJioSaavnUpgrade) return null
+
+        var upgraded: AndroidResolvedStream? = if (allowYtmUpgrade) {
+            val probeStream = if (isOfflinePlayback) {
+                currentStream.copy(url = "https://offline.local", badge = "AAC ${baselineKbps}kbps · Cached")
+            } else {
+                currentStream
+            }
+            runSuspendCatching { engine.resolveHifiUpgrade(track, probeStream) }
+                .getOrNull()
+                ?.takeIf { cand ->
+                    val candKbps = SonataViewModel.parseBitrateKbps(cand.badge)
+                    val candLossless = cand.badge.contains("FLAC", ignoreCase = true) ||
+                        cand.badge.contains("Lossless", ignoreCase = true)
+                    val fitsTier = qualityTier == AudioQualityTier.LOSSLESS || (!candLossless && (candKbps == 0 || candKbps <= ceilingKbps))
+                    val improves = (candLossless && qualityTier == AudioQualityTier.LOSSLESS) || candKbps > baselineKbps
+                    fitsTier && improves
+                }
+        } else {
+            null
+        }
+
+        if (allowJioSaavnUpgrade) {
+            val bestSoFar = upgraded ?: currentStream
+            val bestIsLossless = bestSoFar.badge.contains("FLAC", ignoreCase = true) ||
+                bestSoFar.badge.contains("Lossless", ignoreCase = true)
+            val bestKbps = SonataViewModel.parseBitrateKbps(bestSoFar.badge).let { if (it > 0) it else baselineKbps }
+            if (!bestIsLossless && bestKbps < 320) {
+                val jioMatch = runSuspendCatching {
+                    engine.findJiosaavnUpgrade(track, bestKbps.coerceAtLeast(0).toUInt())
+                }.getOrNull()
+                val jioKbps = jioMatch?.bitrateKbps?.toInt() ?: 0
+                if (jioMatch != null && jioKbps > bestKbps && jioKbps <= ceilingKbps) {
+                    Log.i(
+                        "SonataStream",
+                        "JioSaavn quality upgrade for '${track.title}': ${bestKbps}kbps -> ${jioKbps}kbps",
+                    )
+                    upgraded = AndroidResolvedStream(
+                        url = jioMatch.url,
+                        badge = jioMatch.badge,
+                        headers = emptyList(),
+                    )
+                }
+            }
+        }
+        return upgraded
+    }
+
     private suspend fun resolvePrefetchList(
         engine: SonataEngineGateway,
         candidates: List<AndroidTrack>,
         expectedGeneration: Long? = null,
     ) {
+        val currentSettings = preferences.state.value
+        val qualitySig = qualityUpgradeSignature(currentSettings)
         for (track in candidates) {
             kotlin.coroutines.coroutineContext.ensureActive()
             if (expectedGeneration != null && !playbackGeneration.isCurrent(expectedGeneration)) return
-            if (isPersonalTrackId(track.id) || getCachedStream(track.id) != null) continue
-            val stream = resolveOrAwaitTrackStream(engine, track)
-            if (stream != null) {
-                val itagMatch = ITAG_REGEX.find(stream.url)?.groupValues?.getOrNull(1) ?: "local"
+            if (isPersonalTrackId(track.id)) continue
+            val existingCached = getCachedStream(track.id)
+            val baseStream = existingCached ?: resolveOrAwaitTrackStream(engine, track)
+            if (baseStream != null && existingCached == null) {
+                val itagMatch = ITAG_REGEX.find(baseStream.url)?.groupValues?.getOrNull(1) ?: "local"
                 Log.i(
                     "SonataStream",
-                    "prefetched track=${track.id} title=\"${track.title}\" itag=$itagMatch badge=\"${stream.badge}\"",
+                    "prefetched track=${track.id} title=\"${track.title}\" itag=$itagMatch badge=\"${baseStream.badge}\"",
                 )
                 val generationStillValid = expectedGeneration == null || playbackGeneration.isCurrent(expectedGeneration)
                 if (generationStillValid &&
                     _playbackState.value.activeTrack?.id == track.id &&
                     !_playbackState.value.isPlaying
                 ) {
-                    setBaseStreamBadge(track.id, stream.badge)
-                    saveActiveTrackToPrefs(track, stream.badge)
-                    _playbackState.update { it.copy(streamBadge = stream.badge) }
+                    setBaseStreamBadge(track.id, baseStream.badge)
+                    saveActiveTrackToPrefs(track, baseStream.badge)
+                    _playbackState.update { it.copy(streamBadge = baseStream.badge) }
+                }
+                stageCrossfadeNextIfEligible()
+            }
+            if (baseStream != null && upgradedStreamQualityByTrackId[track.id] != qualitySig) {
+                kotlin.coroutines.coroutineContext.ensureActive()
+                if (expectedGeneration != null && !playbackGeneration.isCurrent(expectedGeneration)) return
+                val upgraded = resolveQualityUpgradeForTrack(engine, track, baseStream, currentSettings)
+                upgradedStreamQualityByTrackId[track.id] = qualitySig
+                if (upgraded != null) {
+                    putCachedStream(track.id, upgraded)
+                    Log.i(
+                        "SonataStream",
+                        "pre-upgraded cached track=${track.id} title=\"${track.title}\" badge=\"${upgraded.badge}\"",
+                    )
+                    stageCrossfadeNextIfEligible()
                 }
             }
-            stageCrossfadeNextIfEligible()
         }
     }
 
@@ -1723,16 +1886,16 @@ internal class PlaybackQueueController(
                     reportTrackPlaybackToYtm(effectiveTrack, playbackPlaylistId)
                     stageCrossfadeNextIfEligible()
 
-                    val upcoming = PlaybackEligibility.selectUpcomingPrecacheCandidates(
+                    val adjacent = selectPrecacheTracks(
                         queue = effectiveQueue,
                         currentIndex = updatedIndex,
-                        lookaheadCount = 2,
                         repeatMode = _playbackState.value.repeatMode,
+                        shuffleEnabled = _playbackState.value.shuffleEnabled,
                     )
-                    if (upcoming.isNotEmpty()) {
+                    if (adjacent.isNotEmpty()) {
                         prefetchStreams(
-                            tracks = upcoming,
-                            delayMs = 1_500L,
+                            tracks = adjacent,
+                            delayMs = 500L,
                             cancelPrevious = true,
                             expectedGeneration = generation,
                         )
@@ -1975,39 +2138,17 @@ internal class PlaybackQueueController(
     ) {
         if (videoModeEnabledProvider()) return
         val settings = preferences.state.value
+        val qualitySig = qualityUpgradeSignature(settings)
+        if (upgradedStreamQualityByTrackId[effectiveTrack.id] == qualitySig) return
         if (settings.personalOnlyMode || isPersonalTrackId(effectiveTrack.id)) return
         val qualityTier = settings.audioQuality
         if (!_playbackState.value.preferHighQuality || qualityTier == AudioQualityTier.LOW) return
 
         val lowerBadge = currentStream.badge.lowercase()
-        val initialIsLossless = lowerBadge.contains("flac") ||
-            lowerBadge.contains("lossless") ||
-            lowerBadge.contains("alac")
-        if (initialIsLossless) return
-
-        val isOfflinePlayback = lowerBadge.startsWith("offline")
-        val rawKbps = SonataViewModel.parseBitrateKbps(currentStream.badge)
-        val baselineKbps = if (rawKbps > 0) rawKbps else if (isOfflinePlayback) 160 else 0
-        val ceilingKbps = when (qualityTier) {
-            AudioQualityTier.LOW -> 96
-            AudioQualityTier.MEDIUM -> 160
-            AudioQualityTier.HIGH -> 320
-            AudioQualityTier.LOSSLESS -> 2000
+        if (lowerBadge.contains("flac") || lowerBadge.contains("lossless") || lowerBadge.contains("alac")) {
+            upgradedStreamQualityByTrackId[effectiveTrack.id] = qualitySig
+            return
         }
-        if (baselineKbps >= ceilingKbps) return
-
-        val signedIn = signedInProvider()
-        val allowYtmUpgrade = !effectiveTrack.id.startsWith("jiosaavn:") && when (qualityTier) {
-            AudioQualityTier.LOW -> false
-            AudioQualityTier.MEDIUM -> baselineKbps in 1..135
-            AudioQualityTier.HIGH -> baselineKbps < 240 || (!isOfflinePlayback && SonataViewModel.shouldUpgradeStreamBadge(currentStream.badge, signedIn))
-            AudioQualityTier.LOSSLESS -> baselineKbps < 256 || (!isOfflinePlayback && SonataViewModel.shouldUpgradeStreamBadge(currentStream.badge, signedIn))
-        }
-        val allowJioSaavnUpgrade = settings.effectiveJioSaavnEnabled() &&
-            !effectiveTrack.id.startsWith("jiosaavn:") &&
-            (qualityTier == AudioQualityTier.HIGH || qualityTier == AudioQualityTier.LOSSLESS) &&
-            baselineKbps < 320
-        if (!allowYtmUpgrade && !allowJioSaavnUpgrade) return
 
         upgradeJob?.cancel()
         _playbackState.update {
@@ -2015,51 +2156,8 @@ internal class PlaybackQueueController(
         }
         upgradeJob = scope.launch(ioDispatcher) {
             try {
-                var upgraded: AndroidResolvedStream? = if (allowYtmUpgrade) {
-                    val probeStream = if (isOfflinePlayback) {
-                        currentStream.copy(url = "https://offline.local", badge = "AAC ${baselineKbps}kbps · Cached")
-                    } else {
-                        currentStream
-                    }
-                    runSuspendCatching { engine.resolveHifiUpgrade(effectiveTrack, probeStream) }
-                        .getOrNull()
-                        ?.takeIf { cand ->
-                            val candKbps = SonataViewModel.parseBitrateKbps(cand.badge)
-                            val candLossless = cand.badge.contains("FLAC", ignoreCase = true) ||
-                                cand.badge.contains("Lossless", ignoreCase = true)
-                            val fitsTier = qualityTier == AudioQualityTier.LOSSLESS || (!candLossless && (candKbps == 0 || candKbps <= ceilingKbps))
-                            val improves = (candLossless && qualityTier == AudioQualityTier.LOSSLESS) || candKbps > baselineKbps
-                            fitsTier && improves
-                        }
-                } else {
-                    null
-                }
-
-                if (allowJioSaavnUpgrade && isActive && isGenerationActive(generation, effectiveTrack.id)) {
-                    val bestSoFar = upgraded ?: currentStream
-                    val bestIsLossless = bestSoFar.badge.contains("FLAC", ignoreCase = true) ||
-                        bestSoFar.badge.contains("Lossless", ignoreCase = true)
-                    val bestKbps = SonataViewModel.parseBitrateKbps(bestSoFar.badge).let { if (it > 0) it else baselineKbps }
-                    if (!bestIsLossless && bestKbps < 320) {
-                        val jioMatch = runSuspendCatching {
-                            engine.findJiosaavnUpgrade(effectiveTrack, bestKbps.coerceAtLeast(0).toUInt())
-                        }.getOrNull()
-                        val jioKbps = jioMatch?.bitrateKbps?.toInt() ?: 0
-                        if (jioMatch != null && jioKbps > bestKbps && jioKbps <= ceilingKbps) {
-                            Log.i(
-                                "SonataStream",
-                                "JioSaavn quality upgrade for '${effectiveTrack.title}': ${bestKbps}kbps -> ${jioKbps}kbps",
-                            )
-                            upgraded = AndroidResolvedStream(
-                                url = jioMatch.url,
-                                badge = jioMatch.badge,
-                                headers = emptyList(),
-                            )
-                        }
-                    }
-                }
-
-                val targetUpgrade = upgraded
+                val targetUpgrade = resolveQualityUpgradeForTrack(engine, effectiveTrack, currentStream, settings)
+                upgradedStreamQualityByTrackId[effectiveTrack.id] = qualitySig
                 if (targetUpgrade != null && isActive && isGenerationActive(generation, effectiveTrack.id)) {
                     val swap = withContext(mainDispatcher) {
                         runCatching {
@@ -2069,6 +2167,7 @@ internal class PlaybackQueueController(
                                 stream = targetUpgrade,
                                 isStillCurrent = { isActive && isGenerationActive(generation, effectiveTrack.id) },
                                 onCommitted = { _, _ ->
+                                    currentOutgoingResolvedStream = effectiveTrack.id to targetUpgrade
                                     putCachedStream(effectiveTrack.id, targetUpgrade)
                                     setBaseStreamBadge(effectiveTrack.id, targetUpgrade.badge)
                                     val displayBadge = resolveDisplayBadgeForTrack(effectiveTrack.id, targetUpgrade.badge)
@@ -2164,17 +2263,55 @@ internal class PlaybackQueueController(
             .mapNotNull { displayNames[it.key] }
     }
 
+    private fun repeatReshuffleCacheKey(queue: List<AndroidTrack>, lastTrack: AndroidTrack?): String =
+        "${queue.size}|${queue.firstOrNull()?.id.orEmpty()}|${queue.lastOrNull()?.id.orEmpty()}|${lastTrack?.id.orEmpty()}"
+
+    private fun clearPendingRepeatReshuffle() {
+        pendingRepeatReshuffleKey = null
+        pendingRepeatReshuffleQueue = null
+    }
+
+    private fun resolveOrPrepareRepeatReshuffle(
+        activeQueue: List<AndroidTrack>,
+        lastTrack: AndroidTrack?,
+    ): List<AndroidTrack> {
+        val key = repeatReshuffleCacheKey(activeQueue, lastTrack)
+        val cached = pendingRepeatReshuffleQueue
+        if (pendingRepeatReshuffleKey == key && cached != null && cached.size == activeQueue.size) {
+            return cached
+        }
+        val reshuffled = PlaybackQueueShuffler.reshuffleForRepeatCycle(activeQueue, lastTrack = lastTrack)
+        pendingRepeatReshuffleKey = key
+        pendingRepeatReshuffleQueue = reshuffled
+        return reshuffled
+    }
+
     private fun buildEndlessSeeds(queue: List<AndroidTrack>, currentIndex: Int): List<String> {
-        val out = ArrayList<String>(2)
+        val out = ArrayList<String>(3)
+        val seenArtists = HashSet<String>()
         fun isYtmSeed(t: AndroidTrack): Boolean =
             t.id.isNotBlank() && !t.id.startsWith("local:") && !t.id.startsWith("jiosaavn:") && !isSelfHostedId(t.id)
-        queue.firstOrNull(::isYtmSeed)?.let { out.add(it.id) }
-        val currentTrack = queue.getOrNull(currentIndex.coerceIn(0, (queue.size - 1).coerceAtLeast(0)))
-        if (currentTrack != null && isYtmSeed(currentTrack) && !out.contains(currentTrack.id)) {
-            out.add(currentTrack.id)
+        fun tryAdd(track: AndroidTrack, requireDistinctArtist: Boolean) {
+            if (out.size >= 3 || !isYtmSeed(track) || out.contains(track.id)) return
+            val artist = track.artist.trim().lowercase()
+            if (requireDistinctArtist && artist.isNotEmpty() && artist in seenArtists) return
+            out.add(track.id)
+            if (artist.isNotEmpty()) seenArtists.add(artist)
         }
-        if (out.size < 2) {
-            queue.firstOrNull { isYtmSeed(it) && !out.contains(it.id) }?.let { out.add(it.id) }
+        // Apple Music Infinity-style sliding vibe window: anchor on current + most recent tracks.
+        if (queue.isNotEmpty()) {
+            val anchor = currentIndex.coerceIn(0, queue.lastIndex)
+            tryAdd(queue[anchor], requireDistinctArtist = false)
+            for (i in (anchor - 1) downTo 0) {
+                tryAdd(queue[i], requireDistinctArtist = true)
+                if (out.size >= 3) break
+            }
+            if (out.size < 2) {
+                for (i in (anchor - 1) downTo 0) {
+                    tryAdd(queue[i], requireDistinctArtist = false)
+                    if (out.size >= 2) break
+                }
+            }
         }
         if (out.isEmpty()) {
             lastPlayedProvider().firstOrNull(::isYtmSeed)?.let { out.add(it.id) }
@@ -2261,11 +2398,16 @@ internal class PlaybackQueueController(
             val radio = fetchEndlessContinuation(state.queue, state.queueIndex)
             if (!isActive || !isGenerationActive(expectedGeneration, seed.id)) return@launch
             if (radio.isNotEmpty()) {
-                val extended = state.queue + radio
+                val orderedRadio = if (state.shuffleEnabled) {
+                    PlaybackQueueShuffler.smartShuffle(radio, leadOutTrack = seed)
+                } else {
+                    radio
+                }
+                val extended = state.queue + orderedRadio
                 activeQueuePlaylistId = null
                 prefetchedAutoplaySeedKey = null
                 prefetchedAutoplayTracks = emptyList()
-                playTrack(radio.first(), extended)
+                playTrack(orderedRadio.first(), extended, preserveOrder = true, explicitQueueIndex = state.queue.size)
             } else if (stopWhenEmpty) {
                 PlaybackAudioBridge.clearEndedTransitionSuppression()
                 playbackClock.onSeek(0L)
@@ -2286,6 +2428,22 @@ internal class PlaybackQueueController(
             activeQueue.indexOfFirst { it.id == state.activeTrack?.id }
         } else {
             state.queueIndex
+        }
+        val wrappingShuffledRepeatAll = state.shuffleEnabled &&
+            state.repeatMode == Player.REPEAT_MODE_ALL &&
+            activeQueue.size > 1 &&
+            activeIdx == activeQueue.lastIndex
+        if (wrappingShuffledRepeatAll) {
+            val nextCycle = resolveOrPrepareRepeatReshuffle(activeQueue, activeQueue.getOrNull(activeIdx))
+            clearPendingRepeatReshuffle()
+            playTrack(
+                track = nextCycle[0],
+                queueList = nextCycle,
+                preserveOrder = true,
+                explicitQueueIndex = 0,
+                originalQueueOverride = state.originalQueue.ifEmpty { activeQueue },
+            )
+            return
         }
         val nextIndex = PlaybackEligibility.resolveNextIndex(
             queueSize = activeQueue.size,
@@ -2430,17 +2588,27 @@ internal class PlaybackQueueController(
         var nextIndex: Int? = null
         var nextTrack: AndroidTrack? = null
 
-        pendingCrossfadeShuffledTrackId = null
-        val resolvedIdx = PlaybackEligibility.resolveNextIndex(
-            queueSize = activeQueue.size,
-            queueIndex = activeIdx,
-            repeatMode = state.repeatMode,
-            shuffleEnabled = state.shuffleEnabled,
-            isAutoAdvance = true,
-        )
-        if (resolvedIdx != null && resolvedIdx in activeQueue.indices) {
-            nextIndex = resolvedIdx
-            nextTrack = activeQueue[resolvedIdx]
+        val wrappingShuffledRepeatAll = state.shuffleEnabled &&
+            state.repeatMode == Player.REPEAT_MODE_ALL &&
+            activeQueue.size > 1 &&
+            activeIdx == activeQueue.lastIndex
+        if (wrappingShuffledRepeatAll) {
+            val nextCycle = resolveOrPrepareRepeatReshuffle(activeQueue, activeTrack)
+            nextIndex = 0
+            nextTrack = nextCycle[0]
+        } else {
+            clearPendingRepeatReshuffle()
+            val resolvedIdx = PlaybackEligibility.resolveNextIndex(
+                queueSize = activeQueue.size,
+                queueIndex = activeIdx,
+                repeatMode = state.repeatMode,
+                shuffleEnabled = state.shuffleEnabled,
+                isAutoAdvance = true,
+            )
+            if (resolvedIdx != null && resolvedIdx in activeQueue.indices) {
+                nextIndex = resolvedIdx
+                nextTrack = activeQueue[resolvedIdx]
+            }
         }
 
         if (nextTrack == null &&
@@ -2490,7 +2658,8 @@ internal class PlaybackQueueController(
             return
         }
 
-        val readyKey = "$generation:${nextTrack.id}:${currentSettings.automixEnabled}:ready"
+        val cachedTargetUrlHash = getCachedStream(nextTrack.id)?.url?.hashCode() ?: 0
+        val readyKey = "$generation:${nextTrack.id}:${currentSettings.automixEnabled}:$cachedTargetUrlHash:ready"
         val alreadyStaged = PlaybackAudioBridge.currentStagedCrossfadeNext()
         if (crossfadeStagedTargetKey == readyKey &&
             alreadyStaged?.trackId == nextTrack.id &&
@@ -2501,7 +2670,7 @@ internal class PlaybackQueueController(
         if (alreadyStaged != null && alreadyStaged.trackId != nextTrack.id) {
             PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
         }
-        val resolvingKey = "$generation:${nextTrack.id}:${currentSettings.automixEnabled}:resolving"
+        val resolvingKey = "$generation:${nextTrack.id}:${currentSettings.automixEnabled}:$cachedTargetUrlHash:resolving"
         if (crossfadeStagedTargetKey == resolvingKey && crossfadeStageJob?.isActive == true) {
             return
         }
@@ -2557,9 +2726,10 @@ internal class PlaybackQueueController(
             val engine = engineProvider() ?: return@launch
             val resolved = resolveOrAwaitTrackStream(engine, targetTrack)
             if (resolved != null && isActive && playbackGeneration.isCurrent(generation)) {
+                val resolvedReadyKey = "$generation:${targetTrack.id}:${settingsSnapshot.automixEnabled}:${resolved.url.hashCode()}:ready"
                 val item = buildMediaItem(targetTrack, resolved)
                 stageResolvedCrossfadeTarget(
-                    generation, readyKey, activeTrack, targetTrack, item,
+                    generation, resolvedReadyKey, activeTrack, targetTrack, item,
                     null, resolved, outgoingIndex, targetIndex, currentSnapshot, settingsSnapshot, videoActive,
                 )
             }
@@ -2704,13 +2874,30 @@ internal class PlaybackQueueController(
                 isAutoAdvance = true,
             )
             var committedQueue = activeQueue
-            var committedIndex = when {
-                expectedNextIdx != null &&
-                    expectedNextIdx in activeQueue.indices &&
-                    activeQueue[expectedNextIdx].id == cleanId -> expectedNextIdx
-                else -> activeQueue.indexOfFirst { it.id == cleanId }
+            var committedIndex: Int
+            var committedTrack: AndroidTrack?
+            val wrappingShuffledRepeatAll = state.shuffleEnabled &&
+                state.repeatMode == Player.REPEAT_MODE_ALL &&
+                activeQueue.size > 1 &&
+                currentIdx == activeQueue.lastIndex
+            val stagedReshuffle = pendingRepeatReshuffleQueue
+            if (wrappingShuffledRepeatAll &&
+                stagedReshuffle != null &&
+                stagedReshuffle.size == activeQueue.size &&
+                stagedReshuffle.firstOrNull()?.id == cleanId
+            ) {
+                committedQueue = stagedReshuffle
+                committedIndex = 0
+                committedTrack = stagedReshuffle[0]
+            } else {
+                committedIndex = when {
+                    expectedNextIdx != null &&
+                        expectedNextIdx in activeQueue.indices &&
+                        activeQueue[expectedNextIdx].id == cleanId -> expectedNextIdx
+                    else -> activeQueue.indexOfFirst { it.id == cleanId }
+                }
+                committedTrack = activeQueue.getOrNull(committedIndex)
             }
-            var committedTrack: AndroidTrack? = activeQueue.getOrNull(committedIndex)
 
             if (committedTrack == null && !personalOnly && preferences.state.value.autoplayEnabled) {
                 val autoplayIdx = prefetchedAutoplayTracks.indexOfFirst { it.id == cleanId }
@@ -2742,7 +2929,7 @@ internal class PlaybackQueueController(
             crossfadeStageJob?.cancel()
             crossfadeStageJob = null
             crossfadeStagedTargetKey = null
-            pendingCrossfadeShuffledTrackId = null
+            clearPendingRepeatReshuffle()
             onClearVideoState()
 
             val generation = playbackGeneration.next()
@@ -2756,6 +2943,7 @@ internal class PlaybackQueueController(
 
             val localMediaUri = resolveLocalContentUri(committedTrack.id)
             val cachedStream = getCachedStream(committedTrack.id)
+            currentOutgoingResolvedStream = cachedStream?.let { committedTrack.id to it }
             val offlineRecord = if (localMediaUri == null) {
                 downloadsProvider().firstOrNull { it.videoId == committedTrack.id }
             } else {
@@ -2822,19 +3010,23 @@ internal class PlaybackQueueController(
                 resolveReplayGainForTrack(committedTrack, generation)
                 reportTrackPlaybackToYtm(committedTrack, playbackPlaylistId)
 
-                val upcoming = PlaybackEligibility.selectUpcomingPrecacheCandidates(
+                val adjacent = selectPrecacheTracks(
                     queue = committedQueue,
                     currentIndex = committedIndex,
-                    lookaheadCount = 2,
                     repeatMode = _playbackState.value.repeatMode,
+                    shuffleEnabled = _playbackState.value.shuffleEnabled,
                 )
-                if (upcoming.isNotEmpty()) {
+                if (adjacent.isNotEmpty()) {
                     prefetchStreams(
-                        tracks = upcoming,
-                        delayMs = 1_500L,
+                        tracks = adjacent,
+                        delayMs = 500L,
                         cancelPrevious = true,
                         expectedGeneration = generation,
                     )
+                }
+                val engine = engineProvider()
+                if (engine != null && cachedStream != null && !isPersonalTrackId(committedTrack.id)) {
+                    launchBackgroundQualityUpgrade(generation, engine, committedTrack, cachedStream)
                 }
             }
             stageCrossfadeNextIfEligible()
@@ -2886,7 +3078,7 @@ internal class PlaybackQueueController(
             )
         }
         preferences.update { it.copy(shuffleEnabled = next) }
-        pendingCrossfadeShuffledTrackId = null
+        clearPendingRepeatReshuffle()
         stageCrossfadeNextIfEligible()
         if (mutated.queue.isNotEmpty() && mutated.queueIndex in mutated.queue.indices) {
             onSyncRemoteQueueIfConnected(mutated.queue, mutated.queueIndex, current.isPlaying)
@@ -3030,7 +3222,7 @@ internal class PlaybackQueueController(
         crossfadeStageJob?.cancel()
         crossfadeStageJob = null
         crossfadeStagedTargetKey = null
-        pendingCrossfadeShuffledTrackId = null
+        clearPendingRepeatReshuffle()
         PlaybackAudioBridge.cancelActiveCrossfade()
         PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
         PlaybackQueueBridge.reset()

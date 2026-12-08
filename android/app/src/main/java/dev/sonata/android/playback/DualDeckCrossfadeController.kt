@@ -36,6 +36,21 @@ data class MixingVisualState(
 )
 
 /**
+ * Peak-safe dual-deck overlap gains derived from [CrossfadePolicy.computeEqualPowerPair] so the
+ * summed output of two loudness-mastered tracks never exceeds 1.0f (+0 dBFS) in Android AudioFlinger.
+ */
+internal fun computePeakSafeOverlapPair(
+    elapsedMs: Long,
+    durationMs: Long,
+): Pair<Float, Float> {
+    val (rawOut, rawIn) = CrossfadePolicy.computeEqualPowerPair(elapsedMs, durationMs)
+    val sum = rawOut + rawIn
+    if (sum <= 1.0f || !sum.isFinite()) return rawOut to rawIn
+    val scale = 1.0f / sum
+    return (rawOut * scale) to (rawIn * scale)
+}
+
+/**
  * Computes a raised-cosine S-curve tempo ratio at normalized [progress] (`0f..1f`),
  * clamped to `[0.92f, 1.08f]`.
  */
@@ -167,9 +182,6 @@ internal class DualDeckCrossfadeController(
     private var activeOverlapOutBpm: Float? = null
     private var activeOverlapInBpm: Float? = null
     private var activeOverlapLoopBars: Int? = null
-    private var activeOverlapLoopStartMs: Long? = null
-    private var activeOverlapLoopEndMs: Long? = null
-    private var activeOverlapLastLoopSeekAtMs: Long = 0L
 
     @Volatile
     private var crossfadeEnabledFlag: Boolean = false
@@ -444,10 +456,27 @@ internal class DualDeckCrossfadeController(
         }
     }
 
-    fun onActiveSeekDiscontinuity() {
-        if (outgoingPlayer != null || standbyPlayer != null) {
-            cancelActiveOverlap()
+    fun onSeekKeepStandby() {
+        host.postOnPlayer {
+            if (outgoingPlayer != null) {
+                releaseOutgoingDeck()
+                host.getActiveDsp()?.setCrossfadeMultiplier(1f)
+            }
+            if (crossfadeFadeOutTriggeredToken == crossfadeActiveItemToken) {
+                crossfadeFadeOutTriggeredToken = -1
+                crossfadeAdvanceDispatchedToken = -1
+                crossfadeFadeOutStartRemainingMs = 0L
+                host.getActiveDsp()?.setCrossfadeMultiplier(1f)
+            }
+            standbyFailedTrackId = null
+            // Re-evaluate immediately so seeking near the end triggers standby prebuffer / Automix right away.
+            stepCrossfadeMonitor()
+            maybeScheduleCrossfadeMonitor()
         }
+    }
+
+    fun onActiveSeekDiscontinuity() {
+        onSeekKeepStandby()
     }
 
     fun onActiveRepeatModeChanged(repeatMode: Int) {
@@ -552,33 +581,14 @@ internal class DualDeckCrossfadeController(
             activeOverlapLastTickMs = nowMs
             activeOverlapElapsedMs += deltaMs
 
-            val loopStartMs = activeOverlapLoopStartMs
-            val loopEndMs = activeOverlapLoopEndMs
-            if (loopStartMs != null && loopEndMs != null && loopEndMs > loopStartMs) {
-                val outPosMs = activeOutgoing.currentPosition
-                if (outPosMs >= loopEndMs - 25L && (nowMs - activeOverlapLastLoopSeekAtMs) >= 120L) {
-                    runCatching { activeOutgoing.seekTo(loopStartMs) }
-                    activeOverlapLastLoopSeekAtMs = nowMs
-                }
-            }
-
             val overlapDuration = activeOverlapDurationMs.coerceAtLeast(CrossfadePolicy.MIN_OVERLAP_DURATION_MS)
-            val (outGain, inGain) = CrossfadePolicy.computeEqualPowerPair(
+            val (outGain, inGain) = computePeakSafeOverlapPair(
                 elapsedMs = activeOverlapElapsedMs,
                 durationMs = overlapDuration,
             )
             outgoingDspProcessor?.setCrossfadeMultiplier(outGain)
             host.getActiveDsp()?.setCrossfadeMultiplier(inGain)
             val progress = (activeOverlapElapsedMs.toFloat() / overlapDuration.toFloat()).coerceIn(0f, 1f)
-            val rampedRatio = if (activeOverlapTempoRatio != 1.0f) {
-                computeRaisedCosineTempoRatio(activeOverlapTempoRatio, 1.0f, progress)
-            } else {
-                1.0f
-            }
-            if (activeOverlapTempoRatio != 1.0f) {
-                val targetSpeed = (host.currentPlaybackSpeed() * rampedRatio).coerceIn(0.5f, 2.0f)
-                runCatching { player.playbackParameters = PlaybackParameters(targetSpeed, 1.0f) }
-            }
             host.onMixingStateChanged(
                 MixingVisualState(
                     active = true,
@@ -588,7 +598,7 @@ internal class DualDeckCrossfadeController(
                     progress = progress,
                     outBpm = activeOverlapOutBpm,
                     inBpm = activeOverlapInBpm,
-                    tempoRatio = rampedRatio,
+                    tempoRatio = 1.0f,
                     loopBars = activeOverlapLoopBars,
                 ),
             )
@@ -772,20 +782,9 @@ internal class DualDeckCrossfadeController(
         sbProcessor.setSleepFadeMultiplier(host.currentSleepFadeMultiplier())
         sbProcessor.setCrossfadeMultiplier(0f)
 
-        val baseSpeed = host.currentPlaybackSpeed()
-        val startRatio = if (staged.beatAligned) {
-            (if (staged.tempoRampStartRatio != 1.0f) staged.tempoRampStartRatio else staged.tempoRatio)
-                .coerceIn(0.92f, 1.08f)
-        } else {
-            1.0f
-        }
-        val effectiveSpeed = if (startRatio != 1.0f) {
-            (baseSpeed * startRatio).coerceIn(0.5f, 2.0f)
-        } else {
-            baseSpeed
-        }
-        if (effectiveSpeed != 1.0f || startRatio != 1.0f) {
-            runCatching { sbPlayer.playbackParameters = PlaybackParameters(effectiveSpeed, 1.0f) }
+        val baseSpeed = host.currentPlaybackSpeed().coerceIn(0.5f, 2.0f)
+        if (baseSpeed != 1.0f) {
+            runCatching { sbPlayer.playbackParameters = PlaybackParameters(baseSpeed, 1.0f) }
         }
         sbPlayer.skipSilenceEnabled = if (host.isVideoModeActive()) false else host.isSkipSilenceEnabled()
         sbPlayer.repeatMode = Player.REPEAT_MODE_OFF
@@ -849,12 +848,9 @@ internal class DualDeckCrossfadeController(
         activeOverlapElapsedMs = 0L
         activeOverlapLastTickMs = SystemClock.elapsedRealtime()
         activeOverlapOutgoingPaused = false
-        activeOverlapTempoRatio = if (staged.beatAligned) {
-            (if (staged.tempoRampStartRatio != 1.0f) staged.tempoRampStartRatio else staged.tempoRatio)
-                .coerceIn(0.92f, 1.08f)
-        } else {
-            1.0f
-        }
+        // Keep Media3 ExoPlayer off speech-oriented Sonic WSOLA during music mixes so overlapping
+        // bass/percussion plays cleanly without warble, metallic flutter, or AudioTrack timestamp glitches.
+        activeOverlapTempoRatio = 1.0f
         activeOverlapKind = staged.kind.ifBlank {
             if (staged.beatAligned) "beat_aligned_crossfade" else "crossfade"
         }
@@ -863,9 +859,6 @@ internal class DualDeckCrossfadeController(
         activeOverlapOutBpm = staged.outBpm
         activeOverlapInBpm = staged.inBpm
         activeOverlapLoopBars = staged.loopBars
-        activeOverlapLoopStartMs = staged.loopStartMs
-        activeOverlapLoopEndMs = staged.loopEndMs
-        activeOverlapLastLoopSeekAtMs = 0L
 
         host.onMixingStateChanged(
             MixingVisualState(
@@ -957,9 +950,6 @@ internal class DualDeckCrossfadeController(
         activeOverlapOutBpm = null
         activeOverlapInBpm = null
         activeOverlapLoopBars = null
-        activeOverlapLoopStartMs = null
-        activeOverlapLoopEndMs = null
-        activeOverlapLastLoopSeekAtMs = 0L
         if (activeOverlapTempoRatio != 1.0f) {
             activeOverlapTempoRatio = 1.0f
             runCatching {
