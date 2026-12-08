@@ -79,15 +79,22 @@ impl BackendEngine {
         let mpris_snap = MprisSnapshot {
             track: self.playback.current_track().cloned(),
             art_path: self.art_path.clone(),
+            #[cfg(target_os = "linux")]
             motion_cover_path: self.motion_cover_path.clone(),
             position_secs: live_pos,
             duration_secs: self.playback.duration_secs,
             paused: self.playback.paused,
+            #[cfg(target_os = "linux")]
             muted: self.muted,
+            #[cfg(target_os = "linux")]
             volume: self.playback.volume,
+            #[cfg(target_os = "linux")]
             shuffle: self.playback.shuffle,
+            #[cfg(target_os = "linux")]
             repeat: self.playback.repeat,
+            #[cfg(target_os = "linux")]
             queue_len: self.playback.queue.len(),
+            #[cfg(target_os = "linux")]
             current_index: self.playback.current_index,
         };
         let _ = self.mpris_tx.send(MprisUpdate::Sync(Box::new(mpris_snap)));

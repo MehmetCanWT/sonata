@@ -5,6 +5,7 @@
 //! 3. **macOS & Windows Backend**: publishes metadata, playback state, and media key events via `souvlaki::MediaControls`.
 
 use crate::backend::{BackendCmd, UiWindowCmd};
+#[cfg(target_os = "linux")]
 use sonata_core::player::RepeatMode;
 use sonata_core::providers::Track;
 use std::path::PathBuf;
@@ -14,15 +15,22 @@ use tokio::sync::mpsc::UnboundedSender;
 pub struct MprisSnapshot {
     pub track: Option<Track>,
     pub art_path: Option<PathBuf>,
+    #[cfg(target_os = "linux")]
     pub motion_cover_path: Option<PathBuf>,
     pub position_secs: f64,
     pub duration_secs: f64,
     pub paused: bool,
+    #[cfg(target_os = "linux")]
     pub muted: bool,
+    #[cfg(target_os = "linux")]
     pub volume: u8,
+    #[cfg(target_os = "linux")]
     pub shuffle: bool,
+    #[cfg(target_os = "linux")]
     pub repeat: RepeatMode,
+    #[cfg(target_os = "linux")]
     pub queue_len: usize,
+    #[cfg(target_os = "linux")]
     pub current_index: Option<usize>,
 }
 
@@ -788,6 +796,8 @@ mod souvlaki_helper_tests {
     fn mpris_snapshot_defaults_and_wraps_compactly_in_update() {
         let snap = super::MprisSnapshot::default();
         assert!(snap.track.is_none());
+        assert!(!snap.paused);
+        #[cfg(target_os = "linux")]
         assert_eq!(snap.queue_len, 0);
         assert!(matches!(
             super::MprisUpdate::Sync(Box::new(snap)),

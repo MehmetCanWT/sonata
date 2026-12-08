@@ -285,8 +285,11 @@ pub fn spawn_backend(win_tx: mpsc::UnboundedSender<UiWindowCmd>) -> anyhow::Resu
     let mpris_tx = spawn_mpris(cmd_tx.clone(), win_tx.clone());
     let _ = mpris_tx.send(MprisUpdate::Sync(Box::new(MprisSnapshot {
         paused: true,
+        #[cfg(target_os = "linux")]
         volume: config.volume,
+        #[cfg(target_os = "linux")]
         shuffle: config.shuffle,
+        #[cfg(target_os = "linux")]
         repeat: config.repeat_mode,
         ..MprisSnapshot::default()
     })));
