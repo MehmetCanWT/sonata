@@ -199,7 +199,6 @@ export const TrackRow = memo(function TrackRow({
           onDragOver={onDragOver}
           onDrop={onDrop}
           onDragEnd={onDragEnd}
-          onDoubleClick={handlePlay}
           className={cn(
             "group flex items-center gap-3 border-b border-[var(--border-hairline)] px-3 py-2.5 text-sm transition-colors hover:bg-[var(--bg-elevated)]/70",
             isPlaying && "bg-[var(--bg-elevated)]",

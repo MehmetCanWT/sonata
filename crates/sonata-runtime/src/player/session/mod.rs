@@ -24,8 +24,8 @@ pub use controls::{
 
 use crate::automix::AutomixService;
 use crate::config::{
-    sanitize_audio_device, sanitize_eq_bands, NormalizationMode, DEFAULT_AUDIO_DEVICE,
-    EQ_BAND_COUNT,
+    sanitize_audio_device, sanitize_eq_bands, sanitize_eq_preamp_db, NormalizationMode,
+    DEFAULT_AUDIO_DEVICE, EQ_BAND_COUNT,
 };
 use crate::player::mpv::{AudioOutputDevice, MpvController, MpvEvent};
 use crate::process::LinuxStreamResolver;
@@ -141,6 +141,7 @@ pub struct PlaybackSessionConfig {
     pub automix_service: Option<AutomixService>,
     pub initial_eq_enabled: bool,
     pub initial_eq_bands_db: [f32; EQ_BAND_COUNT],
+    pub initial_eq_preamp_db: f32,
     pub initial_normalization_mode: NormalizationMode,
     pub initial_audio_device: String,
     pub initial_audio_exclusive: bool,
@@ -165,6 +166,7 @@ impl PlaybackSessionConfig {
             automix_service: None,
             initial_eq_enabled: false,
             initial_eq_bands_db: [0.0; EQ_BAND_COUNT],
+            initial_eq_preamp_db: 0.0,
             initial_normalization_mode: NormalizationMode::Off,
             initial_audio_device: DEFAULT_AUDIO_DEVICE.to_string(),
             initial_audio_exclusive: false,
@@ -254,7 +256,7 @@ pub trait PlaybackAudioDriver: Send + Sync + 'static {
     }
     fn set_skip_silence(&self, _enabled: bool) {}
     fn set_gapless(&self, _enabled: bool) {}
-    fn set_equalizer(&self, _enabled: bool, _bands_db: [f32; EQ_BAND_COUNT]) {}
+    fn set_equalizer(&self, _enabled: bool, _bands_db: [f32; EQ_BAND_COUNT], _preamp_db: f32) {}
     fn set_normalization_mode(&self, _mode: NormalizationMode) {}
     fn set_audio_device(&self, _device: &str) {}
     fn set_audio_exclusive(&self, _enabled: bool) {}
@@ -338,8 +340,8 @@ impl PlaybackAudioDriver for MpvController {
         MpvController::set_gapless(self, enabled);
     }
 
-    fn set_equalizer(&self, enabled: bool, bands_db: [f32; EQ_BAND_COUNT]) {
-        MpvController::set_equalizer(self, enabled, bands_db);
+    fn set_equalizer(&self, enabled: bool, bands_db: [f32; EQ_BAND_COUNT], preamp_db: f32) {
+        MpvController::set_equalizer(self, enabled, bands_db, preamp_db);
     }
 
     fn set_normalization_mode(&self, mode: NormalizationMode) {
@@ -540,11 +542,13 @@ pub enum SessionCommand {
     SetCrossfade(u8),
     /// Enables or disables beat-aligned ONNX Automix transitions.
     SetAutomix(bool),
-    /// Configures the 5-band parametric equalizer (`60 Hz`, `230 Hz`, `910 Hz`, `3.6 kHz`, `14 kHz`).
+    /// Configures the 10-band parametric equalizer (`31 Hz` .. `16 kHz`).
     SetEqualizer {
         enabled: bool,
         bands_db: [f32; EQ_BAND_COUNT],
     },
+    /// Configures only the equalizer preamp trim (`-12.0..=+12.0 dB`).
+    SetEqualizerPreamp(f32),
     /// Configures audio loudness normalization (`Off`, `ReplayGainTrack`, `ReplayGainAlbum`, or `Dynamic`).
     SetNormalizationMode(NormalizationMode),
     /// Selects the active `mpv` audio output device (or `"auto"`).
@@ -887,6 +891,7 @@ struct SessionActor {
     automix_service: Option<AutomixService>,
     eq_enabled: bool,
     eq_bands_db: [f32; EQ_BAND_COUNT],
+    eq_preamp_db: f32,
     normalization_mode: NormalizationMode,
     configured_audio_device: String,
     active_audio_device: String,
@@ -944,11 +949,12 @@ impl SessionActor {
         let automix_service = config.automix_service.clone();
         let eq_enabled = config.initial_eq_enabled;
         let eq_bands_db = sanitize_eq_bands(config.initial_eq_bands_db);
+        let eq_preamp_db = sanitize_eq_preamp_db(config.initial_eq_preamp_db);
         let normalization_mode = config.initial_normalization_mode;
         let configured_audio_device = sanitize_audio_device(&config.initial_audio_device);
         let audio_exclusive = config.initial_audio_exclusive;
         driver.set_gapless(gapless_enabled);
-        driver.set_equalizer(eq_enabled, eq_bands_db);
+        driver.set_equalizer(eq_enabled, eq_bands_db, eq_preamp_db);
         driver.set_normalization_mode(normalization_mode);
         driver.set_audio_device(&configured_audio_device);
         driver.set_audio_exclusive(audio_exclusive);
@@ -975,6 +981,7 @@ impl SessionActor {
             automix_service,
             eq_enabled,
             eq_bands_db,
+            eq_preamp_db,
             normalization_mode,
             configured_audio_device: configured_audio_device.clone(),
             active_audio_device: configured_audio_device,
@@ -1185,7 +1192,7 @@ impl SessionActor {
                         .map(|i| (i + 1).min(self.playback.queue.len()))
                         .unwrap_or(0);
                     self.playback.queue.insert(insert_at, track);
-                    self.playback.clear_upcoming();
+                    self.playback.on_insert(insert_at);
                     self.prepared_crossfade_next = None;
                     if self.crossfade_exit_active
                         && !matches!(
@@ -1207,6 +1214,7 @@ impl SessionActor {
             SessionCommand::AddTrackToQueue(track) => {
                 let title = track.title.clone();
                 self.playback.queue.push(track);
+                self.playback.history.clear();
                 self.playback.clear_upcoming();
                 self.prepared_crossfade_next = None;
                 self.emit(SessionEvent::QueueChanged {
@@ -1220,12 +1228,7 @@ impl SessionActor {
             SessionCommand::RemoveFromQueue(idx) => {
                 if idx < self.playback.queue.len() && Some(idx) != self.playback.current_index {
                     self.playback.queue.remove(idx);
-                    if let Some(cur) = self.playback.current_index {
-                        if idx < cur {
-                            self.playback.current_index = Some(cur - 1);
-                        }
-                    }
-                    self.playback.clear_upcoming();
+                    self.playback.on_remove(idx);
                     self.prepared_crossfade_next = None;
                     if self.crossfade_exit_active
                         && !matches!(
@@ -1247,21 +1250,9 @@ impl SessionActor {
             SessionCommand::MoveQueueItem { from, to } => {
                 let len = self.playback.queue.len();
                 if from < len && to < len && from != to {
-                    let current_index = self.playback.current_index;
                     let item = self.playback.queue.remove(from);
                     self.playback.queue.insert(to, item);
-                    self.playback.current_index = current_index.map(|current| {
-                        if current == from {
-                            to
-                        } else if from < current && current <= to {
-                            current - 1
-                        } else if to <= current && current < from {
-                            current + 1
-                        } else {
-                            current
-                        }
-                    });
-                    self.playback.clear_upcoming();
+                    self.playback.on_move(from, to);
                     self.prepared_crossfade_next = None;
                     if self.crossfade_exit_active
                         && !matches!(
@@ -1292,6 +1283,7 @@ impl SessionActor {
                 } else {
                     self.playback.queue.clear();
                 }
+                self.playback.history.clear();
                 self.playback.clear_upcoming();
                 self.prepared_crossfade_next = None;
                 if self.crossfade_exit_active
@@ -1311,24 +1303,7 @@ impl SessionActor {
                 self.maybe_precache_next().await;
             }
             SessionCommand::ShuffleQueue => {
-                let len = self.playback.queue.len();
-                if len > 2 {
-                    let cur = self.playback.current_index;
-                    let cur_track = cur.map(|i| self.playback.queue.remove(i));
-                    let mut seed = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.subsec_nanos() as usize)
-                        .unwrap_or(17);
-                    for i in (1..self.playback.queue.len()).rev() {
-                        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-                        let j = seed % (i + 1);
-                        self.playback.queue.swap(i, j);
-                    }
-                    if let Some(t) = cur_track {
-                        self.playback.queue.insert(0, t);
-                        self.playback.current_index = Some(0);
-                    }
-                    self.playback.clear_upcoming();
+                if self.playback.shuffle_queue() {
                     self.prepared_crossfade_next = None;
                     self.emit(SessionEvent::QueueChanged {
                         queue: self.playback.queue.clone(),
@@ -1431,6 +1406,7 @@ impl SessionActor {
             }
             SessionCommand::SetShuffle(on) => {
                 self.playback.shuffle = on;
+                self.playback.history.clear();
                 self.playback.clear_upcoming();
                 self.prepared_crossfade_next = None;
                 self.emit_mode_changed().await;
@@ -1438,6 +1414,7 @@ impl SessionActor {
             }
             SessionCommand::ToggleShuffle => {
                 self.playback.shuffle = !self.playback.shuffle;
+                self.playback.history.clear();
                 self.playback.clear_upcoming();
                 self.prepared_crossfade_next = None;
                 self.emit_mode_changed().await;
@@ -1445,6 +1422,7 @@ impl SessionActor {
             }
             SessionCommand::SetRepeat(mode) => {
                 self.playback.repeat = mode;
+                self.playback.history.clear();
                 self.playback.clear_upcoming();
                 self.prepared_crossfade_next = None;
                 if self.crossfade_exit_active
@@ -1460,6 +1438,7 @@ impl SessionActor {
             }
             SessionCommand::CycleRepeat => {
                 self.playback.repeat = self.playback.repeat.next();
+                self.playback.history.clear();
                 self.playback.clear_upcoming();
                 self.prepared_crossfade_next = None;
                 if self.crossfade_exit_active
@@ -1487,14 +1466,20 @@ impl SessionActor {
                 self.set_crossfade(secs).await;
             }
             SessionCommand::SetAutomix(enabled) => {
-                self.set_automix(enabled);
-                self.maybe_prepare_crossfade_next().await;
+                self.set_automix(enabled).await;
             }
             SessionCommand::SetEqualizer { enabled, bands_db } => {
                 let sanitized = sanitize_eq_bands(bands_db);
                 self.eq_enabled = enabled;
                 self.eq_bands_db = sanitized;
-                self.driver.set_equalizer(enabled, sanitized);
+                self.driver
+                    .set_equalizer(enabled, sanitized, self.eq_preamp_db);
+            }
+            SessionCommand::SetEqualizerPreamp(preamp_db) => {
+                let sanitized = sanitize_eq_preamp_db(preamp_db);
+                self.eq_preamp_db = sanitized;
+                self.driver
+                    .set_equalizer(self.eq_enabled, self.eq_bands_db, sanitized);
             }
             SessionCommand::SetNormalizationMode(mode) => {
                 self.normalization_mode = mode;

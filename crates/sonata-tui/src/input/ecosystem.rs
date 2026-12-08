@@ -9,9 +9,7 @@ use crate::app::{
     ActiveModal, App, LastFmField, ListenBrainzField, ServerBrowserTab, ServerFormField,
     ServerFormState, TextInputTarget,
 };
-use crate::ui::modals::{
-    SETTINGS_ROW_CONNECT, SETTINGS_ROW_LASTFM, SETTINGS_ROW_LISTENBRAINZ, SETTINGS_ROW_SERVERS,
-};
+use crate::ui::modals::SettingsRow;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use sonata_core::providers::servers::ServerKind;
 use sonata_core::stats::StatsWindow;
@@ -41,7 +39,7 @@ pub(super) fn handle_server_manager_key(app: &mut App, key: KeyEvent) {
     let cur = *sel;
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => {
-            app.modal = ActiveModal::Settings(SETTINGS_ROW_SERVERS);
+            app.modal = ActiveModal::Settings(SettingsRow::Servers as usize);
         }
         KeyCode::Down | KeyCode::Char('j') if count > 0 => *sel = (cur + 1) % count,
         KeyCode::Up | KeyCode::Char('k') if count > 0 => *sel = (cur + count - 1) % count,
@@ -312,7 +310,7 @@ pub(super) fn handle_lastfm_form_key(app: &mut App, key: KeyEvent) {
         return;
     };
     match key.code {
-        KeyCode::Esc => app.modal = ActiveModal::Settings(SETTINGS_ROW_LASTFM),
+        KeyCode::Esc => app.modal = ActiveModal::Settings(SettingsRow::LastFm as usize),
         KeyCode::Tab | KeyCode::Down => form.focused = form.focused.next(),
         KeyCode::BackTab | KeyCode::Up => form.focused = form.focused.prev(),
         KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
@@ -322,7 +320,7 @@ pub(super) fn handle_lastfm_form_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Enter => {
             let snapshot = form.clone();
-            app.modal = ActiveModal::Settings(SETTINGS_ROW_LASTFM);
+            app.modal = ActiveModal::Settings(SettingsRow::LastFm as usize);
             app.save_lastfm_form(&snapshot);
         }
         KeyCode::Backspace => match form.focused {
@@ -356,7 +354,7 @@ pub(super) fn handle_listenbrainz_form_key(app: &mut App, key: KeyEvent) {
         return;
     };
     match key.code {
-        KeyCode::Esc => app.modal = ActiveModal::Settings(SETTINGS_ROW_LISTENBRAINZ),
+        KeyCode::Esc => app.modal = ActiveModal::Settings(SettingsRow::ListenBrainz as usize),
         KeyCode::Tab | KeyCode::Down => form.focused = form.focused.next(),
         KeyCode::BackTab | KeyCode::Up => form.focused = form.focused.prev(),
         KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
@@ -366,7 +364,7 @@ pub(super) fn handle_listenbrainz_form_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Enter => {
             let snapshot = form.clone();
-            app.modal = ActiveModal::Settings(SETTINGS_ROW_LISTENBRAINZ);
+            app.modal = ActiveModal::Settings(SettingsRow::ListenBrainz as usize);
             app.save_listenbrainz_form(&snapshot);
         }
         KeyCode::Backspace => match form.focused {
@@ -398,7 +396,7 @@ pub(super) fn handle_connect_manager_key(app: &mut App, key: KeyEvent) {
     let cur = *sel;
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => {
-            app.modal = ActiveModal::Settings(SETTINGS_ROW_CONNECT);
+            app.modal = ActiveModal::Settings(SettingsRow::Connect as usize);
         }
         KeyCode::Down | KeyCode::Char('j') if count > 0 => *sel = (cur + 1) % count,
         KeyCode::Up | KeyCode::Char('k') if count > 0 => *sel = (cur + count - 1) % count,

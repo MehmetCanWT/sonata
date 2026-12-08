@@ -62,6 +62,7 @@ import dev.sonata.android.data.SmartSyncStatus
 import dev.sonata.android.data.SmartSyncStopReason
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.VideoDownloadQuality
+import dev.sonata.android.playback.EqDefaults
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.EcosystemStrings
 import dev.sonata.android.ui.i18n.LocalSonataStrings
@@ -138,7 +139,7 @@ internal sealed interface SettingsRoute {
     data class Choice(val kind: SettingsChoiceKind, val parent: SettingsRoute) : SettingsRoute
 }
 
-internal val EqPresets = listOf("Flat", "Bass Boost", "Vocal", "Acoustic", "Electronic", "Late Night")
+internal val EqPresets = EqDefaults.BUILTIN_EQ_PRESETS.map { it.first }
 internal val TranslationLangs = listOf(
     "en" to "English",
     "tr" to "Turkish",
@@ -728,11 +729,17 @@ internal fun backdropDetail(mode: PlayerBackdropMode, strings: SonataStrings): S
 internal fun eqPresetLabel(preset: String, strings: SonataStrings): String =
     when (preset.trim().lowercase(Locale.ROOT)) {
         "flat" -> strings.eqPresetFlat
+        "harman" -> strings.eqPresetHarman
         "bass boost" -> strings.eqPresetBassBoost
+        "deep sub" -> strings.eqPresetDeepSub
         "vocal" -> strings.eqPresetVocal
         "acoustic" -> strings.eqPresetAcoustic
         "electronic" -> strings.eqPresetElectronic
+        "rock" -> strings.eqPresetRock
+        "classical" -> strings.eqPresetClassical
         "late night" -> strings.eqPresetLateNight
+        "treble sparkle" -> strings.eqPresetTrebleSparkle
+        "podcast" -> strings.eqPresetPodcast
         "custom" -> strings.eqPresetCustom
         else -> preset
     }
@@ -748,7 +755,7 @@ internal fun eqPresetCurve(
             return SonataPreferences.sanitizeEqBands(match.bandsDb)
         }
     }
-    return listOf(0f, 0f, 0f, 0f, 0f)
+    return List(EqDefaults.BAND_COUNT) { 0f }
 }
 
 internal fun outputDeviceKindLabel(kind: OutputDeviceKind, strings: SonataStrings): String = when (kind) {

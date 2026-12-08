@@ -10,8 +10,8 @@ use super::mpv::MpvController;
 use super::session::PlaybackAudioDriver;
 use super::MpvEvent;
 use crate::config::{
-    sanitize_audio_device, sanitize_eq_bands, NormalizationMode, DEFAULT_AUDIO_DEVICE,
-    EQ_BAND_COUNT,
+    sanitize_audio_device, sanitize_eq_bands, sanitize_eq_preamp_db, NormalizationMode,
+    DEFAULT_AUDIO_DEVICE, EQ_BAND_COUNT,
 };
 use anyhow::Result;
 use sonata_core::providers::hifi::ResolvedStream;
@@ -34,6 +34,7 @@ struct CachedDeckAudioState {
     gapless: bool,
     eq_enabled: bool,
     eq_bands_db: [f32; EQ_BAND_COUNT],
+    eq_preamp_db: f32,
     normalization_mode: NormalizationMode,
     audio_device: String,
     audio_exclusive: bool,
@@ -49,6 +50,7 @@ impl CachedDeckAudioState {
             gapless: true,
             eq_enabled: false,
             eq_bands_db: [0.0; EQ_BAND_COUNT],
+            eq_preamp_db: 0.0,
             normalization_mode: NormalizationMode::Off,
             audio_device: DEFAULT_AUDIO_DEVICE.to_string(),
             audio_exclusive: false,
@@ -122,7 +124,7 @@ impl DualDeckMpvDriver {
     fn sync_dsp_and_device(ctrl: &MpvController, state: &CachedDeckAudioState) {
         ctrl.set_speed(state.speed);
         ctrl.set_gapless(state.gapless);
-        ctrl.set_equalizer(state.eq_enabled, state.eq_bands_db);
+        ctrl.set_equalizer(state.eq_enabled, state.eq_bands_db, state.eq_preamp_db);
         ctrl.set_normalization_mode(state.normalization_mode);
         ctrl.set_skip_silence(state.skip_silence && !state.video_mode);
         ctrl.set_audio_device(&state.audio_device);
@@ -314,14 +316,16 @@ impl PlaybackAudioDriver for DualDeckMpvDriver {
         }
     }
 
-    fn set_equalizer(&self, enabled: bool, bands_db: [f32; EQ_BAND_COUNT]) {
+    fn set_equalizer(&self, enabled: bool, bands_db: [f32; EQ_BAND_COUNT], preamp_db: f32) {
         let sanitized = sanitize_eq_bands(bands_db);
+        let sanitized_preamp = sanitize_eq_preamp_db(preamp_db);
         if let Ok(mut guard) = self.cached.lock() {
             guard.eq_enabled = enabled;
             guard.eq_bands_db = sanitized;
+            guard.eq_preamp_db = sanitized_preamp;
         }
         for ctrl in self.both_controllers().into_iter().flatten() {
-            ctrl.set_equalizer(enabled, sanitized);
+            ctrl.set_equalizer(enabled, sanitized, sanitized_preamp);
         }
     }
 
@@ -599,5 +603,40 @@ mod tests {
             (driver.cached.lock().unwrap().speed - 1.25).abs() < 1e-6,
             "set_active_speed must not overwrite cached.speed mirrored to standby deck"
         );
+    }
+
+    #[test]
+    fn set_equalizer_and_sync_forward_eq_preamp_to_both_decks() {
+        use super::{DualDeckMpvDriver, MpvController, PlaybackAudioDriver};
+        use std::sync::Mutex;
+
+        let (deck_a, _rx_a) = MpvController::new_test_stub();
+        let (deck_b, _rx_b) = MpvController::new_test_stub();
+        let deck_a = Arc::new(deck_a);
+        let deck_b = Arc::new(deck_b);
+        let (tx, _rx) = mpsc::channel(4);
+        let driver = DualDeckMpvDriver {
+            decks: [
+                Mutex::new(Some(Arc::clone(&deck_a))),
+                Mutex::new(Some(Arc::clone(&deck_b))),
+            ],
+            relay_handles: [Mutex::new(None), Mutex::new(None)],
+            active_deck: Arc::new(AtomicU8::new(DECK_A)),
+            cached: Mutex::new(CachedDeckAudioState::new(80)),
+            session_event_tx: tx,
+            secondary_lifecycle_lock: tokio::sync::Mutex::new(()),
+        };
+
+        let bands = [2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        driver.set_equalizer(true, bands, 4.5);
+
+        assert!((driver.cached.lock().unwrap().eq_preamp_db - 4.5).abs() < 1e-6);
+        assert!((deck_a.test_eq_preamp_db() - 4.5).abs() < 1e-6);
+        assert!((deck_b.test_eq_preamp_db() - 4.5).abs() < 1e-6);
+
+        let (fresh_standby, _rx_fresh) = MpvController::new_test_stub();
+        let cached = driver.cached.lock().unwrap().clone();
+        DualDeckMpvDriver::sync_dsp_and_device(&fresh_standby, &cached);
+        assert!((fresh_standby.test_eq_preamp_db() - 4.5).abs() < 1e-6);
     }
 }

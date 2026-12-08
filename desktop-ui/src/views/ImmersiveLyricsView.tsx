@@ -956,15 +956,28 @@ export function ImmersiveLyricsView() {
               <button
                 type="button"
                 onClick={() => void dispatch({ type: "CycleRepeat" })}
-                aria-label={t.cycleRepeat}
+                aria-label={
+                  repeat === "all"
+                    ? t.repeatPlaylist
+                    : repeat === "one"
+                      ? t.repeatTrack
+                      : t.repeatOff
+                }
+                title={
+                  repeat === "all"
+                    ? t.repeatPlaylist
+                    : repeat === "one"
+                      ? t.repeatTrack
+                      : t.repeatOff
+                }
                 className={cn(
                   "flex size-9 items-center justify-center rounded-full transition-colors hover:bg-white/10",
-                  repeat !== "Off"
+                  repeat !== "off"
                     ? "text-[var(--accent)]"
                     : "text-white/65 hover:text-white",
                 )}
               >
-                {repeat === "One" ? (
+                {repeat === "one" ? (
                   <Repeat1 className="size-4" />
                 ) : (
                   <Repeat className="size-4" />

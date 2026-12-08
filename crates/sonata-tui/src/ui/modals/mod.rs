@@ -19,17 +19,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
+pub use settings::SettingsRow;
 #[cfg(test)]
-pub use settings::{
-    settings_label_width, settings_popup_rect, SETTINGS_ROW_AUDIO_EXCLUSIVE, SETTINGS_ROW_AUTOMIX,
-    SETTINGS_ROW_AUTOMIX_MODELS, SETTINGS_ROW_AUTO_DOWNLOAD_LIKED, SETTINGS_ROW_EQUALIZER,
-    SETTINGS_ROW_NORMALIZATION,
-};
-pub use settings::{
-    SettingsRow, SETTINGS_ROW_AUDIO_DEVICE, SETTINGS_ROW_AUDIO_PIPELINE, SETTINGS_ROW_CONNECT,
-    SETTINGS_ROW_CONNECT_NAME, SETTINGS_ROW_COUNT, SETTINGS_ROW_DOWNLOADS_DIR, SETTINGS_ROW_LASTFM,
-    SETTINGS_ROW_LISTENBRAINZ, SETTINGS_ROW_LOCAL_MUSIC, SETTINGS_ROW_SERVERS,
-};
+pub use settings::{settings_label_width, settings_popup_rect};
 
 /// Records the active modal popup bounds and renders a clickable top-right `[×]` close badge.
 pub(super) fn begin_modal_mouse(frame: &mut Frame<'_>, popup: Rect, app: &mut App) {

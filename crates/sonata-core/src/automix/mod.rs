@@ -9,8 +9,8 @@
 //!    staged downloads with streaming `sha2::Sha256` verification, inspection, and deletion.
 //! 4. **Transition Planning** (`planner`): Evaluates `CrossfadePolicy` bypasses, plain fallback,
 //!    vocal-clash-aware downbeat cue selection, bar-aligned overlap, LoopMix fallback, and clamped tempo ratios.
-//! 5. **LoopMix & Time-Stretching** (`loopmix`, `stretch`): Synthesizes click-free instrumental
-//!    outro loops and renders pitch-preserving raised-cosine tempo ramps via Signalsmith Stretch.
+//! 5. **LoopMix & Tempo Ramps** (`loopmix`, `stretch`): Plans click-free instrumental
+//!    outro loops and computes clamped raised-cosine tempo ramp curves.
 
 pub mod dsp;
 pub mod loopmix;
@@ -23,9 +23,7 @@ use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
-pub use loopmix::{
-    plan_instrumental_loopmix, synthesize_loopmix_tail, LoopMixBarCount, LoopMixPlan,
-};
+pub use loopmix::{plan_instrumental_loopmix, LoopMixBarCount, LoopMixPlan};
 pub use models::{
     automix_model_download_url, delete_automix_models, download_automix_models,
     inspect_models_status, verify_file_sha256, AutomixModelKind, AutomixModelManifestEntry,
@@ -36,13 +34,15 @@ pub use models::{
 };
 pub use planner::{
     compute_octave_folded_tempo_ratio, TransitionKind, TransitionPlan, TransitionPlanner,
-    TransitionPlannerInput, MAX_AUTOMIX_OVERLAP_SECS, MAX_TEMPO_RATIO, MIN_AUTOMIX_OVERLAP_SECS,
-    MIN_TEMPO_RATIO, VOCAL_CLASH_THRESHOLD,
+    TransitionPlannerInput, DEFAULT_AUTOMIX_OVERLAP_SECS, MAX_AUTOMIX_OVERLAP_SECS,
+    MAX_TEMPO_RATIO, MIN_AUTOMIX_OVERLAP_SECS, MIN_TEMPO_RATIO, VOCAL_CLASH_THRESHOLD,
 };
-pub use stretch::{compute_tempo_ramp_ratio, SignalsmithTempoStretcher};
+pub use stretch::compute_tempo_ramp_ratio;
 
 /// Current persisted schema version for `TrackAnalysis` records in SQLite `track_analysis`.
 pub const AUTOMIX_ANALYSIS_VERSION: u32 = 1;
+/// Maximum audio window duration (seconds) decoded for partial intro/outro Automix analysis.
+pub const AUTOMIX_DECODE_WINDOW_SECS: f64 = 45.0;
 
 /// Persisted beat, downbeat, vocal-activity, structural cue, and loudness analysis for a track.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -259,6 +259,128 @@ pub fn analyze_track_pcm(
     })
 }
 
+/// Shifts window-relative `TrackAnalysis` timestamps into full-track coordinates.
+pub fn rebase_window_analysis(
+    mut analysis: TrackAnalysis,
+    window_start_secs: f64,
+    full_duration_secs: f64,
+) -> TrackAnalysis {
+    if window_start_secs > 0.0 {
+        for b in &mut analysis.beats {
+            *b += window_start_secs;
+        }
+        for db in &mut analysis.downbeats {
+            *db += window_start_secs;
+        }
+        if let Some(intro) = analysis.intro_end_secs.as_mut() {
+            *intro += window_start_secs;
+        }
+        if let Some(outro) = analysis.outro_start_secs.as_mut() {
+            *outro += window_start_secs;
+        }
+        let prefix_bins = (window_start_secs / dsp::VOCAL_ACTIVITY_HOP_SECS).round() as usize;
+        if prefix_bins > 0 {
+            let mut full_vocals = vec![0.0f32; prefix_bins];
+            full_vocals.extend(analysis.vocal_activity);
+            analysis.vocal_activity = full_vocals;
+        }
+    }
+    if full_duration_secs.is_finite() && full_duration_secs > 0.0 {
+        analysis.duration_secs = full_duration_secs;
+    }
+    analysis
+}
+
+/// Merges an intro/outro partial window analysis into an existing cached `TrackAnalysis`.
+pub fn merge_track_analyses(
+    existing: TrackAnalysis,
+    incoming: TrackAnalysis,
+    is_outro: bool,
+) -> TrackAnalysis {
+    let mut merged = existing;
+    merged.analysis_version = AUTOMIX_ANALYSIS_VERSION;
+    merged.duration_secs = merged.duration_secs.max(incoming.duration_secs);
+    merged.analyzed_at = incoming.analyzed_at;
+    if merged.bpm.is_none() {
+        merged.bpm = incoming.bpm;
+    }
+
+    if is_outro {
+        let cutoff = incoming.beats.first().copied().unwrap_or(f64::MAX);
+        merged.beats.retain(|&t| t < cutoff - 0.05);
+        merged.beats.extend(incoming.beats);
+        let db_cutoff = incoming.downbeats.first().copied().unwrap_or(f64::MAX);
+        merged.downbeats.retain(|&t| t < db_cutoff - 0.05);
+        merged.downbeats.extend(incoming.downbeats);
+        if incoming.outro_start_secs.is_some() {
+            merged.outro_start_secs = incoming.outro_start_secs;
+        }
+        if cutoff.is_finite() {
+            let start_bin = ((cutoff.max(0.0) / dsp::VOCAL_ACTIVITY_HOP_SECS).floor() as usize)
+                .min(incoming.vocal_activity.len());
+            if merged.vocal_activity.len() < incoming.vocal_activity.len() {
+                merged
+                    .vocal_activity
+                    .resize(incoming.vocal_activity.len(), 0.0);
+            }
+            merged.vocal_activity[start_bin..incoming.vocal_activity.len()]
+                .copy_from_slice(&incoming.vocal_activity[start_bin..]);
+        } else if incoming.vocal_activity.len() > merged.vocal_activity.len() {
+            let old_len = merged.vocal_activity.len();
+            merged
+                .vocal_activity
+                .extend_from_slice(&incoming.vocal_activity[old_len..]);
+        }
+    } else {
+        let cutoff = incoming.beats.last().copied().unwrap_or(0.0);
+        merged.beats.retain(|&t| t > cutoff + 0.05);
+        let mut combined_beats = incoming.beats;
+        combined_beats.extend(merged.beats);
+        merged.beats = combined_beats;
+
+        let db_cutoff = incoming.downbeats.last().copied().unwrap_or(0.0);
+        merged.downbeats.retain(|&t| t > db_cutoff + 0.05);
+        let mut combined_dbs = incoming.downbeats;
+        combined_dbs.extend(merged.downbeats);
+        merged.downbeats = combined_dbs;
+
+        if incoming.intro_end_secs.is_some() {
+            merged.intro_end_secs = incoming.intro_end_secs;
+        }
+        let overlap_bins = incoming
+            .vocal_activity
+            .len()
+            .min(merged.vocal_activity.len());
+        merged.vocal_activity[..overlap_bins]
+            .copy_from_slice(&incoming.vocal_activity[..overlap_bins]);
+        if incoming.vocal_activity.len() > merged.vocal_activity.len() {
+            let old_len = merged.vocal_activity.len();
+            merged
+                .vocal_activity
+                .extend_from_slice(&incoming.vocal_activity[old_len..]);
+        }
+    }
+    merged
+}
+
+/// Returns `true` when `analysis` already covers the requested intro or outro window.
+pub fn cached_covers_window(analysis: &TrackAnalysis, is_outro: bool, duration_secs: f64) -> bool {
+    if analysis.analysis_version != AUTOMIX_ANALYSIS_VERSION || analysis.beats.len() < 2 {
+        return false;
+    }
+    if !duration_secs.is_finite() || duration_secs <= AUTOMIX_DECODE_WINDOW_SECS {
+        return true;
+    }
+    if is_outro {
+        analysis
+            .beats
+            .last()
+            .is_some_and(|&last| last >= (duration_secs - 25.0).max(0.0))
+    } else {
+        analysis.beats.first().is_some_and(|&first| first <= 20.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,5 +499,50 @@ mod tests {
             err_bad,
             AutomixInferenceError::InvalidInput { .. }
         ));
+    }
+
+    #[test]
+    fn merge_track_analyses_splices_outro_vocals_when_existing_is_at_least_as_long() {
+        let existing = TrackAnalysis {
+            track_id: "test-track-1".to_string(),
+            analysis_version: AUTOMIX_ANALYSIS_VERSION,
+            duration_secs: 180.0,
+            bpm: Some(120.0),
+            beats: vec![1.0, 2.0, 3.0],
+            downbeats: vec![1.0],
+            vocal_activity: {
+                let mut v = vec![0.1; 180];
+                v[5] = 0.85;
+                v
+            },
+            intro_end_secs: Some(15.0),
+            outro_start_secs: None,
+            loudness_rms_db: -12.0,
+            analyzed_at: 100,
+        };
+        let mut outro_vocals = vec![0.0; 180];
+        for slot in &mut outro_vocals[140..170] {
+            *slot = 0.92;
+        }
+        let incoming = TrackAnalysis {
+            track_id: "test-track-1".to_string(),
+            analysis_version: AUTOMIX_ANALYSIS_VERSION,
+            duration_secs: 180.0,
+            bpm: Some(120.0),
+            beats: vec![135.2, 136.2, 179.0],
+            downbeats: vec![135.2],
+            vocal_activity: outro_vocals,
+            intro_end_secs: None,
+            outro_start_secs: Some(170.0),
+            loudness_rms_db: -12.0,
+            analyzed_at: 200,
+        };
+
+        let merged = merge_track_analyses(existing, incoming, true);
+        assert_eq!(merged.vocal_activity.len(), 180);
+        assert!((merged.vocal_activity[5] - 0.85).abs() < 1e-6);
+        assert!((merged.vocal_activity[145] - 0.92).abs() < 1e-6);
+        assert_eq!(merged.outro_start_secs, Some(170.0));
+        assert_eq!(merged.intro_end_secs, Some(15.0));
     }
 }

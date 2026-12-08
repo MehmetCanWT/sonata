@@ -360,12 +360,18 @@ fn equalizer_and_normalization_updates_respect_persist_and_sanitization() {
         &mut status,
         sonata_runtime::i18n::AppLanguage::En,
         true,
-        [18.0, -15.0, f32::NAN, 1.5, 0.0],
+        [18.0, -15.0, f32::NAN, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         false,
     );
     assert!(cfg.eq_enabled);
-    assert_eq!(live_bands, [12.0, -12.0, 0.0, 1.5, 0.0]);
-    assert_eq!(cfg.eq_bands_db, [12.0, -12.0, 0.0, 1.5, 0.0]);
+    assert_eq!(
+        live_bands,
+        [12.0, -12.0, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    );
+    assert_eq!(
+        cfg.eq_bands_db,
+        [12.0, -12.0, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    );
     assert!(!dirty);
     assert_eq!(status, "Ready");
 
@@ -375,10 +381,13 @@ fn equalizer_and_normalization_updates_respect_persist_and_sanitization() {
         &mut status,
         sonata_runtime::i18n::AppLanguage::En,
         true,
-        [4.5, 2.5, 0.0, 0.5, 1.0],
+        [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
         true,
     );
-    assert_eq!(committed_bands, [4.5, 2.5, 0.0, 0.5, 1.0]);
+    assert_eq!(
+        committed_bands,
+        [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0]
+    );
     assert!(dirty);
     assert!(status.contains("Equalizer"));
     assert!(status.contains("Bass Boost"));
@@ -407,7 +416,7 @@ fn bit_transparent_dsp_tracks_video_mode_and_active_stages() {
     assert!(compute_bit_transparent_dsp(&cfg, true, 1.0));
 
     cfg.eq_enabled = true;
-    cfg.eq_bands_db = [2.0, 0.0, 0.0, 0.0, 0.0];
+    cfg.eq_bands_db = [2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     assert!(!compute_bit_transparent_dsp(&cfg, true, 1.0));
 
     cfg.eq_bands_db = [0.0; EQ_BAND_COUNT];
@@ -438,7 +447,7 @@ fn custom_eq_presets_save_delete_and_protect_builtins() {
         &mut status,
         lang,
         "Bass Boost",
-        [3.0, 1.0, 0.0, 0.0, 0.0],
+        [3.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     ));
     assert!(cfg.custom_eq_presets.is_empty());
 
@@ -447,13 +456,13 @@ fn custom_eq_presets_save_delete_and_protect_builtins() {
         &mut status,
         lang,
         "  Desk Studio  ",
-        [18.0, 2.0, -1.5, 0.0, -20.0],
+        [18.0, 2.0, -1.5, 0.0, -20.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     ));
     assert_eq!(cfg.custom_eq_presets.len(), 1);
     assert_eq!(cfg.custom_eq_presets[0].name, "Desk Studio");
     assert_eq!(
         cfg.custom_eq_presets[0].bands_db,
-        [12.0, 2.0, -1.5, 0.0, -12.0]
+        [12.0, 2.0, -1.5, 0.0, -12.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     );
 
     assert!(set_device_eq_profile_state(
@@ -500,7 +509,7 @@ fn device_auto_eq_switches_on_device_change_and_deduplicates_same_device() {
         &mut status,
         lang,
         "Headphones",
-        [3.5, 1.5, 0.0, 1.0, 2.5],
+        [3.5, 1.5, 0.0, 1.0, 2.5, 0.0, 0.0, 0.0, 0.0, 0.0],
     ));
     assert!(set_device_eq_profile_state(
         &mut cfg,
@@ -524,10 +533,13 @@ fn device_auto_eq_switches_on_device_change_and_deduplicates_same_device() {
         lang,
         "pipewire/headphones",
     );
-    assert_eq!(first, Some((true, [3.5, 1.5, 0.0, 1.0, 2.5])));
+    assert_eq!(
+        first,
+        Some((true, [3.5, 1.5, 0.0, 1.0, 2.5, 0.0, 0.0, 0.0, 0.0, 0.0]))
+    );
     assert!(cfg.eq_enabled);
 
-    cfg.eq_bands_db = [6.0, 0.0, 0.0, 0.0, 0.0];
+    cfg.eq_bands_db = [6.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     let dup = resolve_and_apply_device_auto_eq(
         &mut cfg,
         &mut last_device,
@@ -536,7 +548,10 @@ fn device_auto_eq_switches_on_device_change_and_deduplicates_same_device() {
         "pipewire/headphones",
     );
     assert_eq!(dup, None);
-    assert_eq!(cfg.eq_bands_db, [6.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(
+        cfg.eq_bands_db,
+        [6.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    );
 
     let speakers = resolve_and_apply_device_auto_eq(
         &mut cfg,
@@ -559,7 +574,10 @@ fn device_auto_eq_switches_on_device_change_and_deduplicates_same_device() {
         lang,
         "pipewire/headphones",
     );
-    assert_eq!(back, Some((true, [3.5, 1.5, 0.0, 1.0, 2.5])));
+    assert_eq!(
+        back,
+        Some((true, [3.5, 1.5, 0.0, 1.0, 2.5, 0.0, 0.0, 0.0, 0.0, 0.0]))
+    );
 
     set_device_auto_eq_enabled_state(&mut cfg, &mut last_device, &mut status, lang, false);
     assert!(!cfg.device_auto_eq_enabled);
@@ -792,6 +810,7 @@ enum RecordedDriverCall {
     Equalizer {
         enabled: bool,
         bands_db: [f32; EQ_BAND_COUNT],
+        preamp_db: f32,
     },
     NormalizationMode(NormalizationMode),
     AudioDevice(String),
@@ -826,11 +845,15 @@ impl PlaybackAudioDriver for RecordingAudioDriver {
     fn set_paused(&self, _paused: bool) {}
     fn seek_absolute(&self, _secs: f64) {}
     fn set_volume(&self, _volume: u8) {}
-    fn set_equalizer(&self, enabled: bool, bands_db: [f32; EQ_BAND_COUNT]) {
+    fn set_equalizer(&self, enabled: bool, bands_db: [f32; EQ_BAND_COUNT], preamp_db: f32) {
         self.calls
             .lock()
             .expect("driver calls lock")
-            .push(RecordedDriverCall::Equalizer { enabled, bands_db });
+            .push(RecordedDriverCall::Equalizer {
+                enabled,
+                bands_db,
+                preamp_db,
+            });
     }
     fn set_normalization_mode(&self, mode: NormalizationMode) {
         self.calls
@@ -915,7 +938,6 @@ fn build_test_engine(
         http: http.clone(),
         cookies,
         ytm,
-        ytm_language: config.language,
         resolver,
         cache_db: None,
         session,
@@ -1098,26 +1120,29 @@ fn build_test_engine(
 #[test]
 fn resolve_connect_eq_bands_supports_presets_custom_and_raw_bands() {
     let mut cfg = AppConfig {
-        eq_bands_db: [1.0, 2.0, 0.0, -1.0, 0.5],
+        eq_bands_db: [1.0, 2.0, 0.0, -1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
         ..Default::default()
     };
-    cfg.upsert_custom_eq_preset("Studio Test", [3.0, 1.5, 0.0, -0.5, 2.0]);
+    cfg.upsert_custom_eq_preset(
+        "Studio Test",
+        [3.0, 1.5, 0.0, -0.5, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    );
 
     assert_eq!(
         resolve_connect_eq_bands(&cfg, Some("Bass Boost"), None),
-        [4.5, 2.5, 0.0, 0.5, 1.0]
+        [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0]
     );
     assert_eq!(
         resolve_connect_eq_bands(&cfg, Some("studio test"), None),
-        [3.0, 1.5, 0.0, -0.5, 2.0]
+        [3.0, 1.5, 0.0, -0.5, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     );
     assert_eq!(
         resolve_connect_eq_bands(&cfg, None, Some(&[18.0, -15.0, f32::NAN, 1.5])),
-        [12.0, -12.0, 0.0, 1.5, 0.0]
+        [12.0, -12.0, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     );
     assert_eq!(
         resolve_connect_eq_bands(&cfg, None, None),
-        [1.0, 2.0, 0.0, -1.0, 0.5]
+        [1.0, 2.0, 0.0, -1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0]
     );
 }
 
@@ -1130,7 +1155,10 @@ fn handle_connect_command_applies_audio_controls_and_forwards_to_session() {
 
     rt.block_on(async {
         let mut cfg = AppConfig::default();
-        cfg.upsert_custom_eq_preset("Warm Test", [2.5, 1.0, 0.0, -0.5, -1.0]);
+        cfg.upsert_custom_eq_preset(
+            "Warm Test",
+            [2.5, 1.0, 0.0, -0.5, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        );
         cfg.set_device_eq_profile("alsa/hw:1,0", Some("Warm Test"));
         let (mut engine, calls, root) = build_test_engine(cfg);
 
@@ -1142,7 +1170,10 @@ fn handle_connect_command_applies_audio_controls_and_forwards_to_session() {
             })
             .await;
         assert!(engine.config.eq_enabled);
-        assert_eq!(engine.config.eq_bands_db, [4.5, 2.5, 0.0, 0.5, 1.0]);
+        assert_eq!(
+            engine.config.eq_bands_db,
+            [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0]
+        );
         assert!(engine.config_dirty);
         assert!(!engine.bit_transparent_dsp);
 
@@ -1191,7 +1222,10 @@ fn handle_connect_command_applies_audio_controls_and_forwards_to_session() {
         assert_eq!(engine.audio_pipeline.configured_device, "alsa/hw:1,0");
         assert!(engine.audio_pipeline.exclusive_supported);
         assert!(engine.config.eq_enabled);
-        assert_eq!(engine.config.eq_bands_db, [2.5, 1.0, 0.0, -0.5, -1.0]);
+        assert_eq!(
+            engine.config.eq_bands_db,
+            [2.5, 1.0, 0.0, -0.5, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
 
         for _ in 0..40 {
             if calls.lock().expect("lock").len() >= 6 {
@@ -1204,11 +1238,13 @@ fn handle_connect_command_applies_audio_controls_and_forwards_to_session() {
         let recorded = calls.lock().expect("lock").clone();
         assert!(recorded.contains(&RecordedDriverCall::Equalizer {
             enabled: true,
-            bands_db: [4.5, 2.5, 0.0, 0.5, 1.0],
+            bands_db: [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
+            preamp_db: 0.0,
         }));
         assert!(recorded.contains(&RecordedDriverCall::Equalizer {
             enabled: false,
-            bands_db: [4.5, 2.5, 0.0, 0.5, 1.0],
+            bands_db: [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
+            preamp_db: 0.0,
         }));
         assert!(recorded.contains(&RecordedDriverCall::NormalizationMode(
             NormalizationMode::ReplayGainAlbum
@@ -2000,4 +2036,116 @@ fn desktop_collection_download_dedups_and_toggle_remove_preserves_shared_tracks(
         engine.session.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
     });
+}
+
+#[test]
+fn save_server_profile_preserves_credentials_and_enabled_on_blank_secret_edit() {
+    use sonata_core::providers::servers::{ServerKind, ServerProfile};
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+    rt.block_on(async {
+        let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
+        let existing = ServerProfile {
+            id: "srv-smb-1".to_string(),
+            name: "Old NAS".to_string(),
+            kind: ServerKind::Smb,
+            base_url: "smb://127.0.0.1".to_string(),
+            enabled: false,
+            username: Some("nas-user".to_string()),
+            password: Some("test-pass-1".to_string()),
+            api_key: Some("test-api-1".to_string()),
+            access_token: Some("test-access-1".to_string()),
+            user_id: Some("test-uid-1".to_string()),
+            bearer_token: Some("test-bearer-1".to_string()),
+            library_ids: Vec::new(),
+            share: Some("music".to_string()),
+            domain: Some("WORKGROUP".to_string()),
+            local_mount_path: Some(root.join("smb-mount")),
+            allow_insecure_lan_http: false,
+        };
+        std::fs::create_dir_all(existing.local_mount_path.as_ref().unwrap()).unwrap();
+        engine.server_profiles.push(existing.clone());
+
+        let (int_tx, mut int_rx) = mpsc::unbounded_channel();
+        engine.int_tx = int_tx;
+        engine.save_server_profile(
+            Some("srv-smb-1".to_string()),
+            "Renamed NAS".to_string(),
+            ServerKind::Smb,
+            "smb://127.0.0.1/".to_string(),
+            Some("nas-user".to_string()),
+            None,
+            Some("   ".to_string()),
+            None,
+            None,
+            None,
+            None,
+            false,
+        );
+
+        let saved_ev = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match int_rx.recv().await {
+                    Some(ev @ InternalEvent::ServerSaved { .. }) => break ev,
+                    Some(_) => continue,
+                    None => panic!("internal channel closed"),
+                }
+            }
+        })
+        .await
+        .expect("ServerSaved event");
+
+        engine.handle_internal_event(saved_ev).await;
+        let updated = engine
+            .server_profiles
+            .iter()
+            .find(|p| p.id == "srv-smb-1")
+            .expect("updated profile");
+        assert_eq!(updated.name, "Renamed NAS");
+        assert!(!updated.enabled);
+        assert_eq!(updated.domain.as_deref(), Some("WORKGROUP"));
+        assert_eq!(
+            updated.local_mount_path.as_ref(),
+            existing.local_mount_path.as_ref()
+        );
+        assert_eq!(updated.password.as_deref(), Some("test-pass-1"));
+        assert_eq!(updated.api_key.as_deref(), Some("test-api-1"));
+        assert_eq!(updated.bearer_token.as_deref(), Some("test-bearer-1"));
+        assert_eq!(updated.access_token.as_deref(), Some("test-access-1"));
+        assert_eq!(updated.user_id.as_deref(), Some("test-uid-1"));
+        assert_eq!(updated.share.as_deref(), Some("music"));
+
+        engine.session.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
+    });
+}
+
+#[test]
+fn build_connect_audio_pipeline_marks_eq_preamp_and_standalone_automix_non_transparent() {
+    use sonata_runtime::player::AudioPipelineTelemetry;
+
+    let telemetry = AudioPipelineTelemetry::default();
+    let mut cfg = AppConfig::default();
+    let base = super::types::build_connect_audio_pipeline(&cfg, &telemetry, false, 1.0, false);
+    assert!(base.bit_transparent_dsp);
+
+    // eq_enabled && eq_preamp_db != 0.0 with flat bands is non-transparent
+    cfg.eq_enabled = true;
+    cfg.eq_bands_db = [0.0; EQ_BAND_COUNT];
+    cfg.eq_preamp_db = -3.0;
+    let preamp_pipe =
+        super::types::build_connect_audio_pipeline(&cfg, &telemetry, false, 1.0, false);
+    assert!(!preamp_pipe.bit_transparent_dsp);
+
+    // automix_enabled && crossfade_secs == 0 is non-transparent
+    cfg.eq_enabled = false;
+    cfg.eq_preamp_db = 0.0;
+    cfg.crossfade_secs = 0;
+    cfg.automix_enabled = true;
+    let automix_pipe =
+        super::types::build_connect_audio_pipeline(&cfg, &telemetry, false, 1.0, false);
+    assert!(!automix_pipe.bit_transparent_dsp);
 }

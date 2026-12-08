@@ -353,7 +353,10 @@ fn set_equalizer_dto_deserializes_persist_default_and_explicit_false() {
         } => {
             assert!(enabled);
             assert!(persist);
-            assert_eq!(bands_db, [12.0, -12.0, 0.5, 1.5, 0.0]);
+            assert_eq!(
+                bands_db,
+                [12.0, -12.0, 0.5, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            );
         }
         other => panic!("unexpected cmd: {other:?}"),
     }
@@ -369,7 +372,10 @@ fn set_equalizer_dto_deserializes_persist_default_and_explicit_false() {
         } => {
             assert!(enabled);
             assert!(!persist);
-            assert_eq!(bands_db, [1.0, 2.0, 3.0, 4.0, 5.0]);
+            assert_eq!(
+                bands_db,
+                [1.0, 2.0, 3.0, 4.0, 5.0, 12.0, 0.0, 0.0, 0.0, 0.0]
+            );
         }
         other => panic!("unexpected cmd: {other:?}"),
     }
@@ -407,7 +413,7 @@ fn set_normalization_mode_dto_deserializes_all_modes() {
 fn ui_config_and_snapshot_dto_serialize_dsp_fields() {
     let mut snap = sample_desktop_snapshot();
     snap.config.eq_enabled = true;
-    snap.config.eq_bands_db = [4.5, 2.5, 0.0, 0.5, 1.0];
+    snap.config.eq_bands_db = [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0];
     snap.config.normalization_mode = NormalizationMode::ReplayGainAlbum;
     snap.bit_transparent_dsp = false;
 
@@ -416,7 +422,7 @@ fn ui_config_and_snapshot_dto_serialize_dsp_fields() {
     assert_eq!(config_json["eq_enabled"], serde_json::json!(true));
     assert_eq!(
         config_json["eq_bands_db"],
-        serde_json::json!([4.5, 2.5, 0.0, 0.5, 1.0])
+        serde_json::json!([5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0])
     );
     assert_eq!(
         config_json["normalization_mode"],
@@ -468,7 +474,7 @@ fn snapshot_revision_gate_emits_on_every_structural_bump_and_serializes_dsp_fiel
     snap.snapshot_revision = 2;
     snap.bit_transparent_dsp = false;
     snap.config.eq_enabled = true;
-    snap.config.eq_bands_db = [1.5, 0.0, 0.0, 0.0, 0.0];
+    snap.config.eq_bands_db = [1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     snap.config.normalization_mode = NormalizationMode::Dynamic;
     snap.config.audio_device = "alsa/hw:CARD=DAC,DEV=0".to_string();
     snap.config.audio_exclusive = true;
@@ -645,7 +651,10 @@ fn custom_eq_preset_and_device_auto_eq_dtos_deserialize_serialize_and_fingerprin
     match BackendCmd::from(save_dto) {
         BackendCmd::SaveCustomEqPreset { name, bands_db } => {
             assert_eq!(name, "Studio");
-            assert_eq!(bands_db, [12.0, -12.0, 1.5, 0.0, 0.0]);
+            assert_eq!(
+                bands_db,
+                [12.0, -12.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            );
         }
         other => panic!("unexpected cmd: {other:?}"),
     }
@@ -688,7 +697,7 @@ fn custom_eq_preset_and_device_auto_eq_dtos_deserialize_serialize_and_fingerprin
     let mut with_binding = sample_desktop_snapshot();
     with_binding.config.custom_eq_presets.push(CustomEqPreset {
         name: "Studio".to_string(),
-        bands_db: [1.5, 0.0, -1.0, 2.0, 3.0],
+        bands_db: [1.5, 0.0, -1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     });
     with_binding
         .config
@@ -700,7 +709,7 @@ fn custom_eq_preset_and_device_auto_eq_dtos_deserialize_serialize_and_fingerprin
     assert_eq!(cfg_json["device_auto_eq_enabled"], serde_json::json!(true));
     assert_eq!(
         cfg_json["custom_eq_presets"],
-        serde_json::json!([{"name":"Studio","bands_db":[1.5,0.0,-1.0,2.0,3.0]}])
+        serde_json::json!([{"name":"Studio","bands_db":[1.5,0.0,-1.0,2.0,3.0,0.0,0.0,0.0,0.0,0.0]}])
     );
     assert_eq!(
         cfg_json["device_eq_profiles"],
@@ -954,4 +963,35 @@ fn artist_release_classifier_avoids_ep_substring_false_positives() {
     assert!(!is_single_or_ep_release("Album · 2024"));
     assert!(is_single_or_ep_release("EP · 2024"));
     assert!(is_single_or_ep_release("Single · 2024"));
+}
+
+#[test]
+fn repeat_mode_serializes_as_snake_case_across_ipc_dtos() {
+    let mut snap = sample_desktop_snapshot();
+    for (mode, expected) in [
+        (RepeatMode::Off, "\"off\""),
+        (RepeatMode::All, "\"all\""),
+        (RepeatMode::One, "\"one\""),
+    ] {
+        snap.repeat = mode;
+        snap.config.repeat_mode = mode;
+
+        let playback_slice = UiPlaybackSliceDto::from_snapshot(&snap, 0.0, 0.0);
+        let playback_json = serde_json::to_value(&playback_slice).unwrap();
+        assert_eq!(
+            serde_json::to_string(&playback_json["repeat"]).unwrap(),
+            expected
+        );
+
+        let config_dto = UiConfigDto::from(&snap.config);
+        let config_json = serde_json::to_value(&config_dto).unwrap();
+        assert_eq!(
+            serde_json::to_string(&config_json["repeat_mode"]).unwrap(),
+            expected
+        );
+
+        let cmd_json = format!(r#"{{"type":"SetRepeat","mode":{expected}}}"#);
+        let decoded: BackendCmdDto = serde_json::from_str(&cmd_json).unwrap();
+        assert!(matches!(decoded, BackendCmdDto::SetRepeat { mode: m } if m == mode));
+    }
 }

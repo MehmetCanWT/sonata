@@ -18,6 +18,8 @@ use crate::player::{
 use crate::providers::Track;
 use serde::{Deserialize, Serialize};
 
+/// Default target overlap duration (in seconds) when Automix is enabled standalone.
+pub const DEFAULT_AUTOMIX_OVERLAP_SECS: u8 = 8;
 /// Minimum bar-aligned Automix overlap duration in seconds.
 pub const MIN_AUTOMIX_OVERLAP_SECS: f64 = 2.0;
 /// Maximum bar-aligned Automix overlap duration in seconds.
@@ -135,8 +137,15 @@ impl TransitionPlanner {
             0.0
         };
 
+        let effective_crossfade_secs =
+            if input.automix_enabled && input.configured_crossfade_secs == 0 {
+                DEFAULT_AUTOMIX_OVERLAP_SECS
+            } else {
+                input.configured_crossfade_secs
+            };
+
         let policy_decision = evaluate_crossfade_policy(
-            input.configured_crossfade_secs,
+            effective_crossfade_secs,
             input.video_mode,
             input.audio_exclusive,
             input.repeat,
@@ -612,6 +621,7 @@ mod tests {
 
         let mut cases = Vec::new();
         let mut disabled = base.clone();
+        disabled.automix_enabled = false;
         disabled.configured_crossfade_secs = 0;
         cases.push((disabled, CrossfadeBypassReason::Disabled));
 
@@ -645,6 +655,34 @@ mod tests {
             assert_eq!(plan.kind, TransitionKind::Bypass(expected));
             assert_eq!(plan.overlap_secs, 0.0);
         }
+    }
+
+    #[test]
+    fn automix_enabled_without_crossfade_uses_default_overlap() {
+        let t1 = test_track("test-track-1", "Album One");
+        let t2 = test_track("test-track-2", "Album Two");
+        let a1 = synthetic_analysis("test-track-1", 180.0, 120.0, vec![0.1; 180], None, None);
+        let a2 = synthetic_analysis("test-track-2", 180.0, 120.0, vec![0.1; 180], None, None);
+
+        let plan = TransitionPlanner::plan(&TransitionPlannerInput {
+            automix_enabled: true,
+            configured_crossfade_secs: 0,
+            video_mode: false,
+            audio_exclusive: false,
+            repeat: RepeatMode::Off,
+            shuffle: false,
+            current_index: Some(0),
+            next_index: Some(1),
+            current_track: Some(&t1),
+            next_track: Some(&t2),
+            outgoing_duration_secs: 180.0,
+            incoming_duration_secs: Some(180.0),
+            outgoing_analysis: Some(&a1),
+            incoming_analysis: Some(&a2),
+        });
+        assert_eq!(plan.kind, TransitionKind::BeatAlignedCrossfade);
+        assert!(plan.overlap_secs >= MIN_AUTOMIX_OVERLAP_SECS);
+        assert!(plan.out_cue_secs < 178.0);
     }
 
     #[test]

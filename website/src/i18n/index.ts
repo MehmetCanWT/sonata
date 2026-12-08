@@ -9,7 +9,7 @@ export const SITE_STRINGS: Record<SiteLocale, SiteStrings> = {
   ru,
 };
 
-export const LOCALES: SiteLocale[] = ["en", "tr", "ru"];
+const LOCALES: SiteLocale[] = ["en", "tr", "ru"];
 
 export function nextLocale(current: SiteLocale): SiteLocale {
   const idx = LOCALES.indexOf(current);

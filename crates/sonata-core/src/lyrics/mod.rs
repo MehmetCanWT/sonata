@@ -19,7 +19,7 @@ pub mod ttml;
 pub use translate::{
     contains_non_latin_letter, extract_lyrics_lines, romanize_lines_offline, romanize_lyrics_lines,
     romanize_lyrics_state, romanize_text, translate_lyrics_lines, translate_lyrics_state,
-    RomanizedText, ScriptKind,
+    RomanizedText,
 };
 
 use regex::Regex;

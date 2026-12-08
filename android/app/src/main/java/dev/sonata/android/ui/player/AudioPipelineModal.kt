@@ -87,6 +87,7 @@ private data class PipelineTimelineStage(
 fun AudioPipelineModal(
     info: AudioPipelineInfo,
     onDismiss: () -> Unit,
+    onOpenEqualizerStudio: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val themeTokens = LocalLunariaColors.current
@@ -315,6 +316,34 @@ fun AudioPipelineModal(
             }
 
             Spacer(modifier = Modifier.height(14.dp))
+
+            if (onOpenEqualizerStudio != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(activeAccent.copy(alpha = 0.14f))
+                        .border(0.75.dp, activeAccent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .clickable { onOpenEqualizerStudio() }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = SonataIcons.GraphicEq,
+                        contentDescription = null,
+                        tint = activeAccent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = strings.eqOpenStudio,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = activeAccent,
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
 
             // Clean Bottom Pill CTA ("Tamam" / "Done")
             val buttonBg = themeTokens.onSurfacePrimary
@@ -562,6 +591,7 @@ fun AudioControlsSheet(
     onSpeedChange: (Float) -> Unit,
     onSkipSilenceToggle: (Boolean) -> Unit,
     onDismiss: () -> Unit,
+    onOpenEqualizerStudio: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val themeTokens = LocalLunariaColors.current
@@ -680,6 +710,33 @@ fun AudioControlsSheet(
                     checked = skipSilence,
                     onCheckedChange = onSkipSilenceToggle,
                 )
+            }
+
+            if (onOpenEqualizerStudio != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(accent.copy(alpha = 0.15f))
+                        .border(0.75.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .clickable { onOpenEqualizerStudio() }
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = SonataIcons.GraphicEq,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = strings.eqOpenStudio,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = accent,
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(8.dp))

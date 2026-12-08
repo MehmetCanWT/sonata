@@ -53,10 +53,52 @@ pub struct BrowserOption {
 }
 
 #[derive(Debug, Clone, Copy)]
+struct ProfileDirSpec {
+    rel_dir: &'static str,
+    is_sandbox_profile: bool,
+}
+
+const fn dir(rel_dir: &'static str) -> ProfileDirSpec {
+    ProfileDirSpec {
+        rel_dir,
+        is_sandbox_profile: false,
+    }
+}
+
+const fn sandbox_dir(rel_dir: &'static str) -> ProfileDirSpec {
+    ProfileDirSpec {
+        rel_dir,
+        is_sandbox_profile: true,
+    }
+}
+
+const fn os_dirs(
+    linux: &'static [ProfileDirSpec],
+    macos: &'static [ProfileDirSpec],
+    windows: &'static [ProfileDirSpec],
+) -> &'static [ProfileDirSpec] {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (linux, windows);
+        macos
+    }
+    #[cfg(windows)]
+    {
+        let _ = (linux, macos);
+        windows
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (macos, windows);
+        linux
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 struct BrowserSpec {
     id: &'static str,
     label: &'static str,
-    rel_dirs: &'static [&'static str],
+    rel_dirs: &'static [ProfileDirSpec],
     is_gecko: bool,
     ytdlp_name: &'static str,
 }
@@ -65,154 +107,147 @@ const SUPPORTED_BROWSERS: &[BrowserSpec] = &[
     BrowserSpec {
         id: "zen",
         label: "Zen Browser",
-        #[cfg(target_os = "macos")]
-        rel_dirs: &["Library/Application Support/zen/Profiles"],
-        #[cfg(windows)]
-        rel_dirs: &["AppData/Roaming/zen/Profiles"],
-        #[cfg(not(any(target_os = "macos", windows)))]
-        rel_dirs: &[
-            ".zen",
-            ".config/zen",
-            ".var/app/app.zen_browser.zen/.zen",
-            ".var/app/io.github.zen_browser.zen/.zen",
-        ],
+        rel_dirs: os_dirs(
+            &[
+                dir(".zen"),
+                dir(".config/zen"),
+                sandbox_dir(".var/app/app.zen_browser.zen/.zen"),
+                sandbox_dir(".var/app/io.github.zen_browser.zen/.zen"),
+            ],
+            &[dir("Library/Application Support/zen/Profiles")],
+            &[dir("AppData/Roaming/zen/Profiles")],
+        ),
         is_gecko: true,
         ytdlp_name: "",
     },
     BrowserSpec {
         id: "firefox",
         label: "Firefox",
-        #[cfg(target_os = "macos")]
-        rel_dirs: &["Library/Application Support/Firefox/Profiles"],
-        #[cfg(windows)]
-        rel_dirs: &["AppData/Roaming/Mozilla/Firefox/Profiles"],
-        #[cfg(not(any(target_os = "macos", windows)))]
-        rel_dirs: &[
-            ".mozilla/firefox",
-            ".config/mozilla/firefox",
-            ".var/app/org.mozilla.firefox/.mozilla/firefox",
-            "snap/firefox/common/.mozilla/firefox",
-        ],
+        rel_dirs: os_dirs(
+            &[
+                dir(".mozilla/firefox"),
+                dir(".config/mozilla/firefox"),
+                sandbox_dir(".var/app/org.mozilla.firefox/.mozilla/firefox"),
+                sandbox_dir("snap/firefox/common/.mozilla/firefox"),
+            ],
+            &[dir("Library/Application Support/Firefox/Profiles")],
+            &[dir("AppData/Roaming/Mozilla/Firefox/Profiles")],
+        ),
         is_gecko: true,
         ytdlp_name: "",
     },
     BrowserSpec {
         id: "librewolf",
         label: "LibreWolf",
-        #[cfg(target_os = "macos")]
-        rel_dirs: &["Library/Application Support/LibreWolf/Profiles"],
-        #[cfg(windows)]
-        rel_dirs: &["AppData/Roaming/librewolf/Profiles"],
-        #[cfg(not(any(target_os = "macos", windows)))]
-        rel_dirs: &[
-            ".librewolf",
-            ".config/librewolf",
-            ".var/app/io.gitlab.librewolf-community/.librewolf",
-        ],
+        rel_dirs: os_dirs(
+            &[
+                dir(".librewolf"),
+                dir(".config/librewolf"),
+                sandbox_dir(".var/app/io.gitlab.librewolf-community/.librewolf"),
+            ],
+            &[dir("Library/Application Support/LibreWolf/Profiles")],
+            &[dir("AppData/Roaming/librewolf/Profiles")],
+        ),
         is_gecko: true,
         ytdlp_name: "",
     },
     BrowserSpec {
         id: "floorp",
         label: "Floorp",
-        #[cfg(target_os = "macos")]
-        rel_dirs: &["Library/Application Support/Floorp/Profiles"],
-        #[cfg(windows)]
-        rel_dirs: &["AppData/Roaming/Floorp/Profiles"],
-        #[cfg(not(any(target_os = "macos", windows)))]
-        rel_dirs: &[
-            ".floorp",
-            ".config/floorp",
-            ".var/app/one.ablaze.floorp/.floorp",
-        ],
+        rel_dirs: os_dirs(
+            &[
+                dir(".floorp"),
+                dir(".config/floorp"),
+                sandbox_dir(".var/app/one.ablaze.floorp/.floorp"),
+            ],
+            &[dir("Library/Application Support/Floorp/Profiles")],
+            &[dir("AppData/Roaming/Floorp/Profiles")],
+        ),
         is_gecko: true,
         ytdlp_name: "",
     },
     BrowserSpec {
         id: "chrome",
         label: "Google Chrome",
-        #[cfg(target_os = "macos")]
-        rel_dirs: &["Library/Application Support/Google/Chrome"],
-        #[cfg(windows)]
-        rel_dirs: &["AppData/Local/Google/Chrome/User Data"],
-        #[cfg(not(any(target_os = "macos", windows)))]
-        rel_dirs: &[
-            ".config/google-chrome",
-            ".var/app/com.google.Chrome/config/google-chrome",
-        ],
+        rel_dirs: os_dirs(
+            &[
+                dir(".config/google-chrome"),
+                sandbox_dir(".var/app/com.google.Chrome/config/google-chrome"),
+            ],
+            &[dir("Library/Application Support/Google/Chrome")],
+            &[dir("AppData/Local/Google/Chrome/User Data")],
+        ),
         is_gecko: false,
         ytdlp_name: "chrome",
     },
     BrowserSpec {
         id: "chromium",
         label: "Chromium",
-        #[cfg(target_os = "macos")]
-        rel_dirs: &["Library/Application Support/Chromium"],
-        #[cfg(windows)]
-        rel_dirs: &["AppData/Local/Chromium/User Data"],
-        #[cfg(not(any(target_os = "macos", windows)))]
-        rel_dirs: &[
-            ".config/chromium",
-            ".var/app/org.chromium.Chromium/config/chromium",
-            "snap/chromium/common/chromium",
-        ],
+        rel_dirs: os_dirs(
+            &[
+                dir(".config/chromium"),
+                sandbox_dir(".var/app/org.chromium.Chromium/config/chromium"),
+                sandbox_dir("snap/chromium/common/chromium"),
+            ],
+            &[dir("Library/Application Support/Chromium")],
+            &[dir("AppData/Local/Chromium/User Data")],
+        ),
         is_gecko: false,
         ytdlp_name: "chromium",
     },
     BrowserSpec {
         id: "brave",
         label: "Brave Browser",
-        #[cfg(target_os = "macos")]
-        rel_dirs: &["Library/Application Support/BraveSoftware/Brave-Browser"],
-        #[cfg(windows)]
-        rel_dirs: &["AppData/Local/BraveSoftware/Brave-Browser/User Data"],
-        #[cfg(not(any(target_os = "macos", windows)))]
-        rel_dirs: &[
-            ".config/BraveSoftware/Brave-Browser",
-            ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser",
-            "snap/brave/current/.config/BraveSoftware/Brave-Browser",
-        ],
+        rel_dirs: os_dirs(
+            &[
+                dir(".config/BraveSoftware/Brave-Browser"),
+                sandbox_dir(".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser"),
+                sandbox_dir("snap/brave/current/.config/BraveSoftware/Brave-Browser"),
+            ],
+            &[dir(
+                "Library/Application Support/BraveSoftware/Brave-Browser",
+            )],
+            &[dir("AppData/Local/BraveSoftware/Brave-Browser/User Data")],
+        ),
         is_gecko: false,
         ytdlp_name: "brave",
     },
     BrowserSpec {
         id: "vivaldi",
         label: "Vivaldi",
-        #[cfg(target_os = "macos")]
-        rel_dirs: &["Library/Application Support/Vivaldi"],
-        #[cfg(windows)]
-        rel_dirs: &["AppData/Local/Vivaldi/User Data"],
-        #[cfg(not(any(target_os = "macos", windows)))]
-        rel_dirs: &[
-            ".config/vivaldi",
-            ".var/app/com.vivaldi.Vivaldi/config/vivaldi",
-        ],
+        rel_dirs: os_dirs(
+            &[
+                dir(".config/vivaldi"),
+                sandbox_dir(".var/app/com.vivaldi.Vivaldi/config/vivaldi"),
+            ],
+            &[dir("Library/Application Support/Vivaldi")],
+            &[dir("AppData/Local/Vivaldi/User Data")],
+        ),
         is_gecko: false,
         ytdlp_name: "vivaldi",
     },
     BrowserSpec {
         id: "edge",
         label: "Microsoft Edge",
-        #[cfg(target_os = "macos")]
-        rel_dirs: &["Library/Application Support/Microsoft Edge"],
-        #[cfg(windows)]
-        rel_dirs: &["AppData/Local/Microsoft/Edge/User Data"],
-        #[cfg(not(any(target_os = "macos", windows)))]
-        rel_dirs: &[
-            ".config/microsoft-edge",
-            ".var/app/com.microsoft.Edge/config/microsoft-edge",
-        ],
+        rel_dirs: os_dirs(
+            &[
+                dir(".config/microsoft-edge"),
+                sandbox_dir(".var/app/com.microsoft.Edge/config/microsoft-edge"),
+            ],
+            &[dir("Library/Application Support/Microsoft Edge")],
+            &[dir("AppData/Local/Microsoft/Edge/User Data")],
+        ),
         is_gecko: false,
         ytdlp_name: "edge",
     },
 ];
 
-fn detect_browser_dir(spec: &BrowserSpec) -> Option<PathBuf> {
+fn detect_browser_dir(spec: &BrowserSpec) -> Option<(PathBuf, bool)> {
     let home = dirs::home_dir()?;
-    spec.rel_dirs
-        .iter()
-        .map(|rel| home.join(rel))
-        .find(|p| p.exists())
+    spec.rel_dirs.iter().find_map(|entry| {
+        let p = home.join(entry.rel_dir);
+        p.exists().then_some((p, entry.is_sandbox_profile))
+    })
 }
 
 /// Lists supported browsers sorted with locally installed/detected browsers first.
@@ -246,8 +281,8 @@ pub fn extract_ytm_cookies_from_browser(browser_id: &str) -> ExtractedCookies {
 
     let extracted = if spec.is_gecko {
         try_gecko_dirs(spec.label, spec.rel_dirs)
-    } else if let Some(dir) = detect_browser_dir(spec) {
-        try_chromium_via_ytdlp(spec.ytdlp_name, Some(&dir)).map(|mut c| {
+    } else if let Some((dir, is_sandbox)) = detect_browser_dir(spec) {
+        try_chromium_via_ytdlp(spec.ytdlp_name, Some((&dir, is_sandbox))).map(|mut c| {
             c.cookies.browser_name = Some(spec.label.to_string());
             c
         })
@@ -281,8 +316,9 @@ pub fn extract_browser_cookies(preferred_browser: Option<&str>) -> ExtractedCook
                 let found = if spec.is_gecko {
                     try_gecko_dirs(spec.label, spec.rel_dirs)
                 } else {
-                    detect_browser_dir(spec)
-                        .and_then(|dir| try_chromium_via_ytdlp(spec.ytdlp_name, Some(&dir)))
+                    detect_browser_dir(spec).and_then(|(dir, is_sandbox)| {
+                        try_chromium_via_ytdlp(spec.ytdlp_name, Some((&dir, is_sandbox)))
+                    })
                 };
                 if let Some(c) = found {
                     return finalize_ytm_jar(c, &jar_path);
@@ -305,8 +341,8 @@ pub fn extract_browser_cookies(preferred_browser: Option<&str>) -> ExtractedCook
 
     // 2. Try Chromium-based browsers via yt-dlp cookie extraction if anything is still missing.
     for spec in SUPPORTED_BROWSERS.iter().filter(|s| !s.is_gecko) {
-        if let Some(dir) = detect_browser_dir(spec) {
-            if let Some(found) = try_chromium_via_ytdlp(spec.ytdlp_name, Some(&dir)) {
+        if let Some((dir, is_sandbox)) = detect_browser_dir(spec) {
+            if let Some(found) = try_chromium_via_ytdlp(spec.ytdlp_name, Some((&dir, is_sandbox))) {
                 if found.cookies.has_ytm_auth() || found.cookies.has_spotify_auth() {
                     merge_candidates(&mut result, found);
                     if result.cookies.has_ytm_auth() && result.cookies.has_spotify_auth() {
@@ -361,14 +397,14 @@ fn finalize_ytm_jar(mut candidate: ExtractedCandidate, jar_path: &Path) -> Extra
     candidate.cookies
 }
 
-fn try_gecko_dirs(browser_name: &str, rel_dirs: &[&str]) -> Option<ExtractedCandidate> {
+fn try_gecko_dirs(browser_name: &str, rel_dirs: &[ProfileDirSpec]) -> Option<ExtractedCandidate> {
     let home = dirs::home_dir()?;
     let mut best = ExtractedCandidate {
         cookies: ExtractedCookies::default(),
         ytm_rows: None,
     };
-    for rel_dir in rel_dirs {
-        let base = home.join(rel_dir);
+    for entry in rel_dirs {
+        let base = home.join(entry.rel_dir);
         if !base.exists() {
             continue;
         }
@@ -499,12 +535,10 @@ impl Drop for TempFileGuard {
 fn format_ytdlp_cookie_arg(
     browser: &str,
     profile_dir: Option<&Path>,
-    home_dir: Option<&Path>,
+    is_sandbox_profile: bool,
 ) -> String {
     match profile_dir {
-        Some(dir) if !home_dir.is_some_and(|home| dir.starts_with(home.join(".config"))) => {
-            format!("{browser}:{}", dir.to_string_lossy())
-        }
+        Some(dir) if is_sandbox_profile => format!("{browser}:{}", dir.to_string_lossy()),
         _ => browser.to_string(),
     }
 }
@@ -536,7 +570,10 @@ fn extract_chromium_cookie_candidate(browser: &str, content: &str) -> Option<Ext
     }
 }
 
-fn try_chromium_via_ytdlp(browser: &str, profile_dir: Option<&Path>) -> Option<ExtractedCandidate> {
+fn try_chromium_via_ytdlp(
+    browser: &str,
+    profile_dir: Option<(&Path, bool)>,
+) -> Option<ExtractedCandidate> {
     if !is_valid_ytdlp_browser(browser) {
         tracing::warn!(
             browser = browser,
@@ -556,8 +593,11 @@ fn try_chromium_via_ytdlp(browser: &str, profile_dir: Option<&Path>) -> Option<E
     let _ = create_private_file(&cache_file).ok()?;
     let _tmp_guard = TempFileGuard(cache_file.clone());
 
-    let home = dirs::home_dir();
-    let cookie_arg = format_ytdlp_cookie_arg(browser, profile_dir, home.as_deref());
+    let (dir, is_sandbox) = match profile_dir {
+        Some((dir, is_sandbox)) => (Some(dir), is_sandbox),
+        None => (None, false),
+    };
+    let cookie_arg = format_ytdlp_cookie_arg(browser, dir, is_sandbox);
 
     let ytdlp_bin = resolve_distro_binary("yt-dlp");
     let mut cmd = Command::new(&ytdlp_bin);
@@ -655,26 +695,31 @@ mod tests {
     }
 
     #[test]
-    fn snap_brave_path_is_not_stripped_by_dot_config_check() {
-        let home = Path::new("/home/alice");
+    fn snap_and_flatpak_paths_keep_explicit_profile_while_windows_and_standard_omit_it() {
         let snap_brave =
             Path::new("/home/alice/snap/brave/current/.config/BraveSoftware/Brave-Browser");
         assert_eq!(
-            format_ytdlp_cookie_arg("brave", Some(snap_brave), Some(home)),
+            format_ytdlp_cookie_arg("brave", Some(snap_brave), true),
             format!("brave:{}", snap_brave.display())
         );
 
         let flatpak_brave =
             Path::new("/home/alice/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser");
         assert_eq!(
-            format_ytdlp_cookie_arg("brave", Some(flatpak_brave), Some(home)),
+            format_ytdlp_cookie_arg("brave", Some(flatpak_brave), true),
             format!("brave:{}", flatpak_brave.display())
         );
 
         let standard_brave = Path::new("/home/alice/.config/BraveSoftware/Brave-Browser");
         assert_eq!(
-            format_ytdlp_cookie_arg("brave", Some(standard_brave), Some(home)),
+            format_ytdlp_cookie_arg("brave", Some(standard_brave), false),
             "brave"
+        );
+
+        let windows_chrome = Path::new(r"C:\Users\Alice\AppData\Local\Google\Chrome\User Data");
+        assert_eq!(
+            format_ytdlp_cookie_arg("chrome", Some(windows_chrome), false),
+            "chrome"
         );
     }
 

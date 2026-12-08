@@ -292,16 +292,6 @@ impl YtMusicClient {
         self
     }
 
-    /// Returns this client configured with an explicit ISO-3166 alpha-2 `gl` region code.
-    pub fn with_region(self, gl: &str) -> Self {
-        if let Some(cc) = normalize_ytm_region(gl) {
-            if let Ok(mut guard) = self.region.try_write() {
-                *guard = cc;
-            }
-        }
-        self
-    }
-
     /// Updates the active YouTube Music `hl` language (`"tr"`, `"ru"`, or `"en"`) and inferred
     /// `gl` region, clearing cached playlists and artist pages when the normalized language or
     /// region changes.
@@ -337,26 +327,6 @@ impl YtMusicClient {
             self.history_feedback_tokens.write().await.clear();
             self.not_interested_feedback_tokens.write().await.clear();
             self.not_interested_undo_tokens.write().await.clear();
-        }
-    }
-
-    /// Updates the active ISO-3166 alpha-2 `gl` region code.
-    pub async fn set_region(&self, gl: &str) {
-        if let Some(cc) = normalize_ytm_region(gl) {
-            let mut guard = self.region.write().await;
-            if *guard != cc {
-                *guard = cc;
-                drop(guard);
-                self.playlist_cache.lock().await.clear();
-                self.artist_cache.lock().await.clear();
-                self.radio_continuations.lock().await.clear();
-                *self.home_chips_cache.lock().await = None;
-                self.artist_name_id_cache.lock().await.clear();
-                self.album_browse_id_cache.lock().await.clear();
-                self.history_feedback_tokens.write().await.clear();
-                self.not_interested_feedback_tokens.write().await.clear();
-                self.not_interested_undo_tokens.write().await.clear();
-            }
         }
     }
 

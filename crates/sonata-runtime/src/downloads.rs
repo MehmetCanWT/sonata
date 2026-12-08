@@ -11,7 +11,7 @@
 use anyhow::{anyhow, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use sonata_core::auth::ensure_private_dir;
+use sonata_core::auth::{ensure_private_dir, ensure_private_file};
 use sonata_core::providers::hifi::{extract_badge_kbps, ResolvedStream};
 use sonata_core::providers::{ProviderSource, Track};
 use std::fs::{self, OpenOptions};
@@ -413,6 +413,12 @@ impl DownloadStore {
 
     fn open_db_only(root: PathBuf) -> Result<Self> {
         let db_path = root.join(DOWNLOADS_DB_FILENAME);
+        ensure_private_file(&db_path).with_context(|| {
+            format!(
+                "failed to initialize downloads manifest {}",
+                db_path.display()
+            )
+        })?;
         let conn = Connection::open(&db_path)
             .with_context(|| format!("failed to open downloads manifest {}", db_path.display()))?;
         let _ = conn.busy_timeout(Duration::from_secs(5));
@@ -1315,17 +1321,6 @@ impl DownloadStore {
         Ok(tracks)
     }
 
-    /// Async counterpart to [`Self::list_collection_tracks`] executed on `tokio::task::spawn_blocking`.
-    pub async fn list_collection_tracks_async(
-        &self,
-        collection_id: String,
-    ) -> Result<Vec<DownloadedTrack>> {
-        let store = self.clone();
-        tokio::task::spawn_blocking(move || store.list_collection_tracks(&collection_id))
-            .await
-            .context("download list_collection_tracks task panicked")?
-    }
-
     /// Returns total bytes occupied by downloaded tracks in the manifest.
     pub fn total_bytes(&self) -> Result<u64> {
         let conn = self.lock_conn();
@@ -1456,20 +1451,6 @@ impl DownloadStore {
             }
         }
         Ok(removed_count)
-    }
-
-    /// Async counterpart to [`Self::delete_collection`] executed on `tokio::task::spawn_blocking`.
-    pub async fn delete_collection_async(
-        &self,
-        collection_id: String,
-        delete_orphan_tracks: bool,
-    ) -> Result<usize> {
-        let store = self.clone();
-        tokio::task::spawn_blocking(move || {
-            store.delete_collection(&collection_id, delete_orphan_tracks)
-        })
-        .await
-        .context("download delete_collection task panicked")?
     }
 
     /// Prunes the oldest/least-recently-played downloads until total bytes are at or below `limit_bytes`.

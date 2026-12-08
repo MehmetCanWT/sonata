@@ -20,7 +20,6 @@
           gdk-pixbuf
           libsoup_3
           librsvg
-          libayatana-appindicator
           dbus
           openssl
           sqlite
@@ -36,7 +35,7 @@
         packages = {
           sonata = pkgs.rustPlatform.buildRustPackage {
             pname = "sonata";
-            version = "1.1.3";
+            version = "1.1.4";
             src = ./.;
             cargoLock.lockFile = ./Cargo.lock;
             cargoBuildFlags = [ "-p" "sonata-tui" ];
@@ -52,7 +51,7 @@
 
           sonata-desktop = pkgs.rustPlatform.buildRustPackage {
             pname = "sonata-desktop";
-            version = "1.1.3";
+            version = "1.1.4";
             src = ./.;
             cargoLock.lockFile = ./Cargo.lock;
             cargoBuildFlags = [ "-p" "sonata-desktop" ];

@@ -200,6 +200,9 @@ pub struct DiscordConfig {
     pub show_playback_speed: bool,
     /// Optional Discord `status_display_type` (`0` = Name, `1` = State, `2` = Details).
     pub status_display_type: Option<u8>,
+    /// UI language used for localized fallback Discord presence labels.
+    #[serde(default)]
+    pub language: crate::i18n::AppLanguage,
 }
 
 impl Default for DiscordConfig {
@@ -211,6 +214,7 @@ impl Default for DiscordConfig {
             show_buttons: true,
             show_playback_speed: true,
             status_display_type: None,
+            language: crate::i18n::AppLanguage::En,
         }
     }
 }
@@ -594,12 +598,13 @@ pub fn build_activity(
         return None;
     }
 
+    let s = crate::i18n::strings(config.language);
     let details = format_details_with_speed(
         &track.title,
         state.playback_speed,
         config.show_playback_speed,
     )
-    .or_else(|| Some("Listening on Sonata".to_string()));
+    .or_else(|| Some(s.discord_listening_on_sonata.to_string()));
     let artist_state = normalize_discord_text(&track.artist);
 
     let timestamps = if state.paused {
@@ -623,7 +628,7 @@ pub fn build_activity(
         .and_then(normalize_discord_text)
         .or_else(|| Some("Sonata".to_string()));
     let small_text = if state.paused {
-        Some("Paused".to_string())
+        Some(s.discord_paused.to_string())
     } else {
         None
     };
@@ -780,8 +785,7 @@ pub fn discover_existing_ipc_sockets() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
         (0..10)
-            .map(|idx| PathBuf::from(format!(r"\\?\pipe\discord-ipc-{idx}")))
-            .filter(|path| path.exists())
+            .map(|idx| PathBuf::from(format!(r"\\.\pipe\discord-ipc-{idx}")))
             .collect()
     }
     #[cfg(not(windows))]
@@ -825,6 +829,7 @@ struct SentActivitySnapshot {
     show_playback_speed: bool,
     clear_on_pause: bool,
     status_display_type: Option<u8>,
+    language: crate::i18n::AppLanguage,
 }
 
 impl SentActivitySnapshot {
@@ -842,6 +847,7 @@ impl SentActivitySnapshot {
             show_playback_speed: config.show_playback_speed,
             clear_on_pause: config.clear_on_pause,
             status_display_type: config.status_display_type,
+            language: config.language,
         }
     }
 
@@ -858,6 +864,7 @@ impl SentActivitySnapshot {
             || self.show_playback_speed != next_config.show_playback_speed
             || self.clear_on_pause != next_config.clear_on_pause
             || self.status_display_type != next_config.status_display_type
+            || self.language != next_config.language
         {
             return true;
         }
@@ -1074,11 +1081,6 @@ impl DiscordRpcHandle {
     /// Non-blocking clear-activity helper.
     pub fn try_clear_activity(&self) {
         let _ = self.state_tx.send(DiscordPlaybackState::cleared());
-    }
-
-    /// Applies updated Discord Rich Presence configuration (including Application ID overrides).
-    pub async fn update_config(&self, config: DiscordConfig) {
-        self.try_update_config(config);
     }
 
     /// Non-blocking configuration update helper.

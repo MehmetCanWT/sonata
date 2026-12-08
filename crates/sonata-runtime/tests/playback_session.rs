@@ -310,7 +310,8 @@ fn test_config() -> PlaybackSessionConfig {
         initial_automix_enabled: false,
         automix_service: None,
         initial_eq_enabled: false,
-        initial_eq_bands_db: [0.0; 5],
+        initial_eq_bands_db: [0.0; 10],
+        initial_eq_preamp_db: 0.0,
         initial_normalization_mode: sonata_runtime::config::NormalizationMode::Off,
         initial_audio_device: sonata_runtime::config::DEFAULT_AUDIO_DEVICE.to_string(),
         initial_audio_exclusive: false,
@@ -571,6 +572,79 @@ async fn normal_and_repeat_one_end_transitions() {
     })
     .await;
     assert!(session.handle.progress().paused);
+
+    let _ = session.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn repeat_all_loops_playlist_without_queue_finished() {
+    let driver = Arc::new(FakeAudioDriver::default());
+    let source = Arc::new(FakeStreamSource::default());
+    let (mpv_tx, mpv_rx) = mpsc::channel(32);
+
+    let mut session = PlaybackSession::spawn(
+        test_config(),
+        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
+        Arc::clone(&source) as Arc<dyn PlaybackStreamSource>,
+        mpv_rx,
+    );
+
+    session
+        .handle
+        .send(SessionCommand::SetRepeat(RepeatMode::All))
+        .await
+        .unwrap();
+    session
+        .handle
+        .send(SessionCommand::PlayQueue {
+            tracks: vec![track("a", 100), track("b", 120)],
+            start_index: 0,
+            push_history: false,
+        })
+        .await
+        .unwrap();
+    let _ = recv_until(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "a"),
+    )
+    .await;
+
+    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    let _ = recv_until(&mut session.events, |e| {
+        matches!(e, SessionEvent::PlaybackStarted { .. })
+    })
+    .await;
+    mpv_tx.send(MpvEvent::Position(99.0)).await.unwrap();
+    mpv_tx.send(MpvEvent::TrackEnded).await.unwrap();
+
+    let _ = recv_until(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::TrackTransition { index: 1, track, .. } if track.id == "b"),
+    )
+    .await;
+    let _ = recv_until(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "b"),
+    )
+    .await;
+
+    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    let _ = recv_until(&mut session.events, |e| {
+        matches!(e, SessionEvent::PlaybackStarted { .. })
+    })
+    .await;
+    mpv_tx.send(MpvEvent::Position(119.0)).await.unwrap();
+    mpv_tx.send(MpvEvent::TrackEnded).await.unwrap();
+
+    let wrapped = recv_until(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::TrackTransition { index: 0, track, .. } if track.id == "a"),
+    )
+    .await;
+    assert!(matches!(
+        wrapped,
+        SessionEvent::TrackTransition { index: 0, .. }
+    ));
 
     let _ = session.handle.shutdown().await;
 }

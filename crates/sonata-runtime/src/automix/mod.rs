@@ -17,12 +17,13 @@ use ort::environment::Environment;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::{Session, SessionOutputs};
 use ort::value::Tensor;
-use sonata_core::automix::dsp::{downmix_and_resample_mono, VOCAL_ACTIVITY_HOP_SECS};
+use sonata_core::automix::dsp::downmix_and_resample_mono;
 use sonata_core::automix::{
-    analyze_track_pcm, delete_automix_models, download_automix_models, inspect_models_status,
-    AutomixInferenceBackend, AutomixInferenceError, AutomixModelsStatus, BeatThisOutput,
-    TrackAnalysis, TransitionPlan, TransitionPlanner, TransitionPlannerInput,
-    AUTOMIX_ANALYSIS_VERSION, BEAT_THIS_MODEL_FILENAME, UMXHQ_VOCALS_MODEL_FILENAME,
+    analyze_track_pcm, cached_covers_window, delete_automix_models, download_automix_models,
+    inspect_models_status, merge_track_analyses, rebase_window_analysis, AutomixInferenceBackend,
+    AutomixInferenceError, AutomixModelsStatus, BeatThisOutput, TrackAnalysis, TransitionPlan,
+    TransitionPlanner, TransitionPlannerInput, AUTOMIX_ANALYSIS_VERSION,
+    AUTOMIX_DECODE_WINDOW_SECS, BEAT_THIS_MODEL_FILENAME, UMXHQ_VOCALS_MODEL_FILENAME,
 };
 use sonata_core::cache::CacheDb;
 use sonata_core::player::RepeatMode;
@@ -36,8 +37,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::AsyncReadExt as _;
 
-/// Maximum audio window duration decoded by `ffmpeg` for Automix analysis.
-pub const AUTOMIX_DECODE_WINDOW_SECS: f64 = 45.0;
 const FFMPEG_DECODE_TIMEOUT: Duration = Duration::from_secs(30);
 const UMXHQ_SAMPLE_RATE: u32 = 44_100;
 const BEAT_THIS_SAMPLE_RATE: u32 = 22_050;
@@ -155,7 +154,6 @@ async fn fetch_authenticated_stream_to_private_temp(
 
 struct OrtRuntimeHandle {
     env: Environment,
-    dylib_path: PathBuf,
 }
 
 static ORT_RUNTIME: OnceLock<Result<OrtRuntimeHandle, String>> = OnceLock::new();
@@ -273,10 +271,7 @@ fn ensure_ort_runtime() -> Result<&'static OrtRuntimeHandle, String> {
                         .build()
                     {
                         Ok(env) => {
-                            return Ok(OrtRuntimeHandle {
-                                env,
-                                dylib_path: candidate,
-                            });
+                            return Ok(OrtRuntimeHandle { env });
                         }
                         Err(err) => {
                             errors.push(format!("{}: {err}", candidate.display()));
@@ -321,11 +316,6 @@ impl OrtAutomixBackend {
     /// Returns `true` when both ONNX models exist locally.
     pub fn models_ready(&self) -> bool {
         inspect_models_status(&self.models_dir, false, None).ready
-    }
-
-    /// Returns the loaded ONNX Runtime dylib path if initialization succeeded.
-    pub fn loaded_dylib_path(&self) -> Option<PathBuf> {
-        ensure_ort_runtime().ok().map(|rt| rt.dylib_path.clone())
     }
 }
 
@@ -643,117 +633,6 @@ pub async fn decode_audio_window_ffmpeg(
         window_start_secs,
         window_duration_secs: actual_duration_secs,
     })
-}
-
-/// Shifts window-relative `TrackAnalysis` timestamps into full-track coordinates.
-fn rebase_window_analysis(
-    mut analysis: TrackAnalysis,
-    window_start_secs: f64,
-    full_duration_secs: f64,
-) -> TrackAnalysis {
-    if window_start_secs > 0.0 {
-        for b in &mut analysis.beats {
-            *b += window_start_secs;
-        }
-        for db in &mut analysis.downbeats {
-            *db += window_start_secs;
-        }
-        if let Some(intro) = analysis.intro_end_secs.as_mut() {
-            *intro += window_start_secs;
-        }
-        if let Some(outro) = analysis.outro_start_secs.as_mut() {
-            *outro += window_start_secs;
-        }
-        let prefix_bins = (window_start_secs / VOCAL_ACTIVITY_HOP_SECS).round() as usize;
-        if prefix_bins > 0 {
-            let mut full_vocals = vec![0.0f32; prefix_bins];
-            full_vocals.extend(analysis.vocal_activity);
-            analysis.vocal_activity = full_vocals;
-        }
-    }
-    if full_duration_secs.is_finite() && full_duration_secs > 0.0 {
-        analysis.duration_secs = full_duration_secs;
-    }
-    analysis
-}
-
-/// Merges an intro/outro partial window analysis into an existing cached `TrackAnalysis`.
-fn merge_track_analyses(
-    existing: TrackAnalysis,
-    incoming: TrackAnalysis,
-    is_outro: bool,
-) -> TrackAnalysis {
-    let mut merged = existing;
-    merged.analysis_version = AUTOMIX_ANALYSIS_VERSION;
-    merged.duration_secs = merged.duration_secs.max(incoming.duration_secs);
-    merged.analyzed_at = incoming.analyzed_at;
-    if merged.bpm.is_none() {
-        merged.bpm = incoming.bpm;
-    }
-
-    if is_outro {
-        let cutoff = incoming.beats.first().copied().unwrap_or(f64::MAX);
-        merged.beats.retain(|&t| t < cutoff - 0.05);
-        merged.beats.extend(incoming.beats);
-        let db_cutoff = incoming.downbeats.first().copied().unwrap_or(f64::MAX);
-        merged.downbeats.retain(|&t| t < db_cutoff - 0.05);
-        merged.downbeats.extend(incoming.downbeats);
-        if incoming.outro_start_secs.is_some() {
-            merged.outro_start_secs = incoming.outro_start_secs;
-        }
-        if incoming.vocal_activity.len() > merged.vocal_activity.len() {
-            let old_len = merged.vocal_activity.len();
-            merged
-                .vocal_activity
-                .extend_from_slice(&incoming.vocal_activity[old_len..]);
-        }
-    } else {
-        let cutoff = incoming.beats.last().copied().unwrap_or(0.0);
-        merged.beats.retain(|&t| t > cutoff + 0.05);
-        let mut combined_beats = incoming.beats;
-        combined_beats.extend(merged.beats);
-        merged.beats = combined_beats;
-
-        let db_cutoff = incoming.downbeats.last().copied().unwrap_or(0.0);
-        merged.downbeats.retain(|&t| t > db_cutoff + 0.05);
-        let mut combined_dbs = incoming.downbeats;
-        combined_dbs.extend(merged.downbeats);
-        merged.downbeats = combined_dbs;
-
-        if incoming.intro_end_secs.is_some() {
-            merged.intro_end_secs = incoming.intro_end_secs;
-        }
-        let overlap_bins = incoming
-            .vocal_activity
-            .len()
-            .min(merged.vocal_activity.len());
-        merged.vocal_activity[..overlap_bins]
-            .copy_from_slice(&incoming.vocal_activity[..overlap_bins]);
-        if incoming.vocal_activity.len() > merged.vocal_activity.len() {
-            let old_len = merged.vocal_activity.len();
-            merged
-                .vocal_activity
-                .extend_from_slice(&incoming.vocal_activity[old_len..]);
-        }
-    }
-    merged
-}
-
-fn cached_covers_window(analysis: &TrackAnalysis, is_outro: bool, duration_secs: f64) -> bool {
-    if analysis.analysis_version != AUTOMIX_ANALYSIS_VERSION || analysis.beats.len() < 2 {
-        return false;
-    }
-    if !duration_secs.is_finite() || duration_secs <= AUTOMIX_DECODE_WINDOW_SECS {
-        return true;
-    }
-    if is_outro {
-        analysis
-            .beats
-            .last()
-            .is_some_and(|&last| last >= (duration_secs - 25.0).max(0.0))
-    } else {
-        analysis.beats.first().is_some_and(|&first| first <= 20.0)
-    }
 }
 
 /// High-level Linux Automix coordinator wrapping `CacheDb`, `OrtAutomixBackend`, model management,

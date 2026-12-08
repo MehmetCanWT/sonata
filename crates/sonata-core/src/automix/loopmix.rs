@@ -1,15 +1,12 @@
-//! Instrumental LoopMix outro detection and click-free loop-tail synthesis for Automix.
+//! Instrumental LoopMix outro window detection for Automix.
 //!
 //! 1. **Window Selection**: Scans downbeat-aligned 4-bar, 2-bar, and 1-bar windows near a
 //!    track's outro (`vocal_activity_avg < VOCAL_CLASH_THRESHOLD`) when the natural vocal-free
 //!    outro is shorter than the target transition overlap.
-//! 2. **Seam Synthesis**: Repeats the selected instrumental PCM slice with micro equal-power
-//!    crossfades (~15ms) across loop boundaries to eliminate clicks and energy dips.
 
 use super::dsp::VOCAL_ACTIVITY_HOP_SECS;
 use super::planner::VOCAL_CLASH_THRESHOLD;
 use super::TrackAnalysis;
-use crate::player::{equal_power_fade_in, equal_power_fade_out};
 use serde::{Deserialize, Serialize};
 
 /// Supported bar counts for downbeat-aligned instrumental LoopMix windows.
@@ -186,92 +183,10 @@ pub fn plan_instrumental_loopmix(
     None
 }
 
-/// Synthesizes a click-free repeated instrumental loop tail with micro equal-power seam crossfades.
-pub fn synthesize_loopmix_tail(
-    interleaved_pcm: &[f32],
-    channels: usize,
-    sample_rate: u32,
-    loop_start_frame: usize,
-    loop_end_frame: usize,
-    repeat_count: u8,
-    seam_crossfade_ms: f64,
-) -> Vec<f32> {
-    if channels == 0 || sample_rate == 0 || repeat_count == 0 || interleaved_pcm.is_empty() {
-        return Vec::new();
-    }
-
-    let total_frames = interleaved_pcm.len() / channels;
-    let start = loop_start_frame.min(total_frames);
-    let end = loop_end_frame.min(total_frames);
-    if end <= start {
-        return Vec::new();
-    }
-
-    let loop_frames = end - start;
-    let loop_slice = &interleaved_pcm[start * channels..end * channels];
-    let reps = usize::from(repeat_count);
-    if reps == 1 {
-        return loop_slice.to_vec();
-    }
-
-    let raw_xfade = if seam_crossfade_ms.is_finite() && seam_crossfade_ms > 0.0 {
-        ((seam_crossfade_ms * 0.001) * f64::from(sample_rate)).round() as usize
-    } else {
-        0
-    };
-    let xfade_frames = raw_xfade.min(loop_frames / 2);
-    let stride = loop_frames - xfade_frames;
-    const MAX_LOOPMIX_SAMPLES: usize = 44_100 * 60 * 2;
-    let Some(rep_stride) = reps.checked_mul(stride) else {
-        return Vec::new();
-    };
-    let Some(total_out_frames) = xfade_frames.checked_add(rep_stride) else {
-        return Vec::new();
-    };
-    let Some(total_samples) = total_out_frames.checked_mul(channels) else {
-        return Vec::new();
-    };
-    if total_samples > MAX_LOOPMIX_SAMPLES {
-        return Vec::new();
-    }
-    let mut out = vec![0.0f32; total_samples];
-
-    for rep in 0..reps {
-        let dst_frame_start = rep * stride;
-        let has_prev = rep > 0 && xfade_frames > 0;
-        let has_next = rep + 1 < reps && xfade_frames > 0;
-
-        for f in 0..loop_frames {
-            let src_base = f * channels;
-            let dst_base = (dst_frame_start + f) * channels;
-            if has_prev && f < xfade_frames {
-                let p = (f as f64 + 0.5) / (xfade_frames as f64);
-                let gain = equal_power_fade_in(p) as f32;
-                for c in 0..channels {
-                    out[dst_base + c] += loop_slice[src_base + c] * gain;
-                }
-            } else if has_next && f >= loop_frames - xfade_frames {
-                let xf_idx = f - (loop_frames - xfade_frames);
-                let p = (xf_idx as f64 + 0.5) / (xfade_frames as f64);
-                let gain = equal_power_fade_out(p) as f32;
-                for c in 0..channels {
-                    out[dst_base + c] = loop_slice[src_base + c] * gain;
-                }
-            } else {
-                out[dst_base..dst_base + channels]
-                    .copy_from_slice(&loop_slice[src_base..src_base + channels]);
-            }
-        }
-    }
-
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::automix::AUTOMIX_ANALYSIS_VERSION;
-    use std::f64::consts::PI;
 
     fn synthetic_track(duration_secs: f64, bpm: f64, vocal_activity: Vec<f32>) -> TrackAnalysis {
         let beat_step = 60.0 / bpm;
@@ -360,50 +275,5 @@ mod tests {
         // Pure vocal track has no instrumental window -> returns None.
         let all_vocal = synthetic_track(180.0, 120.0, vec![0.85f32; 180]);
         assert!(plan_instrumental_loopmix(&all_vocal, 8.0, 180.0).is_none());
-    }
-
-    #[test]
-    fn synthesize_loopmix_tail_eliminates_boundary_clicks_with_equal_power_seam() {
-        let sample_rate = 44_100u32;
-        let channels = 2usize;
-        let loop_frames = 22_050usize; // 0.5s loop
-
-        // Construct a step-discontinuity wave that starts at -0.8 and ends at +0.8 so a raw repeat
-        // would jump by 1.6 at the seam.
-        let mut pcm = Vec::with_capacity(loop_frames * channels);
-        for f in 0..loop_frames {
-            let ramp = -0.8f32 + 1.6f32 * (f as f32) / ((loop_frames - 1) as f32);
-            let carrier =
-                0.1 * ((2.0 * PI * 220.0 * (f as f64) / f64::from(sample_rate)).sin() as f32);
-            let s = ramp + carrier;
-            pcm.push(s);
-            pcm.push(s);
-        }
-
-        let tail = synthesize_loopmix_tail(&pcm, channels, sample_rate, 0, loop_frames, 3, 15.0);
-        let xfade_frames = ((15.0 * 0.001) * f64::from(sample_rate)).round() as usize;
-        let expected_frames = 3 * loop_frames - 2 * xfade_frames;
-        assert_eq!(tail.len(), expected_frames * channels);
-        assert!(tail.iter().all(|s| s.is_finite()));
-
-        // Verify no large sample-to-sample jump (click) anywhere across seams.
-        let mut max_delta = 0.0f32;
-        for f in 1..expected_frames {
-            let delta = (tail[f * channels] - tail[(f - 1) * channels]).abs();
-            if delta > max_delta {
-                max_delta = delta;
-            }
-        }
-        assert!(
-            max_delta < 0.02,
-            "expected click-free seam transitions, max sample delta was {max_delta}"
-        );
-    }
-
-    #[test]
-    fn synthesize_loopmix_tail_guards_excessive_repeat_allocations() {
-        let pcm = vec![0.1f32; 44_100 * 10 * 2];
-        let out = synthesize_loopmix_tail(&pcm, 2, 44_100, 0, 44_100 * 10, 200, 15.0);
-        assert!(out.is_empty());
     }
 }

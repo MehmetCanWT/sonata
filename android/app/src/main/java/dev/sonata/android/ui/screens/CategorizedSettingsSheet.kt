@@ -233,6 +233,7 @@ fun SonataSettingsScreen(
     automixModelsStatus: AndroidAutomixModelsStatus? = null,
     onDownloadAutomixModels: () -> Unit = {},
     onDeleteAutomixModels: () -> Unit = {},
+    onOpenEqualizerStudio: () -> Unit = {},
     onOpenWatchSync: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -738,6 +739,7 @@ fun SonataSettingsScreen(
                                             automixModelsStatus = automixModelsStatus,
                                             onDownloadAutomixModels = onDownloadAutomixModels,
                                             onDeleteAutomixModels = onDeleteAutomixModels,
+                                            onOpenEqualizerStudio = onOpenEqualizerStudio,
                                         )
                                     }
 
@@ -1097,6 +1099,7 @@ fun SonataSettingsScreen(
                                             automixModelsStatus = automixModelsStatus,
                                             onDownloadAutomixModels = onDownloadAutomixModels,
                                             onDeleteAutomixModels = onDeleteAutomixModels,
+                                            onOpenEqualizerStudio = onOpenEqualizerStudio,
                                         )
                                         SonataSectionDivider(alpha = 0.7f, modifier = Modifier.padding(vertical = 10.dp))
                                         ContentPreferencesCategoryContent(

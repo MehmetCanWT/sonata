@@ -6,10 +6,7 @@
 
 use super::push_plain_char;
 use crate::app::{ActiveModal, App, TextInputTarget};
-use crate::ui::modals::{
-    SettingsRow, SETTINGS_ROW_AUDIO_DEVICE, SETTINGS_ROW_AUDIO_PIPELINE, SETTINGS_ROW_CONNECT_NAME,
-    SETTINGS_ROW_COUNT, SETTINGS_ROW_DOWNLOADS_DIR,
-};
+use crate::ui::modals::SettingsRow;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use sonata_runtime::config::{EQ_BAND_COUNT, EQ_STEP_DB};
 
@@ -79,7 +76,7 @@ pub(super) fn handle_theme_picker_key(app: &mut App, key: KeyEvent) {
 }
 
 pub(super) fn handle_settings_key(app: &mut App, key: KeyEvent) {
-    let n = SETTINGS_ROW_COUNT;
+    let n = SettingsRow::COUNT;
     let ActiveModal::Settings(ref mut sel) = app.modal else {
         return;
     };
@@ -92,7 +89,7 @@ pub(super) fn handle_settings_key(app: &mut App, key: KeyEvent) {
             app.check_for_updates();
         }
         KeyCode::Char('r') => {
-            if cur == SETTINGS_ROW_AUDIO_DEVICE {
+            if cur == SettingsRow::AudioDevice as usize {
                 app.refresh_audio_devices();
             } else {
                 app.refresh_account();
@@ -258,10 +255,12 @@ pub(super) fn handle_text_input_key(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Esc => {
             app.modal = match target {
-                TextInputTarget::DownloadsDir => ActiveModal::Settings(SETTINGS_ROW_DOWNLOADS_DIR),
+                TextInputTarget::DownloadsDir => {
+                    ActiveModal::Settings(SettingsRow::DownloadsDir as usize)
+                }
                 TextInputTarget::LocalMusicDir => ActiveModal::LocalMusicManager(0),
                 TextInputTarget::ConnectDeviceName => {
-                    ActiveModal::Settings(SETTINGS_ROW_CONNECT_NAME)
+                    ActiveModal::Settings(SettingsRow::ConnectName as usize)
                 }
             };
         }
@@ -278,7 +277,7 @@ pub(super) fn handle_text_input_key(app: &mut App, key: KeyEvent) {
                         Some(std::path::PathBuf::from(val))
                     };
                     app.set_downloads_dir(dir);
-                    ActiveModal::Settings(SETTINGS_ROW_DOWNLOADS_DIR)
+                    ActiveModal::Settings(SettingsRow::DownloadsDir as usize)
                 }
                 TextInputTarget::LocalMusicDir => {
                     if !val.is_empty() {
@@ -288,7 +287,7 @@ pub(super) fn handle_text_input_key(app: &mut App, key: KeyEvent) {
                 }
                 TextInputTarget::ConnectDeviceName => {
                     app.set_connect_device_name(&val);
-                    ActiveModal::Settings(SETTINGS_ROW_CONNECT_NAME)
+                    ActiveModal::Settings(SettingsRow::ConnectName as usize)
                 }
             };
         }
@@ -369,7 +368,7 @@ pub(super) fn handle_audio_pipeline_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('o') | KeyCode::Char('O') => {
             app.audio_pipeline_opened_from_settings = false;
-            app.modal = ActiveModal::Settings(SETTINGS_ROW_AUDIO_DEVICE);
+            app.modal = ActiveModal::Settings(SettingsRow::AudioDevice as usize);
         }
         KeyCode::Char('A') => {
             app.audio_pipeline_opened_from_settings = false;
@@ -377,7 +376,7 @@ pub(super) fn handle_audio_pipeline_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('I') | KeyCode::Enter => {
             app.modal = if app.audio_pipeline_opened_from_settings {
-                ActiveModal::Settings(SETTINGS_ROW_AUDIO_PIPELINE)
+                ActiveModal::Settings(SettingsRow::AudioPipeline as usize)
             } else {
                 ActiveModal::None
             };

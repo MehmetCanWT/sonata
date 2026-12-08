@@ -12,8 +12,8 @@ android {
     compileSdk = 35
     ndkVersion = "27.2.12479018"
 
-    val appVersionName = (project.findProperty("sonataVersion") as String?)?.trim().takeIf { !it.isNullOrEmpty() } ?: "1.1.3"
-    val appVersionCode = (project.findProperty("sonataVersionCode") as String?)?.toIntOrNull() ?: 10103
+    val appVersionName = (project.findProperty("sonataVersion") as String?)?.trim().takeIf { !it.isNullOrEmpty() } ?: "1.1.4"
+    val appVersionCode = (project.findProperty("sonataVersionCode") as String?)?.toIntOrNull() ?: 10104
 
     defaultConfig {
         applicationId = "dev.sonata.android"
@@ -175,7 +175,8 @@ dependencies {
     // Wear OS Compose Material 3 (compatible with compileSdk = 35 and FOSS single-APK watch support)
     implementation("androidx.wear.compose:compose-material3:1.6.2")
     implementation("androidx.wear.compose:compose-foundation:1.6.2")
-    implementation("androidx.wear.compose:compose-ui-tooling:1.6.2")
+    compileOnly("androidx.wear.compose:compose-ui-tooling:1.6.2")
+    debugImplementation("androidx.wear.compose:compose-ui-tooling:1.6.2")
 
     // Google Cast & Wear Data Layer (isolated strictly to the gms distribution flavor)
     "gmsImplementation"("com.google.android.gms:play-services-cast-framework:22.2.0")

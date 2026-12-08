@@ -11,7 +11,7 @@
 //!    and folder.
 
 use crate::error::CoreError;
-use crate::providers::ytmusic::{AlbumDetail, HomeCard, HomeCardKind};
+use crate::providers::ytmusic::AlbumDetail;
 use crate::providers::{ProviderSource, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -67,21 +67,6 @@ pub struct LocalAlbum {
 }
 
 impl LocalAlbum {
-    /// Converts this local album into Sonata's shared [`HomeCard`] representation.
-    pub fn to_home_card(&self) -> HomeCard {
-        HomeCard {
-            kind: HomeCardKind::Album,
-            id: self.id.clone(),
-            title: self.name.clone(),
-            subtitle: self.artist.clone(),
-            thumbnail_url: self
-                .cover_path
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned()),
-            track: self.tracks.first().cloned(),
-        }
-    }
-
     /// Converts this local album into Sonata's [`AlbumDetail`] view model.
     pub fn to_album_detail(&self) -> AlbumDetail {
         let total_secs: u64 = self.tracks.iter().filter_map(|t| t.duration_secs).sum();

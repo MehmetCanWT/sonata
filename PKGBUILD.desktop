@@ -1,12 +1,12 @@
 # Maintainer: MehmetCanWT
 pkgname=sonata-desktop
-pkgver=1.1.3
+pkgver=1.1.4
 pkgrel=1
 pkgdesc="Cross-platform Tauri v2 desktop music player for YouTube Music, Spotify, JioSaavn, and self-hosted servers"
 arch=('x86_64' 'aarch64')
 url="https://github.com/MehmetCanWT/sonata"
 license=('MIT')
-depends=('mpv' 'yt-dlp' 'ffmpeg' 'nodejs' 'webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'librsvg' 'dbus')
+depends=('mpv' 'yt-dlp' 'ffmpeg' 'nodejs' 'webkit2gtk-4.1' 'gtk3' 'librsvg' 'dbus')
 makedepends=('cargo' 'pkgconf' 'npm')
 optdepends=(
     'hyprland: dynamic window opacity and compositor blur'
@@ -30,7 +30,7 @@ build() {
 
 check() {
     cd "sonata-$pkgver"
-    cargo test --frozen -p sonata-core -p sonata-desktop
+    cargo test --frozen -p sonata-core -p sonata-runtime -p sonata-desktop
 }
 
 package() {

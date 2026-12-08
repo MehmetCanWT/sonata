@@ -13,7 +13,7 @@ export function Footer({ t }: FooterProps) {
           <div className="flex flex-col gap-3 md:col-span-6">
             <div className="flex items-center gap-2.5">
               <img
-                src="./media/sonata-logo.svg"
+                src="./favicon.svg"
                 alt=""
                 width={24}
                 height={24}

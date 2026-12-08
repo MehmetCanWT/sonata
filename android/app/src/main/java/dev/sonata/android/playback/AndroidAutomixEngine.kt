@@ -9,7 +9,6 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
-import android.os.Build
 import android.util.Log
 import dev.sonata.android.data.SonataEngineGateway
 import dev.sonata.android.data.runSuspendCatching
@@ -24,9 +23,14 @@ import uniffi.sonata_android.AndroidTrackAnalysis
 import uniffi.sonata_android.AndroidTransitionPlan
 import uniffi.sonata_android.AndroidUmxhqStft
 import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -81,6 +85,21 @@ interface AutomixPcmDecoder {
         isOutro: Boolean,
         knownDurationSecs: Double?,
     ): DecodedAutomixPcmWindow?
+
+    suspend fun decodeWindow(
+        context: Context?,
+        mediaUri: Uri?,
+        mediaPath: String? = mediaUri?.toString(),
+        isOutro: Boolean,
+        knownDurationSecs: Double?,
+        headers: Map<String, String>,
+    ): DecodedAutomixPcmWindow? = decodeWindow(
+        context = context,
+        mediaUri = mediaUri,
+        mediaPath = mediaPath,
+        isOutro = isOutro,
+        knownDurationSecs = knownDurationSecs,
+    )
 }
 
 /**
@@ -200,17 +219,52 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
         mediaPath: String?,
         isOutro: Boolean,
         knownDurationSecs: Double?,
+    ): DecodedAutomixPcmWindow? = decodeWindow(
+        context = context,
+        mediaUri = mediaUri,
+        mediaPath = mediaPath,
+        isOutro = isOutro,
+        knownDurationSecs = knownDurationSecs,
+        headers = emptyMap(),
+    )
+
+    override suspend fun decodeWindow(
+        context: Context?,
+        mediaUri: Uri?,
+        mediaPath: String?,
+        isOutro: Boolean,
+        knownDurationSecs: Double?,
+        headers: Map<String, String>,
     ): DecodedAutomixPcmWindow? = withContext(Dispatchers.IO) {
+        val rawLocation = mediaPath?.takeIf { it.isNotBlank() } ?: mediaUri?.toString()
         val scheme = mediaUri?.scheme?.lowercase()
-            ?: mediaPath?.substringBefore("://", missingDelimiterValue = "")?.lowercase()?.takeIf { it.isNotEmpty() }
-        if (scheme != null && scheme != "file" && scheme != "content") {
+            ?: rawLocation?.substringBefore("://", missingDelimiterValue = "")?.lowercase()?.takeIf { it.isNotEmpty() }
+        val isHttp = scheme == "http" || scheme == "https"
+        if (scheme != null && scheme != "file" && scheme != "content" && !isHttp) {
             return@withContext null
         }
 
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
+        var tempDownloadFile: File? = null
         try {
-            if (scheme == "content") {
+            if (isHttp) {
+                val httpUrl = rawLocation ?: return@withContext null
+                val cleanHeaders = sanitizeRequestHeaders(headers)
+                val directOk = runCatching {
+                    extractor.setDataSource(httpUrl, cleanHeaders.ifEmpty { null })
+                }.isSuccess
+                if (!directOk) {
+                    val downloaded = downloadHttpAudioToPrivateTemp(
+                        context = context,
+                        urlStr = httpUrl,
+                        headers = cleanHeaders,
+                        isOutro = isOutro,
+                    ) ?: return@withContext null
+                    tempDownloadFile = downloaded
+                    extractor.setDataSource(downloaded.absolutePath)
+                }
+            } else if (scheme == "content") {
                 if (context == null || mediaUri == null) return@withContext null
                 extractor.setDataSource(context, mediaUri, null)
             } else {
@@ -246,8 +300,7 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
             } else {
                 2
             }
-            var isFloatPcm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
-                trackFormat.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
+            var isFloatPcm = trackFormat.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
                 trackFormat.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
 
             val extractedDurationSecs = if (trackFormat.containsKey(MediaFormat.KEY_DURATION)) {
@@ -347,8 +400,7 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
                         if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             srcChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
                         }
-                        isFloatPcm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
-                            outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
+                        isFloatPcm = outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
                             outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
                     }
                     outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
@@ -438,6 +490,135 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
             runCatching { extractor.release() }
+            runCatching { tempDownloadFile?.delete() }
+        }
+    }
+
+    private fun sanitizeRequestHeaders(headers: Map<String, String>): Map<String, String> {
+        if (headers.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, String>(headers.size)
+        for ((k, v) in headers) {
+            val cleanKey = k.replace("\r", "").replace("\n", "").trim()
+            val cleanVal = v.replace("\r", "").replace("\n", "").trim()
+            if (cleanKey.isNotEmpty()) {
+                out[cleanKey] = cleanVal
+            }
+        }
+        return out
+    }
+
+    private fun downloadHttpAudioToPrivateTemp(
+        context: Context?,
+        urlStr: String,
+        headers: Map<String, String>,
+        isOutro: Boolean,
+    ): File? {
+        val cacheRoot = context?.cacheDir ?: return null
+        val tmpDir = File(cacheRoot, AUTOMIX_TMP_DIR_NAME)
+        if (!tmpDir.exists() && !tmpDir.mkdirs()) {
+            return null
+        }
+        runCatching {
+            Files.setPosixFilePermissions(
+                tmpDir.toPath(),
+                PosixFilePermissions.fromString("rwx------"),
+            )
+        }
+        val tmpFile = runCatching {
+            Files.createTempFile(
+                tmpDir.toPath(),
+                "amx_",
+                ".tmp",
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")),
+            ).toFile()
+        }.getOrElse {
+            return null
+        }
+
+        var conn: HttpURLConnection? = null
+        return try {
+            var currentUrl = URL(urlStr)
+            var activeHeaders = headers
+            var code = -1
+            var redirects = 0
+            while (true) {
+                conn = (currentUrl.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = HTTP_CONNECT_TIMEOUT_MS
+                    readTimeout = HTTP_READ_TIMEOUT_MS
+                    instanceFollowRedirects = false
+                    for ((k, v) in activeHeaders) {
+                        setRequestProperty(k, v)
+                    }
+                }
+                code = conn.responseCode
+                if (code !in HTTP_REDIRECT_CODES) {
+                    break
+                }
+                if (redirects >= MAX_HTTP_REDIRECTS) {
+                    runCatching { tmpFile.delete() }
+                    return null
+                }
+                val location = conn.getHeaderField("Location")?.trim().orEmpty()
+                runCatching { conn.disconnect() }
+                conn = null
+                if (location.isEmpty()) {
+                    runCatching { tmpFile.delete() }
+                    return null
+                }
+                val nextUrl = URL(currentUrl, location)
+                val nextScheme = nextUrl.protocol.lowercase()
+                if (nextScheme != "http" && nextScheme != "https") {
+                    runCatching { tmpFile.delete() }
+                    return null
+                }
+                val originChanged = !nextUrl.protocol.equals(currentUrl.protocol, ignoreCase = true) ||
+                    !nextUrl.host.equals(currentUrl.host, ignoreCase = true)
+                if (originChanged && activeHeaders.isNotEmpty()) {
+                    activeHeaders = activeHeaders.filterKeys { k ->
+                        k.lowercase() !in SENSITIVE_REDIRECT_HEADERS
+                    }
+                }
+                currentUrl = nextUrl
+                redirects += 1
+            }
+
+            val activeConn = conn ?: run {
+                runCatching { tmpFile.delete() }
+                return null
+            }
+            if (code !in 200..299) {
+                runCatching { tmpFile.delete() }
+                return null
+            }
+            var totalBytes = 0L
+            var truncated = false
+            activeConn.inputStream.use { input ->
+                FileOutputStream(tmpFile).use { output ->
+                    val buf = ByteArray(16 * 1024)
+                    while (totalBytes < MAX_HTTP_PREFETCH_BYTES) {
+                        val toRead = min(buf.size.toLong(), MAX_HTTP_PREFETCH_BYTES - totalBytes).toInt()
+                        val read = input.read(buf, 0, toRead)
+                        if (read <= 0) break
+                        output.write(buf, 0, read)
+                        totalBytes += read
+                    }
+                    if (totalBytes >= MAX_HTTP_PREFETCH_BYTES && input.read() >= 0) {
+                        truncated = true
+                    }
+                }
+            }
+            if (totalBytes <= 0L || (truncated && isOutro)) {
+                runCatching { tmpFile.delete() }
+                null
+            } else {
+                tmpFile
+            }
+        } catch (t: Throwable) {
+            runCatching { tmpFile.delete() }
+            if (t is CancellationException) throw t
+            null
+        } finally {
+            runCatching { conn?.disconnect() }
         }
     }
 
@@ -464,6 +645,18 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
         private const val MAX_EOS_DRAIN_RETRIES = 50
         private const val BEAT_THIS_SAMPLE_RATE = 22_050
         private const val UMXHQ_SAMPLE_RATE = 44_100
+        private const val AUTOMIX_TMP_DIR_NAME = "automix_tmp"
+        private const val HTTP_CONNECT_TIMEOUT_MS = 8_000
+        private const val HTTP_READ_TIMEOUT_MS = 8_000
+        private const val MAX_HTTP_PREFETCH_BYTES = 24L * 1024L * 1024L
+        private const val MAX_HTTP_REDIRECTS = 5
+        private val HTTP_REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+        private val SENSITIVE_REDIRECT_HEADERS = setOf(
+            "authorization",
+            "cookie",
+            "x-emby-token",
+            "x-mediabrowser-token",
+        )
     }
 }
 
@@ -501,11 +694,23 @@ class AndroidAutomixEngine(
         incomingLocalUri: Uri?,
         outgoingLocalPath: String? = outgoingLocalUri?.toString(),
         incomingLocalPath: String? = incomingLocalUri?.toString(),
+        outgoingStreamUrl: String? = null,
+        incomingStreamUrl: String? = null,
+        outgoingHeaders: Map<String, String> = emptyMap(),
+        incomingHeaders: Map<String, String> = emptyMap(),
     ): AndroidTransitionPlan {
-        val clampedCrossfade = configuredCrossfadeSecs.coerceIn(0, 12).toUByte()
+        val rawCrossfade = configuredCrossfadeSecs.coerceIn(0, 12)
+        val effectiveCrossfade = if (rawCrossfade > 0) {
+            rawCrossfade
+        } else if (automixEnabled) {
+            DEFAULT_AUTOMIX_OVERLAP_SECS
+        } else {
+            0
+        }
+        val clampedCrossfade = effectiveCrossfade.coerceIn(0, 12).toUByte()
         val safeRepeat = repeatMode.coerceIn(0, 2).toUByte()
 
-        if (!automixEnabled || videoMode || configuredCrossfadeSecs <= 0 || currentTrack == null || nextTrack == null) {
+        if (!automixEnabled || videoMode || effectiveCrossfade <= 0 || currentTrack == null || nextTrack == null) {
             return planWithFallback(
                 automixEnabled = false,
                 configuredCrossfadeSecs = clampedCrossfade,
@@ -524,12 +729,32 @@ class AndroidAutomixEngine(
             )
         }
 
+        if (!outgoingDurationSecs.isFinite() || outgoingDurationSecs <= 0.0) {
+            return AndroidTransitionPlan(
+                kind = KIND_BYPASS,
+                outCueSecs = 0.0,
+                inCueSecs = 0.0,
+                overlapSecs = 0.0,
+                tempoRatio = 1.0,
+                tempoRampStartRatio = 1.0,
+                vocalClashAvoided = false,
+                outBpm = null,
+                inBpm = null,
+                loopMixBars = null,
+                loopStartSecs = null,
+                loopEndSecs = null,
+                reason = REASON_AWAITING_DURATION,
+            )
+        }
+
         val modelsStatus = runSuspendCatching { gateway.automixModelsStatus() }.getOrNull()
         val outAnalysis = resolveOrAnalyzeTrack(
             context = context,
             track = currentTrack,
             localUri = outgoingLocalUri,
             localPath = outgoingLocalPath,
+            streamUrl = outgoingStreamUrl,
+            headers = outgoingHeaders,
             isOutro = true,
             knownDurationSecs = outgoingDurationSecs,
             modelsStatus = modelsStatus,
@@ -539,6 +764,8 @@ class AndroidAutomixEngine(
             track = nextTrack,
             localUri = incomingLocalUri,
             localPath = incomingLocalPath,
+            streamUrl = incomingStreamUrl,
+            headers = incomingHeaders,
             isOutro = false,
             knownDurationSecs = incomingDurationSecs,
             modelsStatus = modelsStatus,
@@ -567,6 +794,8 @@ class AndroidAutomixEngine(
         track: AndroidTrack,
         localUri: Uri?,
         localPath: String?,
+        streamUrl: String?,
+        headers: Map<String, String>,
         isOutro: Boolean,
         knownDurationSecs: Double?,
         modelsStatus: uniffi.sonata_android.AndroidAutomixModelsStatus?,
@@ -585,8 +814,10 @@ class AndroidAutomixEngine(
             return cached
         }
 
-        val hasLocalSource = localUri != null || !localPath.isNullOrBlank()
-        if (modelsStatus == null || !modelsStatus.ready || !hasLocalSource) {
+        val effectivePath = localPath?.takeIf { it.isNotBlank() } ?: streamUrl?.takeIf { it.isNotBlank() }
+        val effectiveUri = localUri ?: effectivePath?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val hasAudioSource = effectiveUri != null || !effectivePath.isNullOrBlank()
+        if (modelsStatus == null || !modelsStatus.ready || !hasAudioSource) {
             return cached
         }
 
@@ -599,10 +830,11 @@ class AndroidAutomixEngine(
 
         val decoded = pcmDecoder.decodeWindow(
             context = context,
-            mediaUri = localUri,
-            mediaPath = localPath,
+            mediaUri = effectiveUri,
+            mediaPath = effectivePath,
             isOutro = isOutro,
             knownDurationSecs = knownDurationSecs ?: track.durationSecs?.toDouble(),
+            headers = headers,
         ) ?: return cached
 
         val fresh = runSuspendCatching {
@@ -725,6 +957,8 @@ class AndroidAutomixEngine(
 
     companion object {
         private const val TAG = "AndroidAutomixEngine"
+        const val DEFAULT_AUTOMIX_OVERLAP_SECS = 8
+        const val REASON_AWAITING_DURATION = "awaiting_duration"
         const val KIND_BEAT_ALIGNED_CROSSFADE = "beat_aligned_crossfade"
         const val KIND_LOOP_MIX = "loop_mix"
         const val KIND_PLAIN_CROSSFADE_FALLBACK = "plain_crossfade_fallback"
@@ -803,7 +1037,16 @@ class AndroidAutomixEngine(
                 val vocals = if (incoming.vocalActivity.size > existing.vocalActivity.size) {
                     existing.vocalActivity + incoming.vocalActivity.drop(existing.vocalActivity.size)
                 } else {
-                    existing.vocalActivity
+                    val spliceStart = if (cutoff.isFinite()) {
+                        (cutoff / VOCAL_ACTIVITY_HOP_SECS).toInt().coerceAtLeast(0)
+                    } else {
+                        incoming.vocalActivity.size
+                    }
+                    if (spliceStart < incoming.vocalActivity.size) {
+                        existing.vocalActivity.take(spliceStart) + incoming.vocalActivity.drop(spliceStart)
+                    } else {
+                        existing.vocalActivity
+                    }
                 }
                 existing.copy(
                     analysisVersion = AUTOMIX_ANALYSIS_VERSION,

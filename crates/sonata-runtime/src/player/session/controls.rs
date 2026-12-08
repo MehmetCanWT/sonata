@@ -10,7 +10,8 @@ use super::quality::AudioQualityTracker;
 use super::{InternalResult, MixingState, PrecacheNotice, SessionActor, SessionEvent};
 use crate::player::mpv::clamp_playback_speed;
 use sonata_core::automix::{
-    compute_tempo_ramp_ratio, TransitionKind, TransitionPlan, MAX_AUTOMIX_OVERLAP_SECS,
+    compute_tempo_ramp_ratio, TransitionKind, TransitionPlan, DEFAULT_AUTOMIX_OVERLAP_SECS,
+    MAX_AUTOMIX_OVERLAP_SECS,
 };
 use sonata_core::player::coordinator::{PlaybackCommand, PlaybackCoordinator, PlaybackTransition};
 use sonata_core::player::crossfade::{
@@ -127,8 +128,12 @@ impl SessionActor {
     pub(super) fn effective_crossfade_secs(&self) -> u8 {
         if self.video_mode || self.audio_exclusive {
             0
-        } else {
+        } else if self.crossfade_secs > 0 {
             self.crossfade_secs
+        } else if self.automix_enabled {
+            DEFAULT_AUTOMIX_OVERLAP_SECS
+        } else {
+            0
         }
     }
 
@@ -136,8 +141,15 @@ impl SessionActor {
         let next_idx = self.playback.peek_next_index();
         let cur_track = self.playback.current_track();
         let next_track = next_idx.and_then(|idx| self.playback.queue.get(idx));
+        let configured_secs = if self.crossfade_secs > 0 {
+            self.crossfade_secs
+        } else if self.automix_enabled {
+            DEFAULT_AUTOMIX_OVERLAP_SECS
+        } else {
+            0
+        };
         evaluate_crossfade_policy(
-            self.crossfade_secs,
+            configured_secs,
             self.video_mode,
             self.audio_exclusive,
             self.playback.repeat,
@@ -357,7 +369,11 @@ impl SessionActor {
         let cur_track = self.playback.current_track().cloned();
         let out_stream = self.playback.active_stream.clone();
         let out_dur = self.playback.duration_secs;
-        let crossfade_secs = self.crossfade_secs;
+        let crossfade_secs = if self.crossfade_secs > 0 {
+            self.crossfade_secs
+        } else {
+            DEFAULT_AUTOMIX_OVERLAP_SECS
+        };
         let video_mode = self.video_mode;
         let audio_exclusive = self.audio_exclusive;
         let repeat = self.playback.repeat;
@@ -841,7 +857,11 @@ impl SessionActor {
             self.pos_anchor = Some((cur, Instant::now()));
         }
         self.playback_speed = clamped;
-        self.driver.set_speed(clamped);
+        if self.dual_overlap.is_some() {
+            self.driver.set_active_speed(clamped);
+        } else {
+            self.driver.set_speed(clamped);
+        }
         self.emit_playback_options_changed().await;
     }
 
@@ -862,14 +882,23 @@ impl SessionActor {
             self.cancel_crossfade(true).await;
             self.prepared_crossfade_next = None;
             self.driver.teardown_secondary_deck().await;
+        } else {
+            self.maybe_prepare_crossfade_next().await;
         }
     }
 
-    pub(super) fn set_automix(&mut self, enabled: bool) {
+    pub(super) async fn set_automix(&mut self, enabled: bool) {
         self.automix_enabled = enabled;
         if let Some(prep) = self.prepared_crossfade_next.as_mut() {
             prep.transition_plan = None;
             prep.inflight_automix = false;
+        }
+        if self.effective_crossfade_secs() == 0 {
+            self.cancel_crossfade(true).await;
+            self.prepared_crossfade_next = None;
+            self.driver.teardown_secondary_deck().await;
+        } else {
+            self.maybe_prepare_crossfade_next().await;
         }
     }
 

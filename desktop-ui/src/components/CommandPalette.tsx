@@ -656,9 +656,9 @@ export function buildCommandPaletteSections({
 
   // 6. Playback
   const repeatBadge =
-    snapshot.repeat === "All"
+    snapshot.repeat === "all"
       ? t.cmdRepeatAll
-      : snapshot.repeat === "One"
+      : snapshot.repeat === "one"
         ? t.cmdRepeatOne
         : t.offLabel;
 
@@ -702,7 +702,7 @@ export function buildCommandPaletteSections({
       id: "playback-repeat",
       section: "playback",
       label: t.cycleRepeat,
-      isActive: snapshot.repeat !== "Off",
+      isActive: snapshot.repeat !== "off",
       badge: repeatBadge,
       icon: "repeat",
       keywords: [t.cycleRepeat, t.repeat],

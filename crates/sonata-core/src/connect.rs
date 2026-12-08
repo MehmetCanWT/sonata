@@ -139,7 +139,8 @@ pub struct ConnectAudioPipeline {
 pub struct ConnectAudioSettings {
     pub eq_enabled: bool,
     pub eq_preset: String,
-    pub eq_bands_db: [f32; 5],
+    #[serde(default)]
+    pub eq_bands_db: Vec<f32>,
     pub custom_eq_presets: Vec<String>,
     pub normalization_mode: String,
     pub audio_device: String,
@@ -661,7 +662,7 @@ mod tests {
         let audio_settings = ConnectAudioSettings {
             eq_enabled: true,
             eq_preset: "custom".to_string(),
-            eq_bands_db: [1.5, 0.5, 0.0, -0.5, 2.0],
+            eq_bands_db: vec![1.5, 0.5, 0.0, -0.5, 2.0],
             custom_eq_presets: vec!["Studio".to_string()],
             normalization_mode: "album".to_string(),
             audio_device: "alsa/hw:1,0".to_string(),

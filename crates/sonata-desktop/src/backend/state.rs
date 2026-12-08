@@ -110,7 +110,6 @@ pub(super) struct BackendEngine {
     pub(super) http: Client,
     pub(super) cookies: ExtractedCookies,
     pub(super) ytm: YtMusicClient,
-    pub(super) ytm_language: sonata_runtime::i18n::AppLanguage,
     pub(super) resolver: LinuxStreamResolver,
     pub(super) cache_db: Option<sonata_core::cache::CacheDb>,
     pub(super) session: PlaybackSessionHandle,

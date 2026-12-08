@@ -2,7 +2,7 @@
 //!
 //! 1. **Language Preference (`AppLanguage`)**: Serializable `en` / `tr` / `ru` selector defaulting to English (`En`) for Desktop and TUI.
 //! 2. **Locale Modules (`en`, `tr`, `ru`)**: Modular per-language string tables (`EN`, `TR`, `RU`) enforcing complete field parity at compile time.
-//! 3. **Localization Helpers**: `strings()`, `localize_mood_title()`, and `localize_shelf_title()`.
+//! 3. **Localization Helpers**: `strings()` and `localize_mood_title()`.
 
 mod en;
 mod ru;
@@ -90,13 +90,11 @@ pub struct UiStrings {
     pub songs: &'static str,
     pub artists: &'static str,
     pub albums: &'static str,
-    pub next_up: &'static str,
     pub lyrics: &'static str,
     pub cover: &'static str,
     pub album: &'static str,
     pub playlist: &'static str,
     pub new_playlist: &'static str,
-    pub show_all: &'static str,
     pub other_versions: &'static str,
     pub suggestions: &'static str,
 
@@ -107,9 +105,7 @@ pub struct UiStrings {
     pub repeat: &'static str,
     pub radio: &'static str,
     pub like: &'static str,
-    pub remove_like: &'static str,
     pub dislike: &'static str,
-    pub save_to_library: &'static str,
     pub saved: &'static str,
     pub refresh: &'static str,
     pub back: &'static str,
@@ -119,26 +115,18 @@ pub struct UiStrings {
     pub cancel: &'static str,
     pub create: &'static str,
     pub close: &'static str,
-    pub open_folder: &'static str,
-    pub check_updates: &'static str,
-    pub sign_in: &'static str,
     pub sign_out: &'static str,
     pub signed_in: &'static str,
-    pub not_signed_in: &'static str,
 
     // Search & Empty / Loading States
-    pub search_placeholder: &'static str,
-    pub nothing_playing: &'static str,
     pub pick_track_hint: &'static str,
     pub no_track_playing: &'static str,
     pub loading_cover: &'static str,
     pub select_song_lyrics: &'static str,
     pub fetching_lyrics: &'static str,
     pub no_lyrics_found: &'static str,
-    pub queue_empty: &'static str,
     pub playlist_empty: &'static str,
     pub upgrading: &'static str,
-    pub low_power_mini: &'static str,
     pub synced_lyrics: &'static str,
 
     // Tooltips & Transport
@@ -150,42 +138,18 @@ pub struct UiStrings {
     pub repeat_all: &'static str,
     pub repeat_one: &'static str,
     pub mute: &'static str,
-    pub next_up_queue: &'static str,
-    pub lyrics_panel: &'static str,
-    pub now_playing_tip: &'static str,
 
     // Desktop Settings Tabs & Language
-    pub tab_appearance: &'static str,
-    pub tab_playback: &'static str,
-    pub tab_library: &'static str,
-    pub tab_system: &'static str,
-    pub tab_account: &'static str,
-    pub tab_about: &'static str,
     pub language: &'static str,
     pub language_desc: &'static str,
     pub theme_mode: &'static str,
-    pub theme_mode_desc: &'static str,
-    pub mode_system: &'static str,
-    pub mode_dark: &'static str,
-    pub mode_light: &'static str,
     pub color_theme: &'static str,
     pub color_theme_desc: &'static str,
-    pub reload_themes: &'static str,
     pub transparency: &'static str,
-    pub transparency_desc: &'static str,
     pub blur: &'static str,
-    pub blur_desc: &'static str,
     pub card_outline: &'static str,
-    pub card_outline_desc: &'static str,
     pub corners: &'static str,
-    pub corners_desc: &'static str,
-    pub corner_round: &'static str,
-    pub corner_soft: &'static str,
-    pub corner_sharp: &'static str,
-    pub edge_fades: &'static str,
-    pub edge_fades_desc: &'static str,
     pub adaptive_art_color: &'static str,
-    pub adaptive_art_color_desc: &'static str,
     pub hifi_upgrade: &'static str,
     pub hifi_upgrade_desc: &'static str,
     pub jiosaavn_module: &'static str,
@@ -193,7 +157,6 @@ pub struct UiStrings {
     pub motion_covers: &'static str,
     pub motion_covers_desc: &'static str,
     pub reduce_motion: &'static str,
-    pub reduce_motion_desc: &'static str,
     pub cache_limit: &'static str,
     pub cache_limit_desc: &'static str,
 
@@ -224,7 +187,6 @@ pub struct UiStrings {
     pub solid_label: &'static str,
     pub up_to_date: &'static str,
     pub check_update_hint: &'static str,
-    pub tui_help_title: &'static str,
     pub tui_themes_title: &'static str,
     pub tui_import_spotify_title: &'static str,
     pub tui_create_playlist_title: &'static str,
@@ -233,77 +195,40 @@ pub struct UiStrings {
     pub autoplay_on: &'static str,
     pub autoplay_off: &'static str,
     pub autoplay_desc: &'static str,
-    pub radio_mixes: &'static str,
     pub quick_radio: &'static str,
-    pub moods_genres: &'static str,
     pub recent_searches: &'static str,
-    pub library_playlists: &'static str,
-    pub recently_played: &'static str,
-    pub start_radio: &'static str,
-    pub play_next: &'static str,
-    pub add_to_queue: &'static str,
-    pub go_to_album: &'static str,
-    pub go_to_artist: &'static str,
     pub add_to_playlist: &'static str,
     pub remove_from_playlist: &'static str,
-    pub play_now: &'static str,
-    pub top_songs: &'static str,
     pub releases: &'static str,
-    pub fans_might_like: &'static str,
-    pub you_liked: &'static str,
     pub retry: &'static str,
-    pub all_tab: &'static str,
-    pub videos_tab: &'static str,
-    pub youtube_music: &'static str,
-    pub your_library: &'static str,
-    pub sign_in_library_title: &'static str,
-    pub sign_in_library_desc: &'static str,
-    pub sign_in_browser: &'static str,
-    pub dbl_click_play: &'static str,
-    pub dbl_click_play_desc: &'static str,
-    pub cache_budget: &'static str,
-    pub cache_budget_desc: &'static str,
     pub pinned: &'static str,
     pub pin: &'static str,
-    pub unpin: &'static str,
-    pub find_your_mood: &'static str,
-    pub in_library: &'static str,
-    pub add_to_library: &'static str,
-    pub remove_from_library: &'static str,
 
     // Offline Downloads, Discord Rich Presence & Self-Hosted Servers
     pub downloads: &'static str,
     pub download: &'static str,
     pub downloaded: &'static str,
     pub downloading: &'static str,
-    pub remove_download: &'static str,
     pub downloads_dir: &'static str,
     pub downloads_dir_desc: &'static str,
     pub downloads_limit: &'static str,
     pub downloads_limit_desc: &'static str,
     pub downloads_usage: &'static str,
     pub clear_downloads: &'static str,
-    pub no_downloads: &'static str,
     pub discord_rpc: &'static str,
     pub discord_rpc_desc: &'static str,
     pub discord_app_id: &'static str,
-    pub discord_app_id_desc: &'static str,
     pub servers: &'static str,
     pub servers_desc: &'static str,
     pub add_server: &'static str,
-    pub test_connection: &'static str,
-    pub remove_server: &'static str,
     pub no_servers: &'static str,
-    pub connect_server_hint: &'static str,
     pub unlimited: &'static str,
-    pub reset_default: &'static str,
     pub save: &'static str,
 
     // Playback Options, Lyrics Transforms & Music Video Mode
     pub music: &'static str,
     pub video: &'static str,
     pub video_quality: &'static str,
-    pub video_quality_desc: &'static str,
     pub translate_lyrics: &'static str,
     pub translate_lyrics_desc: &'static str,
     pub romanize_lyrics: &'static str,
@@ -315,27 +240,21 @@ pub struct UiStrings {
     pub sleep_timer: &'static str,
     pub sleep_timer_desc: &'static str,
     pub off: &'static str,
-    pub auto_label: &'static str,
     pub loading_video: &'static str,
     pub video_unavailable: &'static str,
 
     // Sources, Modules, Personal Only Mode & Personal Playlists
     pub sources: &'static str,
-    pub sources_desc: &'static str,
-    pub modules: &'static str,
-    pub modules_desc: &'static str,
     pub personal_only_mode: &'static str,
     pub personal_only_mode_desc: &'static str,
     pub local_music: &'static str,
     pub local_music_desc: &'static str,
     pub local_music_dirs: &'static str,
-    pub add_folder: &'static str,
     pub smb: &'static str,
     pub webdav: &'static str,
     pub jellyfin: &'static str,
     pub subsonic: &'static str,
     pub server_alive: &'static str,
-    pub server_online: &'static str,
     pub server_offline: &'static str,
     pub speed_test: &'static str,
     pub latency: &'static str,
@@ -343,7 +262,6 @@ pub struct UiStrings {
     pub throughput: &'static str,
     pub throughput_mbps: &'static str,
     pub personal_playlists: &'static str,
-    pub personal_playlists_desc: &'static str,
     pub attribute_personal_to_ytm: &'static str,
     pub attribute_personal_to_ytm_desc: &'static str,
     pub scan: &'static str,
@@ -395,7 +313,6 @@ pub struct UiStrings {
     pub theme_label: &'static str,
     pub folder_label: &'static str,
     pub skip_label: &'static str,
-    pub sync_lyrics: &'static str,
     pub keys_label: &'static str,
     pub update_label: &'static str,
 
@@ -404,7 +321,6 @@ pub struct UiStrings {
     pub reject: &'static str,
     pub status_label: &'static str,
     pub error_label: &'static str,
-    pub default_label: &'static str,
     pub incomplete: &'static str,
     pub scanning: &'static str,
     pub none_enter_to_add: &'static str,
@@ -422,6 +338,8 @@ pub struct UiStrings {
     pub discord_waiting: &'static str,
     pub discord_connecting: &'static str,
     pub discord_connected: &'static str,
+    pub discord_listening_on_sonata: &'static str,
+    pub discord_paused: &'static str,
     pub connect_device_updated: &'static str,
     pub connect_pin_refreshed: &'static str,
     pub connect_device_unpaired: &'static str,
@@ -450,7 +368,6 @@ pub struct UiStrings {
     pub personal_only_streaming_disabled: &'static str,
     pub personal_only_no_playable: &'static str,
     pub idle: &'static str,
-    pub tui_help_ecosystem: &'static str,
 
     // Extended TUI & Desktop UI/Status Localization
     pub warning_label: &'static str,
@@ -659,14 +576,20 @@ pub struct UiStrings {
     pub equalizer_desc: &'static str,
     pub eq_preset: &'static str,
     pub eq_preset_flat: &'static str,
+    pub eq_preset_harman: &'static str,
     pub eq_preset_bass_boost: &'static str,
+    pub eq_preset_deep_sub: &'static str,
     pub eq_preset_vocal: &'static str,
     pub eq_preset_acoustic: &'static str,
     pub eq_preset_electronic: &'static str,
+    pub eq_preset_rock: &'static str,
+    pub eq_preset_classical: &'static str,
     pub eq_preset_late_night: &'static str,
+    pub eq_preset_treble_sparkle: &'static str,
+    pub eq_preset_podcast: &'static str,
     pub eq_preset_custom: &'static str,
+    pub eq_preamp: &'static str,
     pub eq_headroom_trim: &'static str,
-    pub eq_reset: &'static str,
     pub normalization: &'static str,
     pub normalization_desc: &'static str,
     pub norm_off: &'static str,
@@ -688,23 +611,18 @@ pub struct UiStrings {
     pub tui_equalizer_save_hints: &'static str,
     pub tui_equalizer_bypassed_flat: &'static str,
     pub eq_custom_presets: &'static str,
-    pub eq_save_preset: &'static str,
     pub eq_save_preset_prompt: &'static str,
     pub eq_preset_name_placeholder: &'static str,
     pub eq_preset_saved: &'static str,
-    pub eq_delete_preset: &'static str,
     pub eq_preset_deleted: &'static str,
     pub eq_preset_delete_builtin_err: &'static str,
     pub eq_preset_not_found: &'static str,
     pub eq_preset_invalid_name: &'static str,
     pub device_auto_eq: &'static str,
-    pub device_auto_eq_desc: &'static str,
     pub device_auto_eq_enabled_notice: &'static str,
     pub device_auto_eq_disabled_notice: &'static str,
     pub device_eq_binding: &'static str,
     pub device_eq_unbound: &'static str,
-    pub device_eq_bind: &'static str,
-    pub device_eq_unbind: &'static str,
     pub device_eq_current_device: &'static str,
     pub device_eq_bound_notice: &'static str,
     pub device_eq_unbound_notice: &'static str,
@@ -720,7 +638,6 @@ pub struct UiStrings {
     pub exclusive_mode_desc: &'static str,
     pub exclusive_unsupported_notice: &'static str,
     pub audio_pipeline_title: &'static str,
-    pub audio_pipeline_short: &'static str,
     pub pipeline_stage_source: &'static str,
     pub pipeline_stage_decoder: &'static str,
     pub pipeline_stage_processing: &'static str,
@@ -738,13 +655,10 @@ pub struct UiStrings {
     pub channels_7_1: &'static str,
     pub channels_suffix: &'static str,
     pub unknown_label: &'static str,
-    pub tui_audio_device_title: &'static str,
-    pub tui_audio_device_hints: &'static str,
     pub tui_audio_pipeline_title: &'static str,
     pub tui_audio_pipeline_hints: &'static str,
 
     // Lyrics Sync Offset
-    pub lyrics_sync_offset: &'static str,
     pub lyrics_offset_updated: &'static str,
     pub lyrics_offset_reset: &'static str,
     pub tui_help_lyrics_offset: &'static str,
@@ -796,14 +710,10 @@ pub struct UiStrings {
     pub mpv_exited_unexpectedly: &'static str,
     pub mpv_respawn_failed_prefix: &'static str,
     pub prepare_next_failed_prefix: &'static str,
-    pub shelf_signature_mixes: &'static str,
-    pub shelf_your_mixes: &'static str,
-    pub shelf_mood_mixes: &'static str,
 
     // Auto-Download Liked Music & Synced Playlists
     pub auto_download_liked: &'static str,
     pub auto_download_liked_desc: &'static str,
-    pub remove_playlist_downloads: &'static str,
     pub playlist_synced_offline: &'static str,
 }
 
@@ -909,6 +819,8 @@ pub fn localize_mood_title(lang: AppLanguage, raw: &str) -> Cow<'_, str> {
         (AppLanguage::Ru, "gaming") => Some("Для игр"),
         (AppLanguage::Ru, "classical") => Some("Классика"),
         (AppLanguage::Ru, "electronic") => Some("Электроника"),
+        (AppLanguage::Ru, "rock") => Some("Рок"),
+        (AppLanguage::Ru, "pop") => Some("Поп"),
         (AppLanguage::Ru, "jazz") => Some("Джаз"),
         (AppLanguage::Ru, "hip-hop" | "hip hop") => Some("Хип-хоп"),
         (AppLanguage::Ru, "indie & alternative" | "indie") => Some("Инди и альтернатива"),
@@ -919,113 +831,6 @@ pub fn localize_mood_title(lang: AppLanguage, raw: &str) -> Cow<'_, str> {
     };
     match translated {
         Some(t) => Cow::Borrowed(t),
-        None => Cow::Borrowed(raw),
-    }
-}
-
-/// Translates common YouTube Music shelf headings and typed shelf keys into `En` / `Tr` / `Ru`
-/// while keeping unknown or dynamic headings intact.
-pub fn localize_shelf_title(lang: AppLanguage, raw: &str) -> Cow<'_, str> {
-    let trimmed = raw.trim();
-    let key = trimmed.to_ascii_lowercase();
-    let s = strings(lang);
-    match key.as_str() {
-        "shelf_signature_mixes" => return Cow::Borrowed(s.shelf_signature_mixes),
-        "shelf_your_mixes" => return Cow::Borrowed(s.shelf_your_mixes),
-        "shelf_mood_mixes" => return Cow::Borrowed(s.shelf_mood_mixes),
-        _ => {}
-    }
-    if lang == AppLanguage::En {
-        return Cow::Borrowed(raw);
-    }
-
-    if trimmed.len() > 11
-        && trimmed.is_char_boundary(11)
-        && trimmed[..11].eq_ignore_ascii_case("similar to ")
-    {
-        let subject = trimmed[11..].trim();
-        if !subject.is_empty() {
-            return match lang {
-                AppLanguage::En => Cow::Borrowed(raw),
-                AppLanguage::Tr => Cow::Owned(format!("{subject} benzeri")),
-                AppLanguage::Ru => Cow::Owned(format!("Похожее на {subject}")),
-            };
-        }
-    }
-
-    if trimmed.len() > 10
-        && trimmed.is_char_boundary(10)
-        && trimmed[..10].eq_ignore_ascii_case("more from ")
-    {
-        let subject = trimmed[10..].trim();
-        if !subject.is_empty() {
-            return match lang {
-                AppLanguage::En => Cow::Borrowed(raw),
-                AppLanguage::Tr => Cow::Owned(format!("{subject} sanatçısından daha fazlası")),
-                AppLanguage::Ru => Cow::Owned(format!("Ещё от {subject}")),
-            };
-        }
-    }
-
-    let translated = match (lang, key.as_str()) {
-        (AppLanguage::Tr, "quick picks") => Some("Hızlı seçimler"),
-        (AppLanguage::Tr, "listen again") => Some("Tekrar dinle"),
-        (AppLanguage::Tr, "new releases") => Some("Yeni çıkanlar"),
-        (AppLanguage::Tr, "new albums & singles") => Some("Yeni albümler ve tekliler"),
-        (AppLanguage::Tr, "trending") => Some("Trendler"),
-        (AppLanguage::Tr, "charts") => Some("Listeler"),
-        (AppLanguage::Tr, "mixed for you") => Some("Senin için miksler"),
-        (AppLanguage::Tr, "featured playlists for you") => {
-            Some("Senin için öne çıkan çalma listeleri")
-        }
-        (AppLanguage::Tr, "from the community") => Some("Topluluktan"),
-        (AppLanguage::Tr, "top songs") => Some("Popüler şarkılar"),
-        (AppLanguage::Tr, "albums") => Some("Albümler"),
-        (AppLanguage::Tr, "singles") => Some("Tekliler"),
-        (AppLanguage::Tr, "singles & eps") => Some("Tekliler ve EP'ler"),
-        (AppLanguage::Tr, "videos") => Some("Videolar"),
-        (AppLanguage::Tr, "playlists") => Some("Çalma listeleri"),
-        (AppLanguage::Tr, "your mixes") => Some("Mikslerin"),
-        (AppLanguage::Tr, "signature mixes") => Some("Öne çıkan miksler"),
-        (AppLanguage::Tr, "mood mixes") => Some("Ruh hali miksleri"),
-        (AppLanguage::Tr, "featured mixes") => Some("Öne çıkan miksler"),
-        (AppLanguage::Tr, "recommended albums") => Some("Önerilen albümler"),
-        (AppLanguage::Tr, "recommended music videos") => Some("Önerilen müzik videoları"),
-        (AppLanguage::Tr, "similar artists") => Some("Benzer sanatçılar"),
-        (AppLanguage::Tr, "from your library") => Some("Kitaplığından"),
-        (AppLanguage::Tr, "long listening") => Some("Uzun dinleme"),
-        (AppLanguage::Tr, "moods & genres") => Some("Ruh halleri ve türler"),
-        (AppLanguage::Tr, "start radio from a song") => Some("Bir şarkıdan radyo başlat"),
-        (AppLanguage::Ru, "quick picks") => Some("Быстрый выбор"),
-        (AppLanguage::Ru, "listen again") => Some("Послушать снова"),
-        (AppLanguage::Ru, "new releases") => Some("Новинки"),
-        (AppLanguage::Ru, "new albums & singles") => Some("Новые альбомы и синглы"),
-        (AppLanguage::Ru, "trending") => Some("В тренде"),
-        (AppLanguage::Ru, "charts") => Some("Чарты"),
-        (AppLanguage::Ru, "mixed for you") => Some("Миксы для вас"),
-        (AppLanguage::Ru, "featured playlists for you") => Some("Избранные плейлисты для вас"),
-        (AppLanguage::Ru, "from the community") => Some("От сообщества"),
-        (AppLanguage::Ru, "top songs") => Some("Популярные треки"),
-        (AppLanguage::Ru, "albums") => Some("Альбомы"),
-        (AppLanguage::Ru, "singles") => Some("Синглы"),
-        (AppLanguage::Ru, "singles & eps") => Some("Синглы и мини-альбомы"),
-        (AppLanguage::Ru, "videos") => Some("Видео"),
-        (AppLanguage::Ru, "playlists") => Some("Плейлисты"),
-        (AppLanguage::Ru, "your mixes") => Some("Ваши миксы"),
-        (AppLanguage::Ru, "signature mixes") => Some("Фирменные миксы"),
-        (AppLanguage::Ru, "mood mixes") => Some("Миксы по настроению"),
-        (AppLanguage::Ru, "featured mixes") => Some("Избранные миксы"),
-        (AppLanguage::Ru, "recommended albums") => Some("Рекомендуемые альбомы"),
-        (AppLanguage::Ru, "recommended music videos") => Some("Рекомендуемые клипы"),
-        (AppLanguage::Ru, "similar artists") => Some("Похожие исполнители"),
-        (AppLanguage::Ru, "from your library") => Some("Из вашей медиатеки"),
-        (AppLanguage::Ru, "long listening") => Some("Для долгого прослушивания"),
-        (AppLanguage::Ru, "moods & genres") => Some("Настроения и жанры"),
-        (AppLanguage::Ru, "start radio from a song") => Some("Радио на основе песни"),
-        _ => None,
-    };
-    match translated {
-        Some(s) => Cow::Borrowed(s),
         None => Cow::Borrowed(raw),
     }
 }
@@ -1648,40 +1453,10 @@ mod tests {
         assert_eq!(strings(ru).settings, "Настройки");
         assert_eq!(ru.next(), AppLanguage::En);
         assert_eq!(default_lang.prev(), AppLanguage::Ru);
-        assert_eq!(
-            localize_shelf_title(AppLanguage::Tr, "Quick picks"),
-            "Hızlı seçimler"
-        );
-        assert_eq!(
-            localize_shelf_title(AppLanguage::Ru, "New releases"),
-            "Новинки"
-        );
-        assert_eq!(
-            localize_shelf_title(AppLanguage::En, "Quick picks"),
-            "Quick picks"
-        );
-        assert_eq!(
-            localize_shelf_title(AppLanguage::Tr, "Featured playlists for you"),
-            "Senin için öne çıkan çalma listeleri"
-        );
-        assert_eq!(
-            localize_shelf_title(AppLanguage::Ru, "From the community"),
-            "От сообщества"
-        );
-        assert_eq!(
-            localize_shelf_title(AppLanguage::Tr, "Singles & EPs"),
-            "Tekliler ve EP'ler"
-        );
-        assert_eq!(
-            localize_shelf_title(AppLanguage::Tr, "Similar to The Weeknd"),
-            "The Weeknd benzeri"
-        );
-        assert_eq!(
-            localize_shelf_title(AppLanguage::Ru, "More from Daft Punk"),
-            "Ещё от Daft Punk"
-        );
         assert_eq!(localize_mood_title(AppLanguage::Tr, "Workout"), "Antrenman");
         assert_eq!(localize_mood_title(AppLanguage::Ru, "Focus"), "Фокус");
+        assert_eq!(localize_mood_title(AppLanguage::Ru, "Rock"), "Рок");
+        assert_eq!(localize_mood_title(AppLanguage::Ru, "Pop"), "Поп");
         assert_eq!(localize_mood_title(AppLanguage::En, "Chill"), "Chill");
         assert_eq!(strings(AppLanguage::En).downloads, "Downloads");
         assert_eq!(strings(AppLanguage::Tr).downloads, "İndirilenler");
@@ -1700,9 +1475,6 @@ mod tests {
         assert_eq!(strings(AppLanguage::En).sources, "Sources");
         assert_eq!(strings(AppLanguage::Tr).sources, "Kaynaklar");
         assert_eq!(strings(AppLanguage::Ru).sources, "Источники");
-        assert_eq!(strings(AppLanguage::En).modules, "Modules");
-        assert_eq!(strings(AppLanguage::Tr).modules, "Modüller");
-        assert_eq!(strings(AppLanguage::Ru).modules, "Модули");
         assert_eq!(
             strings(AppLanguage::En).personal_only_mode,
             "Personal Only Mode"
@@ -1725,7 +1497,6 @@ mod tests {
         assert_eq!(strings(AppLanguage::En).jellyfin, "Jellyfin");
         assert_eq!(strings(AppLanguage::En).subsonic, "Subsonic");
         assert_eq!(strings(AppLanguage::En).server_alive, "Alive");
-        assert_eq!(strings(AppLanguage::En).server_online, "Online");
         assert_eq!(strings(AppLanguage::Tr).server_offline, "Çevrimdışı");
         assert_eq!(strings(AppLanguage::En).speed_test, "Speed Test");
         assert_eq!(strings(AppLanguage::Tr).speed_test, "Hız Testi");
@@ -1795,6 +1566,12 @@ mod tests {
         assert_eq!(strings(AppLanguage::Ru).reject, "Отклонить");
         assert_eq!(strings(AppLanguage::Tr).discord_connected, "Bağlandı");
         assert_eq!(strings(AppLanguage::Ru).discord_waiting, "Ожидание Discord");
+        assert_eq!(
+            strings(AppLanguage::En).discord_listening_on_sonata,
+            "Listening on Sonata"
+        );
+        assert_eq!(strings(AppLanguage::Tr).discord_paused, "Duraklatıldı");
+        assert_eq!(strings(AppLanguage::Ru).discord_paused, "Пауза");
     }
 
     #[test]
@@ -1847,14 +1624,20 @@ mod tests {
             assert!(!s.equalizer_desc.is_empty());
             assert!(!s.eq_preset.is_empty());
             assert!(!s.eq_preset_flat.is_empty());
+            assert!(!s.eq_preset_harman.is_empty());
             assert!(!s.eq_preset_bass_boost.is_empty());
+            assert!(!s.eq_preset_deep_sub.is_empty());
             assert!(!s.eq_preset_vocal.is_empty());
             assert!(!s.eq_preset_acoustic.is_empty());
             assert!(!s.eq_preset_electronic.is_empty());
+            assert!(!s.eq_preset_rock.is_empty());
+            assert!(!s.eq_preset_classical.is_empty());
             assert!(!s.eq_preset_late_night.is_empty());
+            assert!(!s.eq_preset_treble_sparkle.is_empty());
+            assert!(!s.eq_preset_podcast.is_empty());
             assert!(!s.eq_preset_custom.is_empty());
+            assert!(!s.eq_preamp.is_empty());
             assert!(!s.eq_headroom_trim.is_empty());
-            assert!(!s.eq_reset.is_empty());
             assert!(!s.normalization.is_empty());
             assert!(!s.normalization_desc.is_empty());
             assert!(!s.norm_off.is_empty());
@@ -1900,7 +1683,6 @@ mod tests {
             assert!(!s.exclusive_mode_desc.is_empty());
             assert!(!s.exclusive_unsupported_notice.is_empty());
             assert!(!s.audio_pipeline_title.is_empty());
-            assert!(!s.audio_pipeline_short.is_empty());
             assert!(!s.pipeline_stage_source.is_empty());
             assert!(!s.pipeline_stage_decoder.is_empty());
             assert!(!s.pipeline_stage_processing.is_empty());
@@ -1918,11 +1700,8 @@ mod tests {
             assert!(!s.channels_7_1.is_empty());
             assert!(!s.channels_suffix.is_empty());
             assert!(!s.unknown_label.is_empty());
-            assert!(!s.tui_audio_device_title.is_empty());
-            assert!(!s.tui_audio_device_hints.is_empty());
             assert!(!s.tui_audio_pipeline_title.is_empty());
             assert!(!s.tui_audio_pipeline_hints.is_empty());
-            assert!(!s.lyrics_sync_offset.is_empty());
             assert!(!s.lyrics_offset_updated.is_empty());
             assert!(!s.lyrics_offset_reset.is_empty());
             assert!(!s.tui_help_lyrics_offset.is_empty());
@@ -1936,23 +1715,18 @@ mod tests {
             assert!(!s.tui_equalizer_custom_hints.is_empty());
             assert!(!s.tui_equalizer_save_hints.is_empty());
             assert!(!s.eq_custom_presets.is_empty());
-            assert!(!s.eq_save_preset.is_empty());
             assert!(!s.eq_save_preset_prompt.is_empty());
             assert!(!s.eq_preset_name_placeholder.is_empty());
             assert!(!s.eq_preset_saved.is_empty());
-            assert!(!s.eq_delete_preset.is_empty());
             assert!(!s.eq_preset_deleted.is_empty());
             assert!(!s.eq_preset_delete_builtin_err.is_empty());
             assert!(!s.eq_preset_not_found.is_empty());
             assert!(!s.eq_preset_invalid_name.is_empty());
             assert!(!s.device_auto_eq.is_empty());
-            assert!(!s.device_auto_eq_desc.is_empty());
             assert!(!s.device_auto_eq_enabled_notice.is_empty());
             assert!(!s.device_auto_eq_disabled_notice.is_empty());
             assert!(!s.device_eq_binding.is_empty());
             assert!(!s.device_eq_unbound.is_empty());
-            assert!(!s.device_eq_bind.is_empty());
-            assert!(!s.device_eq_unbind.is_empty());
             assert!(!s.device_eq_current_device.is_empty());
             assert!(!s.device_eq_bound_notice.is_empty());
             assert!(!s.device_eq_unbound_notice.is_empty());

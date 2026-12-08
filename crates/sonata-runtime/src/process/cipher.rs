@@ -9,14 +9,12 @@
 //!    in environment variables and a hard wall-clock deadline, killing and reaping hung subprocesses on timeout.
 
 use crate::config::{configure_background_std_command, resolve_distro_binary};
-use sonata_core::auth::ensure_private_dir;
+use sonata_core::auth::{create_private_file, ensure_private_dir, write_private_file_atomic};
 use sonata_core::connect::generate_request_id;
 use sonata_core::paths::CorePaths;
 use sonata_core::providers::hifi::{JsCipherBridge, SolvedCipherPair};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{Read as _, Write as _};
-#[cfg(unix)]
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -84,13 +82,7 @@ fn create_deno_runner_script(dir: &Path) -> std::io::Result<TempRunnerGuard> {
         "yt_cipher_runner_{}_{seq}_{rand_suffix}.js",
         std::process::id(),
     ));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    opts.mode(0o600);
-    let mut file = opts.open(&path)?;
-    #[cfg(unix)]
-    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    let mut file = create_private_file(&path)?;
     if let Err(err) = file.write_all(DENO_CIPHER_RUNNER_SCRIPT.as_bytes()) {
         let _ = fs::remove_file(&path);
         return Err(err);
@@ -192,37 +184,7 @@ pub(crate) fn detect_cli_cipher_runtime() -> Option<CipherRuntime> {
 }
 
 fn write_private_cache_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    ensure_private_dir(parent)?;
-
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("cipher_cache");
-    let seq = CLI_CIPHER_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let rand_suffix = generate_request_id();
-    let tmp = parent.join(format!(
-        "{file_name}.{}.{seq}.{rand_suffix}.tmp",
-        std::process::id(),
-    ));
-
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    opts.mode(0o600);
-    let write_res = (|| -> std::io::Result<()> {
-        let mut file = opts.open(&tmp)?;
-        #[cfg(unix)]
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&tmp, path)?;
-        Ok(())
-    })();
-    if write_res.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    write_res
+    write_private_file_atomic(path, bytes)
 }
 
 impl JsCipherBridge for CliJsCipherBridge {
@@ -332,6 +294,7 @@ mod tests {
 
         #[cfg(unix)]
         {
+            use std::os::unix::fs::PermissionsExt as _;
             let mode = fs::metadata(&runner_path)
                 .expect("runner metadata")
                 .permissions()

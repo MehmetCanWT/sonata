@@ -16,12 +16,12 @@ import uniffi.sonata_android.AndroidHeader
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeCardKind
 import uniffi.sonata_android.AndroidPlaylist
+import uniffi.sonata_android.AndroidResolvedStream
 import uniffi.sonata_android.AndroidServerAlbum
 import uniffi.sonata_android.AndroidServerKind
 import uniffi.sonata_android.AndroidServerLibrary
 import uniffi.sonata_android.AndroidServerProfile
 import uniffi.sonata_android.AndroidServerSearchResult
-import uniffi.sonata_android.AndroidServerStream
 import uniffi.sonata_android.AndroidTrack
 import uniffi.sonata_android.AndroidWebDavListing
 
@@ -113,17 +113,14 @@ class ServersFeatureTest {
                 playlists = emptyList(),
             )
         }
-        gateway.serverStreamHandler = { trk ->
-            AndroidServerStream(
+        gateway.resolveStreamHandler = { trk ->
+            AndroidResolvedStream(
                 url = "https://jf.internal/Audio/${trk.id}/stream?static=true",
+                badge = "FLAC · 1024kbps",
                 headers = listOf(
                     AndroidHeader(name = "X-Emby-Token", value = "tok-123"),
                     AndroidHeader(name = "Authorization", value = "MediaBrowser Token=\"tok-123\""),
                 ),
-                mimeType = "audio/flac",
-                bitrateKbps = 1024u,
-                codec = "flac",
-                audioBadge = "FLAC · 1024kbps",
             )
         }
         gateway.webdavBrowseHandler = { _, _ ->
@@ -143,8 +140,8 @@ class ServersFeatureTest {
         assertEquals(1, searchRes.tracks.size)
         assertEquals(1, searchRes.albums.size)
 
-        val stream = gateway.resolveServerStream(album.tracks.first())
-        assertEquals("FLAC · 1024kbps", stream.audioBadge)
+        val stream = gateway.resolveStream(album.tracks.first())
+        assertEquals("FLAC · 1024kbps", stream.badge)
         assertTrue(stream.headers.any { it.name == "X-Emby-Token" && it.value == "tok-123" })
 
         val webdavRoot = gateway.browseWebdavFolder("dav-1", null)

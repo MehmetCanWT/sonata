@@ -121,15 +121,28 @@ export function QueuePanel() {
           <button
             type="button"
             onClick={() => void dispatch({ type: "CycleRepeat" })}
-            aria-label={t.cycleRepeat}
+            aria-label={
+              repeat === "all"
+                ? t.repeatPlaylist
+                : repeat === "one"
+                  ? t.repeatTrack
+                  : t.repeatOff
+            }
+            title={
+              repeat === "all"
+                ? t.repeatPlaylist
+                : repeat === "one"
+                  ? t.repeatTrack
+                  : t.repeatOff
+            }
             className={cn(
               "flex h-6 w-6 items-center justify-center rounded-full transition-colors",
-              repeat !== "Off"
+              repeat !== "off"
                 ? "bg-[var(--bg-hover)] text-[var(--accent)]"
                 : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
             )}
           >
-            {repeat === "One" ? (
+            {repeat === "one" ? (
               <Repeat1 className="h-3.5 w-3.5" />
             ) : (
               <Repeat className="h-3.5 w-3.5" />

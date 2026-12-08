@@ -14,12 +14,10 @@
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use sonata_core::auth::ExtractedCookies;
+use sonata_core::auth::{write_private_file_atomic, ExtractedCookies};
 use sonata_core::automix::{
-    self, automix_model_download_url, dsp as automix_dsp, synthesize_loopmix_tail,
-    AutomixModelKind, AutomixModelsManifest, AutomixModelsStatus, SignalsmithTempoStretcher,
-    TrackAnalysis, TransitionKind, TransitionPlan, TransitionPlanner, TransitionPlannerInput,
-    AUTOMIX_MODELS_MANIFEST_FILENAME, AUTOMIX_MODELS_RELEASE_TAG, AUTOMIX_MODEL_SPECS,
+    self, dsp as automix_dsp, AutomixModelsStatus, TrackAnalysis, TransitionKind, TransitionPlan,
+    TransitionPlanner, TransitionPlannerInput,
 };
 use sonata_core::cache::{CacheDb, DEFAULT_CACHE_LIMIT_BYTES};
 use sonata_core::error::CoreError;
@@ -40,7 +38,7 @@ use sonata_core::providers::local::{
 use sonata_core::providers::servers::{
     encode_server_item_id, jellyfin, load_server_profiles, parse_server_item_id,
     save_server_profiles, webdav, ServerClient, ServerHealthReport, ServerKind, ServerLibrary,
-    ServerProfile, ServerSearchResult, ServerSpeedTestReport, ServerStream,
+    ServerProfile, ServerSearchResult, ServerSpeedTestReport,
 };
 use sonata_core::providers::ytmusic::{
     ArtistPage, HomeCard, HomeCardKind, HomeShelf, MoodCategoryTile, MoodChip, MusicVideoCandidate,
@@ -53,50 +51,35 @@ use sonata_core::scrobble::{
 use sonata_core::stats::{
     AlbumStat, ArtistStat, SourceStat, StatsDb, StatsSummary, StatsWindow, TrackStat,
 };
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
-#[cfg(unix)]
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const CACHE_PROFILE_FILE: &str = "android_profile.json";
 const CACHE_HOME_FILE: &str = "android_home.json";
 const CACHE_PLAYLISTS_FILE: &str = "android_playlists.json";
-static CACHE_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 fn save_cached_json_in<T: Serialize>(dir: &Path, file_name: &str, value: &T) {
-    if fs::create_dir_all(dir).is_err() {
-        return;
-    }
-    #[cfg(unix)]
-    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
-
     let Ok(bytes) = serde_json::to_vec(value) else {
         return;
     };
-    let target = dir.join(file_name);
-    let sequence = CACHE_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let tmp = dir.join(format!("{file_name}.{}.{sequence}.tmp", std::process::id()));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    opts.mode(0o600);
-    if let Ok(mut file) = opts.open(&tmp) {
-        let written = file.write_all(&bytes).is_ok() && file.sync_all().is_ok();
-        drop(file);
-        if written {
-            #[cfg(unix)]
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-            if fs::rename(&tmp, &target).is_err() {
-                let _ = fs::remove_file(&tmp);
-            }
-        } else {
-            let _ = fs::remove_file(&tmp);
-        }
-    }
+    let _ = write_private_file_atomic(&dir.join(file_name), &bytes);
+}
+
+async fn run_blocking<T, E, F>(label: &'static str, f: F) -> Result<T, SonataAndroidError>
+where
+    T: Send + 'static,
+    E: Into<SonataAndroidError> + Send + 'static,
+    F: FnOnce() -> Result<T, E> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|err| SonataAndroidError::Internal {
+            reason: format!("{label} task failed: {err}"),
+        })?
+        .map_err(Into::into)
 }
 
 fn load_cached_json_from<T: DeserializeOwned>(dir: &Path, file_name: &str) -> Option<T> {
@@ -114,9 +97,6 @@ uniffi::setup_scaffolding!();
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum SonataAndroidError {
-    #[error("{reason}")]
-    Engine { reason: String },
-
     #[error("{reason}")]
     AuthRequired { reason: String },
 
@@ -1139,69 +1119,10 @@ impl From<ServerSearchResult> for AndroidServerSearchResult {
     }
 }
 
-#[derive(Clone, uniffi::Record)]
-pub struct AndroidServerStream {
-    pub url: String,
-    pub headers: Vec<AndroidHeader>,
-    pub mime_type: Option<String>,
-    pub bitrate_kbps: Option<u32>,
-    pub codec: Option<String>,
-    pub audio_badge: Option<String>,
-}
-
-impl std::fmt::Debug for AndroidServerStream {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AndroidServerStream")
-            .field("url", &sonata_core::redaction::stream_url(&self.url))
-            .field("headers", &self.headers)
-            .field("mime_type", &self.mime_type)
-            .field("bitrate_kbps", &self.bitrate_kbps)
-            .field("codec", &self.codec)
-            .field("audio_badge", &self.audio_badge)
-            .finish()
-    }
-}
-
-impl From<ServerStream> for AndroidServerStream {
-    fn from(stream: ServerStream) -> Self {
-        Self {
-            url: stream.url,
-            headers: stream
-                .headers
-                .into_iter()
-                .map(|(name, value)| AndroidHeader { name, value })
-                .collect(),
-            mime_type: stream.mime_type,
-            bitrate_kbps: stream.bitrate_kbps,
-            codec: stream.codec,
-            audio_badge: stream.audio_badge,
-        }
-    }
-}
-
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct AndroidWebDavListing {
     pub folders: Vec<AndroidServerLibrary>,
     pub tracks: Vec<AndroidTrack>,
-}
-
-#[derive(Clone, uniffi::Record)]
-pub struct AndroidJellyfinAuth {
-    pub access_token: String,
-    pub user_id: String,
-    pub user_name: Option<String>,
-    pub server_id: Option<String>,
-}
-
-impl std::fmt::Debug for AndroidJellyfinAuth {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AndroidJellyfinAuth")
-            .field("access_token", &"[redacted]")
-            .field("user_id", &self.user_id)
-            .field("user_name", &self.user_name)
-            .field("server_id", &self.server_id)
-            .finish()
-    }
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
@@ -1468,16 +1389,6 @@ impl From<StatsSummary> for AndroidStatsSummary {
 pub struct AndroidSolvedCipher {
     pub sig: Option<String>,
     pub n: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct AndroidAutomixModelSpec {
-    pub kind: String,
-    pub filename: String,
-    pub release_tag: String,
-    pub download_url: String,
-    pub sha256: String,
-    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
@@ -1950,28 +1861,6 @@ impl SonataAndroidEngine {
         Ok(opened)
     }
 
-    fn infer_source_tag(track_id: &str, explicit_tag: &str) -> String {
-        let trimmed = explicit_tag.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-        if track_id.starts_with("local:") {
-            "LOC".to_string()
-        } else if track_id.starts_with("jellyfin:") {
-            "JFN".to_string()
-        } else if track_id.starts_with("subsonic:") {
-            "SUB".to_string()
-        } else if track_id.starts_with("smb:") {
-            "SMB".to_string()
-        } else if track_id.starts_with("webdav:") {
-            "DAV".to_string()
-        } else if track_id.starts_with("jiosaavn:") {
-            "JIO".to_string()
-        } else {
-            "YTM".to_string()
-        }
-    }
-
     fn current_unix_secs() -> u64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -2311,21 +2200,6 @@ impl SonataAndroidEngine {
         browse_id: String,
     ) -> Result<Vec<AndroidTrack>, SonataAndroidError> {
         let ytm = self.current_ytm();
-        let mut tracks = Vec::new();
-        ytm.fetch_playlist_tracks_progressive(&browse_id, |batch, _| {
-            tracks.extend(batch);
-        })
-        .await?;
-        Ok(tracks.into_iter().map(AndroidTrack::from).collect())
-    }
-
-    /// Invalidates any cached playlist entry for `browse_id` and fetches live tracks from YouTube Music.
-    pub async fn fetch_collection_tracks_fresh(
-        &self,
-        browse_id: String,
-    ) -> Result<Vec<AndroidTrack>, SonataAndroidError> {
-        let ytm = self.current_ytm();
-        ytm.invalidate_cache(Some(&browse_id)).await;
         let mut tracks = Vec::new();
         ytm.fetch_playlist_tracks_progressive(&browse_id, |batch, _| {
             tracks.extend(batch);
@@ -3021,24 +2895,6 @@ impl SonataAndroidEngine {
         Ok(AndroidServerSpeedTestReport::from(report))
     }
 
-    /// Authenticates against a Jellyfin server using username and password, returning an access token and user ID.
-    pub async fn authenticate_jellyfin(
-        &self,
-        base_url: String,
-        username: String,
-        password: String,
-        device_id: String,
-    ) -> Result<AndroidJellyfinAuth, SonataAndroidError> {
-        let auth =
-            jellyfin::authenticate_by_name(&base_url, &username, &password, &device_id).await?;
-        Ok(AndroidJellyfinAuth {
-            access_token: auth.access_token,
-            user_id: auth.user_id,
-            user_name: auth.user_name,
-            server_id: auth.server_id,
-        })
-    }
-
     /// Lists music libraries or top-level WebDAV folders exposed by `server_id`.
     pub async fn list_server_libraries(
         &self,
@@ -3220,28 +3076,12 @@ impl SonataAndroidEngine {
         Ok(merged)
     }
 
-    /// Resolves a direct stream URL and HTTP auth headers for a prefixed self-hosted `track`.
-    pub async fn resolve_server_stream(
-        &self,
-        track: AndroidTrack,
-    ) -> Result<AndroidServerStream, SonataAndroidError> {
-        let (profile, _) = self.find_server_for_item(&track.id).await?;
-        sonata_core::providers::servers::validate_server_transport(&profile).await?;
-        let core_track: Track = track.into();
-        let stream = self.server_client().resolve_stream(&profile, &core_track)?;
-        Ok(AndroidServerStream::from(stream))
-    }
-
     /// Lists all locally persisted personal playlists.
     pub async fn list_personal_playlists(
         &self,
     ) -> Result<Vec<AndroidPersonalPlaylist>, SonataAndroidError> {
         let store = self.personal_playlists.clone();
-        let items = tokio::task::spawn_blocking(move || store.list())
-            .await
-            .map_err(|err| SonataAndroidError::Internal {
-                reason: format!("Personal playlists read task failed: {err}"),
-            })??;
+        let items = run_blocking("Personal playlists read", move || store.list()).await?;
         Ok(items
             .into_iter()
             .map(AndroidPersonalPlaylist::from)
@@ -3254,11 +3094,8 @@ impl SonataAndroidEngine {
         name: String,
     ) -> Result<AndroidPersonalPlaylist, SonataAndroidError> {
         let store = self.personal_playlists.clone();
-        let created = tokio::task::spawn_blocking(move || store.create(&name))
-            .await
-            .map_err(|err| SonataAndroidError::Internal {
-                reason: format!("Personal playlists create task failed: {err}"),
-            })??;
+        let created =
+            run_blocking("Personal playlists create", move || store.create(&name)).await?;
         Ok(AndroidPersonalPlaylist::from(created))
     }
 
@@ -3269,11 +3106,10 @@ impl SonataAndroidEngine {
         new_name: String,
     ) -> Result<AndroidPersonalPlaylist, SonataAndroidError> {
         let store = self.personal_playlists.clone();
-        let updated = tokio::task::spawn_blocking(move || store.rename(&playlist_id, &new_name))
-            .await
-            .map_err(|err| SonataAndroidError::Internal {
-                reason: format!("Personal playlists rename task failed: {err}"),
-            })??;
+        let updated = run_blocking("Personal playlists rename", move || {
+            store.rename(&playlist_id, &new_name)
+        })
+        .await?;
         Ok(AndroidPersonalPlaylist::from(updated))
     }
 
@@ -3283,12 +3119,10 @@ impl SonataAndroidEngine {
         playlist_id: String,
     ) -> Result<bool, SonataAndroidError> {
         let store = self.personal_playlists.clone();
-        let removed = tokio::task::spawn_blocking(move || store.delete(&playlist_id))
-            .await
-            .map_err(|err| SonataAndroidError::Internal {
-                reason: format!("Personal playlists delete task failed: {err}"),
-            })??;
-        Ok(removed)
+        run_blocking("Personal playlists delete", move || {
+            store.delete(&playlist_id)
+        })
+        .await
     }
 
     /// Appends a local, server, or streaming track to a personal playlist without calling YouTube Music APIs.
@@ -3299,12 +3133,10 @@ impl SonataAndroidEngine {
     ) -> Result<AndroidPersonalPlaylist, SonataAndroidError> {
         let store = self.personal_playlists.clone();
         let core_track: Track = track.into();
-        let updated =
-            tokio::task::spawn_blocking(move || store.add_track(&playlist_id, core_track))
-                .await
-                .map_err(|err| SonataAndroidError::Internal {
-                    reason: format!("Personal playlists add-track task failed: {err}"),
-                })??;
+        let updated = run_blocking("Personal playlists add-track", move || {
+            store.add_track(&playlist_id, core_track)
+        })
+        .await?;
         Ok(AndroidPersonalPlaylist::from(updated))
     }
 
@@ -3315,12 +3147,10 @@ impl SonataAndroidEngine {
         track_id: String,
     ) -> Result<AndroidPersonalPlaylist, SonataAndroidError> {
         let store = self.personal_playlists.clone();
-        let updated =
-            tokio::task::spawn_blocking(move || store.remove_track(&playlist_id, &track_id))
-                .await
-                .map_err(|err| SonataAndroidError::Internal {
-                    reason: format!("Personal playlists remove-track task failed: {err}"),
-                })??;
+        let updated = run_blocking("Personal playlists remove-track", move || {
+            store.remove_track(&playlist_id, &track_id)
+        })
+        .await?;
         Ok(AndroidPersonalPlaylist::from(updated))
     }
 
@@ -3334,12 +3164,10 @@ impl SonataAndroidEngine {
         let store = self.personal_playlists.clone();
         let from = usize::try_from(from_index).unwrap_or(usize::MAX);
         let to = usize::try_from(to_index).unwrap_or(usize::MAX);
-        let updated =
-            tokio::task::spawn_blocking(move || store.reorder_track(&playlist_id, from, to))
-                .await
-                .map_err(|err| SonataAndroidError::Internal {
-                    reason: format!("Personal playlists reorder task failed: {err}"),
-                })??;
+        let updated = run_blocking("Personal playlists reorder", move || {
+            store.reorder_track(&playlist_id, from, to)
+        })
+        .await?;
         Ok(AndroidPersonalPlaylist::from(updated))
     }
 
@@ -3367,12 +3195,10 @@ impl SonataAndroidEngine {
         fallback_name: String,
     ) -> Result<AndroidPersonalPlaylist, SonataAndroidError> {
         let store = self.personal_playlists.clone();
-        let created =
-            tokio::task::spawn_blocking(move || store.import_content(&content, &fallback_name))
-                .await
-                .map_err(|err| SonataAndroidError::Internal {
-                    reason: format!("Personal playlists import task failed: {err}"),
-                })??;
+        let created = run_blocking("Personal playlists import", move || {
+            store.import_content(&content, &fallback_name)
+        })
+        .await?;
         Ok(AndroidPersonalPlaylist::from(created))
     }
 
@@ -3382,12 +3208,10 @@ impl SonataAndroidEngine {
         playlist_id: String,
     ) -> Result<AndroidDeduplicateResult, SonataAndroidError> {
         let store = self.personal_playlists.clone();
-        let (playlist, removed) =
-            tokio::task::spawn_blocking(move || store.deduplicate(&playlist_id))
-                .await
-                .map_err(|err| SonataAndroidError::Internal {
-                    reason: format!("Personal playlists deduplicate task failed: {err}"),
-                })??;
+        let (playlist, removed) = run_blocking("Personal playlists deduplicate", move || {
+            store.deduplicate(&playlist_id)
+        })
+        .await?;
         Ok(AndroidDeduplicateResult {
             playlist: AndroidPersonalPlaylist::from(playlist),
             removed_count: u32::try_from(removed).unwrap_or(u32::MAX),
@@ -3420,14 +3244,11 @@ impl SonataAndroidEngine {
         let _guard = self.scrobble_lock.lock().await;
         let paths = self.paths.clone();
         let core_cfg: ScrobbleConfig = config.into();
-        let saved = tokio::task::spawn_blocking(move || -> Result<ScrobbleConfig, CoreError> {
+        let saved = run_blocking("Scrobble config write", move || {
             core_cfg.save_to_paths(&paths)?;
-            Ok(core_cfg)
+            Ok::<_, CoreError>(core_cfg)
         })
-        .await
-        .map_err(|err| SonataAndroidError::Internal {
-            reason: format!("Scrobble config write task failed: {err}"),
-        })??;
+        .await?;
         Ok(AndroidScrobbleConfig::from(saved))
     }
 
@@ -3482,16 +3303,22 @@ impl SonataAndroidEngine {
     ) -> Result<(), SonataAndroidError> {
         let stats_db = Arc::clone(&self.stats_db);
         let paths = self.paths.clone();
-        let resolved_tag = Self::infer_source_tag(&track.id, &source_tag);
-        let duration_secs = track.duration_secs.unwrap_or(0);
+        let core_track: Track = track.into();
+        let trimmed_tag = source_tag.trim();
+        let resolved_tag = if trimmed_tag.is_empty() {
+            core_track.source_tag().to_string()
+        } else {
+            trimmed_tag.to_string()
+        };
+        let duration_secs = core_track.duration_secs.unwrap_or(0);
         let timestamp = played_at_unix.unwrap_or_else(Self::current_unix_secs);
-        tokio::task::spawn_blocking(move || {
+        run_blocking("Listening stats record", move || {
             let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
             db.record_play(
-                &track.id,
-                &track.title,
-                &track.artist,
-                &track.album,
+                &core_track.id,
+                &core_track.title,
+                &core_track.artist,
+                &core_track.album,
                 &resolved_tag,
                 duration_secs,
                 played_secs,
@@ -3500,10 +3327,6 @@ impl SonataAndroidEngine {
             Ok::<(), SonataAndroidError>(())
         })
         .await
-        .map_err(|err| SonataAndroidError::Internal {
-            reason: format!("Listening stats record task failed: {err}"),
-        })??;
-        Ok(())
     }
 
     /// Queries on-device listening statistics from SQLite `stats.db` for the requested time window.
@@ -3514,15 +3337,12 @@ impl SonataAndroidEngine {
         let stats_db = Arc::clone(&self.stats_db);
         let paths = self.paths.clone();
         let core_window: StatsWindow = window.into();
-        let summary = tokio::task::spawn_blocking(move || {
+        let summary = run_blocking("Listening stats query", move || {
             let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
             db.query_summary(core_window)
                 .map_err(SonataAndroidError::from)
         })
-        .await
-        .map_err(|err| SonataAndroidError::Internal {
-            reason: format!("Listening stats query task failed: {err}"),
-        })??;
+        .await?;
         Ok(AndroidStatsSummary::from(summary))
     }
 
@@ -3540,42 +3360,6 @@ impl SonataAndroidEngine {
         .await
         .ok()
         .flatten()
-    }
-
-    /// Returns metadata specs for the Automix ONNX models (merging cached manifest digests when present).
-    pub async fn automix_model_specs(&self) -> Vec<AndroidAutomixModelSpec> {
-        let models_dir = self.paths.automix_models_dir();
-        tokio::task::spawn_blocking(move || {
-            let manifest: Option<AutomixModelsManifest> =
-                fs::read(models_dir.join(AUTOMIX_MODELS_MANIFEST_FILENAME))
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-
-            AUTOMIX_MODEL_SPECS
-                .iter()
-                .map(|spec| {
-                    let entry = manifest
-                        .as_ref()
-                        .and_then(|m| m.models.iter().find(|e| e.kind == spec.kind));
-                    let kind = match spec.kind {
-                        AutomixModelKind::BeatThis => "beat_this",
-                        AutomixModelKind::UmxhqVocals => "umxhq_vocals",
-                    };
-                    AndroidAutomixModelSpec {
-                        kind: kind.to_string(),
-                        filename: spec.filename.to_string(),
-                        release_tag: AUTOMIX_MODELS_RELEASE_TAG.to_string(),
-                        download_url: entry
-                            .map(|e| e.url.clone())
-                            .unwrap_or_else(|| automix_model_download_url(spec.filename)),
-                        sha256: entry.map(|e| e.sha256.clone()).unwrap_or_default(),
-                        size_bytes: entry.map(|e| e.size_bytes).unwrap_or(0),
-                    }
-                })
-                .collect()
-        })
-        .await
-        .unwrap_or_default()
     }
 
     /// Inspects the private Automix ONNX models directory off the calling thread.
@@ -3910,57 +3694,6 @@ impl SonataAndroidEngine {
             reason: "planner_task_failed".to_string(),
         })
     }
-
-    /// Time-stretches an interleaved `f32` PCM buffer with a raised-cosine tempo ramp while preserving pitch.
-    pub async fn signalsmith_tempo_ramp_pcm(
-        &self,
-        interleaved_pcm: Vec<f32>,
-        channels: u32,
-        sample_rate: u32,
-        start_ratio: f64,
-        end_ratio: f64,
-    ) -> Result<Vec<f32>, SonataAndroidError> {
-        if channels == 0 || sample_rate == 0 {
-            return Err(SonataAndroidError::Engine {
-                reason: "channels and sample_rate must be non-zero".to_string(),
-            });
-        }
-        tokio::task::spawn_blocking(move || {
-            let mut stretcher = SignalsmithTempoStretcher::new(channels, sample_rate);
-            stretcher.render_tempo_ramped_pcm(&interleaved_pcm, start_ratio, end_ratio)
-        })
-        .await
-        .map_err(|err| SonataAndroidError::Internal {
-            reason: format!("signalsmith tempo ramp task failed: {err}"),
-        })
-    }
-
-    /// Synthesizes a click-free repeated instrumental LoopMix tail with equal-power seam crossfades.
-    pub async fn synthesize_loopmix_tail_pcm(
-        &self,
-        interleaved_pcm: Vec<f32>,
-        channels: u32,
-        sample_rate: u32,
-        loop_start_frame: u64,
-        loop_end_frame: u64,
-        repeat_count: u8,
-    ) -> Vec<f32> {
-        tokio::task::spawn_blocking(move || {
-            let start = usize::try_from(loop_start_frame).unwrap_or(usize::MAX);
-            let end = usize::try_from(loop_end_frame).unwrap_or(usize::MAX);
-            synthesize_loopmix_tail(
-                &interleaved_pcm,
-                channels as usize,
-                sample_rate,
-                start,
-                end,
-                repeat_count,
-                15.0,
-            )
-        })
-        .await
-        .unwrap_or_default()
-    }
 }
 
 #[cfg(test)]
@@ -4016,6 +3749,7 @@ mod tests {
 
         #[cfg(unix)]
         {
+            use std::os::unix::fs::PermissionsExt as _;
             let dir_mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
             assert_eq!(dir_mode, 0o700);
             let file_mode = fs::metadata(dir.join(CACHE_PROFILE_FILE))
@@ -4573,17 +4307,6 @@ mod tests {
         assert!(!dbg_jf.contains("jf-secret-key"));
         assert!(!dbg_jf.contains("jf-secret-tok"));
 
-        let auth_dbg = format!(
-            "{:?}",
-            AndroidJellyfinAuth {
-                access_token: "jf-secret-tok".to_string(),
-                user_id: "uid-1".to_string(),
-                user_name: Some("alice".to_string()),
-                server_id: Some("srv-1".to_string()),
-            }
-        );
-        assert!(!auth_dbg.contains("jf-secret-tok"));
-
         let after_jf = engine.upsert_server(jf).await.expect("upsert jf");
         assert_eq!(after_jf.len(), 1);
         assert_eq!(after_jf[0].base_url, "https://jf.internal");
@@ -4643,12 +4366,6 @@ mod tests {
             .headers
             .iter()
             .any(|h| h.name == "Authorization" && h.value == "Bearer dav-secret-bearer"));
-
-        let server_stream = engine
-            .resolve_server_stream(jf_track.clone())
-            .await
-            .expect("resolve_server_stream");
-        assert_eq!(server_stream.url, resolved.url);
 
         let recovered = engine
             .resolve_recovery(jf_track.clone())
@@ -5234,13 +4951,6 @@ mod tests {
         )
         .expect("engine init");
 
-        let specs = engine.automix_model_specs().await;
-        assert_eq!(specs.len(), 2);
-        assert_eq!(specs[0].kind, "beat_this");
-        assert_eq!(specs[0].filename, automix::BEAT_THIS_MODEL_FILENAME);
-        assert_eq!(specs[1].kind, "umxhq_vocals");
-        assert_eq!(specs[1].filename, automix::UMXHQ_VOCALS_MODEL_FILENAME);
-
         let status = engine.automix_models_status().await;
         assert!(!status.ready);
         assert!(!status.downloading);
@@ -5402,24 +5112,6 @@ mod tests {
         assert_eq!(loop_plan.loop_start_secs, Some(164.0));
         assert_eq!(loop_plan.loop_end_secs, Some(168.0));
         assert!((loop_plan.tempo_ramp_start_ratio - 1.02).abs() < 1e-6);
-
-        let ramp_err = engine
-            .signalsmith_tempo_ramp_pcm(vec![0.1f32; 256], 0, 44_100, 0.96, 1.0)
-            .await;
-        assert!(ramp_err.is_err());
-
-        let ramp_pcm = engine
-            .signalsmith_tempo_ramp_pcm(vec![0.1f32; 4_410 * 2], 2, 44_100, 0.96, 1.0)
-            .await
-            .expect("tempo ramp pcm");
-        assert!(!ramp_pcm.is_empty());
-        assert!(ramp_pcm.iter().all(|s| s.is_finite()));
-
-        let loop_tail = engine
-            .synthesize_loopmix_tail_pcm(vec![0.2f32; 2_205 * 2], 2, 44_100, 0, 2_205, 2)
-            .await;
-        assert!(!loop_tail.is_empty());
-        assert!(loop_tail.iter().all(|s| s.is_finite()));
 
         let deleted = engine
             .delete_automix_models()

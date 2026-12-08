@@ -284,7 +284,7 @@ impl BackendEngine {
                                 .find(|p| p.id == pl_id)
                                 .cloned()
                             {
-                                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                                let s = sonata_runtime::i18n::strings(self.config.language);
                                 let thumb = pl.tracks.iter().find_map(|t| t.thumbnail_url.clone());
                                 self.open_collection(
                                     pl.id,
@@ -299,7 +299,7 @@ impl BackendEngine {
                         } else if let Some(pl) =
                             self.ytm_playlists.iter().find(|p| p.id == pl_id).cloned()
                         {
-                            let s = sonata_runtime::i18n::strings(self.ytm_language);
+                            let s = sonata_runtime::i18n::strings(self.config.language);
                             let subtitle = if pl.id == "VLLM" {
                                 s.ytm_liked_subtitle.to_string()
                             } else {
@@ -442,7 +442,7 @@ impl BackendEngine {
                     start_index,
                     self.config.personal_only_mode,
                     &self.downloaded_track_ids,
-                    self.ytm_language,
+                    self.config.language,
                 ) {
                     Ok(res) => res,
                     Err(msg) => {
@@ -489,7 +489,7 @@ impl BackendEngine {
                             true,
                             self.downloaded_track_ids.contains(&tr.id),
                         ) {
-                            let s = sonata_runtime::i18n::strings(self.ytm_language);
+                            let s = sonata_runtime::i18n::strings(self.config.language);
                             self.status_line = s.personal_only_streaming_disabled.to_string();
                             return;
                         }
@@ -509,7 +509,7 @@ impl BackendEngine {
                     self.config.personal_only_mode,
                     self.downloaded_track_ids.contains(&track.id),
                 ) {
-                    let s = sonata_runtime::i18n::strings(self.ytm_language);
+                    let s = sonata_runtime::i18n::strings(self.config.language);
                     self.status_line = s.personal_only_streaming_disabled.to_string();
                     return;
                 }
@@ -526,7 +526,7 @@ impl BackendEngine {
                     self.config.personal_only_mode,
                     self.downloaded_track_ids.contains(&track.id),
                 ) {
-                    let s = sonata_runtime::i18n::strings(self.ytm_language);
+                    let s = sonata_runtime::i18n::strings(self.config.language);
                     self.status_line = s.personal_only_streaming_disabled.to_string();
                     return;
                 }
@@ -596,7 +596,7 @@ impl BackendEngine {
                     .session
                     .send(SessionCommand::SetMuted(self.muted))
                     .await;
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = if self.muted {
                     s.audio_muted.to_string()
                 } else {
@@ -612,7 +612,7 @@ impl BackendEngine {
                     .session
                     .send(SessionCommand::SetShuffle(self.playback.shuffle))
                     .await;
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = format!(
                     "{}: {}",
                     s.shuffle,
@@ -637,11 +637,11 @@ impl BackendEngine {
                 self.revisions.config = self.revisions.config.wrapping_add(1);
                 self.save_config_async();
                 let _ = self.session.send(SessionCommand::SetRepeat(next)).await;
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = format!(
                     "{}: {}",
                     s.repeat,
-                    sonata_runtime::i18n::repeat_mode_label(self.ytm_language, next)
+                    sonata_runtime::i18n::repeat_mode_label(self.config.language, next)
                 );
             }
             BackendCmd::SetRepeat(mode) => {
@@ -655,7 +655,7 @@ impl BackendEngine {
                 self.config.autoplay = !self.config.autoplay;
                 self.revisions.config = self.revisions.config.wrapping_add(1);
                 self.save_config_async();
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = if self.config.autoplay {
                     s.autoplay_on.to_string()
                 } else {
@@ -673,7 +673,7 @@ impl BackendEngine {
                         trigger_upgrade: self.config.hifi_substitution,
                     })
                     .await;
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = format!(
                     "{}: {}",
                     s.hifi_upgrade,
@@ -698,7 +698,7 @@ impl BackendEngine {
                         trigger_upgrade: effective,
                     })
                     .await;
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = format!(
                     "{}: {}",
                     s.jiosaavn_module,
@@ -725,7 +725,7 @@ impl BackendEngine {
                         trigger_upgrade: false,
                     })
                     .await;
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 if self.config.personal_only_mode {
                     self.motion_cover_path = None;
                     self.home_loading = false;
@@ -772,7 +772,7 @@ impl BackendEngine {
                     self.revisions.config = self.revisions.config.wrapping_add(1);
                     self.save_config_async();
                 }
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = format!(
                     "{}: {}",
                     s.auto_download_liked,
@@ -803,7 +803,7 @@ impl BackendEngine {
                     self.local_scanning = false;
                     self.local_scan = LocalScanResult::default();
                     self.revisions.local = self.revisions.local.wrapping_add(1);
-                    let s = sonata_runtime::i18n::strings(self.ytm_language);
+                    let s = sonata_runtime::i18n::strings(self.config.language);
                     self.status_line = s.local_music_disabled.to_string();
                 }
             }
@@ -835,7 +835,7 @@ impl BackendEngine {
                 self.config.scrobble_servers_to_ytm = !self.config.scrobble_servers_to_ytm;
                 self.revisions.config = self.revisions.config.wrapping_add(1);
                 self.save_config_async();
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = format!(
                     "{}: {}",
                     s.attribute_personal_to_ytm,
@@ -872,7 +872,7 @@ impl BackendEngine {
                 tokio::spawn(async move {
                     enforce_media_cache_limit_async(paths, limit_bytes).await;
                 });
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = if self.config.cache_limit_gb == 0 {
                     s.cache_disabled_cleanup.to_string()
                 } else {
@@ -880,7 +880,7 @@ impl BackendEngine {
                         "{}: {}",
                         s.cache_limit,
                         AppConfig::cache_limit_label_for(
-                            self.ytm_language,
+                            self.config.language,
                             self.config.cache_limit_gb
                         )
                     )
@@ -897,7 +897,7 @@ impl BackendEngine {
                     self.motion_cover_attempted_play_seq = None;
                     self.start_cover_enrichment();
                 }
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = format!(
                     "{}: {}",
                     s.motion_covers,
@@ -912,7 +912,7 @@ impl BackendEngine {
                 self.config.reduce_motion = !self.config.reduce_motion;
                 self.revisions.config = self.revisions.config.wrapping_add(1);
                 self.save_config_async();
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = format!(
                     "{}: {}",
                     s.reduce_motion,
@@ -924,8 +924,7 @@ impl BackendEngine {
                 );
             }
             BackendCmd::SetLanguage(lang) => {
-                if self.ytm_language != lang || self.config.language != lang {
-                    self.ytm_language = lang;
+                if self.config.language != lang {
                     self.config.language = lang;
                     self.revisions.config = self.revisions.config.wrapping_add(1);
                     self.save_config_async();
@@ -957,7 +956,7 @@ impl BackendEngine {
                     .send(SessionCommand::SetPlaybackSpeed(sanitized))
                     .await;
                 self.sync_discord_rpc();
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = format!("{}: {sanitized:.2}x", s.playback_speed);
             }
             BackendCmd::ToggleSkipSilence => {
@@ -970,7 +969,7 @@ impl BackendEngine {
                     .session
                     .send(SessionCommand::SetSkipSilence(self.config.skip_silence))
                     .await;
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = format!(
                     "{}: {}",
                     s.skip_silence,
@@ -989,10 +988,10 @@ impl BackendEngine {
                     .session
                     .send(SessionCommand::SetSleepTimer(clamped))
                     .await;
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = match clamped {
                     Some(secs) if secs > 0 => {
-                        sonata_runtime::i18n::fmt_sleep_timer_set(self.ytm_language, secs / 60)
+                        sonata_runtime::i18n::fmt_sleep_timer_set(self.config.language, secs / 60)
                     }
                     _ => s.sleep_timer_off.to_string(),
                 };
@@ -1007,7 +1006,7 @@ impl BackendEngine {
                 } else {
                     self.refresh_lyrics_transforms();
                 }
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = format!(
                     "{}: {}",
                     s.translate_lyrics,
@@ -1028,7 +1027,7 @@ impl BackendEngine {
                 } else {
                     self.refresh_lyrics_transforms();
                 }
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = format!(
                     "{}: {}",
                     s.romanize_lyrics,
@@ -1147,7 +1146,7 @@ impl BackendEngine {
                 self.remove_track_from_playlist(idx);
             }
             BackendCmd::ClickLinkSpotify => {
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.spotify_notice = Some(s.spotify_preview_notice.to_string());
             }
             BackendCmd::CheckForUpdates => {
@@ -1191,7 +1190,7 @@ impl BackendEngine {
                 self.discord_rpc
                     .try_update_config(playback::discord_config_from(&self.config));
                 self.sync_discord_rpc();
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = format!(
                     "{}: {}",
                     s.discord_rpc,
@@ -1314,7 +1313,7 @@ impl BackendEngine {
                     .session
                     .send(SessionCommand::SetGapless(self.config.gapless_enabled))
                     .await;
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = format!(
                     "{}: {}",
                     s.gapless_playback,
@@ -1335,7 +1334,7 @@ impl BackendEngine {
                     .session
                     .send(SessionCommand::SetCrossfade(clamped))
                     .await;
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = if clamped == 0 {
                     format!("{}: {}", s.crossfade, s.off)
                 } else {
@@ -1350,7 +1349,7 @@ impl BackendEngine {
                     .session
                     .send(SessionCommand::SetAutomix(self.config.automix_enabled))
                     .await;
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = if self.config.automix_enabled {
                     s.automix_enabled_notice.to_string()
                 } else {
@@ -1358,7 +1357,7 @@ impl BackendEngine {
                 };
             }
             BackendCmd::DownloadAutomixModels => {
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 if self.automix_downloading {
                     self.status_line = s.automix_models_downloading_notice.to_string();
                 } else {
@@ -1375,7 +1374,7 @@ impl BackendEngine {
                 }
             }
             BackendCmd::DeleteAutomixModels => {
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 match self.automix_service.delete_models() {
                     Ok(_) => {
                         self.automix_error = None;
@@ -1394,6 +1393,10 @@ impl BackendEngine {
                 persist,
             } => {
                 self.apply_equalizer_command(enabled, bands_db, persist)
+                    .await;
+            }
+            BackendCmd::SetEqualizerPreamp { preamp_db, persist } => {
+                self.apply_equalizer_preamp_command(preamp_db, persist)
                     .await;
             }
             BackendCmd::SaveCustomEqPreset { name, bands_db } => {
@@ -1510,12 +1513,12 @@ impl BackendEngine {
                         });
                 match save_res {
                     Ok(()) => {
-                        let s = sonata_runtime::i18n::strings(self.ytm_language);
+                        let s = sonata_runtime::i18n::strings(self.config.language);
                         self.scrobble_last_error = None;
                         self.status_line = s.scrobble_saved.to_string();
                     }
                     Err(err) => {
-                        let s = sonata_runtime::i18n::strings(self.ytm_language);
+                        let s = sonata_runtime::i18n::strings(self.config.language);
                         let safe = sensitive_text(&err.to_string());
                         self.scrobble_last_error = Some(safe.clone());
                         self.status_line = format!("{}: {safe}", s.scrobble_save_failed);
@@ -1543,12 +1546,12 @@ impl BackendEngine {
                         });
                 match save_res {
                     Ok(()) => {
-                        let s = sonata_runtime::i18n::strings(self.ytm_language);
+                        let s = sonata_runtime::i18n::strings(self.config.language);
                         self.scrobble_last_error = None;
                         self.status_line = s.scrobble_cleared.to_string();
                     }
                     Err(err) => {
-                        let s = sonata_runtime::i18n::strings(self.ytm_language);
+                        let s = sonata_runtime::i18n::strings(self.config.language);
                         let safe = sensitive_text(&err.to_string());
                         self.scrobble_last_error = Some(safe.clone());
                         self.status_line = format!("{}: {safe}", s.scrobble_save_failed);
@@ -1564,7 +1567,7 @@ impl BackendEngine {
                 self.revisions.config = self.revisions.config.wrapping_add(1);
                 self.save_config_async();
                 self.sync_connect_server().await;
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = format!(
                     "{}: {}",
                     s.sonata_connect,
@@ -1590,7 +1593,7 @@ impl BackendEngine {
                 } else if self.config.connect_enabled {
                     self.sync_connect_server().await;
                 }
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = format!(
                     "{}: {}",
                     s.connect_device_updated,
@@ -1602,13 +1605,13 @@ impl BackendEngine {
                     let next_pin = handle.regenerate_pin();
                     self.connect_pin = Some(next_pin);
                     self.revisions.connect = self.revisions.connect.wrapping_add(1);
-                    let s = sonata_runtime::i18n::strings(self.ytm_language);
+                    let s = sonata_runtime::i18n::strings(self.config.language);
                     self.status_line = s.connect_pin_refreshed.to_string();
                 }
             }
             BackendCmd::UnpairConnectDevice(device_id) => {
                 if let Some(ref handle) = self.connect_handle {
-                    let s = sonata_runtime::i18n::strings(self.ytm_language);
+                    let s = sonata_runtime::i18n::strings(self.config.language);
                     match handle.unpair_device_async(&device_id).await {
                         Ok(removed) => {
                             self.connect_paired_devices = handle.paired_devices();
@@ -1627,7 +1630,7 @@ impl BackendEngine {
             }
             BackendCmd::ApproveConnectPair(request_id) => {
                 if let Some(ref handle) = self.connect_handle {
-                    let s = sonata_runtime::i18n::strings(self.ytm_language);
+                    let s = sonata_runtime::i18n::strings(self.config.language);
                     match handle.approve_pair_request_async(&request_id).await {
                         Ok(approved) => {
                             self.connect_paired_devices = handle.paired_devices();
@@ -1648,7 +1651,7 @@ impl BackendEngine {
             }
             BackendCmd::RejectConnectPair(request_id) => {
                 if let Some(ref handle) = self.connect_handle {
-                    let s = sonata_runtime::i18n::strings(self.ytm_language);
+                    let s = sonata_runtime::i18n::strings(self.config.language);
                     if handle.reject_pair_request(&request_id) {
                         self.status_line = s.connect_pair_rejected.to_string();
                     }

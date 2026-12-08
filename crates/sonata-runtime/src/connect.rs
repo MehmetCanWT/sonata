@@ -10,7 +10,7 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use sonata_core::auth::{create_private_file, ensure_private_dir};
+use sonata_core::auth::write_private_file_atomic;
 pub use sonata_core::connect::PendingPairRequest;
 use sonata_core::connect::{
     constant_time_eq, generate_device_token, generate_pairing_pin, generate_request_id,
@@ -22,10 +22,8 @@ use sonata_core::connect::{
 use sonata_core::redaction::sensitive_text;
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -48,7 +46,6 @@ const PAIR_REQUEST_TTL: Duration = Duration::from_secs(60);
 const PAIR_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_PENDING_PAIR_REQUESTS: usize = 8;
 const MAX_SEEN_NONCES: usize = 2048;
-static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Public device summary exposed by `/connect/info`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1576,31 +1573,11 @@ pub fn load_paired_devices(path: &Path) -> Result<Vec<PairedDeviceRecord>> {
 
 /// Persists paired Sonata Connect devices atomically with `0o700` dir and `0o600` file permissions.
 pub fn save_paired_devices(path: &Path, devices: &[PairedDeviceRecord]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        ensure_private_dir(parent)?;
-    }
     let payload = PersistedPairedDevices {
         devices: devices.to_vec(),
     };
     let body = serde_json::to_vec_pretty(&payload)?;
-    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("connect_paired.json");
-    let tmp_path = path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
-
-    let write_res = (|| -> std::io::Result<()> {
-        let mut file = create_private_file(&tmp_path)?;
-        file.write_all(&body)?;
-        file.sync_all()?;
-        fs::rename(&tmp_path, path)?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err.into());
-    }
+    write_private_file_atomic(path, &body)?;
     Ok(())
 }
 

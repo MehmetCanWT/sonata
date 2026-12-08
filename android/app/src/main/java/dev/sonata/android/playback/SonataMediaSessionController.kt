@@ -4,6 +4,7 @@ import android.os.Process
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.FlagSet
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.HeartRating
 import androidx.media3.common.MediaItem
@@ -19,6 +20,7 @@ import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Pure trust predicate controlling which external media controllers may bind to Sonata's
@@ -57,11 +59,74 @@ internal class QueueAwarePlayer(
     private val onSkipNext: () -> Unit,
     private val onSkipPrevious: () -> Unit,
     private val onPlayFromEmpty: () -> Unit,
+    initialRepeatMode: Int = Player.REPEAT_MODE_OFF,
+    private val isSleepAtEndOfTrack: () -> Boolean = { false },
+    private val onLogicalRepeatModeChanged: (Int) -> Unit = {},
     private val onPauseOverride: (() -> Unit)? = null,
     private val onPlayOverride: (() -> Unit)? = null,
     private val onCancelOverlapOverride: (() -> Unit)? = null,
     private val onSeekOverride: ((Long) -> Unit)? = null,
 ) : ForwardingPlayer(delegate) {
+
+    @Volatile
+    private var logicalRepeatMode: Int = sanitizeRepeatMode(initialRepeatMode)
+
+    private val listenerMap = ConcurrentHashMap<Player.Listener, Player.Listener>()
+
+    private class LogicalRepeatListener(
+        private val downstream: Player.Listener,
+    ) : Player.Listener by downstream {
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            // Suppress underlying single-item ExoPlayer repeatMode (always OFF under REPEAT_MODE_ALL)
+            // so MediaSession / MediaController observe logicalRepeatMode instead.
+        }
+    }
+
+    override fun addListener(listener: Player.Listener) {
+        val wrapped = LogicalRepeatListener(listener)
+        val existing = listenerMap.putIfAbsent(listener, wrapped)
+        if (existing == null) {
+            super.addListener(wrapped)
+        }
+    }
+
+    override fun removeListener(listener: Player.Listener) {
+        val wrapped = listenerMap.remove(listener)
+        if (wrapped != null) {
+            super.removeListener(wrapped)
+        } else {
+            super.removeListener(listener)
+        }
+    }
+
+    override fun getRepeatMode(): Int = logicalRepeatMode
+
+    override fun setRepeatMode(repeatMode: Int) {
+        val mode = sanitizeRepeatMode(repeatMode)
+        val previous = logicalRepeatMode
+        logicalRepeatMode = mode
+        val engineRepeat = resolveSingleItemEngineRepeatMode(mode, isSleepAtEndOfTrack())
+        if (super.getRepeatMode() != engineRepeat) {
+            super.setRepeatMode(engineRepeat)
+        }
+        if (previous != mode) {
+            onLogicalRepeatModeChanged(mode)
+            val events = Player.Events(
+                FlagSet.Builder().add(Player.EVENT_REPEAT_MODE_CHANGED).build(),
+            )
+            for (listener in listenerMap.keys) {
+                listener.onRepeatModeChanged(mode)
+                listener.onEvents(this, events)
+            }
+        }
+    }
+
+    internal fun syncEngineRepeatMode() {
+        val engineRepeat = resolveSingleItemEngineRepeatMode(logicalRepeatMode, isSleepAtEndOfTrack())
+        if (super.getRepeatMode() != engineRepeat) {
+            super.setRepeatMode(engineRepeat)
+        }
+    }
 
     override fun getPlaybackState(): Int =
         endedTransitionGuard.effectivePlaybackState(super.getPlaybackState())
@@ -190,13 +255,13 @@ internal class QueueAwarePlayer(
     }
 
     override fun hasNextMediaItem(): Boolean =
-        super.hasNextMediaItem() || canSkipNext()
+        (mediaItemCount > 1 && super.hasNextMediaItem()) || canSkipNext()
 
     override fun hasPreviousMediaItem(): Boolean =
-        super.hasPreviousMediaItem() || canSkipPrevious()
+        (mediaItemCount > 1 && super.hasPreviousMediaItem()) || canSkipPrevious()
 
     override fun seekToNext() {
-        if (super.hasNextMediaItem()) {
+        if (mediaItemCount > 1 && super.hasNextMediaItem()) {
             super.seekToNext()
         } else {
             onSkipNext()
@@ -204,7 +269,7 @@ internal class QueueAwarePlayer(
     }
 
     override fun seekToNextMediaItem() {
-        if (super.hasNextMediaItem()) {
+        if (mediaItemCount > 1 && super.hasNextMediaItem()) {
             super.seekToNextMediaItem()
         } else {
             onSkipNext()
@@ -212,7 +277,7 @@ internal class QueueAwarePlayer(
     }
 
     override fun seekToPrevious() {
-        if (super.hasPreviousMediaItem()) {
+        if (mediaItemCount > 1 && super.hasPreviousMediaItem()) {
             super.seekToPrevious()
         } else {
             onSkipPrevious()
@@ -220,7 +285,7 @@ internal class QueueAwarePlayer(
     }
 
     override fun seekToPreviousMediaItem() {
-        if (super.hasPreviousMediaItem()) {
+        if (mediaItemCount > 1 && super.hasPreviousMediaItem()) {
             super.seekToPreviousMediaItem()
         } else {
             onSkipPrevious()

@@ -59,14 +59,7 @@ fn init_at(client: &'static str, log_path: PathBuf) -> TelemetryGuard {
 
 fn open_log_file(path: &Path) -> std::io::Result<File> {
     if let Some(parent) = path.parent() {
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt as _;
-            builder.mode(0o700);
-        }
-        builder.create(parent)?;
+        sonata_core::auth::ensure_private_dir(parent)?;
     }
     let truncate = fs::metadata(path).is_ok_and(|metadata| metadata.len() > MAX_LOG_BYTES);
     let mut options = OpenOptions::new();

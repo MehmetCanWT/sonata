@@ -4,7 +4,6 @@ import androidx.media3.common.MediaItem
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.playback.AndroidAutomixEngine
 import dev.sonata.android.ui.i18n.resolveSonataStrings
-import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -141,7 +140,7 @@ class AutomixPhase3BTest {
     }
 
     @Test
-    fun mixingStringsAreLocalizedAcrossEnTrRuAndGatewayPhase3BMethodsRespond() = runTest {
+    fun mixingStringsAreLocalizedAcrossEnTrRu() {
         for (lang in listOf(AppLanguage.ENGLISH, AppLanguage.TURKISH, AppLanguage.RUSSIAN)) {
             val s = resolveSonataStrings(lang)
             assertTrue(s.mixingLabel.isNotBlank())
@@ -150,10 +149,5 @@ class AutomixPhase3BTest {
             assertTrue(s.mixingBpmGlide(120, 124).contains("124"))
             assertTrue(s.mixingBeatSync.isNotBlank())
         }
-
-        val gateway = FakeSonataEngineGateway()
-        val pcm = listOf(0.1f, -0.1f, 0.2f, -0.2f)
-        assertEquals(pcm, gateway.signalsmithTempoRampPcm(pcm, 2u, 44_100u, 0.96, 1.0))
-        assertEquals(pcm, gateway.synthesizeLoopmixTailPcm(pcm, 2u, 44_100u, 0uL, 2uL, 2u))
     }
 }

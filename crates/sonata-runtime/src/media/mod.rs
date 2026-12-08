@@ -13,10 +13,9 @@ use crate::config::AppConfig;
 use image::DynamicImage;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use sonata_core::auth::{create_private_file, ensure_private_dir};
+use sonata_core::auth::write_private_file_atomic;
 use sonata_core::cache::prune_media_cache_in;
 use sonata_core::paths::CorePaths;
-use std::io::Write as _;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -124,7 +123,6 @@ pub fn path_to_file_url(path: &Path) -> Option<String> {
     reqwest::Url::from_file_path(abs).ok().map(String::from)
 }
 
-static EXPORT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static NOW_PLAYING_SEQ: AtomicU64 = AtomicU64::new(0);
 static LYRICS_EXPORT_SEQ: AtomicU64 = AtomicU64::new(0);
 static EXPORT_WRITE_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
@@ -147,37 +145,10 @@ fn write_atomic_pretty_json_ordered<T: serde::Serialize>(
             return;
         }
     }
-    if let Some(parent) = path.parent() {
-        let _ = ensure_private_dir(parent);
-    }
-    let base_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("export.json");
-    let seq = EXPORT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = path.with_file_name(format!("{base_name}.{}.{seq}.tmp", std::process::id()));
     let Ok(bytes) = serde_json::to_vec_pretty(payload) else {
         return;
     };
-    let Ok(mut file) = create_private_file(&tmp) else {
-        return;
-    };
-    if file.write_all(&bytes).is_ok() && file.flush().is_ok() {
-        drop(file);
-        if std::fs::rename(&tmp, &path).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-    } else {
-        drop(file);
-        let _ = std::fs::remove_file(&tmp);
-    }
-}
-
-pub fn write_now_playing_json(payload: &serde_json::Value) {
-    let seq = NOW_PLAYING_SEQ
-        .fetch_add(1, Ordering::AcqRel)
-        .saturating_add(1);
-    write_atomic_pretty_json_ordered(now_playing_path(), payload, Some((&NOW_PLAYING_SEQ, seq)));
+    let _ = write_private_file_atomic(&path, &bytes);
 }
 
 pub fn write_now_playing(payload: &NowPlayingExport) {
@@ -246,10 +217,6 @@ pub fn clear_now_playing() {
     let _ = LYRICS_EXPORT_SEQ.fetch_add(1, Ordering::AcqRel);
     let _ = std::fs::remove_file(now_playing_path());
     let _ = std::fs::remove_file(lyrics_export_path());
-}
-
-pub fn art_cache_path(url: &str) -> PathBuf {
-    art_cache_path_in(&AppConfig::default_core_paths(), url)
 }
 
 /// Trims symmetric near-black pillarbox (left/right) or letterbox (top/bottom) bars commonly baked
@@ -361,79 +328,6 @@ pub fn trim_black_bars(img: DynamicImage) -> DynamicImage {
     img.crop_imm(x0, y0, cw, ch)
 }
 
-fn write_private_atomic_bytes(path: &Path, bytes: &[u8]) -> bool {
-    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    let temp_path = path.with_extension(format!("{}.{unique}.{seq}.tmp", std::process::id()));
-    let wrote = create_private_file(&temp_path)
-        .and_then(|mut f| {
-            f.write_all(bytes)?;
-            f.sync_all()
-        })
-        .is_ok();
-    if wrote {
-        if std::fs::rename(&temp_path, path).is_ok() {
-            return true;
-        }
-        let _ = std::fs::remove_file(&temp_path);
-    } else {
-        let _ = std::fs::remove_file(&temp_path);
-    }
-    false
-}
-
-/// Checks an already-cached non-square PNG on disk and atomically trims baked black pillarbox or
-/// letterbox bars if present. Returns `true` when the file was updated.
-pub async fn repair_cached_art_if_bars(path: PathBuf) -> bool {
-    tokio::task::spawn_blocking(move || {
-        let Ok((w, h)) = image::image_dimensions(&path) else {
-            return false;
-        };
-        if !(w > h + 8 || (w == 480 && h == 360)) {
-            return false;
-        }
-        let Ok(bytes) = std::fs::read(&path) else {
-            return false;
-        };
-        let Ok(decoded) = image::load_from_memory(&bytes) else {
-            return false;
-        };
-        let trimmed = trim_black_bars(decoded);
-        if trimmed.width() == w && trimmed.height() == h {
-            return false;
-        }
-        let is_wide_banner = (trimmed.width() as f32) > (trimmed.height() as f32 * 1.45);
-        let scaled = if is_wide_banner {
-            if trimmed.width() > 1600 || trimmed.height() > 900 {
-                trimmed.resize(1600, 900, image::imageops::FilterType::Lanczos3)
-            } else {
-                trimmed
-            }
-        } else if trimmed.width() > 480 || trimmed.height() > 480 {
-            trimmed.resize(480, 480, image::imageops::FilterType::Lanczos3)
-        } else {
-            trimmed
-        };
-        let mut png_bytes = Vec::new();
-        if scaled
-            .write_to(
-                &mut std::io::Cursor::new(&mut png_bytes),
-                image::ImageFormat::Png,
-            )
-            .is_err()
-        {
-            return false;
-        }
-        write_private_atomic_bytes(&path, &png_bytes)
-    })
-    .await
-    .unwrap_or(false)
-}
-
 /// Reads an already-cached artwork file on disk and returns its ambient RGB tint, if readable.
 pub async fn cached_art_ambient_rgb(path: PathBuf) -> Option<(u8, u8, u8)> {
     tokio::task::spawn_blocking(move || {
@@ -476,13 +370,8 @@ pub async fn decode_and_cache_art_bytes(
                 image::ImageFormat::Png,
             )
             .ok()?;
-        if cache_enabled {
-            if let Some(parent) = cache_path.parent() {
-                let _ = ensure_private_dir(parent);
-            }
-            if write_private_atomic_bytes(&cache_path, &png_bytes) {
-                prune_media_cache_in(&paths_for_prune, cache_limit_bytes);
-            }
+        if cache_enabled && write_private_file_atomic(&cache_path, &png_bytes).is_ok() {
+            prune_media_cache_in(&paths_for_prune, cache_limit_bytes);
         }
         Some((scaled, png_bytes, cache_path))
     })

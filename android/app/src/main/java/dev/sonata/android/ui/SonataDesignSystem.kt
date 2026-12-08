@@ -202,7 +202,6 @@ import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.resolveSonataStrings
 import dev.sonata.android.lightweightLiquidGlass
-import dev.sonata.android.ui.components.SonataMoodAnimatedArt
 import dev.sonata.android.ui.player.CardCanvasSurface
 import dev.sonata.android.ui.theme.CrimsonReliquaryTypography
 import dev.sonata.android.ui.theme.LocalLunariaColors
@@ -247,10 +246,6 @@ fun sonataThemeAccent(): Color = when (LocalLunariaColors.current.designTheme) {
     DesignTheme.CRIMSON_RELIQUARY -> LocalLunariaColors.current.petalLavender
     DesignTheme.MATERIAL_3 -> MaterialTheme.colorScheme.primary
 }
-
-/** Theme-aware soft luminous glow color for active controls and glass highlights. */
-@Composable
-fun sonataActiveGlowColor(): Color = LocalLunariaColors.current.activeGlowColor
 
 /**
  * Bespoke theme-matched ornamental section divider using generated `divider_*` strip drawables
@@ -605,81 +600,6 @@ fun smoothScrimBrush(
         endY = endY,
     )
 
-@Composable
-fun MoodTile(
-    mood: TopPickMood,
-    onClick: (TopPickMood, String) -> Unit,
-    modifier: Modifier = Modifier,
-    tileWidth: Dp = 178.dp,
-    tileHeight: Dp = 138.dp,
-    displayTitle: String = mood.displayName,
-) {
-    val tokens = LocalLunariaColors.current
-    val shape = RoundedCornerShape(18.dp)
-    val borderColor = tokens.glassRimTopLeft.copy(alpha = 0.55f)
-    Column(
-        modifier = modifier
-            .width(tileWidth)
-            .clickable { onClick(mood, mood.displayName) },
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(tileHeight)
-                .clip(shape)
-                .border(1.dp, borderColor, shape),
-        ) {
-            SonataMoodAnimatedArt(
-                moodTitle = mood.displayName,
-                moodIndex = mood.ordinal,
-                modifier = Modifier.fillMaxSize(),
-            )
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .background(
-                        smoothScrimBrush(
-                            from = Color(0xFF0C0C10).copy(alpha = 0f),
-                            to = Color(0xFF0C0C10).copy(alpha = 0.42f),
-                            startFraction = 0.45f,
-                        ),
-                    ),
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 9.dp, end = 9.dp)
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.16f))
-                    .border(0.5.dp, Color.White.copy(alpha = 0.28f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_sonata_moon),
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.92f),
-                    modifier = Modifier.size(13.dp),
-                )
-            }
-            Text(
-                text = displayTitle,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = 16.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    shadow = Shadow(Color(0xFF0C0C10).copy(alpha = 0.50f), offset = Offset(0f, 1.5f), blurRadius = 8f),
-                ),
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-            )
-        }
-    }
-}
-
 private data class CollagePalette(val top: Color, val bottom: Color, val eyebrow: Color)
 
 private val BasicCollagePalettes = listOf(
@@ -930,91 +850,6 @@ fun ReleaseArt(
                 )
             }
         }
-    }
-}
-
-
-@Composable
-fun MoodGenreSleeve(
-    title: String,
-    thumbnailUrl: String? = null,
-    stripeColor: Long? = null,
-    accentColor: Color? = null,
-    modifier: Modifier = Modifier,
-    titleStyle: TextStyle = MaterialTheme.typography.titleMedium,
-) {
-    val tokens = LocalLunariaColors.current
-    val shape = RoundedCornerShape(18.dp)
-    val resolvedAccent = accentColor ?: stripeColor?.let { Color(it.toInt()) }
-    val borderColor = when {
-        resolvedAccent != null -> resolvedAccent.copy(alpha = 0.55f)
-        else -> tokens.glassRimTopLeft.copy(alpha = 0.45f)
-    }
-    Box(
-        modifier
-            .clip(shape)
-            .border(1.dp, borderColor, shape),
-    ) {
-        SonataMoodAnimatedArt(
-            moodTitle = title,
-            moodIndex = (title.hashCode() and 0x7FFF_FFFF),
-            modifier = Modifier.fillMaxSize(),
-        )
-        if (resolvedAccent != null) {
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .background(
-                        smoothScrimBrush(
-                            from = resolvedAccent.copy(alpha = 0.28f),
-                            to = resolvedAccent.copy(alpha = 0f),
-                            endFraction = 0.55f,
-                        ),
-                    ),
-            )
-        }
-        Box(
-            Modifier
-                .matchParentSize()
-                .background(
-                    smoothScrimBrush(
-                        from = Color(0xFF0C0C10).copy(alpha = 0f),
-                        to = Color(0xFF0C0C10).copy(alpha = 0.44f),
-                        startFraction = 0.4f,
-                    ),
-                ),
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 9.dp, end = 9.dp)
-                .size(24.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.16f))
-                .border(0.5.dp, Color.White.copy(alpha = 0.28f), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_sonata_moon),
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.92f),
-                modifier = Modifier.size(13.dp),
-            )
-        }
-        Text(
-            text = title,
-            style = titleStyle.copy(
-                fontSize = 16.5.sp,
-                shadow = Shadow(Color(0xFF0C0C10).copy(alpha = 0.50f), offset = Offset(0f, 1.5f), blurRadius = 8f),
-            ),
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 13.dp, end = 13.dp, bottom = 10.dp),
-        )
     }
 }
 

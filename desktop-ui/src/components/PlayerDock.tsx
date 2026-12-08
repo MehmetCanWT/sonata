@@ -115,6 +115,7 @@ export function PlayerDock({ compact = false }: PlayerDockProps) {
   const immersiveOpen = useSonataStore((s) => s.immersiveOpen);
   const toggleQueue = useSonataStore((s) => s.toggleQueue);
   const openImmersive = useSonataStore((s) => s.openImmersive);
+  const setImmersiveOpen = useSonataStore((s) => s.setImmersiveOpen);
   const dispatch = useSonataStore((s) => s.dispatch);
   const setVolumeOptimistic = useSonataStore((s) => s.setVolumeOptimistic);
   const t = getStrings(language);
@@ -124,6 +125,13 @@ export function PlayerDock({ compact = false }: PlayerDockProps) {
   const liked = useSonataStore((s) =>
     currentTrack ? isTrackLikedInStore(s, currentTrack.id) : false,
   );
+
+  const repeatLabel =
+    repeat === "all"
+      ? t.repeatPlaylist
+      : repeat === "one"
+        ? t.repeatTrack
+        : t.repeatOff;
 
   const iconBtn =
     "flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-35";
@@ -227,14 +235,15 @@ export function PlayerDock({ compact = false }: PlayerDockProps) {
           <button
             type="button"
             onClick={() => void dispatch({ type: "CycleRepeat" })}
-            aria-label={t.cycleRepeat}
+            aria-label={repeatLabel}
+            title={repeatLabel}
             className={cn(
               iconBtn,
               "hidden @[520px]:flex",
-              repeat !== "Off" && "text-[var(--accent)]",
+              repeat !== "off" && "text-[var(--accent)]",
             )}
           >
-            {repeat === "One" ? (
+            {repeat === "one" ? (
               <Repeat1 className="size-4" />
             ) : (
               <Repeat className="size-4" />
@@ -326,7 +335,7 @@ export function PlayerDock({ compact = false }: PlayerDockProps) {
 
           <button
             type="button"
-            onClick={() => openImmersive("lyrics")}
+            onClick={() => setImmersiveOpen(!immersiveOpen)}
             aria-label={t.lyrics}
             title={t.lyrics}
             className={cn(iconBtn, immersiveOpen && "text-[var(--accent)]")}

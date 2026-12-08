@@ -41,16 +41,8 @@ data class CommonStrings(
     val radioHeading: String,
     val libraryHeading: String,
     val searchPlaceholder: String,
-    val yourLibrary: String,
-    val signedInStatus: String,
     val notSignedInStatus: String,
-    val signInToSyncLibrary: String,
-    val noHistoryYet: String,
     val playSongsToBuildHistory: String,
-    val searchEmptyTitle: String,
-    val searchEmptySubtitle: String,
-    val noResultsFound: String,
-    val allTab: String,
     val noDownloadsYet: String,
     val noDownloadsHint: String,
     val playAll: String,
@@ -59,8 +51,6 @@ data class CommonStrings(
     val removeAllDownloads: String,
     val removePlaylistDownloads: String,
     val removedPlaylistDownloads: (Int) -> String,
-    val playlistSyncedOffline: String,
-    val cancelCollectionDownload: String,
     val topSongs: String,
     val releases: String,
     val fansMightLike: String,
@@ -70,13 +60,8 @@ data class CommonStrings(
     val addedArtistToast: (String) -> String,
     val removedArtistToast: (String) -> String,
     val emptyCollection: String,
-    val localFolderEmpty: String,
     val newPlaylist: String,
     val createPlaylist: String,
-    val createNewPlaylistHint: String,
-    val noPlaylistsYet: String,
-    val addingTracksToPlaylist: (Int) -> String,
-    val addedToPlaylistStatus: (String) -> String,
     val editPlaylist: String,
     val playlistName: String,
     val playlistDescription: String,
@@ -115,7 +100,6 @@ data class CommonStrings(
     val addingToPlaylistStatus: String,
     val creatingPlaylistStatus: (String) -> String,
     val createdPlaylistStatus: (String) -> String,
-    val createdOfflinePlaylistStatus: (String) -> String,
     val addedSingleTrackToPlaylists: (String, Int) -> String,
     val addedTracksToPlaylistsCount: (Int, Int) -> String,
     val addedToSomePlaylists: (Int, Int) -> String,
@@ -134,7 +118,6 @@ data class CommonStrings(
     val unpinFromLibrary: String,
     val addToLibrary: String,
     val removeFromLibrary: String,
-    val savedInLibrary: String,
     val pinnedStatus: (String) -> String,
     val unpinnedStatus: (String) -> String,
     val addedToLibraryStatus: (String) -> String,
@@ -236,7 +219,6 @@ data class FeedStrings(
     val playlistLabel: String,
     val albumLabel: String,
     val singleLabel: String,
-    val artistLabel: String,
     val trackLabel: String,
     val radioMixEyebrow: String,
     val featuredMixes: String,
@@ -246,8 +228,6 @@ data class FeedStrings(
     val artistRadioTitle: (String) -> String,
     val basedOnTrack: (String) -> String,
     val trendingViralHits: String,
-    val playlistsAndAlbums: String,
-    val exploreMore: String,
     val recentlyPlayedFallback: String,
     val allMoodsAndGenres: String,
     val forgottenFavorites: String,
@@ -310,8 +290,6 @@ data class PlayerStrings(
     val autoplay: String,
     val autoplayOn: String,
     val autoplayOff: String,
-    val shuffleOn: String,
-    val shuffleOff: String,
     val repeatOff: String,
     val repeatAll: String,
     val repeatOne: String,
@@ -341,7 +319,6 @@ data class PlayerStrings(
     val upNext: String,
     val loadingLyrics: String,
     val noLyricsAvailable: String,
-    val lyricsTranslation: String,
     val favorite: String,
     val options: String,
     val previous: String,
@@ -351,9 +328,7 @@ data class PlayerStrings(
     val wordSynced: String,
     val syncedLabel: String,
     val unavailableLabel: String,
-    val lyricsDisplay: String,
     val lyricsTiming: String,
-    val syncOffset: String,
     val syncLyrics: String,
     val translateLyrics: String,
     val romanizeLyrics: String,
@@ -363,7 +338,6 @@ data class PlayerStrings(
     val addToPlaylist: String,
     val removeFromPlaylist: String,
     val startRadio: String,
-    val goToAlbum: String,
     val goToArtist: String,
     val songInfo: String,
     val like: String,
@@ -379,7 +353,6 @@ data class PlayerStrings(
     val downloadNotifCompleteBody: (Int) -> String,
     val downloadNotifWaitingWifi: String,
     val downloadNotifWaitingNetwork: String,
-    val removeFromCache: String,
     val playCollection: String,
     val shufflePlay: String,
     val openAlbum: String,
@@ -394,15 +367,12 @@ data class PlayerStrings(
     val shareCardTitle: String,
     val copyLink: String,
     val shareMore: String,
-    val linkCopied: String,
     val audioPipelineCodec: String,
     val audioPipelineBitrate: String,
     val audioPipelineSampleRate: String,
     val audioPipelineOutput: String,
     val audioPipelineSource: String,
-    val audioPipelineMode: String,
     val audioPipelineBitTransparent: String,
-    val openSignInPrompt: String,
     val wifiOnlyDownloadBlocked: String,
     val alreadyDownloadedNamed: (String) -> String,
     val alreadyDownloadedShort: String,
@@ -414,13 +384,11 @@ data class PlayerStrings(
     val allTracksAlreadyDownloaded: (Int) -> String,
     val allTracksAlreadyDownloadedShort: String,
     val downloadingTracksCount: (Int) -> String,
-    val downloadedCountOfTotal: (Int, Int) -> String,
     val downloadsClearedStatus: String,
     val removedFromCacheStatus: String,
     val signingInYtmStatus: String,
     val signedInAsStatus: (String) -> String,
     val signedInYtmStatus: String,
-    val signInFailedStatus: (String) -> String,
     val ytmSessionMissing: String,
     val ytmConfirmLogin: String,
     val ytmSaveFailed: String,
@@ -457,7 +425,6 @@ data class PlayerStrings(
     val pipelineSourceLocalMusic: String,
     val pipelineSourceAudioStream: String,
     val pipelineSourceIdle: String,
-    val pipelineDspBypassed: String,
     val pipelineDspActive: String,
     val pipelineEqualizer: String,
     val pipelineLoudnessNorm: String,
@@ -499,32 +466,14 @@ data class SettingsStrings(
     val settingsSubtitle: String,
     val searchSettingsPlaceholder: String,
     val searchNoMatch: (String) -> String,
-    val sectionAccount: String,
     val sectionAudioQuality: String,
     val sectionTheme: String,
     val sectionLanguage: String,
     val sectionGlassMotion: String,
     val sectionPlayerCovers: String,
-    val catDownloads: String,
     val catPlayback: String,
-    val catContent: String,
-    val catAppearance: String,
-    val catPerformance: String,
-    val catStorage: String,
-    val catYourData: String,
-    val catMisc: String,
-    val catAccountUpdates: String,
     val streamingQuality: String,
     val downloadQuality: String,
-    val jioSaavnFallback: String,
-    val jioSaavnFallbackDesc: String,
-    val playbackSummary: String,
-    val contentSummary: String,
-    val performanceSummary: String,
-    val storageSummary: String,
-    val yourDataSummary: String,
-    val miscSummary: String,
-    val accountUpdatesSummary: String,
     val designTheme: String,
     val colorAppearance: String,
     val appLanguage: String,
@@ -540,7 +489,6 @@ data class SettingsStrings(
     val themeModeSystem: String,
     val themeModeLight: String,
     val themeModeDark: String,
-    val themeModeAmoled: String,
     val liquidGlass: String,
     val liquidGlassDesc: String,
     val liquidGlassApiHint: String,
@@ -557,7 +505,6 @@ data class SettingsStrings(
     val animatedArtworkCellular: String,
     val animatedArtworkCellularDesc: String,
     val artworkTintedPages: String,
-    val artworkTintedPagesDesc: String,
     val fullScreenDetailCover: String,
     val fullScreenDetailCoverDesc: String,
     val showTotalDuration: String,
@@ -605,7 +552,6 @@ data class SettingsStrings(
     val hdrQueueTransitions: String,
     val autoplayDesc: String,
     val crossfade: String,
-    val crossfadeSecondsOverlap: (Int) -> String,
     val automixTitle: String,
     val automixDesc: String,
     val automixModelsLabel: String,
@@ -616,7 +562,6 @@ data class SettingsStrings(
     val automixDeleteModels: String,
     val automixModelsReleaseMissing: String,
     val automixModelsFallbackHint: String,
-    val durationLabel: String,
     val skipSilenceDesc: String,
     val sleepTimerFadeOut: String,
     val sleepTimerFadeOutDesc: String,
@@ -654,12 +599,6 @@ data class SettingsStrings(
     val clearAudioCacheDesc: String,
     val clearImageCache: String,
     val clearImageCacheDesc: String,
-    val hdrBackupRestore: String,
-    val footerBackupRestore: String,
-    val exportBackup: String,
-    val exportBackupDesc: String,
-    val importBackup: String,
-    val importBackupDesc: String,
     val hdrPlayerSystem: String,
     val hideStatusBarPlayer: String,
     val hideStatusBarPlayerDesc: String,
@@ -722,11 +661,17 @@ data class SettingsStrings(
     val normModeDynamicDesc: String,
     val equalizerTitle: String,
     val eqPresetFlat: String,
+    val eqPresetHarman: String,
     val eqPresetBassBoost: String,
+    val eqPresetDeepSub: String,
     val eqPresetVocal: String,
     val eqPresetAcoustic: String,
     val eqPresetElectronic: String,
+    val eqPresetRock: String,
+    val eqPresetClassical: String,
     val eqPresetLateNight: String,
+    val eqPresetTrebleSparkle: String,
+    val eqPresetPodcast: String,
     val eqPresetCustom: String,
     val storageFreeOf: (String, String) -> String,
 )
@@ -755,6 +700,39 @@ data class EqStrings(
     val eqDeviceLabelBluetoothAudio: String,
     val eqDeviceLabelUsbAudio: String,
     val eqDeviceLabelWiredHeadphones: String,
+    val eqStudioTitle: String,
+    val eqOpenStudio: String,
+    val eqTabGraphic: String,
+    val eqTabParametric: String,
+    val eqTabToneStage: String,
+    val eqBypassAb: String,
+    val eqBypassed: String,
+    val eqActive: String,
+    val eqPreamp: String,
+    val eqAutoHeadroom: String,
+    val eqSoftLimiter: String,
+    val eqReset: String,
+    val eqImportAutoEq: String,
+    val eqImportAutoEqSuccess: String,
+    val eqImportAutoEqError: String,
+    val eqFilterType: String,
+    val eqFilterPeaking: String,
+    val eqFilterLowShelf: String,
+    val eqFilterHighShelf: String,
+    val eqFilterLowPass: String,
+    val eqFilterHighPass: String,
+    val eqFrequency: String,
+    val eqGain: String,
+    val eqQualityQ: String,
+    val eqBandEnabled: String,
+    val eqBassTone: String,
+    val eqTrebleTone: String,
+    val eqStereoBalance: String,
+    val eqStereoWidth: String,
+    val eqHeadphoneCrossfeed: String,
+    val eqBalanceLeft: String,
+    val eqBalanceCenter: String,
+    val eqBalanceRight: String,
 )
 
 data class SmartSyncStrings(
@@ -831,10 +809,8 @@ data class DiscordStrings(
 
 data class ThemeOverhaulStrings(
     val themeBasicName: String,
-    val themeCrimsonName: String,
     val themeCrimsonShort: String,
     val themeCrimsonDesc: String,
-    val themeMaterial3Name: String,
     val themeMaterial3Short: String,
     val themeMaterial3Desc: String,
     val materialDynamicColor: String,
@@ -956,7 +932,6 @@ data class FontPickerStrings(
 )
 
 data class OverhaulExtraStrings(
-    val replayPillLabel: String,
     val sortMenuTitle: String,
     val sortDateAdded: String,
     val sortDefaultOrder: String,
@@ -969,7 +944,6 @@ data class OverhaulExtraStrings(
 data class SettingsV2Strings(
     val catAppearancePerf: String,
     val catPlaybackContent: String,
-    val catSources: String,
     val catDownloadsStorage: String,
     val catIntegrations: String,
     val catDataUpdates: String,
@@ -984,10 +958,8 @@ data class SettingsV2Strings(
 
 private val EnglishThemeOverhaulStrings = ThemeOverhaulStrings(
     themeBasicName = "Basic",
-    themeCrimsonName = "Crimson Reliquary",
     themeCrimsonShort = "Crimson",
     themeCrimsonDesc = "Gothic velvet, filigree & serif",
-    themeMaterial3Name = "Material 3",
     themeMaterial3Short = "Material 3",
     themeMaterial3Desc = "Expressive Android & Material You",
     materialDynamicColor = "Material You Dynamic Color",
@@ -1109,7 +1081,6 @@ private val EnglishFontPickerStrings = FontPickerStrings(
 )
 
 private val EnglishOverhaulExtraStrings = OverhaulExtraStrings(
-    replayPillLabel = "REPLAY",
     sortMenuTitle = "Sort by",
     sortDateAdded = "Date added",
     sortDefaultOrder = "Default order",
@@ -1122,7 +1093,6 @@ private val EnglishOverhaulExtraStrings = OverhaulExtraStrings(
 private val EnglishSettingsV2Strings = SettingsV2Strings(
     catAppearancePerf = "Appearance & Performance",
     catPlaybackContent = "Playback & Content",
-    catSources = "Sources",
     catDownloadsStorage = "Downloads & Storage",
     catIntegrations = "Integrations",
     catDataUpdates = "Data & Updates",
@@ -1137,10 +1107,8 @@ private val EnglishSettingsV2Strings = SettingsV2Strings(
 
 private val TurkishThemeOverhaulStrings = ThemeOverhaulStrings(
     themeBasicName = "Basic",
-    themeCrimsonName = "Crimson Reliquary",
     themeCrimsonShort = "Crimson",
     themeCrimsonDesc = "Gotik kadife, telkari ve serif",
-    themeMaterial3Name = "Material 3",
     themeMaterial3Short = "Material 3",
     themeMaterial3Desc = "Ekspresif Android ve Material You",
     materialDynamicColor = "Material You Dinamik Renk",
@@ -1155,10 +1123,8 @@ private val TurkishThemeOverhaulStrings = ThemeOverhaulStrings(
 
 private val RussianThemeOverhaulStrings = ThemeOverhaulStrings(
     themeBasicName = "Basic",
-    themeCrimsonName = "Crimson Reliquary",
     themeCrimsonShort = "Crimson",
     themeCrimsonDesc = "Готический бархат, филигрань и сериф",
-    themeMaterial3Name = "Material 3",
     themeMaterial3Short = "Material 3",
     themeMaterial3Desc = "Выразительный Android и Material You",
     materialDynamicColor = "Динамические цвета Material You",
@@ -1280,7 +1246,6 @@ private val TurkishFontPickerStrings = FontPickerStrings(
 )
 
 private val TurkishOverhaulExtraStrings = OverhaulExtraStrings(
-    replayPillLabel = "REPLAY",
     sortMenuTitle = "Sırala",
     sortDateAdded = "Eklenme tarihi",
     sortDefaultOrder = "Varsayılan sıra",
@@ -1293,7 +1258,6 @@ private val TurkishOverhaulExtraStrings = OverhaulExtraStrings(
 private val TurkishSettingsV2Strings = SettingsV2Strings(
     catAppearancePerf = "Görünüm ve Performans",
     catPlaybackContent = "Oynatma ve İçerik",
-    catSources = "Kaynaklar",
     catDownloadsStorage = "İndirmeler ve Depolama",
     catIntegrations = "Entegrasyonlar",
     catDataUpdates = "Veri ve Güncellemeler",
@@ -1415,7 +1379,6 @@ private val RussianFontPickerStrings = FontPickerStrings(
 )
 
 private val RussianOverhaulExtraStrings = OverhaulExtraStrings(
-    replayPillLabel = "REPLAY",
     sortMenuTitle = "Сортировка",
     sortDateAdded = "Дата добавления",
     sortDefaultOrder = "По умолчанию",
@@ -1428,7 +1391,6 @@ private val RussianOverhaulExtraStrings = OverhaulExtraStrings(
 private val RussianSettingsV2Strings = SettingsV2Strings(
     catAppearancePerf = "Внешний вид и производительность",
     catPlaybackContent = "Воспроизведение и контент",
-    catSources = "Источники",
     catDownloadsStorage = "Загрузки и хранилище",
     catIntegrations = "Интеграции",
     catDataUpdates = "Данные и обновления",
@@ -1499,16 +1461,8 @@ data class SonataStrings(
     val radioHeading: String get() = common.radioHeading
     val libraryHeading: String get() = common.libraryHeading
     val searchPlaceholder: String get() = common.searchPlaceholder
-    val yourLibrary: String get() = common.yourLibrary
-    val signedInStatus: String get() = common.signedInStatus
     val notSignedInStatus: String get() = common.notSignedInStatus
-    val signInToSyncLibrary: String get() = common.signInToSyncLibrary
-    val noHistoryYet: String get() = common.noHistoryYet
     val playSongsToBuildHistory: String get() = common.playSongsToBuildHistory
-    val searchEmptyTitle: String get() = common.searchEmptyTitle
-    val searchEmptySubtitle: String get() = common.searchEmptySubtitle
-    val noResultsFound: String get() = common.noResultsFound
-    val allTab: String get() = common.allTab
     val noDownloadsYet: String get() = common.noDownloadsYet
     val noDownloadsHint: String get() = common.noDownloadsHint
     val playAll: String get() = common.playAll
@@ -1517,8 +1471,6 @@ data class SonataStrings(
     val removeAllDownloads: String get() = common.removeAllDownloads
     val removePlaylistDownloads: String get() = common.removePlaylistDownloads
     val removedPlaylistDownloads: (Int) -> String get() = common.removedPlaylistDownloads
-    val playlistSyncedOffline: String get() = common.playlistSyncedOffline
-    val cancelCollectionDownload: String get() = common.cancelCollectionDownload
     val topSongs: String get() = common.topSongs
     val releases: String get() = common.releases
     val fansMightLike: String get() = common.fansMightLike
@@ -1528,13 +1480,8 @@ data class SonataStrings(
     val addedArtistToast: (String) -> String get() = common.addedArtistToast
     val removedArtistToast: (String) -> String get() = common.removedArtistToast
     val emptyCollection: String get() = common.emptyCollection
-    val localFolderEmpty: String get() = common.localFolderEmpty
     val newPlaylist: String get() = common.newPlaylist
     val createPlaylist: String get() = common.createPlaylist
-    val createNewPlaylistHint: String get() = common.createNewPlaylistHint
-    val noPlaylistsYet: String get() = common.noPlaylistsYet
-    val addingTracksToPlaylist: (Int) -> String get() = common.addingTracksToPlaylist
-    val addedToPlaylistStatus: (String) -> String get() = common.addedToPlaylistStatus
     val editPlaylist: String get() = common.editPlaylist
     val playlistName: String get() = common.playlistName
     val playlistDescription: String get() = common.playlistDescription
@@ -1573,7 +1520,6 @@ data class SonataStrings(
     val addingToPlaylistStatus: String get() = common.addingToPlaylistStatus
     val creatingPlaylistStatus: (String) -> String get() = common.creatingPlaylistStatus
     val createdPlaylistStatus: (String) -> String get() = common.createdPlaylistStatus
-    val createdOfflinePlaylistStatus: (String) -> String get() = common.createdOfflinePlaylistStatus
     val addedSingleTrackToPlaylists: (String, Int) -> String get() = common.addedSingleTrackToPlaylists
     val addedTracksToPlaylistsCount: (Int, Int) -> String get() = common.addedTracksToPlaylistsCount
     val addedToSomePlaylists: (Int, Int) -> String get() = common.addedToSomePlaylists
@@ -1592,7 +1538,6 @@ data class SonataStrings(
     val unpinFromLibrary: String get() = common.unpinFromLibrary
     val addToLibrary: String get() = common.addToLibrary
     val removeFromLibrary: String get() = common.removeFromLibrary
-    val savedInLibrary: String get() = common.savedInLibrary
     val pinnedStatus: (String) -> String get() = common.pinnedStatus
     val unpinnedStatus: (String) -> String get() = common.unpinnedStatus
     val addedToLibraryStatus: (String) -> String get() = common.addedToLibraryStatus
@@ -1692,7 +1637,6 @@ data class SonataStrings(
     val playlistLabel: String get() = feed.playlistLabel
     val albumLabel: String get() = feed.albumLabel
     val singleLabel: String get() = feed.singleLabel
-    val artistLabel: String get() = feed.artistLabel
     val trackLabel: String get() = feed.trackLabel
     val radioMixEyebrow: String get() = feed.radioMixEyebrow
     val featuredMixes: String get() = feed.featuredMixes
@@ -1702,8 +1646,6 @@ data class SonataStrings(
     val artistRadioTitle: (String) -> String get() = feed.artistRadioTitle
     val basedOnTrack: (String) -> String get() = feed.basedOnTrack
     val trendingViralHits: String get() = feed.trendingViralHits
-    val playlistsAndAlbums: String get() = feed.playlistsAndAlbums
-    val exploreMore: String get() = feed.exploreMore
     val recentlyPlayedFallback: String get() = feed.recentlyPlayedFallback
     val allMoodsAndGenres: String get() = feed.allMoodsAndGenres
     val forgottenFavorites: String get() = feed.forgottenFavorites
@@ -1764,8 +1706,6 @@ data class SonataStrings(
     val autoplay: String get() = player.autoplay
     val autoplayOn: String get() = player.autoplayOn
     val autoplayOff: String get() = player.autoplayOff
-    val shuffleOn: String get() = player.shuffleOn
-    val shuffleOff: String get() = player.shuffleOff
     val repeatOff: String get() = player.repeatOff
     val repeatAll: String get() = player.repeatAll
     val repeatOne: String get() = player.repeatOne
@@ -1795,7 +1735,6 @@ data class SonataStrings(
     val upNext: String get() = player.upNext
     val loadingLyrics: String get() = player.loadingLyrics
     val noLyricsAvailable: String get() = player.noLyricsAvailable
-    val lyricsTranslation: String get() = player.lyricsTranslation
     val favorite: String get() = player.favorite
     val options: String get() = player.options
     val previous: String get() = player.previous
@@ -1805,9 +1744,7 @@ data class SonataStrings(
     val wordSynced: String get() = player.wordSynced
     val syncedLabel: String get() = player.syncedLabel
     val unavailableLabel: String get() = player.unavailableLabel
-    val lyricsDisplay: String get() = player.lyricsDisplay
     val lyricsTiming: String get() = player.lyricsTiming
-    val syncOffset: String get() = player.syncOffset
     val syncLyrics: String get() = player.syncLyrics
     val translateLyrics: String get() = player.translateLyrics
     val romanizeLyrics: String get() = player.romanizeLyrics
@@ -1817,7 +1754,6 @@ data class SonataStrings(
     val addToPlaylist: String get() = player.addToPlaylist
     val removeFromPlaylist: String get() = player.removeFromPlaylist
     val startRadio: String get() = player.startRadio
-    val goToAlbum: String get() = player.goToAlbum
     val goToArtist: String get() = player.goToArtist
     val songInfo: String get() = player.songInfo
     val like: String get() = player.like
@@ -1839,7 +1775,6 @@ data class SonataStrings(
     val downloadNotificationCompleteText: (Int) -> String get() = player.downloadNotifCompleteBody
     val downloadNotifWaitingWifi: String get() = player.downloadNotifWaitingWifi
     val downloadNotifWaitingNetwork: String get() = player.downloadNotifWaitingNetwork
-    val removeFromCache: String get() = player.removeFromCache
     val playCollection: String get() = player.playCollection
     val shufflePlay: String get() = player.shufflePlay
     val openAlbum: String get() = player.openAlbum
@@ -1854,15 +1789,12 @@ data class SonataStrings(
     val shareCardTitle: String get() = player.shareCardTitle
     val copyLink: String get() = player.copyLink
     val shareMore: String get() = player.shareMore
-    val linkCopied: String get() = player.linkCopied
     val audioPipelineCodec: String get() = player.audioPipelineCodec
     val audioPipelineBitrate: String get() = player.audioPipelineBitrate
     val audioPipelineSampleRate: String get() = player.audioPipelineSampleRate
     val audioPipelineOutput: String get() = player.audioPipelineOutput
     val audioPipelineSource: String get() = player.audioPipelineSource
-    val audioPipelineMode: String get() = player.audioPipelineMode
     val audioPipelineBitTransparent: String get() = player.audioPipelineBitTransparent
-    val openSignInPrompt: String get() = player.openSignInPrompt
     val wifiOnlyDownloadBlocked: String get() = player.wifiOnlyDownloadBlocked
     val alreadyDownloadedNamed: (String) -> String get() = player.alreadyDownloadedNamed
     val alreadyDownloadedShort: String get() = player.alreadyDownloadedShort
@@ -1874,13 +1806,11 @@ data class SonataStrings(
     val allTracksAlreadyDownloaded: (Int) -> String get() = player.allTracksAlreadyDownloaded
     val allTracksAlreadyDownloadedShort: String get() = player.allTracksAlreadyDownloadedShort
     val downloadingTracksCount: (Int) -> String get() = player.downloadingTracksCount
-    val downloadedCountOfTotal: (Int, Int) -> String get() = player.downloadedCountOfTotal
     val downloadsClearedStatus: String get() = player.downloadsClearedStatus
     val removedFromCacheStatus: String get() = player.removedFromCacheStatus
     val signingInYtmStatus: String get() = player.signingInYtmStatus
     val signedInAsStatus: (String) -> String get() = player.signedInAsStatus
     val signedInYtmStatus: String get() = player.signedInYtmStatus
-    val signInFailedStatus: (String) -> String get() = player.signInFailedStatus
     val ytmSessionMissing: String get() = player.ytmSessionMissing
     val ytmConfirmLogin: String get() = player.ytmConfirmLogin
     val ytmSaveFailed: String get() = player.ytmSaveFailed
@@ -1917,7 +1847,6 @@ data class SonataStrings(
     val pipelineSourceLocalMusic: String get() = player.pipelineSourceLocalMusic
     val pipelineSourceAudioStream: String get() = player.pipelineSourceAudioStream
     val pipelineSourceIdle: String get() = player.pipelineSourceIdle
-    val pipelineDspBypassed: String get() = player.pipelineDspBypassed
     val pipelineDspActive: String get() = player.pipelineDspActive
     val pipelineEqualizer: String get() = player.pipelineEqualizer
     val pipelineLoudnessNorm: String get() = player.pipelineLoudnessNorm
@@ -1957,39 +1886,19 @@ data class SonataStrings(
     val settingsSubtitle: String get() = settings.settingsSubtitle
     val searchSettingsPlaceholder: String get() = settings.searchSettingsPlaceholder
     val searchNoMatch: (String) -> String get() = settings.searchNoMatch
-    val sectionAccount: String get() = settings.sectionAccount
     val sectionAudioQuality: String get() = settings.sectionAudioQuality
     val sectionTheme: String get() = settings.sectionTheme
     val sectionLanguage: String get() = settings.sectionLanguage
     val sectionGlassMotion: String get() = settings.sectionGlassMotion
     val sectionPlayerCovers: String get() = settings.sectionPlayerCovers
-    val catDownloads: String get() = settings.catDownloads
     val catPlayback: String get() = settings.catPlayback
-    val catContent: String get() = settings.catContent
-    val catAppearance: String get() = settings.catAppearance
-    val catPerformance: String get() = settings.catPerformance
-    val catStorage: String get() = settings.catStorage
-    val catYourData: String get() = settings.catYourData
-    val catMisc: String get() = settings.catMisc
-    val catAccountUpdates: String get() = settings.catAccountUpdates
     val streamingQuality: String get() = settings.streamingQuality
     val downloadQuality: String get() = settings.downloadQuality
-    val jioSaavnFallback: String get() = settings.jioSaavnFallback
-    val jioSaavnFallbackDesc: String get() = settings.jioSaavnFallbackDesc
-    val playbackSummary: String get() = settings.playbackSummary
-    val contentSummary: String get() = settings.contentSummary
-    val performanceSummary: String get() = settings.performanceSummary
-    val storageSummary: String get() = settings.storageSummary
-    val yourDataSummary: String get() = settings.yourDataSummary
-    val miscSummary: String get() = settings.miscSummary
-    val accountUpdatesSummary: String get() = settings.accountUpdatesSummary
     val designTheme: String get() = settings.designTheme
     val colorAppearance: String get() = settings.colorAppearance
     val themeBasicName: String get() = themes.themeBasicName
-    val themeCrimsonName: String get() = themes.themeCrimsonName
     val themeCrimsonShort: String get() = themes.themeCrimsonShort
     val themeCrimsonDesc: String get() = themes.themeCrimsonDesc
-    val themeMaterial3Name: String get() = themes.themeMaterial3Name
     val themeMaterial3Short: String get() = themes.themeMaterial3Short
     val themeMaterial3Desc: String get() = themes.themeMaterial3Desc
     val materialDynamicColor: String get() = themes.materialDynamicColor
@@ -2013,7 +1922,6 @@ data class SonataStrings(
     val themeModeSystem: String get() = settings.themeModeSystem
     val themeModeLight: String get() = settings.themeModeLight
     val themeModeDark: String get() = settings.themeModeDark
-    val themeModeAmoled: String get() = settings.themeModeAmoled
     val liquidGlass: String get() = settings.liquidGlass
     val liquidGlassDesc: String get() = settings.liquidGlassDesc
     val liquidGlassApiHint: String get() = settings.liquidGlassApiHint
@@ -2030,7 +1938,6 @@ data class SonataStrings(
     val animatedArtworkCellular: String get() = settings.animatedArtworkCellular
     val animatedArtworkCellularDesc: String get() = settings.animatedArtworkCellularDesc
     val artworkTintedPages: String get() = settings.artworkTintedPages
-    val artworkTintedPagesDesc: String get() = settings.artworkTintedPagesDesc
     val fullScreenDetailCover: String get() = settings.fullScreenDetailCover
     val fullScreenDetailCoverDesc: String get() = settings.fullScreenDetailCoverDesc
     val showTotalDuration: String get() = settings.showTotalDuration
@@ -2099,7 +2006,6 @@ data class SonataStrings(
     val hdrQueueTransitions: String get() = settings.hdrQueueTransitions
     val autoplayDesc: String get() = settings.autoplayDesc
     val crossfade: String get() = settings.crossfade
-    val crossfadeSecondsOverlap: (Int) -> String get() = settings.crossfadeSecondsOverlap
     val automixTitle: String get() = settings.automixTitle
     val automixDesc: String get() = settings.automixDesc
     val automixModelsLabel: String get() = settings.automixModelsLabel
@@ -2110,7 +2016,6 @@ data class SonataStrings(
     val automixDeleteModels: String get() = settings.automixDeleteModels
     val automixModelsReleaseMissing: String get() = settings.automixModelsReleaseMissing
     val automixModelsFallbackHint: String get() = settings.automixModelsFallbackHint
-    val durationLabel: String get() = settings.durationLabel
     val skipSilenceDesc: String get() = settings.skipSilenceDesc
     val sleepTimerFadeOut: String get() = settings.sleepTimerFadeOut
     val sleepTimerFadeOutDesc: String get() = settings.sleepTimerFadeOutDesc
@@ -2148,12 +2053,6 @@ data class SonataStrings(
     val clearAudioCacheDesc: String get() = settings.clearAudioCacheDesc
     val clearImageCache: String get() = settings.clearImageCache
     val clearImageCacheDesc: String get() = settings.clearImageCacheDesc
-    val hdrBackupRestore: String get() = settings.hdrBackupRestore
-    val footerBackupRestore: String get() = settings.footerBackupRestore
-    val exportBackup: String get() = settings.exportBackup
-    val exportBackupDesc: String get() = settings.exportBackupDesc
-    val importBackup: String get() = settings.importBackup
-    val importBackupDesc: String get() = settings.importBackupDesc
     val hdrPlayerSystem: String get() = settings.hdrPlayerSystem
     val hideStatusBarPlayer: String get() = settings.hideStatusBarPlayer
     val hideStatusBarPlayerDesc: String get() = settings.hideStatusBarPlayerDesc
@@ -2216,11 +2115,17 @@ data class SonataStrings(
     val normModeDynamicDesc: String get() = settings.normModeDynamicDesc
     val equalizerTitle: String get() = settings.equalizerTitle
     val eqPresetFlat: String get() = settings.eqPresetFlat
+    val eqPresetHarman: String get() = settings.eqPresetHarman
     val eqPresetBassBoost: String get() = settings.eqPresetBassBoost
+    val eqPresetDeepSub: String get() = settings.eqPresetDeepSub
     val eqPresetVocal: String get() = settings.eqPresetVocal
     val eqPresetAcoustic: String get() = settings.eqPresetAcoustic
     val eqPresetElectronic: String get() = settings.eqPresetElectronic
+    val eqPresetRock: String get() = settings.eqPresetRock
+    val eqPresetClassical: String get() = settings.eqPresetClassical
     val eqPresetLateNight: String get() = settings.eqPresetLateNight
+    val eqPresetTrebleSparkle: String get() = settings.eqPresetTrebleSparkle
+    val eqPresetPodcast: String get() = settings.eqPresetPodcast
     val eqPresetCustom: String get() = settings.eqPresetCustom
     val eqCustomPresets: String get() = eq.eqCustomPresets
     val eqSavePreset: String get() = eq.eqSavePreset
@@ -2245,6 +2150,39 @@ data class SonataStrings(
     val eqDeviceLabelBluetoothAudio: String get() = eq.eqDeviceLabelBluetoothAudio
     val eqDeviceLabelUsbAudio: String get() = eq.eqDeviceLabelUsbAudio
     val eqDeviceLabelWiredHeadphones: String get() = eq.eqDeviceLabelWiredHeadphones
+    val eqStudioTitle: String get() = eq.eqStudioTitle
+    val eqOpenStudio: String get() = eq.eqOpenStudio
+    val eqTabGraphic: String get() = eq.eqTabGraphic
+    val eqTabParametric: String get() = eq.eqTabParametric
+    val eqTabToneStage: String get() = eq.eqTabToneStage
+    val eqBypassAb: String get() = eq.eqBypassAb
+    val eqBypassed: String get() = eq.eqBypassed
+    val eqActive: String get() = eq.eqActive
+    val eqPreamp: String get() = eq.eqPreamp
+    val eqAutoHeadroom: String get() = eq.eqAutoHeadroom
+    val eqSoftLimiter: String get() = eq.eqSoftLimiter
+    val eqReset: String get() = eq.eqReset
+    val eqImportAutoEq: String get() = eq.eqImportAutoEq
+    val eqImportAutoEqSuccess: String get() = eq.eqImportAutoEqSuccess
+    val eqImportAutoEqError: String get() = eq.eqImportAutoEqError
+    val eqFilterType: String get() = eq.eqFilterType
+    val eqFilterPeaking: String get() = eq.eqFilterPeaking
+    val eqFilterLowShelf: String get() = eq.eqFilterLowShelf
+    val eqFilterHighShelf: String get() = eq.eqFilterHighShelf
+    val eqFilterLowPass: String get() = eq.eqFilterLowPass
+    val eqFilterHighPass: String get() = eq.eqFilterHighPass
+    val eqFrequency: String get() = eq.eqFrequency
+    val eqGain: String get() = eq.eqGain
+    val eqQualityQ: String get() = eq.eqQualityQ
+    val eqBandEnabled: String get() = eq.eqBandEnabled
+    val eqBassTone: String get() = eq.eqBassTone
+    val eqTrebleTone: String get() = eq.eqTrebleTone
+    val eqStereoBalance: String get() = eq.eqStereoBalance
+    val eqStereoWidth: String get() = eq.eqStereoWidth
+    val eqHeadphoneCrossfeed: String get() = eq.eqHeadphoneCrossfeed
+    val eqBalanceLeft: String get() = eq.eqBalanceLeft
+    val eqBalanceCenter: String get() = eq.eqBalanceCenter
+    val eqBalanceRight: String get() = eq.eqBalanceRight
     val storageFreeOf: (String, String) -> String get() = settings.storageFreeOf
     val catDiscord: String get() = discord.catDiscord
     val discordSummary: String get() = discord.discordSummary
@@ -2330,16 +2268,8 @@ val EnglishSonataStrings = SonataStrings(
         radioHeading = "Radio",
         libraryHeading = "Library",
         searchPlaceholder = "Search songs, artists, albums...",
-        yourLibrary = "Your Library",
-        signedInStatus = "Signed In",
         notSignedInStatus = "Not Signed In",
-        signInToSyncLibrary = "Sign in to YouTube Music to sync playlists and likes",
-        noHistoryYet = "No listening history yet",
         playSongsToBuildHistory = "Songs you play will appear here",
-        searchEmptyTitle = "Find Music",
-        searchEmptySubtitle = "Search songs, albums, artists, and playlists",
-        noResultsFound = "No results found",
-        allTab = "All",
         noDownloadsYet = "No offline downloads yet",
         noDownloadsHint = "Download songs or playlists to listen offline",
         playAll = "Play All",
@@ -2350,8 +2280,6 @@ val EnglishSonataStrings = SonataStrings(
         removedPlaylistDownloads = { n ->
             if (n == 0) "Playlist offline sync disabled" else "Removed playlist download ($n tracks deleted)"
         },
-        playlistSyncedOffline = "Synced offline",
-        cancelCollectionDownload = "Cancel playlist download",
         topSongs = "Top Songs",
         releases = "Releases",
         fansMightLike = "Fans Might Also Like",
@@ -2361,13 +2289,8 @@ val EnglishSonataStrings = SonataStrings(
         addedArtistToast = { name -> "Subscribed to $name" },
         removedArtistToast = { name -> "Removed $name" },
         emptyCollection = "No tracks found",
-        localFolderEmpty = "Local folder is empty",
         newPlaylist = "New Playlist",
         createPlaylist = "Create Playlist",
-        createNewPlaylistHint = "Create a new YouTube Music playlist",
-        noPlaylistsYet = "No playlists yet",
-        addingTracksToPlaylist = { n -> "Adding $n tracks to playlist" },
-        addedToPlaylistStatus = { name -> "Added to $name" },
         editPlaylist = "Edit Playlist",
         playlistName = "Playlist name",
         playlistDescription = "Description (optional)",
@@ -2406,7 +2329,6 @@ val EnglishSonataStrings = SonataStrings(
         addingToPlaylistStatus = "Adding to playlist...",
         creatingPlaylistStatus = { name -> "Creating $name..." },
         createdPlaylistStatus = { name -> "Created \"$name\"" },
-        createdOfflinePlaylistStatus = { name -> "Created offline playlist \"$name\"" },
         addedSingleTrackToPlaylists = { title, count -> "Added $title to $count playlist(s)" },
         addedTracksToPlaylistsCount = { tracks, playlists -> "Added $tracks tracks to $playlists playlist(s)" },
         addedToSomePlaylists = { ok, total -> "Added to $ok of $total playlists" },
@@ -2425,7 +2347,6 @@ val EnglishSonataStrings = SonataStrings(
         unpinFromLibrary = "Unpin",
         addToLibrary = "Add to Library",
         removeFromLibrary = "Remove from Library",
-        savedInLibrary = "In Library",
         pinnedStatus = { title -> "Pinned \"$title\"" },
         unpinnedStatus = { title -> "Unpinned \"$title\"" },
         addedToLibraryStatus = { title -> "Added \"$title\" to Library" },
@@ -2549,7 +2470,6 @@ val EnglishSonataStrings = SonataStrings(
         playlistLabel = "Playlist",
         albumLabel = "Album",
         singleLabel = "Single",
-        artistLabel = "Artist",
         trackLabel = "Track",
         radioMixEyebrow = "RADIO MIX",
         featuredMixes = "Featured Mixes",
@@ -2559,8 +2479,6 @@ val EnglishSonataStrings = SonataStrings(
         artistRadioTitle = { artist -> "$artist Radio" },
         basedOnTrack = { title -> "Based on $title" },
         trendingViralHits = "Trending & Viral Hits",
-        playlistsAndAlbums = "Playlists & Albums",
-        exploreMore = "Explore More",
         recentlyPlayedFallback = "Recently Played",
         allMoodsAndGenres = "Moods & Genres",
         forgottenFavorites = "Forgotten Favorites",
@@ -2622,11 +2540,9 @@ val EnglishSonataStrings = SonataStrings(
         autoplay = "Autoplay",
         autoplayOn = "Endless playback enabled",
         autoplayOff = "Endless playback disabled",
-        shuffleOn = "Shuffle on",
-        shuffleOff = "Shuffle off",
         repeatOff = "Repeat off",
-        repeatAll = "Repeat all",
-        repeatOne = "Repeat one",
+        repeatAll = "Repeat playlist",
+        repeatOne = "Repeat track",
         loadingYoutubeMusic = "Loading YouTube Music...",
         startingRadio = "Starting endless radio...",
         radioUnavailable = "Could not start radio right now",
@@ -2653,7 +2569,6 @@ val EnglishSonataStrings = SonataStrings(
         upNext = "Up Next",
         loadingLyrics = "Loading lyrics...",
         noLyricsAvailable = "No lyrics available",
-        lyricsTranslation = "Lyrics Translation",
         favorite = "Favorite",
         options = "Options",
         previous = "Previous",
@@ -2663,9 +2578,7 @@ val EnglishSonataStrings = SonataStrings(
         wordSynced = "Word-Synced",
         syncedLabel = "Synced",
         unavailableLabel = "Unavailable",
-        lyricsDisplay = "Lyrics Display",
         lyricsTiming = "Timing Offset",
-        syncOffset = "Sync Offset",
         syncLyrics = "Sync",
         translateLyrics = "Translate Lyrics",
         romanizeLyrics = "Romanize Lyrics",
@@ -2675,7 +2588,6 @@ val EnglishSonataStrings = SonataStrings(
         addToPlaylist = "Add to Playlist",
         removeFromPlaylist = "Remove from Playlist",
         startRadio = "Start Radio",
-        goToAlbum = "Go to Album",
         goToArtist = "Go to Artist",
         songInfo = "Song Info",
         like = "Like",
@@ -2697,7 +2609,6 @@ val EnglishSonataStrings = SonataStrings(
         },
         downloadNotifWaitingWifi = "Waiting for Wi-Fi…",
         downloadNotifWaitingNetwork = "Waiting for network…",
-        removeFromCache = "Remove Download",
         playCollection = "Play",
         shufflePlay = "Shuffle",
         openAlbum = "Open Album",
@@ -2712,15 +2623,12 @@ val EnglishSonataStrings = SonataStrings(
         shareCardTitle = "Share",
         copyLink = "Copy Link",
         shareMore = "More",
-        linkCopied = "Link copied",
         audioPipelineCodec = "Codec",
         audioPipelineBitrate = "Bitrate",
         audioPipelineSampleRate = "Sample Rate",
         audioPipelineOutput = "Output Path",
         audioPipelineSource = "Source",
-        audioPipelineMode = "Audio Mode",
         audioPipelineBitTransparent = "Bit-transparent output (no resampling/DSP)",
-        openSignInPrompt = "Sign in to YouTube Music",
         wifiOnlyDownloadBlocked = "Wi-Fi required for downloads (Wi-Fi only enabled)",
         alreadyDownloadedNamed = { title -> "Already downloaded: $title" },
         alreadyDownloadedShort = "Already downloaded",
@@ -2732,13 +2640,11 @@ val EnglishSonataStrings = SonataStrings(
         allTracksAlreadyDownloaded = { count -> "All $count tracks already downloaded" },
         allTracksAlreadyDownloadedShort = "All tracks already downloaded",
         downloadingTracksCount = { count -> "Downloading $count tracks..." },
-        downloadedCountOfTotal = { saved, total -> "Downloaded $saved of $total tracks" },
         downloadsClearedStatus = "Downloads cleared",
         removedFromCacheStatus = "Removed from cache",
         signingInYtmStatus = "Signing in to YouTube Music...",
         signedInAsStatus = { name -> "Signed in as $name" },
         signedInYtmStatus = "Signed in to YouTube Music",
-        signInFailedStatus = { msg -> "Sign-in failed: $msg" },
         ytmSessionMissing = "Finish signing in to YouTube Music and try again.",
         ytmConfirmLogin = "Tap Sign in to use this account in Sonata.",
         ytmSaveFailed = "Could not save this session. Try again.",
@@ -2775,7 +2681,6 @@ val EnglishSonataStrings = SonataStrings(
         pipelineSourceLocalMusic = "Local Music",
         pipelineSourceAudioStream = "Audio Stream",
         pipelineSourceIdle = "Idle",
-        pipelineDspBypassed = "Bypassed",
         pipelineDspActive = "DSP Active",
         pipelineEqualizer = "Equalizer",
         pipelineLoudnessNorm = "Loudness Norm",
@@ -2816,32 +2721,14 @@ val EnglishSonataStrings = SonataStrings(
         settingsSubtitle = "Audio, theme, cache",
         searchSettingsPlaceholder = "Search settings...",
         searchNoMatch = { q -> "No settings match \"$q\"" },
-        sectionAccount = "ACCOUNT",
         sectionAudioQuality = "AUDIO QUALITY",
         sectionTheme = "THEME",
         sectionLanguage = "LANGUAGE",
         sectionGlassMotion = "GLASS & MOTION",
         sectionPlayerCovers = "PLAYER & COVERS",
-        catDownloads = "Downloads",
         catPlayback = "Playback",
-        catContent = "Content Preferences",
-        catAppearance = "Appearance",
-        catPerformance = "Performance",
-        catStorage = "Storage",
-        catYourData = "Your Data",
-        catMisc = "Miscellaneous",
-        catAccountUpdates = "Account & Updates",
         streamingQuality = "Streaming Quality",
         downloadQuality = "Download Quality",
-        jioSaavnFallback = "JioSaavn 320 kbps Fallback",
-        jioSaavnFallbackDesc = "Resolve higher-bitrate AAC streams when available",
-        playbackSummary = "Autoplay, speed, skip silence, sleep timer",
-        contentSummary = "Home shelves, recents, moods, videos",
-        performanceSummary = "120 Hz · Glass & motion",
-        storageSummary = "Cache limits, clear images",
-        yourDataSummary = "Backup & restore settings",
-        miscSummary = "Status bar, player behavior, stats",
-        accountUpdatesSummary = "Session, release checks, version",
         designTheme = "Design Theme",
         colorAppearance = "Color Appearance",
         appLanguage = "Language",
@@ -2857,7 +2744,6 @@ val EnglishSonataStrings = SonataStrings(
         themeModeSystem = "System",
         themeModeLight = "Light",
         themeModeDark = "Dark",
-        themeModeAmoled = "AMOLED",
         liquidGlass = "Liquid Glass",
         liquidGlassDesc = "Crystal-clear refracted navigation bar and floating chrome",
         liquidGlassApiHint = "Requires Android 13+ (API 33)",
@@ -2874,7 +2760,6 @@ val EnglishSonataStrings = SonataStrings(
         animatedArtworkCellular = "Animated Art on Cellular",
         animatedArtworkCellularDesc = "Allow motion cover downloads on mobile data",
         artworkTintedPages = "Artwork-Tinted Pages",
-        artworkTintedPagesDesc = "Blend subtle album palette tints into detail views",
         fullScreenDetailCover = "Full-Screen Detail Cover",
         fullScreenDetailCoverDesc = "Stretch album and playlist hero covers behind the top bar",
         showTotalDuration = "Show Queue Duration",
@@ -2922,7 +2807,6 @@ val EnglishSonataStrings = SonataStrings(
         hdrQueueTransitions = "Queue & Playback",
         autoplayDesc = "Continue playing personalized related tracks when queue finishes",
         crossfade = "Crossfade",
-        crossfadeSecondsOverlap = { sec -> "${sec}s overlap" },
         automixTitle = "Automix",
         automixDesc = "Beat-aligned, vocal-aware transitions using on-device ONNX models",
         automixModelsLabel = "Automix ONNX Models",
@@ -2933,7 +2817,6 @@ val EnglishSonataStrings = SonataStrings(
         automixDeleteModels = "Delete Models",
         automixModelsReleaseMissing = "Automix models release (automix-models-v1) is not published yet on GitHub",
         automixModelsFallbackHint = "Falls back to plain crossfade until ONNX models are downloaded",
-        durationLabel = "Duration",
         skipSilenceDesc = "Shorten silent gaps during playback",
         sleepTimerFadeOut = "Sleep Timer Fade Out",
         sleepTimerFadeOutDesc = "Gently lower volume over the final seconds before pausing",
@@ -2971,12 +2854,6 @@ val EnglishSonataStrings = SonataStrings(
         clearAudioCacheDesc = "Free cached audio segments and synced lyrics",
         clearImageCache = "Clear Image Cache",
         clearImageCacheDesc = "Clear cached album covers and thumbnails from memory and disk",
-        hdrBackupRestore = "Backup & Restore",
-        footerBackupRestore = "Settings backup files are plain JSON and strictly exclude session cookies and account credentials.",
-        exportBackup = "Export Settings Backup",
-        exportBackupDesc = "Save preferences and per-track lyric offsets as JSON",
-        importBackup = "Import Settings Backup",
-        importBackupDesc = "Restore preferences from a previously exported JSON file",
         hdrPlayerSystem = "Player & System",
         hideStatusBarPlayer = "Hide Status Bar in Player",
         hideStatusBarPlayerDesc = "Use immersive full-height layout while Now Playing is open",
@@ -3037,13 +2914,19 @@ val EnglishSonataStrings = SonataStrings(
         normModeReplayGainAlbumDesc = "Preserve relative loudness across tracks in an album",
         normModeDynamic = "Dynamic (-14 LUFS)",
         normModeDynamicDesc = "Real-time adaptive RMS normalization targeting -14 LUFS",
-        equalizerTitle = "5-Band Equalizer",
+        equalizerTitle = "10-Band Equalizer",
         eqPresetFlat = "Flat",
+        eqPresetHarman = "Harman",
         eqPresetBassBoost = "Bass Boost",
+        eqPresetDeepSub = "Deep Sub",
         eqPresetVocal = "Vocal",
         eqPresetAcoustic = "Acoustic",
         eqPresetElectronic = "Electronic",
+        eqPresetRock = "Rock",
+        eqPresetClassical = "Classical",
         eqPresetLateNight = "Late Night",
+        eqPresetTrebleSparkle = "Treble Sparkle",
+        eqPresetPodcast = "Podcast",
         eqPresetCustom = "Custom",
         storageFreeOf = { free, total -> "$free free of $total" },
     ),
@@ -3118,6 +3001,39 @@ val EnglishSonataStrings = SonataStrings(
         eqDeviceLabelBluetoothAudio = "Bluetooth Audio",
         eqDeviceLabelUsbAudio = "USB Audio",
         eqDeviceLabelWiredHeadphones = "Wired Headphones",
+        eqStudioTitle = "Studio Equalizer",
+        eqOpenStudio = "Open Equalizer Studio",
+        eqTabGraphic = "Graphic",
+        eqTabParametric = "Parametric",
+        eqTabToneStage = "Tone & Stage",
+        eqBypassAb = "A/B",
+        eqBypassed = "Bypassed",
+        eqActive = "Active",
+        eqPreamp = "Preamp",
+        eqAutoHeadroom = "Auto-Headroom",
+        eqSoftLimiter = "Soft Limiter",
+        eqReset = "Reset",
+        eqImportAutoEq = "Import AutoEQ (.txt)",
+        eqImportAutoEqSuccess = "AutoEQ profile applied",
+        eqImportAutoEqError = "No valid EqualizerAPO filters found in file",
+        eqFilterType = "Filter",
+        eqFilterPeaking = "Peak (PK)",
+        eqFilterLowShelf = "Low Shelf (LS)",
+        eqFilterHighShelf = "High Shelf (HS)",
+        eqFilterLowPass = "Low Pass (LP)",
+        eqFilterHighPass = "High Pass (HP)",
+        eqFrequency = "Frequency",
+        eqGain = "Gain",
+        eqQualityQ = "Q Factor",
+        eqBandEnabled = "Band Enabled",
+        eqBassTone = "Bass Shelf",
+        eqTrebleTone = "Treble Shelf",
+        eqStereoBalance = "L / R Balance",
+        eqStereoWidth = "Stereo Width",
+        eqHeadphoneCrossfeed = "Headphone Crossfeed",
+        eqBalanceLeft = "Left",
+        eqBalanceCenter = "Center",
+        eqBalanceRight = "Right",
     ),
     smartSync = SmartSyncStrings(
         hdrSmartOfflineSync = "Smart Offline Sync",
@@ -3183,16 +3099,8 @@ val TurkishSonataStrings = SonataStrings(
         radioHeading = "Radyo",
         libraryHeading = "Kitaplık",
         searchPlaceholder = "Şarkı, sanatçı, albüm ara...",
-        yourLibrary = "Kitaplığın",
-        signedInStatus = "Giriş Yapıldı",
         notSignedInStatus = "Giriş Yapılmadı",
-        signInToSyncLibrary = "Çalma listelerini ve beğenileri eşitlemek için giriş yap",
-        noHistoryYet = "Henüz dinleme geçmişi yok",
         playSongsToBuildHistory = "Çaldığın şarkılar burada görünecek",
-        searchEmptyTitle = "Müzik Bul",
-        searchEmptySubtitle = "Şarkı, albüm, sanatçı ve çalma listesi ara",
-        noResultsFound = "Sonuç bulunamadı",
-        allTab = "Tümü",
         noDownloadsYet = "Henüz indirilen şarkı yok",
         noDownloadsHint = "Çevrimdışı dinlemek için şarkı veya liste indir",
         playAll = "Tümünü Oynat",
@@ -3203,8 +3111,6 @@ val TurkishSonataStrings = SonataStrings(
         removedPlaylistDownloads = { n ->
             if (n == 0) "Liste çevrimdışı eşitlemesi kapatıldı" else "Liste indirmesi kaldırıldı ($n parça silindi)"
         },
-        playlistSyncedOffline = "Çevrimdışı eşitlendi",
-        cancelCollectionDownload = "Liste indirmesini iptal et",
         topSongs = "Popüler Şarkılar",
         releases = "Albümler ve Tekliler",
         fansMightLike = "Hayranların Sevebilecekleri",
@@ -3214,13 +3120,8 @@ val TurkishSonataStrings = SonataStrings(
         addedArtistToast = { name -> "$name takip edildi" },
         removedArtistToast = { name -> "$name kaldırıldı" },
         emptyCollection = "Parça bulunamadı",
-        localFolderEmpty = "Yerel klasör boş",
         newPlaylist = "Yeni Liste",
         createPlaylist = "Çalma Listesi Oluştur",
-        createNewPlaylistHint = "Yeni bir YouTube Music çalma listesi oluştur",
-        noPlaylistsYet = "Henüz çalma listesi yok",
-        addingTracksToPlaylist = { n -> "Listeye $n parça ekleniyor" },
-        addedToPlaylistStatus = { name -> "$name listesine eklendi" },
         editPlaylist = "Çalma Listesini Düzenle",
         playlistName = "Liste adı",
         playlistDescription = "Açıklama (isteğe bağlı)",
@@ -3259,7 +3160,6 @@ val TurkishSonataStrings = SonataStrings(
         addingToPlaylistStatus = "Çalma listesine ekleniyor...",
         creatingPlaylistStatus = { name -> "$name oluşturuluyor..." },
         createdPlaylistStatus = { name -> "\"$name\" oluşturuldu" },
-        createdOfflinePlaylistStatus = { name -> "Çevrimdışı liste \"$name\" oluşturuldu" },
         addedSingleTrackToPlaylists = { title, count -> "$title, $count çalma listesine eklendi" },
         addedTracksToPlaylistsCount = { tracks, playlists -> "$tracks parça $playlists çalma listesine eklendi" },
         addedToSomePlaylists = { ok, total -> "$ok / $total çalma listesine eklendi" },
@@ -3278,7 +3178,6 @@ val TurkishSonataStrings = SonataStrings(
         unpinFromLibrary = "Sabitlemeyi Kaldır",
         addToLibrary = "Kitaplığa Ekle",
         removeFromLibrary = "Kitaplıktan Kaldır",
-        savedInLibrary = "Kitaplıkta",
         pinnedStatus = { title -> "\"$title\" sabitlendi" },
         unpinnedStatus = { title -> "\"$title\" sabitlemesi kaldırıldı" },
         addedToLibraryStatus = { title -> "\"$title\" kitaplığa eklendi" },
@@ -3397,7 +3296,6 @@ val TurkishSonataStrings = SonataStrings(
         playlistLabel = "Çalma Listesi",
         albumLabel = "Albüm",
         singleLabel = "Tekli",
-        artistLabel = "Sanatçı",
         trackLabel = "Parça",
         radioMixEyebrow = "RADYO MİKSİ",
         featuredMixes = "Öne Çıkan Miksler",
@@ -3407,8 +3305,6 @@ val TurkishSonataStrings = SonataStrings(
         artistRadioTitle = { artist -> "$artist Radyosu" },
         basedOnTrack = { title -> "$title temel alınarak" },
         trendingViralHits = "Trendler ve Popülerler",
-        playlistsAndAlbums = "Çalma Listeleri ve Albümler",
-        exploreMore = "Daha Fazlasını Keşfet",
         recentlyPlayedFallback = "Son Çalınanlar",
         allMoodsAndGenres = "Ruh Halleri ve Türler",
         forgottenFavorites = "Unutulan Favoriler",
@@ -3470,10 +3366,8 @@ val TurkishSonataStrings = SonataStrings(
         autoplay = "Sonsuz Çalma",
         autoplayOn = "Sonsuz çalma açıldı",
         autoplayOff = "Sonsuz çalma kapatıldı",
-        shuffleOn = "Karışık çalma açık",
-        shuffleOff = "Karışık çalma kapalı",
         repeatOff = "Tekrarlama kapalı",
-        repeatAll = "Tümünü tekrarla",
+        repeatAll = "Çalma listesini tekrarla",
         repeatOne = "Tek parçayı tekrarla",
         loadingYoutubeMusic = "YouTube Music yükleniyor...",
         startingRadio = "Sonsuz radyo başlatılıyor...",
@@ -3501,7 +3395,6 @@ val TurkishSonataStrings = SonataStrings(
         upNext = "Sıradakiler",
         loadingLyrics = "Şarkı sözleri yükleniyor...",
         noLyricsAvailable = "Şarkı sözü bulunamadı",
-        lyricsTranslation = "Söz Çevirisi",
         favorite = "Favori",
         options = "Seçenekler",
         previous = "Önceki",
@@ -3511,9 +3404,7 @@ val TurkishSonataStrings = SonataStrings(
         wordSynced = "Kelime Eşzamanlı",
         syncedLabel = "Eşzamanlı",
         unavailableLabel = "Mevcut Değil",
-        lyricsDisplay = "Söz Görünümü",
         lyricsTiming = "Zamanlama Kaydırma",
-        syncOffset = "Senkron Kayması",
         syncLyrics = "Hizala",
         translateLyrics = "Sözleri Çevir",
         romanizeLyrics = "Okunuşu Göster",
@@ -3523,7 +3414,6 @@ val TurkishSonataStrings = SonataStrings(
         addToPlaylist = "Çalma Listesine Ekle",
         removeFromPlaylist = "Çalma Listesinden Kaldır",
         startRadio = "Radyoyu Başlat",
-        goToAlbum = "Albüme Git",
         goToArtist = "Sanatçıya Git",
         songInfo = "Parça Bilgisi",
         like = "Beğen",
@@ -3541,7 +3431,6 @@ val TurkishSonataStrings = SonataStrings(
         downloadNotifCompleteBody = { total -> "$total / $total şarkı indirildi" },
         downloadNotifWaitingWifi = "Wi-Fi bekleniyor…",
         downloadNotifWaitingNetwork = "İnternet bağlantısı bekleniyor…",
-        removeFromCache = "İndirmeyi Kaldır",
         playCollection = "Oynat",
         shufflePlay = "Karıştır",
         openAlbum = "Albümü Aç",
@@ -3556,15 +3445,12 @@ val TurkishSonataStrings = SonataStrings(
         shareCardTitle = "Paylaş",
         copyLink = "Bağlantıyı Kopyala",
         shareMore = "Diğer",
-        linkCopied = "Bağlantı kopyalandı",
         audioPipelineCodec = "Kodek",
         audioPipelineBitrate = "Bit Hızı",
         audioPipelineSampleRate = "Örnekleme Hızı",
         audioPipelineOutput = "Çıkış Yolu",
         audioPipelineSource = "Kaynak",
-        audioPipelineMode = "Ses Modu",
         audioPipelineBitTransparent = "Bit-birebir çıkış (yeniden örnekleme/DSP yok)",
-        openSignInPrompt = "YouTube Music ile giriş yap",
         wifiOnlyDownloadBlocked = "İndirmeler için Wi-Fi gerekli (Yalnızca Wi-Fi açık)",
         alreadyDownloadedNamed = { title -> "Zaten indirildi: $title" },
         alreadyDownloadedShort = "Zaten indirildi",
@@ -3576,13 +3462,11 @@ val TurkishSonataStrings = SonataStrings(
         allTracksAlreadyDownloaded = { count -> "$count parçanın tümü zaten indirildi" },
         allTracksAlreadyDownloadedShort = "Tüm parçalar zaten indirildi",
         downloadingTracksCount = { count -> "$count parça indiriliyor..." },
-        downloadedCountOfTotal = { saved, total -> "$total parçadan $saved tanesi indirildi" },
         downloadsClearedStatus = "İndirilenler temizlendi",
         removedFromCacheStatus = "Önbellekten kaldırıldı",
         signingInYtmStatus = "YouTube Music'e giriş yapılıyor...",
         signedInAsStatus = { name -> "$name olarak giriş yapıldı" },
         signedInYtmStatus = "YouTube Music'e giriş yapıldı",
-        signInFailedStatus = { msg -> "Giriş başarısız: $msg" },
         ytmSessionMissing = "YouTube Music girişini tamamlayıp tekrar dene.",
         ytmConfirmLogin = "Bu hesabı Sonata’da kullanmak için Giriş yap’a dokun.",
         ytmSaveFailed = "Oturum kaydedilemedi. Tekrar dene.",
@@ -3619,7 +3503,6 @@ val TurkishSonataStrings = SonataStrings(
         pipelineSourceLocalMusic = "Yerel Müzik",
         pipelineSourceAudioStream = "Ses Akışı",
         pipelineSourceIdle = "Boşta",
-        pipelineDspBypassed = "Doğrudan",
         pipelineDspActive = "DSP Etkin",
         pipelineEqualizer = "Ekolayzer",
         pipelineLoudnessNorm = "Ses Dengeleme",
@@ -3660,32 +3543,14 @@ val TurkishSonataStrings = SonataStrings(
         settingsSubtitle = "Ses, tema, önbellek",
         searchSettingsPlaceholder = "Ayarlarda ara...",
         searchNoMatch = { q -> "\"$q\" ile eşleşen ayar yok" },
-        sectionAccount = "HESAP",
         sectionAudioQuality = "SES KALİTESİ",
         sectionTheme = "TEMA",
         sectionLanguage = "DİL",
         sectionGlassMotion = "CAM VE HAREKET",
         sectionPlayerCovers = "OYNATICI VE KAPAKLAR",
-        catDownloads = "İndirilenler",
         catPlayback = "Oynatma",
-        catContent = "İçerik Tercihleri",
-        catAppearance = "Görünüm",
-        catPerformance = "Performans",
-        catStorage = "Depolama",
-        catYourData = "Verilerin",
-        catMisc = "Diğer",
-        catAccountUpdates = "Hesap ve Güncellemeler",
         streamingQuality = "Yayın Kalitesi",
         downloadQuality = "İndirme Kalitesi",
-        jioSaavnFallback = "JioSaavn 320 kbps Yedeği",
-        jioSaavnFallbackDesc = "Mümkün olduğunda daha yüksek bit hızlı AAC akışlarını seç",
-        playbackSummary = "Sonsuz çalma, hız, sessizliği atlama, zamanlayıcı",
-        contentSummary = "Ana sayfa rafları, son çalınanlar, ruh halleri",
-        performanceSummary = "120 Hz · Cam ve hareket",
-        storageSummary = "Önbellek sınırları, görselleri temizle",
-        yourDataSummary = "Ayarları yedekle ve geri yükle",
-        miscSummary = "Durum çubuğu, oynatıcı davranışı, istatistik",
-        accountUpdatesSummary = "Oturum, sürüm denetimi, versiyon",
         designTheme = "Tasarım Teması",
         colorAppearance = "Renk Görünümü",
         appLanguage = "Dil",
@@ -3701,7 +3566,6 @@ val TurkishSonataStrings = SonataStrings(
         themeModeSystem = "Sistem",
         themeModeLight = "Açık",
         themeModeDark = "Koyu",
-        themeModeAmoled = "AMOLED",
         liquidGlass = "Liquid Glass",
         liquidGlassDesc = "Kristal berraklığında kırılımlı gezinme çubuğu ve cam katmanlar",
         liquidGlassApiHint = "Android 13+ (API 33) gerektirir",
@@ -3718,7 +3582,6 @@ val TurkishSonataStrings = SonataStrings(
         animatedArtworkCellular = "Hücresel Veride Hareketli Kapak",
         animatedArtworkCellularDesc = "Mobil veride hareketli kapak indirmeye izin ver",
         artworkTintedPages = "Kapağa Göre Renklenen Sayfalar",
-        artworkTintedPagesDesc = "Detay görünümlerine albüm renk tonlarını uygula",
         fullScreenDetailCover = "Tam Ekran Detay Kapağı",
         fullScreenDetailCoverDesc = "Albüm ve liste kapaklarını üst çubuğun arkasına yay",
         showTotalDuration = "Toplam Süreyi Göster",
@@ -3766,7 +3629,6 @@ val TurkishSonataStrings = SonataStrings(
         hdrQueueTransitions = "Sıra ve Oynatma",
         autoplayDesc = "Liste veya sıra bittiğinde kişiselleştirilmiş benzer şarkılarla devam et",
         crossfade = "Geçiş (Crossfade)",
-        crossfadeSecondsOverlap = { sec -> "${sec} sn geçiş" },
         automixTitle = "Automix",
         automixDesc = "Cihaz içi ONNX modelleriyle ritme ve vokale duyarlı akıllı geçişler",
         automixModelsLabel = "Automix ONNX Modelleri",
@@ -3777,7 +3639,6 @@ val TurkishSonataStrings = SonataStrings(
         automixDeleteModels = "Modelleri Sil",
         automixModelsReleaseMissing = "Automix model sürümü (automix-models-v1) henüz GitHub'da yayınlanmadı",
         automixModelsFallbackHint = "ONNX modelleri indirilene kadar standart crossfade uygulanır",
-        durationLabel = "Süre",
         skipSilenceDesc = "Oynatma sırasındaki sessiz boşlukları atla",
         sleepTimerFadeOut = "Uyku Zamanlayıcısı Kısılması",
         sleepTimerFadeOutDesc = "Duraklatmadan önceki son saniyelerde sesi yavaşça kıs",
@@ -3815,12 +3676,6 @@ val TurkishSonataStrings = SonataStrings(
         clearAudioCacheDesc = "Önbelleğe alınmış ses parçalarını ve şarkı sözlerini temizle",
         clearImageCache = "Görsel Önbelleğini Temizle",
         clearImageCacheDesc = "Bellekteki ve diskteki albüm kapaklarını temizle",
-        hdrBackupRestore = "Yedekle ve Geri Yükle",
-        footerBackupRestore = "Ayar yedekleri düz JSON dosyasındadır; oturum çerezlerini veya hesap bilgilerini içermez.",
-        exportBackup = "Ayar Yedeğini Dışa Aktar",
-        exportBackupDesc = "Tercihleri ve parça söz kaydırmalarını JSON olarak kaydet",
-        importBackup = "Ayar Yedeğini İçe Aktar",
-        importBackupDesc = "Önceden dışa aktarılan JSON dosyasından ayarları geri yükle",
         hdrPlayerSystem = "Oynatıcı ve Sistem",
         hideStatusBarPlayer = "Oynatıcıda Durum Çubuğunu Gizle",
         hideStatusBarPlayerDesc = "Şimdi Çalınıyor açıkken tam ekran düzeni kullan",
@@ -3881,13 +3736,19 @@ val TurkishSonataStrings = SonataStrings(
         normModeReplayGainAlbumDesc = "Albümdeki parçalar arasındaki göreceli ses dinamiklerini koru",
         normModeDynamic = "Dinamik (-14 LUFS)",
         normModeDynamicDesc = "-14 LUFS hedefli gerçek zamanlı uyarlanabilir RMS dengeleme",
-        equalizerTitle = "5 Bantlı Ekolayzer",
+        equalizerTitle = "10 Bantlı Ekolayzer",
         eqPresetFlat = "Düz",
+        eqPresetHarman = "Harman",
         eqPresetBassBoost = "Bas Güçlendirme",
+        eqPresetDeepSub = "Derin Sub",
         eqPresetVocal = "Vokal",
         eqPresetAcoustic = "Akustik",
         eqPresetElectronic = "Elektronik",
+        eqPresetRock = "Rock",
+        eqPresetClassical = "Klasik",
         eqPresetLateNight = "Gece Modu",
+        eqPresetTrebleSparkle = "Tiz Parlaklık",
+        eqPresetPodcast = "Podcast",
         eqPresetCustom = "Özel",
         storageFreeOf = { free, total -> "$total içinde $free boş" },
     ),
@@ -3962,6 +3823,39 @@ val TurkishSonataStrings = SonataStrings(
         eqDeviceLabelBluetoothAudio = "Bluetooth Ses",
         eqDeviceLabelUsbAudio = "USB Ses",
         eqDeviceLabelWiredHeadphones = "Kablolu Kulaklık",
+        eqStudioTitle = "Stüdyo Ekolayzer",
+        eqOpenStudio = "Ekolayzer Stüdyosunu Aç",
+        eqTabGraphic = "Grafik",
+        eqTabParametric = "Parametrik",
+        eqTabToneStage = "Ton & Sahne",
+        eqBypassAb = "A/B",
+        eqBypassed = "Baypas",
+        eqActive = "Etkin",
+        eqPreamp = "Ön Yükseltme",
+        eqAutoHeadroom = "Otomatik Tepe Payı",
+        eqSoftLimiter = "Yumuşak Sınırlayıcı",
+        eqReset = "Sıfırla",
+        eqImportAutoEq = "AutoEQ İçe Aktar (.txt)",
+        eqImportAutoEqSuccess = "AutoEQ profili uygulandı",
+        eqImportAutoEqError = "Dosyada geçerli EqualizerAPO filtresi bulunamadı",
+        eqFilterType = "Filtre",
+        eqFilterPeaking = "Tepe (PK)",
+        eqFilterLowShelf = "Alt Raf (LS)",
+        eqFilterHighShelf = "Üst Raf (HS)",
+        eqFilterLowPass = "Alçak Geçiren (LP)",
+        eqFilterHighPass = "Yüksek Geçiren (HP)",
+        eqFrequency = "Frekans",
+        eqGain = "Kazanç",
+        eqQualityQ = "Q Faktörü",
+        eqBandEnabled = "Bant Etkin",
+        eqBassTone = "Bas Rafı",
+        eqTrebleTone = "Tiz Rafı",
+        eqStereoBalance = "Sol / Sağ Denge",
+        eqStereoWidth = "Stereo Genişlik",
+        eqHeadphoneCrossfeed = "Kulaklık Çapraz Besleme",
+        eqBalanceLeft = "Sol",
+        eqBalanceCenter = "Orta",
+        eqBalanceRight = "Sağ",
     ),
     smartSync = SmartSyncStrings(
         hdrSmartOfflineSync = "Akıllı Çevrimdışı Senkronizasyon",
@@ -4033,16 +3927,8 @@ val RussianSonataStrings = SonataStrings(
         radioHeading = "Радио",
         libraryHeading = "Медиатека",
         searchPlaceholder = "Поиск песен, исполнителей, альбомов...",
-        yourLibrary = "Ваша медиатека",
-        signedInStatus = "Выполнен вход",
         notSignedInStatus = "Вход не выполнен",
-        signInToSyncLibrary = "Войдите в YouTube Music для синхронизации",
-        noHistoryYet = "История прослушиваний пуста",
         playSongsToBuildHistory = "Прослушанные треки появятся здесь",
-        searchEmptyTitle = "Поиск музыки",
-        searchEmptySubtitle = "Ищите треки, альбомы, артистов и плейлисты",
-        noResultsFound = "Ничего не найдено",
-        allTab = "Все",
         noDownloadsYet = "Нет скачанных треков",
         noDownloadsHint = "Скачивайте треки или плейлисты для офлайн-прослушивания",
         playAll = "Слушать все",
@@ -4053,8 +3939,6 @@ val RussianSonataStrings = SonataStrings(
         removedPlaylistDownloads = { n ->
             if (n == 0) "Офлайн-синхронизация плейлиста отключена" else "Загрузка плейлиста удалена (удалено треков: $n)"
         },
-        playlistSyncedOffline = "Синхронизирован офлайн",
-        cancelCollectionDownload = "Отменить загрузку плейлиста",
         topSongs = "Популярные треки",
         releases = "Релизы",
         fansMightLike = "Похожие исполнители",
@@ -4064,13 +3948,8 @@ val RussianSonataStrings = SonataStrings(
         addedArtistToast = { name -> "Подписка на $name" },
         removedArtistToast = { name -> "Удалено: $name" },
         emptyCollection = "Треки не найдены",
-        localFolderEmpty = "Локальная папка пуста",
         newPlaylist = "Новый плейлист",
         createPlaylist = "Создать плейлист",
-        createNewPlaylistHint = "Создать новый плейлист YouTube Music",
-        noPlaylistsYet = "Плейлистов пока нет",
-        addingTracksToPlaylist = { n -> "Добавление $n треков в плейлист" },
-        addedToPlaylistStatus = { name -> "Добавлено в «$name»" },
         editPlaylist = "Изменить плейлист",
         playlistName = "Название плейлиста",
         playlistDescription = "Описание (необязательно)",
@@ -4109,7 +3988,6 @@ val RussianSonataStrings = SonataStrings(
         addingToPlaylistStatus = "Добавление в плейлист...",
         creatingPlaylistStatus = { name -> "Создание «$name»..." },
         createdPlaylistStatus = { name -> "Создан плейлист «$name»" },
-        createdOfflinePlaylistStatus = { name -> "Создан офлайн-плейлист «$name»" },
         addedSingleTrackToPlaylists = { title, count -> "Трек «$title» добавлен в $count плейлист(а/ов)" },
         addedTracksToPlaylistsCount = { tracks, playlists -> "Добавлено треков: $tracks, плейлистов: $playlists" },
         addedToSomePlaylists = { ok, total -> "Добавлено в $ok из $total плейлистов" },
@@ -4128,7 +4006,6 @@ val RussianSonataStrings = SonataStrings(
         unpinFromLibrary = "Открепить",
         addToLibrary = "Добавить в медиатеку",
         removeFromLibrary = "Удалить из медиатеки",
-        savedInLibrary = "В медиатеке",
         pinnedStatus = { title -> "Закреплено: «$title»" },
         unpinnedStatus = { title -> "Откреплено: «$title»" },
         addedToLibraryStatus = { title -> "Добавлено в медиатеку: «$title»" },
@@ -4285,7 +4162,6 @@ val RussianSonataStrings = SonataStrings(
         playlistLabel = "Плейлист",
         albumLabel = "Альбом",
         singleLabel = "Сингл",
-        artistLabel = "Исполнитель",
         trackLabel = "Трек",
         radioMixEyebrow = "РАДИО-МИКС",
         featuredMixes = "Избранные миксы",
@@ -4295,8 +4171,6 @@ val RussianSonataStrings = SonataStrings(
         artistRadioTitle = { artist -> "Радио $artist" },
         basedOnTrack = { title -> "На основе: $title" },
         trendingViralHits = "В тренде и хиты",
-        playlistsAndAlbums = "Плейлисты и альбомы",
-        exploreMore = "Больше разделов",
         recentlyPlayedFallback = "Недавние треки",
         allMoodsAndGenres = "Настроения и жанры",
         forgottenFavorites = "Забытое любимое",
@@ -4358,10 +4232,8 @@ val RussianSonataStrings = SonataStrings(
         autoplay = "Бесконечный поток",
         autoplayOn = "Бесконечное воспроизведение включено",
         autoplayOff = "Бесконечное воспроизведение выключено",
-        shuffleOn = "Перемешивание включено",
-        shuffleOff = "Перемешивание выключено",
         repeatOff = "Повтор выключен",
-        repeatAll = "Повторять всё",
+        repeatAll = "Повторять плейлист",
         repeatOne = "Повторять трек",
         loadingYoutubeMusic = "Загрузка YouTube Music...",
         startingRadio = "Запуск бесконечного радио...",
@@ -4389,7 +4261,6 @@ val RussianSonataStrings = SonataStrings(
         upNext = "Далее",
         loadingLyrics = "Загрузка текста...",
         noLyricsAvailable = "Текст песни недоступен",
-        lyricsTranslation = "Перевод текста",
         favorite = "Избранное",
         options = "Опции",
         previous = "Предыдущий",
@@ -4399,9 +4270,7 @@ val RussianSonataStrings = SonataStrings(
         wordSynced = "По словам",
         syncedLabel = "Синхронизированный",
         unavailableLabel = "Недоступно",
-        lyricsDisplay = "Отображение текста",
         lyricsTiming = "Сдвиг синхронизации",
-        syncOffset = "Сдвиг текста",
         syncLyrics = "Синхр.",
         translateLyrics = "Перевод текста",
         romanizeLyrics = "Транслитерация",
@@ -4411,7 +4280,6 @@ val RussianSonataStrings = SonataStrings(
         addToPlaylist = "В плейлист",
         removeFromPlaylist = "Удалить из плейлиста",
         startRadio = "Включить радио",
-        goToAlbum = "К альбому",
         goToArtist = "К исполнителю",
         songInfo = "О треке",
         like = "Нравится",
@@ -4438,7 +4306,6 @@ val RussianSonataStrings = SonataStrings(
         downloadNotifCompleteBody = { total -> "Скачано: $total / $total" },
         downloadNotifWaitingWifi = "Ожидание Wi-Fi…",
         downloadNotifWaitingNetwork = "Ожидание сети…",
-        removeFromCache = "Удалить из загрузок",
         playCollection = "Слушать",
         shufflePlay = "Перемешать",
         openAlbum = "Открыть альбом",
@@ -4453,15 +4320,12 @@ val RussianSonataStrings = SonataStrings(
         shareCardTitle = "Поделиться",
         copyLink = "Копировать ссылку",
         shareMore = "Ещё",
-        linkCopied = "Ссылка скопирована",
         audioPipelineCodec = "Кодек",
         audioPipelineBitrate = "Битрейт",
         audioPipelineSampleRate = "Частота",
         audioPipelineOutput = "Вывод",
         audioPipelineSource = "Источник",
-        audioPipelineMode = "Режим звука",
         audioPipelineBitTransparent = "Прямой вывод (без ресемплинга и DSP)",
-        openSignInPrompt = "Войти в YouTube Music",
         wifiOnlyDownloadBlocked = "Для загрузки требуется Wi-Fi (включён режим только по Wi-Fi)",
         alreadyDownloadedNamed = { title -> "Уже скачано: $title" },
         alreadyDownloadedShort = "Уже скачано",
@@ -4473,13 +4337,11 @@ val RussianSonataStrings = SonataStrings(
         allTracksAlreadyDownloaded = { count -> "Все $count треков уже скачаны" },
         allTracksAlreadyDownloadedShort = "Все треки уже скачаны",
         downloadingTracksCount = { count -> "Загрузка $count треков..." },
-        downloadedCountOfTotal = { saved, total -> "Скачано $saved из $total треков" },
         downloadsClearedStatus = "Загрузки очищены",
         removedFromCacheStatus = "Удалено из кэша",
         signingInYtmStatus = "Вход в YouTube Music...",
         signedInAsStatus = { name -> "Вход выполнен: $name" },
         signedInYtmStatus = "Выполнен вход в YouTube Music",
-        signInFailedStatus = { msg -> "Ошибка входа: $msg" },
         ytmSessionMissing = "Завершите вход в YouTube Music и повторите попытку.",
         ytmConfirmLogin = "Нажмите «Войти», чтобы использовать этот аккаунт в Sonata.",
         ytmSaveFailed = "Не удалось сохранить сеанс. Повторите попытку.",
@@ -4516,7 +4378,6 @@ val RussianSonataStrings = SonataStrings(
         pipelineSourceLocalMusic = "Локальная музыка",
         pipelineSourceAudioStream = "Аудиопоток",
         pipelineSourceIdle = "Ожидание",
-        pipelineDspBypassed = "Обход DSP",
         pipelineDspActive = "DSP активен",
         pipelineEqualizer = "Эквалайзер",
         pipelineLoudnessNorm = "Нормализация",
@@ -4557,32 +4418,14 @@ val RussianSonataStrings = SonataStrings(
         settingsSubtitle = "Звук, тема, кэш",
         searchSettingsPlaceholder = "Поиск настроек...",
         searchNoMatch = { q -> "Нет настроек по запросу «$q»" },
-        sectionAccount = "АККАУНТ",
         sectionAudioQuality = "КАЧЕСТВО ЗВУКА",
         sectionTheme = "ТЕМА",
         sectionLanguage = "ЯЗЫК",
         sectionGlassMotion = "СТЕКЛО И ДВИЖЕНИЕ",
         sectionPlayerCovers = "ПЛЕЕР И ОБЛОЖКИ",
-        catDownloads = "Загрузки",
         catPlayback = "Воспроизведение",
-        catContent = "Настройки контента",
-        catAppearance = "Внешний вид",
-        catPerformance = "Производительность",
-        catStorage = "Хранилище",
-        catYourData = "Ваши данные",
-        catMisc = "Прочее",
-        catAccountUpdates = "Аккаунт и обновления",
         streamingQuality = "Качество потока",
         downloadQuality = "Качество загрузки",
-        jioSaavnFallback = "Резерв JioSaavn 320 kbps",
-        jioSaavnFallbackDesc = "Использовать более высокий битрейт AAC при наличии",
-        playbackSummary = "Автопоток, скорость, пропуск тишины, таймер",
-        contentSummary = "Полки главной, недавние, настроения, видео",
-        performanceSummary = "120 Гц · Стекло и анимация",
-        storageSummary = "Лимиты кэша, очистка изображений",
-        yourDataSummary = "Резервное копирование и восстановление",
-        miscSummary = "Строка состояния, поведение плеера, статистика",
-        accountUpdatesSummary = "Сессия, проверка обновлений, версия",
         designTheme = "Тема оформления",
         colorAppearance = "Цветовой режим",
         appLanguage = "Язык",
@@ -4598,7 +4441,6 @@ val RussianSonataStrings = SonataStrings(
         themeModeSystem = "Система",
         themeModeLight = "Светлая",
         themeModeDark = "Тёмная",
-        themeModeAmoled = "AMOLED",
         liquidGlass = "Liquid Glass",
         liquidGlassDesc = "Кристально прозрачная стеклянная навигация и панели",
         liquidGlassApiHint = "Требуется Android 13+ (API 33)",
@@ -4615,7 +4457,6 @@ val RussianSonataStrings = SonataStrings(
         animatedArtworkCellular = "Анимация по мобильной сети",
         animatedArtworkCellularDesc = "Разрешить загрузку живых обложек без Wi-Fi",
         artworkTintedPages = "Оттенок обложки на страницах",
-        artworkTintedPagesDesc = "Добавлять мягкие оттенки альбома на экраны деталей",
         fullScreenDetailCover = "Полноширинная обложка деталей",
         fullScreenDetailCoverDesc = "Растягивать обложку альбома и плейлиста за верхнюю панель",
         showTotalDuration = "Общая длительность",
@@ -4663,7 +4504,6 @@ val RussianSonataStrings = SonataStrings(
         hdrQueueTransitions = "Очередь и воспроизведение",
         autoplayDesc = "Продолжать поток похожими треками после завершения очереди",
         crossfade = "Кроссфейд",
-        crossfadeSecondsOverlap = { sec -> "${sec} с наложение" },
         automixTitle = "Автомикс",
         automixDesc = "Умные переходы по битам и вокалу с локальными моделями ONNX",
         automixModelsLabel = "Модели ONNX для автомикса",
@@ -4674,7 +4514,6 @@ val RussianSonataStrings = SonataStrings(
         automixDeleteModels = "Удалить модели",
         automixModelsReleaseMissing = "Релиз моделей автомикса (automix-models-v1) ещё не опубликован на GitHub",
         automixModelsFallbackHint = "Пока модели ONNX не загружены, используется обычный кроссфейд",
-        durationLabel = "Длительность",
         skipSilenceDesc = "Сокращать тихие паузы во время воспроизведения",
         sleepTimerFadeOut = "Затухание таймера сна",
         sleepTimerFadeOutDesc = "Плавно снижать громкость перед остановкой по таймеру",
@@ -4712,12 +4551,6 @@ val RussianSonataStrings = SonataStrings(
         clearAudioCacheDesc = "Удалить кэшированные аудиосегменты и тексты песен",
         clearImageCache = "Очистить кэш обложек",
         clearImageCacheDesc = "Удалить кэшированные обложки из памяти и с диска",
-        hdrBackupRestore = "Резервная копия",
-        footerBackupRestore = "Резервная копия настроек — это JSON без cookie-файлов и учётных данных.",
-        exportBackup = "Экспортировать настройки",
-        exportBackupDesc = "Сохранить настройки и сдвиги текстов в JSON",
-        importBackup = "Импортировать настройки",
-        importBackupDesc = "Восстановить настройки из ранее сохранённого JSON",
         hdrPlayerSystem = "Плеер и система",
         hideStatusBarPlayer = "Скрывать строку состояния",
         hideStatusBarPlayerDesc = "Полноэкранный режим в окне «Сейчас играет»",
@@ -4778,13 +4611,19 @@ val RussianSonataStrings = SonataStrings(
         normModeReplayGainAlbumDesc = "Сохранять относительную громкость между треками в альбоме",
         normModeDynamic = "Динамическая (-14 LUFS)",
         normModeDynamicDesc = "Адаптивная RMS-нормализация в реальном времени (цель -14 LUFS)",
-        equalizerTitle = "5-полосный эквалайзер",
+        equalizerTitle = "10-полосный эквалайзер",
         eqPresetFlat = "Ровный",
+        eqPresetHarman = "Harman",
         eqPresetBassBoost = "Усиление баса",
+        eqPresetDeepSub = "Глубокий бас",
         eqPresetVocal = "Вокал",
         eqPresetAcoustic = "Акустика",
         eqPresetElectronic = "Электроника",
+        eqPresetRock = "Рок",
+        eqPresetClassical = "Классика",
         eqPresetLateNight = "Ночной режим",
+        eqPresetTrebleSparkle = "Чёткие верха",
+        eqPresetPodcast = "Подкаст",
         eqPresetCustom = "Свой",
         storageFreeOf = { free, total -> "Свободно $free из $total" },
     ),
@@ -4859,6 +4698,39 @@ val RussianSonataStrings = SonataStrings(
         eqDeviceLabelBluetoothAudio = "Bluetooth-аудио",
         eqDeviceLabelUsbAudio = "USB-аудио",
         eqDeviceLabelWiredHeadphones = "Проводные наушники",
+        eqStudioTitle = "Студийный эквалайзер",
+        eqOpenStudio = "Открыть студию EQ",
+        eqTabGraphic = "Графический",
+        eqTabParametric = "Параметрический",
+        eqTabToneStage = "Тон и сцена",
+        eqBypassAb = "A/B",
+        eqBypassed = "Обход",
+        eqActive = "Активен",
+        eqPreamp = "Предусиление",
+        eqAutoHeadroom = "Авто-запас",
+        eqSoftLimiter = "Мягкий лимитер",
+        eqReset = "Сброс",
+        eqImportAutoEq = "Импорт AutoEQ (.txt)",
+        eqImportAutoEqSuccess = "Профиль AutoEQ применён",
+        eqImportAutoEqError = "Не найдены корректные фильтры EqualizerAPO",
+        eqFilterType = "Фильтр",
+        eqFilterPeaking = "Пиковый (PK)",
+        eqFilterLowShelf = "Низкий шельф (LS)",
+        eqFilterHighShelf = "Высокий шельф (HS)",
+        eqFilterLowPass = "ФНЧ (LP)",
+        eqFilterHighPass = "ФВЧ (HP)",
+        eqFrequency = "Частота",
+        eqGain = "Усиление",
+        eqQualityQ = "Добротность Q",
+        eqBandEnabled = "Полоса включена",
+        eqBassTone = "Бас-шельф",
+        eqTrebleTone = "ВЧ-шельф",
+        eqStereoBalance = "Баланс Л / П",
+        eqStereoWidth = "Стереоширина",
+        eqHeadphoneCrossfeed = "Кроссфид для наушников",
+        eqBalanceLeft = "Левый",
+        eqBalanceCenter = "Центр",
+        eqBalanceRight = "Правый",
     ),
     smartSync = SmartSyncStrings(
         hdrSmartOfflineSync = "Умная офлайн-синхронизация",

@@ -20,20 +20,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -64,7 +60,6 @@ import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.SourcesStrings
 import dev.sonata.android.ui.i18n.sourcesStrings
-import dev.sonata.android.ui.rememberSafeTopInset
 import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import java.util.Locale
@@ -94,141 +89,7 @@ private val SourcesGroupShape = RoundedCornerShape(14.dp)
 private val SourcesSwitchGreen = Color(0xFF34C759)
 
 /**
- * Standalone full-screen Sources / Kaynaklar view wrapping [SourcesHubContent].
- */
-@Composable
-fun SourcesScreen(
-    settings: SonataSettingsState,
-    signedIn: Boolean,
-    localTrackCount: Int,
-    localPermissionGranted: Boolean,
-    servers: List<AndroidServerProfile>,
-    serverDiagnostics: Map<String, ServerDiagnosticState>,
-    onTogglePersonalOnlyMode: (Boolean) -> Unit,
-    onToggleJioSaavn: (Boolean) -> Unit,
-    onToggleAttributePersonalToYtm: (Boolean) -> Unit,
-    onToggleLocalMusic: (Boolean) -> Unit,
-    onRequestLocalPermission: () -> Unit,
-    onRescanLocalMusic: () -> Unit,
-    onProbeServerHealth: (String) -> Unit,
-    onRunServerSpeedTest: (String) -> Unit,
-    onOpenServers: (String?) -> Unit,
-    onBack: () -> Unit,
-    modifier: Modifier = Modifier,
-    localTracks: List<LocalAudioTrack> = emptyList(),
-    onPlayLocalTrack: (AndroidTrack, List<AndroidTrack>) -> Unit = { _, _ -> },
-    localAvailableFolders: List<String> = emptyList(),
-    onToggleExcludeNonMusic: (Boolean) -> Unit = {},
-    onToggleLocalMusicFolder: (String) -> Unit = {},
-    onAddLocalMusicFolder: () -> Unit = {},
-    onClearLocalMusicFolders: () -> Unit = {},
-    onRescanServer: (String) -> Unit = {},
-) {
-    val tokens = LocalLunariaColors.current
-    val statusTop = rememberSafeTopInset()
-    val src = remember(settings.appLanguage) { sourcesStrings(settings.appLanguage) }
-    val pageBg = if (tokens.isDark) BasicPalette.DarkBackground else BasicPalette.LightBackground
-    val cardBg = if (tokens.isDark) BasicPalette.DarkSurfaceVariant else BasicPalette.LightSurfaceVariant
-    val dividerColor = if (tokens.isDark) BasicPalette.DarkOutline else BasicPalette.LightOutline
-    val primaryText = if (tokens.isDark) Color.White else BasicPalette.NeutralInk
-    val secondaryText = if (tokens.isDark) BasicPalette.DarkOnSurfaceVariant else BasicPalette.LightOnSurfaceVariant
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(pageBg)
-            .padding(top = statusTop)
-            .navigationBarsPadding(),
-        contentAlignment = Alignment.TopCenter,
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 680.dp)
-                .fillMaxSize(),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(cardBg)
-                        .clickable(onClick = onBack),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = SonataIcons.ChevronLeft,
-                        contentDescription = null,
-                        tint = primaryText,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = src.sourcesTitle,
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                        color = primaryText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = src.sourcesSubtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = secondaryText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp)
-                    .padding(top = 4.dp, bottom = 32.dp),
-            ) {
-                SourcesHubContent(
-                    settings = settings,
-                    signedIn = signedIn,
-                    localTrackCount = localTrackCount,
-                    localPermissionGranted = localPermissionGranted,
-                    servers = servers,
-                    serverDiagnostics = serverDiagnostics,
-                    cardBg = cardBg,
-                    dividerColor = dividerColor,
-                    primaryText = primaryText,
-                    secondaryText = secondaryText,
-                    onTogglePersonalOnlyMode = onTogglePersonalOnlyMode,
-                    onToggleJioSaavn = onToggleJioSaavn,
-                    onToggleAttributePersonalToYtm = onToggleAttributePersonalToYtm,
-                    onToggleLocalMusic = onToggleLocalMusic,
-                    onRequestLocalPermission = onRequestLocalPermission,
-                    onRescanLocalMusic = onRescanLocalMusic,
-                    onProbeServerHealth = onProbeServerHealth,
-                    onRunServerSpeedTest = onRunServerSpeedTest,
-                    onOpenServers = onOpenServers,
-                    localTracks = localTracks,
-                    onPlayLocalTrack = onPlayLocalTrack,
-                    localAvailableFolders = localAvailableFolders,
-                    onToggleExcludeNonMusic = onToggleExcludeNonMusic,
-                    onToggleLocalMusicFolder = onToggleLocalMusicFolder,
-                    onAddLocalMusicFolder = onAddLocalMusicFolder,
-                    onClearLocalMusicFolders = onClearLocalMusicFolders,
-                    onRescanServer = onRescanServer,
-                )
-            }
-        }
-    }
-}
-
-/**
- * Reusable inset-grouped Sources / Kaynaklar content embedded inside Settings or [SourcesScreen].
+ * Reusable inset-grouped Sources / Kaynaklar content embedded inside Settings.
  */
 @Composable
 fun SourcesHubContent(

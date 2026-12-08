@@ -20,7 +20,7 @@ impl BackendEngine {
         let dirs = self.config.effective_local_music_dirs();
         self.local_scanning = true;
         self.revisions.local = self.revisions.local.wrapping_add(1);
-        let s = sonata_runtime::i18n::strings(self.ytm_language);
+        let s = sonata_runtime::i18n::strings(self.config.language);
         self.status_line = s.scanning_local_folders.to_string();
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {

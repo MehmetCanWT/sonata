@@ -42,6 +42,7 @@ import dev.sonata.android.data.SonataDownloadManager
 import dev.sonata.android.data.SonataEngineGateway
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.SonataSettingsState
+import dev.sonata.android.data.toEqualizerState
 import dev.sonata.android.data.formatMeasuredAudioBadge
 import dev.sonata.android.data.isPersonalTrackId
 import dev.sonata.android.data.mergeStreamBadgeWithMeasurement
@@ -58,7 +59,9 @@ import dev.sonata.android.playback.RecoveryBudget
 import dev.sonata.android.playback.ScrobbleAndStatsTracker
 import dev.sonata.android.playback.StreamSwapPlayer
 import dev.sonata.android.playback.performAtomicStreamSwap
+import dev.sonata.android.playback.sanitizeRepeatMode
 import dev.sonata.android.ui.i18n.SonataStrings
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -171,7 +174,8 @@ internal class PlaybackQueueController(
         maxEntries = MAX_STREAM_CACHE_ENTRIES,
         ttlMs = STREAM_CACHE_TTL_MS,
     )
-    private val inFlightPrefetch = ConcurrentHashMap.newKeySet<String>()
+    private val inFlightStreamResolutions = ConcurrentHashMap<String, CompletableDeferred<AndroidResolvedStream?>>()
+    @Volatile private var currentOutgoingResolvedStream: Pair<String, AndroidResolvedStream>? = null
     internal val baseStreamBadges = ConcurrentHashMap<String, String>()
     internal val activeCacheKeysByTrackId = ConcurrentHashMap<String, String>()
 
@@ -355,6 +359,7 @@ internal class PlaybackQueueController(
             previous.skipSilenceEnabled != prefsState.skipSilenceEnabled ||
             previous.eqEnabled != prefsState.eqEnabled ||
             previous.eqBandsDb != prefsState.eqBandsDb ||
+            previous.eqStateJson != prefsState.eqStateJson ||
             previous.normalizationMode != prefsState.normalizationMode ||
             previous.gaplessEnabled != prefsState.gaplessEnabled ||
             previous.crossfadeEnabled != prefsState.crossfadeEnabled ||
@@ -385,14 +390,27 @@ internal class PlaybackQueueController(
         }
     }
 
+    private fun effectiveTransitionConfig(state: SonataSettingsState): Pair<Boolean, Int> {
+        val rawCrossfade = if (state.crossfadeEnabled) clampCrossfadeSeconds(state.crossfadeSeconds) else 0
+        val effectiveSeconds = if (rawCrossfade > 0) {
+            rawCrossfade
+        } else if (state.automixEnabled) {
+            AndroidAutomixEngine.DEFAULT_AUTOMIX_OVERLAP_SECS
+        } else {
+            0
+        }
+        val enabled = effectiveSeconds > 0 && !videoModeEnabledProvider()
+        return enabled to effectiveSeconds
+    }
+
     fun applyAudioSettings(state: SonataSettingsState) {
         PlaybackAudioBridge.applyPlaybackSpeed(state.playbackSpeed)
         PlaybackAudioBridge.applySkipSilence(state.skipSilenceEnabled)
-        PlaybackAudioBridge.applyEqualizer(state.eqEnabled, state.eqBandsDb)
+        PlaybackAudioBridge.applyEqualizer(state.toEqualizerState())
         PlaybackAudioBridge.applyNormalizationMode(state.normalizationMode)
         PlaybackAudioBridge.applyGapless(state.gaplessEnabled)
-        val effectiveCrossfade = state.crossfadeEnabled && !videoModeEnabledProvider()
-        PlaybackAudioBridge.applyCrossfade(effectiveCrossfade, state.crossfadeSeconds)
+        val (effectiveCrossfade, effectiveSeconds) = effectiveTransitionConfig(state)
+        PlaybackAudioBridge.applyCrossfade(effectiveCrossfade, effectiveSeconds)
         PlaybackAudioBridge.stopMusicOnClose = state.stopMusicOnClose
     }
 
@@ -815,6 +833,20 @@ internal class PlaybackQueueController(
         }
         PlaybackQueueBridge.canSkipNext = { _playbackState.value.hasNext }
         PlaybackQueueBridge.canSkipPrevious = { _playbackState.value.hasPrevious(playbackClock.positionMs) }
+        PlaybackQueueBridge.currentRepeatMode = { _playbackState.value.repeatMode }
+        PlaybackQueueBridge.isSleepAtEndOfTrack = { sleepAtEndOfTrack }
+        PlaybackQueueBridge.onRepeatModeChangedExternally = { mode ->
+            val sanitized = sanitizeRepeatMode(mode)
+            scope.launch(mainDispatcher) {
+                if (_playbackState.value.repeatMode != sanitized) {
+                    _playbackState.update { it.copy(repeatMode = sanitized) }
+                }
+                if (preferences.state.value.repeatMode != sanitized) {
+                    preferences.update { it.copy(repeatMode = sanitized) }
+                }
+                stageCrossfadeNextIfEligible()
+            }
+        }
         PlaybackQueueBridge.shouldAutoAdvanceOnEnd = {
             val state = _playbackState.value
             val hasPlayableNext = PlaybackEligibility.resolveNextIndex(
@@ -822,6 +854,7 @@ internal class PlaybackQueueController(
                 queueIndex = state.queueIndex,
                 repeatMode = state.repeatMode,
                 shuffleEnabled = state.shuffleEnabled,
+                isAutoAdvance = true,
             ) != null
             PlaybackEligibility.shouldAutoAdvanceOnEnd(
                 hasNext = hasPlayableNext,
@@ -1002,8 +1035,14 @@ internal class PlaybackQueueController(
                     if (lyricsFetchedForTrackId != activeId || durationShifted) {
                         fetchLyricsInBackground(trackWithDuration)
                     }
+                    val transitionsEnabled = effectiveTransitionConfig(preferences.state.value).first
+                    if (readyDurationMs > 0L && transitionsEnabled && (crossfadeStagedTargetKey == null || durationShifted)) {
+                        stageCrossfadeNextIfEligible()
+                    }
                 }
-                if (playbackState == Player.STATE_ENDED && ctrl.repeatMode != Player.REPEAT_MODE_ONE) {
+                if (playbackState == Player.STATE_ENDED &&
+                    (sleepAtEndOfTrack || _playbackState.value.repeatMode != Player.REPEAT_MODE_ONE)
+                ) {
                     onTrackEnded(playbackGeneration.current)
                 }
             }
@@ -1219,6 +1258,39 @@ internal class PlaybackQueueController(
         speculativePrefetchJob?.cancel()
     }
 
+    private suspend fun resolveOrAwaitTrackStream(
+        engine: SonataEngineGateway,
+        track: AndroidTrack,
+    ): AndroidResolvedStream? {
+        getCachedStream(track.id)?.let { return it }
+        if (isPersonalTrackId(track.id)) return null
+        val newDeferred = CompletableDeferred<AndroidResolvedStream?>()
+        val existing = inFlightStreamResolutions.putIfAbsent(track.id, newDeferred)
+        if (existing != null) {
+            return existing.await()
+        }
+        return try {
+            val resolved = if (track.id.startsWith("jiosaavn:")) {
+                runSuspendCatching {
+                    val js = engine.resolveJiosaavnById(track.id) ?: error("JioSaavn stream unavailable")
+                    AndroidResolvedStream(url = js.url, badge = js.badge, headers = emptyList())
+                }.getOrNull()
+            } else {
+                runSuspendCatching { engine.resolveStream(track) }.getOrNull()
+            }
+            if (resolved != null) {
+                putCachedStream(track.id, resolved)
+            }
+            newDeferred.complete(resolved)
+            resolved
+        } catch (t: Throwable) {
+            newDeferred.complete(null)
+            throw t
+        } finally {
+            inFlightStreamResolutions.remove(track.id, newDeferred)
+        }
+    }
+
     private suspend fun resolvePrefetchList(
         engine: SonataEngineGateway,
         candidates: List<AndroidTrack>,
@@ -1227,28 +1299,23 @@ internal class PlaybackQueueController(
         for (track in candidates) {
             kotlin.coroutines.coroutineContext.ensureActive()
             if (expectedGeneration != null && !playbackGeneration.isCurrent(expectedGeneration)) return
-            if (isPersonalTrackId(track.id) || getCachedStream(track.id) != null || !inFlightPrefetch.add(track.id)) continue
-            try {
-                runSuspendCatching { engine.resolveStream(track) }
-                    .onSuccess { stream ->
-                        putCachedStream(track.id, stream)
-                        val itagMatch = ITAG_REGEX.find(stream.url)?.groupValues?.getOrNull(1) ?: "local"
-                        Log.i(
-                            "SonataStream",
-                            "prefetched track=${track.id} title=\"${track.title}\" itag=$itagMatch badge=\"${stream.badge}\"",
-                        )
-                        val generationStillValid = expectedGeneration == null || playbackGeneration.isCurrent(expectedGeneration)
-                        if (generationStillValid &&
-                            _playbackState.value.activeTrack?.id == track.id &&
-                            !_playbackState.value.isPlaying
-                        ) {
-                            setBaseStreamBadge(track.id, stream.badge)
-                            saveActiveTrackToPrefs(track, stream.badge)
-                            _playbackState.update { it.copy(streamBadge = stream.badge) }
-                        }
-                    }
-            } finally {
-                inFlightPrefetch.remove(track.id)
+            if (isPersonalTrackId(track.id) || getCachedStream(track.id) != null) continue
+            val stream = resolveOrAwaitTrackStream(engine, track)
+            if (stream != null) {
+                val itagMatch = ITAG_REGEX.find(stream.url)?.groupValues?.getOrNull(1) ?: "local"
+                Log.i(
+                    "SonataStream",
+                    "prefetched track=${track.id} title=\"${track.title}\" itag=$itagMatch badge=\"${stream.badge}\"",
+                )
+                val generationStillValid = expectedGeneration == null || playbackGeneration.isCurrent(expectedGeneration)
+                if (generationStillValid &&
+                    _playbackState.value.activeTrack?.id == track.id &&
+                    !_playbackState.value.isPlaying
+                ) {
+                    setBaseStreamBadge(track.id, stream.badge)
+                    saveActiveTrackToPrefs(track, stream.badge)
+                    _playbackState.update { it.copy(streamBadge = stream.badge) }
+                }
             }
             stageCrossfadeNextIfEligible()
         }
@@ -1359,10 +1426,8 @@ internal class PlaybackQueueController(
         )
         if (videoModeEnabledProvider()) {
             PlaybackAudioBridge.setVideoModePlayback(false)
-            PlaybackAudioBridge.applyCrossfade(
-                preferences.state.value.crossfadeEnabled,
-                preferences.state.value.crossfadeSeconds,
-            )
+            val (enabled, secs) = effectiveTransitionConfig(preferences.state.value)
+            PlaybackAudioBridge.applyCrossfade(enabled, secs)
         }
         onClearVideoState()
 
@@ -1544,6 +1609,7 @@ internal class PlaybackQueueController(
                 lyricsFetchedForTrackId = null
                 if ((track.durationSecs ?: 0uL) > 0uL) fetchLyricsInBackground(track, generation)
 
+                currentOutgoingResolvedStream = null
                 val offlineItem = buildOfflineMediaItem(track, offlineUri)
                 withContext(mainDispatcher) {
                     if (!isActive || !isGenerationActive(generation, track.id)) return@withContext
@@ -1620,6 +1686,7 @@ internal class PlaybackQueueController(
             streamResult
                 .onSuccess { stream ->
                     if (!isActive || !isGenerationActive(generation, effectiveTrack.id)) return@onSuccess
+                    currentOutgoingResolvedStream = effectiveTrack.id to stream
                     val itag = ITAG_REGEX.find(stream.url)?.groupValues?.getOrNull(1) ?: "unknown"
                     Log.i(
                         "SonataStream",
@@ -1660,6 +1727,7 @@ internal class PlaybackQueueController(
                         queue = effectiveQueue,
                         currentIndex = updatedIndex,
                         lookaheadCount = 2,
+                        repeatMode = _playbackState.value.repeatMode,
                     )
                     if (upcoming.isNotEmpty()) {
                         prefetchStreams(
@@ -2224,6 +2292,7 @@ internal class PlaybackQueueController(
             queueIndex = activeIdx,
             repeatMode = state.repeatMode,
             shuffleEnabled = state.shuffleEnabled,
+            isAutoAdvance = false,
         )
         if (nextIndex != null && nextIndex in activeQueue.indices) {
             playTrack(
@@ -2232,7 +2301,11 @@ internal class PlaybackQueueController(
                 preserveOrder = true,
                 explicitQueueIndex = nextIndex,
             )
-        } else if (!personalOnly && preferences.state.value.autoplayEnabled && state.activeTrack != null) {
+        } else if (!personalOnly &&
+            preferences.state.value.autoplayEnabled &&
+            state.repeatMode == Player.REPEAT_MODE_OFF &&
+            state.activeTrack != null
+        ) {
             triggerEndlessContinuation(state, playbackGeneration.current, stopWhenEmpty = false)
         }
     }
@@ -2311,10 +2384,15 @@ internal class PlaybackQueueController(
             queueIndex = activeIdx,
             repeatMode = state.repeatMode,
             shuffleEnabled = state.shuffleEnabled,
+            isAutoAdvance = true,
         ) != null
         if (hasPlayableNext) {
             nextTrack()
-        } else if (!personalOnly && preferences.state.value.autoplayEnabled && state.activeTrack != null) {
+        } else if (!personalOnly &&
+            preferences.state.value.autoplayEnabled &&
+            state.repeatMode == Player.REPEAT_MODE_OFF &&
+            state.activeTrack != null
+        ) {
             triggerEndlessContinuation(state, endedGeneration, stopWhenEmpty = true)
         } else {
             cancelCrossfadeJobsAndAudio()
@@ -2329,10 +2407,9 @@ internal class PlaybackQueueController(
         val currentSettings = preferences.state.value
         val state = _playbackState.value
         val activeTrack = state.activeTrack
+        val (transitionsEnabled, _) = effectiveTransitionConfig(currentSettings)
         if (isRemoteConnectActive() ||
-            !currentSettings.crossfadeEnabled ||
-            clampCrossfadeSeconds(currentSettings.crossfadeSeconds) <= 0 ||
-            videoModeEnabledProvider() ||
+            !transitionsEnabled ||
             state.repeatMode == Player.REPEAT_MODE_ONE ||
             activeTrack == null ||
             sleepAtEndOfTrack
@@ -2359,6 +2436,7 @@ internal class PlaybackQueueController(
             queueIndex = activeIdx,
             repeatMode = state.repeatMode,
             shuffleEnabled = state.shuffleEnabled,
+            isAutoAdvance = true,
         )
         if (resolvedIdx != null && resolvedIdx in activeQueue.indices) {
             nextIndex = resolvedIdx
@@ -2381,7 +2459,10 @@ internal class PlaybackQueueController(
             }
         }
 
-        if (nextTrack == null || (personalOnly && !isPersonalTrackId(nextTrack.id))) {
+        if (nextTrack == null ||
+            (nextTrack.id == activeTrack.id && activeQueue.size <= 1) ||
+            (personalOnly && !isPersonalTrackId(nextTrack.id))
+        ) {
             crossfadeStageJob?.cancel()
             crossfadeStageJob = null
             crossfadeStagedTargetKey = null
@@ -2443,7 +2524,7 @@ internal class PlaybackQueueController(
                 val offlineItem = buildOfflineMediaItem(targetTrack, offlineUri)
                 stageResolvedCrossfadeTarget(
                     generation, readyKey, activeTrack, targetTrack, offlineItem,
-                    offlineUri, outgoingIndex, targetIndex, currentSnapshot, settingsSnapshot, videoActive,
+                    offlineUri, null, outgoingIndex, targetIndex, currentSnapshot, settingsSnapshot, videoActive,
                 )
                 return@launch
             }
@@ -2459,7 +2540,7 @@ internal class PlaybackQueueController(
                 val item = buildMediaItem(targetTrack, smbStream)
                 stageResolvedCrossfadeTarget(
                     generation, readyKey, activeTrack, targetTrack, item,
-                    null, outgoingIndex, targetIndex, currentSnapshot, settingsSnapshot, videoActive,
+                    null, smbStream, outgoingIndex, targetIndex, currentSnapshot, settingsSnapshot, videoActive,
                 )
                 return@launch
             }
@@ -2469,47 +2550,18 @@ internal class PlaybackQueueController(
                 val item = buildMediaItem(targetTrack, cached)
                 stageResolvedCrossfadeTarget(
                     generation, readyKey, activeTrack, targetTrack, item,
-                    null, outgoingIndex, targetIndex, currentSnapshot, settingsSnapshot, videoActive,
+                    null, cached, outgoingIndex, targetIndex, currentSnapshot, settingsSnapshot, videoActive,
                 )
                 return@launch
             }
-            val remainingEstimateMs = (playbackClock.durationMs - playbackClock.positionMs).coerceAtLeast(0L)
-            if (playbackClock.positionMs < 1_500L && (playbackClock.durationMs <= 0L || remainingEstimateMs > 20_000L)) {
-                delay(1_500L)
-            }
-            if (!isActive || !playbackGeneration.isCurrent(generation)) return@launch
-            val afterWaitCached = getCachedStream(targetTrack.id)
-            if (afterWaitCached != null) {
-                val item = buildMediaItem(targetTrack, afterWaitCached)
+            val engine = engineProvider() ?: return@launch
+            val resolved = resolveOrAwaitTrackStream(engine, targetTrack)
+            if (resolved != null && isActive && playbackGeneration.isCurrent(generation)) {
+                val item = buildMediaItem(targetTrack, resolved)
                 stageResolvedCrossfadeTarget(
                     generation, readyKey, activeTrack, targetTrack, item,
-                    null, outgoingIndex, targetIndex, currentSnapshot, settingsSnapshot, videoActive,
+                    null, resolved, outgoingIndex, targetIndex, currentSnapshot, settingsSnapshot, videoActive,
                 )
-                return@launch
-            }
-            if (!inFlightPrefetch.add(targetTrack.id)) return@launch
-            try {
-                val engine = engineProvider() ?: return@launch
-                val resolved = if (targetTrack.id.startsWith("jiosaavn:")) {
-                    runSuspendCatching {
-                        val js = engine.resolveJiosaavnById(targetTrack.id) ?: error("JioSaavn stream unavailable")
-                        AndroidResolvedStream(url = js.url, badge = js.badge, headers = emptyList())
-                    }.getOrNull()
-                } else {
-                    runSuspendCatching { engine.resolveStream(targetTrack) }.getOrNull()
-                }
-                if (resolved != null) {
-                    putCachedStream(targetTrack.id, resolved)
-                    if (isActive && playbackGeneration.isCurrent(generation)) {
-                        val item = buildMediaItem(targetTrack, resolved)
-                        stageResolvedCrossfadeTarget(
-                            generation, readyKey, activeTrack, targetTrack, item,
-                            null, outgoingIndex, targetIndex, currentSnapshot, settingsSnapshot, videoActive,
-                        )
-                    }
-                }
-            } finally {
-                inFlightPrefetch.remove(targetTrack.id)
             }
         }
     }
@@ -2521,6 +2573,7 @@ internal class PlaybackQueueController(
         incomingTrack: AndroidTrack,
         incomingItem: MediaItem,
         incomingLocalUri: String?,
+        incomingStream: AndroidResolvedStream?,
         outgoingIndex: Int,
         incomingIndex: Int?,
         uiSnapshot: PlaybackUiState,
@@ -2542,17 +2595,28 @@ internal class PlaybackQueueController(
         }
         val engine = engineProvider() ?: return
         val outgoingLocalUri = downloadManager.localUriFor(outgoingTrack.id) ?: resolveLocalContentUri(outgoingTrack.id)
+        val outgoingStream = if (outgoingLocalUri == null) {
+            currentOutgoingResolvedStream?.takeIf { it.first == outgoingTrack.id }?.second
+                ?: getCachedStream(outgoingTrack.id)
+        } else {
+            null
+        }
         val outgoingDurationSecs = playbackClock.durationMs
             .takeIf { it > 0L }
             ?.let { it.toDouble() / 1_000.0 }
             ?: outgoingTrack.durationSecs?.toDouble()
             ?: 0.0
         val incomingDurationSecs = incomingTrack.durationSecs?.toDouble()
+        val configuredCrossfade = if (settingsSnapshot.crossfadeEnabled) {
+            clampCrossfadeSeconds(settingsSnapshot.crossfadeSeconds)
+        } else {
+            0
+        }
 
         val plan = AndroidAutomixEngine(engine).planTransition(
             context = application,
             automixEnabled = true,
-            configuredCrossfadeSecs = clampCrossfadeSeconds(settingsSnapshot.crossfadeSeconds),
+            configuredCrossfadeSecs = configuredCrossfade,
             videoMode = videoMode,
             audioExclusive = false,
             repeatMode = uiSnapshot.repeatMode,
@@ -2567,8 +2631,16 @@ internal class PlaybackQueueController(
             incomingLocalUri = incomingLocalUri?.let(Uri::parse),
             outgoingLocalPath = outgoingLocalUri,
             incomingLocalPath = incomingLocalUri,
+            outgoingStreamUrl = outgoingStream?.url,
+            incomingStreamUrl = incomingStream?.url,
+            outgoingHeaders = outgoingStream?.headers?.associate { it.name to it.value }.orEmpty(),
+            incomingHeaders = incomingStream?.headers?.associate { it.name to it.value }.orEmpty(),
         )
         if (!playbackGeneration.isCurrent(generation)) return
+        if (plan.kind == AndroidAutomixEngine.KIND_BYPASS && plan.reason == AndroidAutomixEngine.REASON_AWAITING_DURATION) {
+            crossfadeStagedTargetKey = null
+            return
+        }
         crossfadeStagedTargetKey = readyKey
         when (plan.kind) {
             AndroidAutomixEngine.KIND_BEAT_ALIGNED_CROSSFADE,
@@ -2629,6 +2701,7 @@ internal class PlaybackQueueController(
                 queueIndex = currentIdx,
                 repeatMode = state.repeatMode,
                 shuffleEnabled = state.shuffleEnabled,
+                isAutoAdvance = true,
             )
             var committedQueue = activeQueue
             var committedIndex = when {
@@ -2753,6 +2826,7 @@ internal class PlaybackQueueController(
                     queue = committedQueue,
                     currentIndex = committedIndex,
                     lookaheadCount = 2,
+                    repeatMode = _playbackState.value.repeatMode,
                 )
                 if (upcoming.isNotEmpty()) {
                     prefetchStreams(
@@ -2777,6 +2851,14 @@ internal class PlaybackQueueController(
         _playbackState.update { it.copy(repeatMode = next) }
         preferences.update { it.copy(repeatMode = next) }
         stageCrossfadeNextIfEligible()
+        val s = stringsProvider()
+        statusEmitter(
+            when (next) {
+                Player.REPEAT_MODE_ALL -> s.repeatAll
+                Player.REPEAT_MODE_ONE -> s.repeatOne
+                else -> s.repeatOff
+            },
+        )
     }
 
     fun toggleShuffle() {
@@ -2874,17 +2956,20 @@ internal class PlaybackQueueController(
         if (minutes == null) {
             sleepAtEndOfTrack = false
             _sleepTimerRemainingMinutes.value = null
+            PlaybackAudioBridge.syncSingleItemRepeatMode()
             stageCrossfadeNextIfEligible()
             return
         }
         if (minutes <= 0) {
             sleepAtEndOfTrack = true
             _sleepTimerRemainingMinutes.value = 0
+            PlaybackAudioBridge.syncSingleItemRepeatMode()
             stageCrossfadeNextIfEligible()
             return
         }
         sleepAtEndOfTrack = false
         _sleepTimerRemainingMinutes.value = minutes
+        PlaybackAudioBridge.syncSingleItemRepeatMode()
         stageCrossfadeNextIfEligible()
         sleepTimerJob = scope.launch {
             var pausedByTimer = false

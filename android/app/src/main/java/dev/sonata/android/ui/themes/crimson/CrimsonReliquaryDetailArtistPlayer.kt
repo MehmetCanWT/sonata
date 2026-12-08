@@ -1777,7 +1777,11 @@ internal fun CrimsonNowPlayingScreen(
                                     IconButton(onClick = onToggleRepeat) {
                                         Icon(
                                             imageVector = if (playbackState.repeatMode == Player.REPEAT_MODE_ONE) SonataIcons.RepeatOne else SonataIcons.Repeat,
-                                            contentDescription = strings.repeatAll,
+                                            contentDescription = when (playbackState.repeatMode) {
+                                                Player.REPEAT_MODE_ALL -> strings.repeatAll
+                                                Player.REPEAT_MODE_ONE -> strings.repeatOne
+                                                else -> strings.repeatOff
+                                            },
                                             tint = if (playbackState.repeatMode != Player.REPEAT_MODE_OFF) crimsonAccent else Color.White.copy(alpha = 0.72f),
                                             modifier = Modifier.size(20.dp),
                                         )
@@ -2191,7 +2195,11 @@ private fun CrimsonNowPlayingControls(
                     IconButton(onClick = onToggleRepeat) {
                         Icon(
                             imageVector = if (playbackState.repeatMode == Player.REPEAT_MODE_ONE) SonataIcons.RepeatOne else SonataIcons.Repeat,
-                            contentDescription = strings.repeatAll,
+                            contentDescription = when (playbackState.repeatMode) {
+                                Player.REPEAT_MODE_ALL -> strings.repeatAll
+                                Player.REPEAT_MODE_ONE -> strings.repeatOne
+                                else -> strings.repeatOff
+                            },
                             tint = if (playbackState.repeatMode != Player.REPEAT_MODE_OFF) crimson else Color.White.copy(alpha = 0.72f),
                             modifier = Modifier.size(20.dp),
                         )

@@ -43,8 +43,6 @@ pub struct DesktopSettings {
     pub theme_mode: ThemeModePref,
     pub adaptive_art_color: bool,
     pub show_queue_panel: bool,
-    pub show_lyrics_panel: bool,
-    pub double_click_to_play: bool,
     #[serde(default)]
     pub pinned_collections: Vec<PinnedCollection>,
 }
@@ -56,8 +54,6 @@ impl Default for DesktopSettings {
             theme_mode: ThemeModePref::Dark,
             adaptive_art_color: true,
             show_queue_panel: true,
-            show_lyrics_panel: false,
-            double_click_to_play: false,
             pinned_collections: Vec::new(),
         }
     }
@@ -163,7 +159,6 @@ mod tests {
         assert_eq!(settings.theme_mode, ThemeModePref::Dark);
         assert!(settings.adaptive_art_color);
         assert!(settings.show_queue_panel);
-        assert!(!settings.show_lyrics_panel);
     }
 
     #[test]
@@ -196,8 +191,6 @@ mod tests {
         assert_eq!(parsed.theme_mode, ThemeModePref::Light);
         assert!(!parsed.adaptive_art_color);
         assert!(!parsed.show_queue_panel);
-        assert!(parsed.show_lyrics_panel);
-        assert!(parsed.double_click_to_play);
     }
 
     #[test]

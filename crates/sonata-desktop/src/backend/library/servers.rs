@@ -53,7 +53,7 @@ impl BackendEngine {
         self.server_speed_testing.insert(server_id.clone());
         self.revisions.servers = self.revisions.servers.wrapping_add(1);
         self.status_line =
-            sonata_runtime::i18n::fmt_speed_test_for(self.ytm_language, &profile.name);
+            sonata_runtime::i18n::fmt_speed_test_for(self.config.language, &profile.name);
         let client = self.server_client.clone();
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
@@ -80,7 +80,7 @@ impl BackendEngine {
         self.server_test_result = None;
         self.revisions.servers = self.revisions.servers.wrapping_add(1);
         let int_tx = self.int_tx.clone();
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         tokio::spawn(async move {
             let mut profile = build_server_profile(
                 None,
@@ -121,22 +121,28 @@ impl BackendEngine {
         allow_insecure_lan_http: bool,
     ) {
         let int_tx = self.int_tx.clone();
-        let lang = self.ytm_language;
+        let lang = self.config.language;
+        let existing = id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|eid| self.server_profiles.iter().find(|p| p.id == eid));
+        let mut profile = build_saved_server_profile(
+            existing,
+            id.as_deref(),
+            &name,
+            kind,
+            &base_url,
+            username,
+            password,
+            api_key,
+            bearer_token,
+            share,
+            domain,
+            local_mount_path,
+            allow_insecure_lan_http,
+        );
         tokio::spawn(async move {
-            let mut profile = build_server_profile(
-                id.as_deref(),
-                &name,
-                kind,
-                &base_url,
-                username,
-                password,
-                api_key,
-                bearer_token,
-                share,
-                domain,
-                local_mount_path,
-                allow_insecure_lan_http,
-            );
             if let Err(err) = validate_server_transport(&profile).await {
                 let _ = int_tx.send(InternalEvent::ServerTested {
                     server_id: None,
@@ -192,7 +198,7 @@ impl BackendEngine {
             let _ =
                 tokio::task::spawn_blocking(move || save_server_profiles(&paths, &profiles)).await;
         });
-        let s = sonata_runtime::i18n::strings(self.ytm_language);
+        let s = sonata_runtime::i18n::strings(self.config.language);
         self.status_line = s.removed_server_profile.to_string();
     }
 
@@ -403,6 +409,70 @@ fn build_server_profile(
     profile.domain = opt(domain);
     profile.local_mount_path = local_mount_path.filter(|p| !p.as_os_str().is_empty());
     profile.allow_insecure_lan_http = allow_insecure_lan_http;
+    profile
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::backend) fn build_saved_server_profile(
+    existing: Option<&ServerProfile>,
+    existing_id: Option<&str>,
+    name: &str,
+    kind: ServerKind,
+    base_url: &str,
+    username: Option<String>,
+    password: Option<String>,
+    api_key: Option<String>,
+    bearer_token: Option<String>,
+    share: Option<String>,
+    domain: Option<String>,
+    local_mount_path: Option<PathBuf>,
+    allow_insecure_lan_http: bool,
+) -> ServerProfile {
+    let mut profile = build_server_profile(
+        existing_id,
+        name,
+        kind,
+        base_url,
+        username,
+        password,
+        api_key,
+        bearer_token,
+        share,
+        domain,
+        local_mount_path,
+        allow_insecure_lan_http,
+    );
+    if let Some(prev) = existing {
+        profile.enabled = prev.enabled;
+        if profile.domain.is_none() {
+            profile.domain = prev.domain.clone();
+        }
+        if profile.local_mount_path.is_none() {
+            profile.local_mount_path = prev.local_mount_path.clone();
+        }
+        if prev.kind == profile.kind && prev.normalized_base_url() == profile.normalized_base_url()
+        {
+            let no_new_secret = profile.password.is_none()
+                && profile.api_key.is_none()
+                && profile.bearer_token.is_none();
+            if profile.password.is_none() {
+                profile.password = prev.password.clone();
+            }
+            if profile.api_key.is_none() {
+                profile.api_key = prev.api_key.clone();
+            }
+            if profile.bearer_token.is_none() {
+                profile.bearer_token = prev.bearer_token.clone();
+            }
+            if profile.share.is_none() {
+                profile.share = prev.share.clone();
+            }
+            if no_new_secret {
+                profile.access_token = prev.access_token.clone();
+                profile.user_id = prev.user_id.clone();
+            }
+        }
+    }
     profile
 }
 

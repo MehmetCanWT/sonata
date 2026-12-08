@@ -82,7 +82,6 @@ import dev.sonata.android.ui.ROW_ART_PX
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.i18n.LocalSonataStrings
-import dev.sonata.android.ui.lyrics.EnhancedLyricsPanel
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.sonataThemeAccent
 import dev.sonata.android.ui.theme.LocalLunariaColors
@@ -90,41 +89,6 @@ import uniffi.sonata_android.AndroidLyricLine
 import uniffi.sonata_android.AndroidTrack
 import uniffi.sonata_android.AndroidUpdateInfo
 import kotlin.math.roundToInt
-
-@Composable
-internal fun NowPlayingLyricsPanel(
-    lyrics: List<AndroidLyricLine>,
-    lyricsLoading: Boolean,
-    clockMs: State<Long>,
-    clock: PlaybackClockState,
-    onSeekTo: (Long) -> Unit,
-    fontFamily: FontFamily = FontFamily.Default,
-    onOpenSourceInfo: (() -> Unit)? = null,
-    onLongPressLine: ((Int) -> Unit)? = null,
-) {
-    val extras = LocalNowPlayingExtras.current
-    EnhancedLyricsPanel(
-        trackId = extras.trackId,
-        lyrics = lyrics,
-        lyricsLoading = lyricsLoading,
-        clockMs = clockMs,
-        clock = clock,
-        lyricsBlurEnabled = extras.settings.lyricsBlurEnabled,
-        translationEnabled = extras.settings.lyricsTranslationEnabled,
-        translationLang = extras.settings.lyricsTranslationLang,
-        romanizationEnabled = extras.settings.lyricsRomanizationEnabled,
-        offsetMs = extras.settings.lyricsOffsetMs + extras.trackLyricOffsetMs,
-        sourceLabel = extras.activeLyricsSource,
-        onToggleTranslation = extras.onToggleLyricsTranslation,
-        onToggleRomanization = extras.onToggleLyricsRomanization,
-        onStepOffsetMs = extras.onStepLyricOffsetMs,
-        onSeekTo = onSeekTo,
-        fontFamily = fontFamily,
-        onOpenSourceInfo = onOpenSourceInfo,
-        onLongPressLine = onLongPressLine,
-        modifier = Modifier.fillMaxSize(),
-    )
-}
 
 /**
  * Clean 3-icon bottom bar `[Lyrics | Audio Output (broadcast waves) | Queue]` with soft luminous
@@ -348,7 +312,11 @@ internal fun NowPlayingQueuePanel(
                     IconButton(onClick = onToggleRepeat, modifier = Modifier.size(30.dp)) {
                         Icon(
                             imageVector = if (repeatMode == Player.REPEAT_MODE_ONE) SonataIcons.RepeatOne else SonataIcons.Repeat,
-                            contentDescription = strings.repeatAll,
+                            contentDescription = when (repeatMode) {
+                                Player.REPEAT_MODE_ALL -> strings.repeatAll
+                                Player.REPEAT_MODE_ONE -> strings.repeatOne
+                                else -> strings.repeatOff
+                            },
                             tint = if (repeatMode != Player.REPEAT_MODE_OFF) Color.White else Color.White.copy(alpha = 0.50f),
                             modifier = Modifier.size(17.dp),
                         )

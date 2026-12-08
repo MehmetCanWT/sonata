@@ -43,7 +43,7 @@ Enforced automatically by [`scripts/check_boundaries.sh`](../scripts/check_bound
    - Store YouTube Music `SAPISID` cookies, Spotify `sp_dc`, and Last.fm / ListenBrainz API secrets in macOS Keychain Services (`SecItemAdd`, `SecItemCopyMatching`, `SecItemUpdate`) under service `dev.sonata.Desktop`.
    - Extend `auth/browser.rs` to probe macOS browser profiles (`~/Library/Application Support/Google/Chrome`, `Firefox`, `Arc`, `BraveSoftware`, and `~/Library/Cookies/Cookies.binarycookies` when Full Disk Access is granted).
 3. **Tauri v2 Window & Sidecar Packaging (`NSWindow` / WebKit)**:
-   - Configure `crates/sonata-desktop/tauri.conf.json` and `tauri.sidecar.conf.json` for the native macOS WebKit webview, Tauri system tray, `souvlaki` `MPNowPlayingInfoCenter` media controls, and bundled `mpv`/`yt-dlp`/`ffmpeg` sidecars.
+   - Configure `crates/sonata-desktop/tauri.conf.json` for the native macOS WebKit webview, Tauri system tray, `souvlaki` `MPNowPlayingInfoCenter` media controls, and bundled `mpv`/`yt-dlp`/`ffmpeg` sidecars.
 4. **Packaging & Updates**:
    - Bundle `sonata-desktop` and `sonata` into `Sonata.app` (universal `aarch64-apple-darwin` + `x86_64-apple-darwin` `.dmg`), notarized via `codesign` + `notarytool`, with `sonata_core::updater` targeting the `.dmg` / `.tar.gz` GitHub Release assets.
 

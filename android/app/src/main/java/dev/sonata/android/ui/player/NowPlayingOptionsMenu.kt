@@ -106,6 +106,7 @@ fun NowPlayingOptionsMenu(
     onShareInApp: () -> Unit,
     onOpenAudioControls: () -> Unit,
     onOpenAudioPipeline: () -> Unit,
+    onOpenEqualizerStudio: () -> Unit = dev.sonata.android.LocalNowPlayingExtras.current.onOpenEqualizerStudio,
     onDownloadTrack: () -> Unit,
     onRemoveDownload: () -> Unit = {},
     onOpenSleepTimer: () -> Unit,
@@ -249,7 +250,7 @@ fun NowPlayingOptionsMenu(
                     },
                 )
 
-                // Audio Controls & Audio Pipeline
+                // Audio Controls, Equalizer Studio & Audio Pipeline
                 PopoverActionRow(
                     icon = SonataIcons.GraphicEq,
                     title = strings.audioControls,
@@ -257,6 +258,14 @@ fun NowPlayingOptionsMenu(
                     onClick = {
                         onDismiss()
                         onOpenAudioControls()
+                    },
+                )
+                PopoverActionRow(
+                    icon = SonataIcons.Tune,
+                    title = strings.eqStudioTitle,
+                    onClick = {
+                        onDismiss()
+                        onOpenEqualizerStudio()
                     },
                 )
                 PopoverActionRow(

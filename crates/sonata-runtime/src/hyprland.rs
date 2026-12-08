@@ -231,43 +231,6 @@ pub fn find_window_address_for_app(app_class: &str) -> Option<String> {
     }
 }
 
-/// Switches a Hyprland GUI window between floating (for mini-player mode) and tiled (for full mode).
-/// Runs synchronously; callers on async or UI threads must offload to a background thread.
-pub fn set_app_floating_mode(
-    app_class: &str,
-    floating: bool,
-    width: Option<u32>,
-    height: Option<u32>,
-) {
-    #[cfg(target_os = "linux")]
-    {
-        let Some(addr) = find_window_address_for_app(app_class) else {
-            return;
-        };
-        if !is_valid_hex_addr(&addr) {
-            return;
-        }
-        let batch = if floating {
-            if let (Some(w), Some(h)) = (width, height) {
-                format!(
-                    "dispatch setfloating address:{addr} ; dispatch resizewindowpixel exact {w} {h},address:{addr}"
-                )
-            } else {
-                format!("dispatch setfloating address:{addr}")
-            }
-        } else {
-            format!("dispatch settiled address:{addr}")
-        };
-        let _ = StdCommand::new("hyprctl")
-            .args(["--batch", &batch])
-            .output();
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (app_class, floating, width, height);
-    }
-}
-
 pub fn lua_set_opacity_script(addr: &str, opacity: f32) -> Option<String> {
     if !is_valid_hex_addr(addr) {
         return None;
@@ -332,39 +295,6 @@ pub async fn set_window_opacity(addr: &str, opacity: f32) {
                     addr = addr,
                     status = ?out.status.code(),
                     "hyprctl --batch opacity update returned non-zero status"
-                );
-            }
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (addr, opacity);
-    }
-}
-
-pub fn set_window_opacity_sync(addr: &str, opacity: f32) {
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(script) = lua_set_opacity_script(addr, opacity) {
-            if let Ok(out) = StdCommand::new("hyprctl").args(["eval", &script]).output() {
-                if eval_succeeded(&out) {
-                    return;
-                }
-            }
-        }
-
-        let Some(batch) = opacity_batch_command(addr, opacity) else {
-            return;
-        };
-        if let Ok(out) = StdCommand::new("hyprctl")
-            .args(["--batch", &batch])
-            .output()
-        {
-            if !out.status.success() {
-                tracing::debug!(
-                    addr = addr,
-                    status = ?out.status.code(),
-                    "hyprctl --batch sync opacity update returned non-zero status"
                 );
             }
         }

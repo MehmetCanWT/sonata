@@ -465,15 +465,6 @@ impl StreamResolver {
         drop(guard);
         result
     }
-
-    /// Backward-compatible name for callers that want a future-track quality cache.
-    pub async fn prefetch_hifi_audio(
-        &self,
-        track: &Track,
-        allow_hifi: bool,
-    ) -> Option<ResolvedStream> {
-        self.precache_hifi_audio(track, allow_hifi).await
-    }
 }
 
 #[cfg(test)]

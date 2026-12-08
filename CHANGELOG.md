@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-08
+
+### Added
+
+- **10-Band Graphic + Parametric Studio Equalizer (`android`, `sonata-runtime`, `sonata-desktop`, `desktop-ui`, `sonata-tui`, `sonata-core`)**:
+  - Upgraded the Sonata EQ system across all platforms from 5 bands to 10 ISO octave bands (`31 Hz`–`16 kHz`), `12` built-in presets (adding `Harman`, `Deep Sub`, `Rock`, `Classical`, `Treble Sparkle`, and `Podcast`), Preamp gain (`-12..+12 dB`), automatic legacy `5->10` log-frequency migration, and dynamic-length `ConnectAudioSettings.eq_bands_db`.
+  - Added interactive frequency response curve visualization and EqualizerAPO AutoEQ `.txt` profile import in both Desktop `SettingsView` and Android `EqualizerStudioSheet`.
+  - Added Android 64-bit RBJ biquad DSP studio engine (`EqualizerModels.kt`, `SonataDspAudioProcessor.kt`) with 5 filter topologies (`PK`, `LS`, `HS`, `LP`, `HP`), Bass/Treble tone shelves, Auto-Headroom, Soft Limiter, Mid/Side Stereo Width, BS2B-style Headphone Crossfeed, Stereo Balance, A/B Bypass comparison, and opt-in 32-band 512-pt Hann FFT spectrum visualization accessible from Now Playing, Audio Controls, Stats for Nerds, and Settings.
+
+### Changed
+
+- **Cross-Client Simplification & Dead-Code Cleanup (`sonata-core`, `sonata-runtime`, `sonata-desktop`, `desktop-ui`, `sonata-tui`, `android`, `website`, `packaging/`)**:
+  - Consolidated DSP bit-transparency, effective EQ/preamp checks, mpv spawn/filter builders, private `0o600`/`0o700` file helpers, Automix window merge helpers, and browser OS profile lists across Rust crates; removed unused `signalsmith-stretch` dependency, 6 dead UniFFI exports (with regenerated Kotlin bindings and `arm64-v8a` `jniLibs`), dead Desktop/TUI/Android UI components, unused i18n keys, unused Android resources, orphan screenshots, duplicate website logo, and obsolete `libayatana-appindicator` packaging dependencies.
+  - Scoped `androidx.wear.compose:compose-ui-tooling` to `compileOnly` + `debugImplementation` so Android release APKs omit preview tooling.
+
+### Fixed
+
+- **Repeat All Playlist Looping & Repeat UI Parity (`android`, `sonata-core`, `desktop-ui`)**:
+  - Mapped `PlaybackService` / `QueueAwarePlayer` so single-item `ExoPlayer` stays at `REPEAT_MODE_OFF` during `REPEAT_MODE_ALL` (and when `sleepAtEndOfTrack` is active), allowing `onTrackEnded()` and `DualDeckCrossfadeController` to advance and loop the full playlist queue instead of replaying the active item infinitely; wrapped `selectUpcomingPrecacheCandidates` across the queue boundary under `REPEAT_MODE_ALL`.
+  - Updated manual `Next` across `sonata-core` (`PlaybackState::manual_next_index`) and Android (`PlaybackQueueShuffler.nextIndex(isAutoAdvance = false)`) so `RepeatMode::One` / `REPEAT_MODE_ONE` loops the current track on natural completion while letting manual Next advance in the queue, and preserved history/upcoming index remapping on queue mutations.
+  - Fixed `RepeatMode` snake_case serialization parity (`"off"` / `"all"` / `"one"`) across `desktop-ui` components (`PlayerDock`, `QueuePanel`, `ImmersiveLyricsView`, `CommandPalette`) and localized playlist/track repeat tooltips and labels.
+
+- **End-to-End Automix Early Transitions & Streaming Analysis (`android`, `sonata-core`, `sonata-runtime`)**:
+  - Enabled beat-aligned Automix transitions with a default `8s` overlap (`DEFAULT_AUTOMIX_OVERLAP_SECS`) even when the standalone plain Crossfade toggle is OFF across `sonata-core`, `sonata-runtime`, and Android `PlaybackQueueController`/`AndroidAutomixEngine`.
+  - Extended Android `MediaCodecAutomixPcmDecoder` to analyze online HTTP/HTTPS streams (`YTM`, `JioSaavn`, self-hosted) with bounded private `0o600` temp-file fallback, cross-origin redirect header stripping, truncated outro fallback, and guaranteed cleanup; fixed `mergeTrackAnalyses` outro vocal splicing across Rust and Android, eliminated `inFlightPrefetch` race drops via shared `CompletableDeferred` stream resolution, deferred transient bypass caching while `durationMs` is still `0`, and added `10s` early muted `standbyPlayer` pre-buffering with `20ms` near-cue polling in `DualDeckCrossfadeController`.
+
+- **Cross-Platform DSP, Server Editor, UI & Equalizer Fixes (`sonata-runtime`, `sonata-desktop`, `desktop-ui`, `sonata-tui`, `android`)**:
+  - Applied EQ `preamp_db` in `DualDeckMpvDriver`, fixed EQ trim algebraic cancellation and canonical `"Harman"` preset cycling in TUI, fixed Windows `yt-dlp` cookie argument formatting and Windows Discord named-pipe discovery, preserved existing server credentials and `enabled` state when editing profiles in Desktop `serverEditor` (plus wired SMB `share`), fixed Desktop `PlayerDock` lyrics toggle, `TrackRow` double-click duplicate playback, and `Modals` YTM playlist filter.
+  - Fixed Android `EqualizerStudioSheet` losing edits on dismiss, spinning its spectrum `LaunchedEffect` while paused, and rendering low-contrast switches/filter chips in Basic Dark theme.
+
 ## [1.1.3] - 2026-12-06
 
 ### Added

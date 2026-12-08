@@ -6,6 +6,7 @@ import { Modals } from "@/components/Modals";
 import { PlayerDock } from "@/components/PlayerDock";
 import { QueuePanel } from "@/components/QueuePanel";
 import { TopBar } from "@/components/TopBar";
+import { TrackRow } from "@/components/TrackRow";
 import { AlbumView } from "@/views/AlbumView";
 import { ArtistView } from "@/views/ArtistView";
 import { ImmersiveLyricsView } from "@/views/ImmersiveLyricsView";
@@ -551,12 +552,12 @@ describe("Sonata Desktop UI", () => {
       });
 
       // EQ toggle dispatch (persist: true)
-      const eqSwitch = screen.getByRole("switch", { name: "5-Band Equalizer" });
+      const eqSwitch = screen.getByRole("switch", { name: "10-Band Equalizer" });
       fireEvent.click(eqSwitch);
       expect(dispatchSpy).toHaveBeenCalledWith({
         type: "SetEqualizer",
         enabled: true,
-        bands_db: [0, 0, 0, 0, 0],
+        bands_db: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         persist: true,
       });
 
@@ -565,14 +566,14 @@ describe("Sonata Desktop UI", () => {
       expect(dispatchSpy).toHaveBeenCalledWith({
         type: "SetEqualizer",
         enabled: true,
-        bands_db: [4.5, 2.5, 0, 0.5, 1.0],
+        bands_db: [5, 4.5, 3, 1.5, 0, 0, 0.5, 0.5, 1, 1],
         persist: true,
       });
-      expect(screen.getByText("Headroom trim: -4.5 dB")).toBeTruthy();
+      expect(screen.getByText("Headroom trim: -5.0 dB")).toBeTruthy();
 
       // Slider drag/commit dispatches persist: false on change and persist: true on commit
       dispatchSpy.mockClear();
-      const firstBandSliderRoot = screen.getByLabelText("60 Hz");
+      const firstBandSliderRoot = screen.getByLabelText("31 Hz");
       const firstBandThumb = firstBandSliderRoot.querySelector(
         '[role="slider"]',
       ) as HTMLElement | null;
@@ -583,23 +584,37 @@ describe("Sonata Desktop UI", () => {
       expect(dispatchSpy).toHaveBeenCalledWith({
         type: "SetEqualizer",
         enabled: true,
-        bands_db: [5, 2.5, 0, 0.5, 1.0],
+        bands_db: [5.5, 4.5, 3, 1.5, 0, 0, 0.5, 0.5, 1, 1],
         persist: false,
       });
       expect(dispatchSpy).toHaveBeenCalledWith({
         type: "SetEqualizer",
         enabled: true,
-        bands_db: [5, 2.5, 0, 0.5, 1.0],
+        bands_db: [5.5, 4.5, 3, 1.5, 0, 0, 0.5, 0.5, 1, 1],
         persist: true,
       });
       expect(screen.getByText("Custom")).toBeTruthy();
+
+      // Preamp slider dispatches SetEqualizerPreamp
+      dispatchSpy.mockClear();
+      const preampRoot = screen.getByLabelText("Preamp");
+      const preampThumb = preampRoot.querySelector('[role="slider"]') as HTMLElement | null;
+      expect(preampThumb).toBeTruthy();
+      if (preampThumb) {
+        fireEvent.keyDown(preampThumb, { key: "ArrowLeft" });
+      }
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SetEqualizerPreamp",
+        preamp_db: -0.5,
+        persist: true,
+      });
 
       // Reset returns bands to Flat
       fireEvent.click(screen.getByRole("button", { name: "Reset" }));
       expect(dispatchSpy).toHaveBeenCalledWith({
         type: "SetEqualizer",
         enabled: true,
-        bands_db: [0, 0, 0, 0, 0],
+        bands_db: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         persist: true,
       });
 
@@ -614,7 +629,7 @@ describe("Sonata Desktop UI", () => {
           config: {
             ...baseSnap.config,
             eq_enabled: true,
-            eq_bands_db: [4.5, 2.5, 0, 0.5, 1.0],
+            eq_bands_db: [5, 4.5, 3, 1.5, 0, 0, 0.5, 0.5, 1, 1],
             normalization_mode: "replaygain_album",
             crossfade_secs: 4,
           },
@@ -824,7 +839,7 @@ describe("Sonata Desktop UI", () => {
         config: {
           ...baseSnap.config,
           eq_enabled: true,
-          eq_bands_db: [4.5, 2.5, 0, 0.5, 1.0],
+          eq_bands_db: [5, 4.5, 3, 1.5, 0, 0, 0.5, 0.5, 1, 1],
           normalization_mode: "dynamic",
           audio_device: "auto",
           audio_exclusive: true,
@@ -899,10 +914,10 @@ describe("Sonata Desktop UI", () => {
         config: {
           ...baseSnap.config,
           eq_enabled: true,
-          eq_bands_db: [1.5, 0, -1, 2, 3],
+          eq_bands_db: [1.5, 0, -1, 2, 3, 0, 0, 0, 0, 0],
           audio_device: "alsa/hw:1,0",
           custom_eq_presets: [
-            { name: "Warm Studio", bands_db: [2.5, 1.5, 0.5, -0.5, -1.0] },
+            { name: "Warm Studio", bands_db: [2.5, 1.5, 0.5, -0.5, -1.0, 0, 0, 0, 0, 0] },
           ],
           device_auto_eq_enabled: true,
           device_eq_profiles: {
@@ -936,7 +951,7 @@ describe("Sonata Desktop UI", () => {
       expect(dispatchSpy).toHaveBeenCalledWith({
         type: "SaveCustomEqPreset",
         name: "Bright Vocal",
-        bands_db: [1.5, 0, -1, 2, 3],
+        bands_db: [1.5, 0, -1, 2, 3, 0, 0, 0, 0, 0],
       });
       expect((nameInput as HTMLInputElement).value).toBe("");
 
@@ -955,7 +970,7 @@ describe("Sonata Desktop UI", () => {
       expect(dispatchSpy).toHaveBeenCalledWith({
         type: "SetEqualizer",
         enabled: true,
-        bands_db: [2.5, 1.5, 0.5, -0.5, -1.0],
+        bands_db: [2.5, 1.5, 0.5, -0.5, -1.0, 0, 0, 0, 0, 0],
         persist: true,
       });
 
@@ -1263,10 +1278,10 @@ describe("Sonata Desktop UI", () => {
         config: {
           ...baseSnap.config,
           eq_enabled: true,
-          eq_bands_db: [0, 0, 0, 0, 0],
+          eq_bands_db: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
           audio_device: "auto",
           custom_eq_presets: [
-            { name: "Warm Studio", bands_db: [2.5, 1.5, 0.5, -0.5, -1.0] },
+            { name: "Warm Studio", bands_db: [2.5, 1.5, 0.5, -0.5, -1.0, 0, 0, 0, 0, 0] },
           ],
         },
         personal_playlists: [
@@ -1323,7 +1338,7 @@ describe("Sonata Desktop UI", () => {
       expect(dispatchSpy).toHaveBeenCalledWith({
         type: "SetEqualizer",
         enabled: true,
-        bands_db: [4.5, 2.5, 0, 0.5, 1.0],
+        bands_db: [5, 4.5, 3, 1.5, 0, 0, 0.5, 0.5, 1, 1],
         persist: true,
       });
       expect(screen.queryByRole("combobox", { name: "Command Palette" })).toBeNull();
@@ -1396,7 +1411,7 @@ describe("Sonata Desktop UI", () => {
       expect(dispatchSpy).toHaveBeenCalledWith({
         type: "SetEqualizer",
         enabled: true,
-        bands_db: [2.5, 1.5, 0.5, -0.5, -1.0],
+        bands_db: [2.5, 1.5, 0.5, -0.5, -1.0, 0, 0, 0, 0, 0],
         persist: true,
       });
 
@@ -2689,7 +2704,7 @@ describe("Delta snapshots and debounced/throttled IPC controls", () => {
         duration_secs: 200,
         volume: 85,
         shuffle: false,
-        repeat: "Off",
+        repeat: "off",
         autoplay: true,
         stream_badge: "Opus 160k",
         upgrading_quality: false,
@@ -3119,6 +3134,177 @@ describe("Delta snapshots and debounced/throttled IPC controls", () => {
       useSonataStore.setState({
         snapshot: original.snapshot,
         dispatch: original.dispatch,
+      });
+    }
+  });
+
+  it("renders repeat mode active state and icon accurately for snake_case RepeatMode values", () => {
+    const original = useSonataStore.getState();
+    const en = getStrings("en");
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    const snapOff = createEmptySnapshot();
+
+    try {
+      useSonataStore.setState({ snapshot: snapOff, dispatch: dispatchSpy });
+      const { rerender } = render(<PlayerDock />);
+      const offBtn = screen.getByRole("button", { name: en.repeatOff });
+      expect(offBtn.className).not.toContain("text-[var(--accent)]");
+      expect(offBtn.querySelector("svg")?.classList.contains("lucide-repeat")).toBe(true);
+
+      useSonataStore.setState({
+        snapshot: { ...snapOff, repeat: "all" },
+        dispatch: dispatchSpy,
+      });
+      rerender(<PlayerDock />);
+      const allBtn = screen.getByRole("button", { name: en.repeatPlaylist });
+      expect(allBtn.className).toContain("text-[var(--accent)]");
+      expect(allBtn.querySelector("svg")?.classList.contains("lucide-repeat")).toBe(true);
+
+      useSonataStore.setState({
+        snapshot: { ...snapOff, repeat: "one" },
+        dispatch: dispatchSpy,
+      });
+      rerender(<PlayerDock />);
+      const oneBtn = screen.getByRole("button", { name: en.repeatTrack });
+      expect(oneBtn.className).toContain("text-[var(--accent)]");
+      expect(oneBtn.querySelector("svg")?.classList.contains("lucide-repeat-1")).toBe(true);
+
+      fireEvent.click(oneBtn);
+      expect(dispatchSpy).toHaveBeenCalledWith({ type: "CycleRepeat" });
+    } finally {
+      useSonataStore.setState({
+        snapshot: original.snapshot,
+        dispatch: original.dispatch,
+      });
+    }
+  });
+
+  it("toggles immersiveOpen from PlayerDock Mic2 button, prevents double-click duplicate PlayTracks, filters addToPlaylist YTM targets, and submits SMB share", async () => {
+    const original = useSonataStore.getState();
+    const en = getStrings("en");
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    const snap = createEmptySnapshot();
+    snap.ytm_playlists = [
+      {
+        id: "VL_OWNED",
+        name: "My Cloud List",
+        track_count: 1,
+        source: "YouTubeMusic",
+        thumbnail_url: null,
+        is_owned: true,
+      },
+    ];
+    snap.personal_playlists = [
+      {
+        id: "personal:pl-1",
+        name: "Local Mix",
+        tracks: [],
+        created_at_epoch_secs: 0,
+        updated_at_epoch_secs: 0,
+      },
+    ];
+
+    try {
+      // 1. PlayerDock Mic2 toggles immersiveOpen
+      useSonataStore.setState({
+        snapshot: snap,
+        dispatch: dispatchSpy,
+        immersiveOpen: false,
+      });
+      render(<PlayerDock />);
+      const lyricsBtn = screen.getByRole("button", { name: en.lyrics });
+      fireEvent.click(lyricsBtn);
+      expect(useSonataStore.getState().immersiveOpen).toBe(true);
+      fireEvent.click(lyricsBtn);
+      expect(useSonataStore.getState().immersiveOpen).toBe(false);
+
+      // 2. TrackRow double-click does not fire duplicate PlayTracks
+      cleanup();
+      dispatchSpy.mockClear();
+      const ytmTrack = {
+        id: "test-ytm-track-1",
+        title: "Test Song",
+        artist: "Test Artist",
+        album: "Test Album",
+        duration_secs: 180,
+        thumbnail_url: null,
+        source: "YouTubeMusic" as const,
+        audio_badge: null,
+        set_video_id: null,
+        liked: false,
+        album_id: null,
+        is_explicit: false,
+      };
+      render(<TrackRow track={ytmTrack} index={0} allTracks={[ytmTrack]} />);
+      const rowDiv = screen.getByText("Test Song").closest("div.group")!;
+      fireEvent.doubleClick(rowDiv);
+      expect(dispatchSpy).not.toHaveBeenCalled();
+
+      // 3. addToPlaylist hides YTM playlists for local:/server:/jiosaavn: and non-YTM tracks
+      cleanup();
+      useSonataStore.setState({
+        snapshot: snap,
+        dispatch: dispatchSpy,
+        activeModal: {
+          type: "addToPlaylist",
+          track: { ...ytmTrack, id: "jiosaavn:123" },
+        },
+      });
+      const { rerender } = render(<Modals />);
+      expect(screen.getByText("Local Mix")).toBeTruthy();
+      expect(screen.queryByText("My Cloud List")).toBeNull();
+
+      useSonataStore.setState({
+        activeModal: {
+          type: "addToPlaylist",
+          track: { ...ytmTrack, source: "Spotify", id: "abc" },
+        },
+      });
+      rerender(<Modals />);
+      expect(screen.queryByText("My Cloud List")).toBeNull();
+
+      useSonataStore.setState({
+        activeModal: { type: "addToPlaylist", track: ytmTrack },
+      });
+      rerender(<Modals />);
+      expect(screen.getByText("My Cloud List")).toBeTruthy();
+
+      // 4. serverEditor SMB share input
+      dispatchSpy.mockClear();
+      useSonataStore.setState({ activeModal: { type: "serverEditor" } });
+      rerender(<Modals />);
+      expect(screen.queryByPlaceholderText(en.serverSharePlaceholder)).toBeNull();
+      const combo = await screen.findByRole("combobox");
+      fireEvent.click(combo);
+      fireEvent.click(await screen.findByRole("option", { name: en.serverTypeSmb }));
+      fireEvent.change(screen.getByPlaceholderText(en.serverNamePlaceholder), {
+        target: { value: "Home NAS" },
+      });
+      fireEvent.change(screen.getByPlaceholderText(en.serverUrlPlaceholder), {
+        target: { value: "smb://nas.local" },
+      });
+      fireEvent.change(screen.getByPlaceholderText(en.serverSharePlaceholder), {
+        target: { value: "music" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: en.save }));
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "SaveServerProfile",
+        name: "Home NAS",
+        kind: "Smb",
+        base_url: "smb://nas.local",
+        username: null,
+        password: null,
+        api_key: null,
+        bearer_token: null,
+        share: "music",
+        allow_insecure_lan_http: false,
+      });
+    } finally {
+      useSonataStore.setState({
+        snapshot: original.snapshot,
+        dispatch: original.dispatch,
+        immersiveOpen: original.immersiveOpen,
+        activeModal: original.activeModal,
       });
     }
   });

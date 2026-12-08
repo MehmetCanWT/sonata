@@ -112,7 +112,9 @@ impl BackendEngine {
                 .automix_error
                 .clone()
                 .or(automix_status.last_error)
-                .map(|err| sonata_runtime::i18n::localize_automix_error(self.ytm_language, &err));
+                .map(|err| {
+                    sonata_runtime::i18n::localize_automix_error(self.config.language, &err)
+                });
 
             let sleep_remaining = self.remaining_sleep_secs();
             let discord_status = self.discord_rpc.status();
@@ -374,7 +376,7 @@ impl BackendEngine {
                 paused: self.playback.paused,
                 has_track: cur.is_some(),
                 window_visible: self.window_visible,
-                language: self.ytm_language,
+                language: self.config.language,
             };
             if tray_state != self.last_tray_state {
                 self.last_tray_state = tray_state.clone();

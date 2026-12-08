@@ -11,7 +11,6 @@ import uniffi.sonata_android.AndroidAccountProfile
 import uniffi.sonata_android.AndroidAlbumStat
 import uniffi.sonata_android.AndroidArtistPage
 import uniffi.sonata_android.AndroidArtistStat
-import uniffi.sonata_android.AndroidAutomixModelSpec
 import uniffi.sonata_android.AndroidAutomixModelsStatus
 import uniffi.sonata_android.AndroidBeatThisMel
 import uniffi.sonata_android.AndroidDecodedBeats
@@ -20,7 +19,6 @@ import uniffi.sonata_android.AndroidExploreFeed
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeShelf
 import uniffi.sonata_android.AndroidIntroOutroAndRms
-import uniffi.sonata_android.AndroidJellyfinAuth
 import uniffi.sonata_android.AndroidJioSaavnStream
 import uniffi.sonata_android.AndroidJsCipherSolver
 import uniffi.sonata_android.AndroidLastFmConfig
@@ -42,7 +40,6 @@ import uniffi.sonata_android.AndroidServerLibrary
 import uniffi.sonata_android.AndroidServerProfile
 import uniffi.sonata_android.AndroidServerSearchResult
 import uniffi.sonata_android.AndroidServerSpeedTestReport
-import uniffi.sonata_android.AndroidServerStream
 import uniffi.sonata_android.AndroidSourceStat
 import uniffi.sonata_android.AndroidStatsSummary
 import uniffi.sonata_android.AndroidStatsWindow
@@ -159,9 +156,6 @@ class FakeSonataEngineGateway : SonataEngineGateway {
     var savedPlaylistsLog = mutableListOf<Pair<String, Boolean>>()
 
     override suspend fun fetchCollectionTracks(browseId: String): List<AndroidTrack> =
-        collectionTracksHandler(browseId)
-
-    override suspend fun fetchCollectionTracksFresh(browseId: String): List<AndroidTrack> =
         collectionTracksHandler(browseId)
 
     override suspend fun fetchArtistPage(browseId: String): AndroidArtistPage {
@@ -376,15 +370,6 @@ class FakeSonataEngineGateway : SonataEngineGateway {
     var testServerConnectionHandler: suspend (AndroidServerProfile) -> String = { profile ->
         "${profile.kind.name} OK"
     }
-    var authenticateJellyfinHandler: suspend (String, String, String, String) -> AndroidJellyfinAuth =
-        { _, user, _, _ ->
-            AndroidJellyfinAuth(
-                accessToken = "fake-jf-token",
-                userId = "fake-jf-uid",
-                userName = user,
-                serverId = "fake-jf-srv",
-            )
-        }
     var serverLibrariesHandler: suspend (String) -> List<AndroidServerLibrary> = { emptyList() }
     var serverArtistsHandler: suspend (String, String?) -> List<AndroidHomeCard> = { _, _ -> emptyList() }
     var serverAlbumsHandler: suspend (String, String?, String?) -> List<AndroidHomeCard> = { _, _, _ -> emptyList() }
@@ -417,16 +402,6 @@ class FakeSonataEngineGateway : SonataEngineGateway {
             albums = emptyList(),
             artists = emptyList(),
             playlists = emptyList(),
-        )
-    }
-    var serverStreamHandler: suspend (AndroidTrack) -> AndroidServerStream = { track ->
-        AndroidServerStream(
-            url = "https://server.test/stream/${track.id}",
-            headers = emptyList(),
-            mimeType = "audio/flac",
-            bitrateKbps = 900u,
-            codec = "flac",
-            audioBadge = "FLAC · 900kbps",
         )
     }
 
@@ -472,13 +447,6 @@ class FakeSonataEngineGateway : SonataEngineGateway {
     override suspend fun testServerConnection(profile: AndroidServerProfile): String =
         testServerConnectionHandler(profile)
 
-    override suspend fun authenticateJellyfin(
-        baseUrl: String,
-        username: String,
-        password: String,
-        deviceId: String,
-    ): AndroidJellyfinAuth = authenticateJellyfinHandler(baseUrl, username, password, deviceId)
-
     override suspend fun listServerLibraries(serverId: String): List<AndroidServerLibrary> =
         serverLibrariesHandler(serverId)
 
@@ -517,9 +485,6 @@ class FakeSonataEngineGateway : SonataEngineGateway {
         query: String,
         limitPerServer: UInt,
     ): AndroidServerSearchResult = allServersSearchHandler(query, limitPerServer)
-
-    override suspend fun resolveServerStream(track: AndroidTrack): AndroidServerStream =
-        serverStreamHandler(track)
 
     var serverHealthHandler: suspend (String) -> AndroidServerHealthReport = { serverId ->
         val exists = fakeServers.any { it.id == serverId }
@@ -1015,24 +980,6 @@ class FakeSonataEngineGateway : SonataEngineGateway {
         )
     }
 
-    var fakeAutomixSpecs: List<AndroidAutomixModelSpec> = listOf(
-        AndroidAutomixModelSpec(
-            kind = "beat_this",
-            filename = "beat_this_final0_q8.onnx",
-            releaseTag = "automix-models-v1",
-            downloadUrl = "https://github.com/MehmetCanWT/sonata/releases/download/automix-models-v1/beat_this_final0_q8.onnx",
-            sha256 = "",
-            sizeBytes = 0uL,
-        ),
-        AndroidAutomixModelSpec(
-            kind = "umxhq_vocals",
-            filename = "vocals_umxhq_int8.onnx",
-            releaseTag = "automix-models-v1",
-            downloadUrl = "https://github.com/MehmetCanWT/sonata/releases/download/automix-models-v1/vocals_umxhq_int8.onnx",
-            sha256 = "",
-            sizeBytes = 0uL,
-        ),
-    )
     var fakeAutomixStatus = AndroidAutomixModelsStatus(
         ready = false,
         downloading = false,
@@ -1163,25 +1110,6 @@ class FakeSonataEngineGateway : SonataEngineGateway {
         }
     }
 
-    var signalsmithTempoRampPcmHandler: suspend (
-        interleavedPcm: List<Float>,
-        channels: UInt,
-        sampleRate: UInt,
-        startRatio: Double,
-        endRatio: Double,
-    ) -> List<Float> = { interleavedPcm, _, _, _, _ -> interleavedPcm }
-
-    var synthesizeLoopmixTailPcmHandler: suspend (
-        interleavedPcm: List<Float>,
-        channels: UInt,
-        sampleRate: UInt,
-        loopStartFrame: ULong,
-        loopEndFrame: ULong,
-        repeatCount: UByte,
-    ) -> List<Float> = { interleavedPcm, _, _, _, _, _ -> interleavedPcm }
-
-    override suspend fun automixModelSpecs(): List<AndroidAutomixModelSpec> = fakeAutomixSpecs
-
     override suspend fun automixModelsStatus(): AndroidAutomixModelsStatus = automixStatusHandler()
 
     override suspend fun downloadAutomixModels(): AndroidAutomixModelsStatus = automixDownloadHandler()
@@ -1261,35 +1189,5 @@ class FakeSonataEngineGateway : SonataEngineGateway {
         incomingDurationSecs,
         outgoingAnalysis,
         incomingAnalysis,
-    )
-
-    override suspend fun signalsmithTempoRampPcm(
-        interleavedPcm: List<Float>,
-        channels: UInt,
-        sampleRate: UInt,
-        startRatio: Double,
-        endRatio: Double,
-    ): List<Float> = signalsmithTempoRampPcmHandler(
-        interleavedPcm,
-        channels,
-        sampleRate,
-        startRatio,
-        endRatio,
-    )
-
-    override suspend fun synthesizeLoopmixTailPcm(
-        interleavedPcm: List<Float>,
-        channels: UInt,
-        sampleRate: UInt,
-        loopStartFrame: ULong,
-        loopEndFrame: ULong,
-        repeatCount: UByte,
-    ): List<Float> = synthesizeLoopmixTailPcmHandler(
-        interleavedPcm,
-        channels,
-        sampleRate,
-        loopStartFrame,
-        loopEndFrame,
-        repeatCount,
     )
 }

@@ -18,8 +18,8 @@ use sonata_core::stats::{StatsSummary, StatsWindow};
 use sonata_core::updater::UpdateCheckResult;
 use sonata_runtime::auth::BrowserOption;
 use sonata_runtime::config::{
-    sanitize_audio_device, sanitize_eq_bands, AppConfig, CustomEqPreset, NormalizationMode,
-    ProviderMode, EQ_BAND_COUNT,
+    migrate_eq_bands_5_to_10, sanitize_audio_device, sanitize_eq_bands, sanitize_eq_preamp_db,
+    AppConfig, CustomEqPreset, NormalizationMode, ProviderMode, EQ_BAND_COUNT,
 };
 use sonata_runtime::connect::{PairedDeviceInfo, PendingPairRequest};
 use sonata_runtime::discord::DiscordRpcStatus;
@@ -197,6 +197,7 @@ pub struct UiConfigDto {
     pub automix_enabled: bool,
     pub eq_enabled: bool,
     pub eq_bands_db: [f32; EQ_BAND_COUNT],
+    pub eq_preamp_db: f32,
     pub custom_eq_presets: Vec<CustomEqPresetDto>,
     pub device_auto_eq_enabled: bool,
     pub device_eq_profiles: BTreeMap<String, String>,
@@ -212,11 +213,7 @@ pub(crate) fn default_true() -> bool {
 }
 
 pub(crate) fn sanitize_eq_bands_slice(bands: &[f32]) -> [f32; EQ_BAND_COUNT] {
-    let mut fixed = [0.0_f32; EQ_BAND_COUNT];
-    for (dst, src) in fixed.iter_mut().zip(bands.iter().copied()) {
-        *dst = src;
-    }
-    sanitize_eq_bands(fixed)
+    migrate_eq_bands_5_to_10(bands)
 }
 
 impl From<&AppConfig> for UiConfigDto {
@@ -260,6 +257,7 @@ impl From<&AppConfig> for UiConfigDto {
             automix_enabled: c.automix_enabled,
             eq_enabled: c.eq_enabled,
             eq_bands_db: sanitize_eq_bands(c.eq_bands_db),
+            eq_preamp_db: sanitize_eq_preamp_db(c.eq_preamp_db),
             custom_eq_presets: c
                 .custom_eq_presets
                 .iter()

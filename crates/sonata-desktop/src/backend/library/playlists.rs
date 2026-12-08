@@ -22,7 +22,7 @@ impl BackendEngine {
         thumbnail_url: Option<String>,
         save: bool,
     ) {
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         if self.config.personal_only_mode {
             let s = sonata_runtime::i18n::strings(lang);
             self.status_line = s.personal_only_short.to_string();
@@ -81,7 +81,7 @@ impl BackendEngine {
         if trimmed.is_empty() {
             return;
         }
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         if self.config.personal_only_mode {
             self.status_line = s.personal_only_short.to_string();
@@ -138,7 +138,7 @@ impl BackendEngine {
             }
             return;
         }
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         if self.config.personal_only_mode {
             self.status_line = s.personal_only_short.to_string();
@@ -292,7 +292,7 @@ impl BackendEngine {
             self.add_track_to_personal_playlist(track, playlist_id);
             return;
         }
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         if self.config.personal_only_mode {
             self.status_line = s.personal_only_short.to_string();
@@ -379,7 +379,7 @@ impl BackendEngine {
             self.set_track_like_status(track, false);
             return;
         }
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         if self.config.personal_only_mode {
             self.status_line = s.personal_only_short.to_string();
@@ -435,7 +435,7 @@ impl BackendEngine {
         }
         let paths = self.paths.clone();
         let int_tx = self.int_tx.clone();
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         self.status_line = sonata_runtime::i18n::fmt_creating_personal_playlist(lang, &clean);
         tokio::spawn(async move {
             let res = tokio::task::spawn_blocking(move || {
@@ -471,7 +471,7 @@ impl BackendEngine {
     }
 
     pub(in crate::backend) fn save_queue_as_personal_playlist(&mut self, name: &str) {
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let (clean, tracks) =
             match crate::backend::validate_save_queue_as_playlist(&self.playback.queue, name, lang)
             {
@@ -524,7 +524,7 @@ impl BackendEngine {
         content: String,
         fallback_name: String,
     ) {
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         if content.len() > sonata_core::playlists::MAX_PLAYLIST_IMPORT_BYTES {
             let s = sonata_runtime::i18n::strings(lang);
             self.status_line = s.playlist_import_failed.to_string();
@@ -570,7 +570,7 @@ impl BackendEngine {
     }
 
     pub(in crate::backend) fn deduplicate_personal_playlist(&mut self, playlist_id: &str) {
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         if !playlist_id.starts_with(PERSONAL_PLAYLIST_ID_PREFIX) {
             let s = sonata_runtime::i18n::strings(lang);
             self.status_line = s.playlist_dedup_personal_only.to_string();
@@ -618,7 +618,7 @@ impl BackendEngine {
         tracks: Vec<Track>,
         format: String,
     ) {
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let paths = self.paths.clone();
         let export_dir = self.config.effective_downloads_dir().join("playlists");
         let int_tx = self.int_tx.clone();
@@ -663,7 +663,7 @@ impl BackendEngine {
         let paths = self.paths.clone();
         let pid = playlist_id.to_string();
         let int_tx = self.int_tx.clone();
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         tokio::spawn(async move {
             let res = tokio::task::spawn_blocking(move || {
                 let store = PersonalPlaylistStore::new(&paths);
@@ -685,7 +685,7 @@ impl BackendEngine {
         let paths = self.paths.clone();
         let pid = playlist_id.to_string();
         let int_tx = self.int_tx.clone();
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         if self.playlist_id.as_deref() == Some(playlist_id) {
             self.active_nav = NavTarget::Library;
             self.playlist_id = None;
@@ -720,7 +720,7 @@ impl BackendEngine {
         let paths = self.paths.clone();
         let int_tx = self.int_tx.clone();
         let title = track.title.clone();
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let pid = playlist_id.clone();
         let added_track = track.clone();
         tokio::spawn(async move {
@@ -806,7 +806,7 @@ impl BackendEngine {
             self.reorder_personal_playlist_track(playlist_id, from_index, to_index);
             return;
         }
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         if self.config.personal_only_mode {
             self.status_line = s.personal_only_short.to_string();
@@ -911,7 +911,7 @@ impl BackendEngine {
         let paths = self.paths.clone();
         let pid = playlist_id.to_string();
         let int_tx = self.int_tx.clone();
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         tokio::spawn(async move {
             let res = tokio::task::spawn_blocking(move || {
                 let store = PersonalPlaylistStore::new(&paths);

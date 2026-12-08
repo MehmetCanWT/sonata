@@ -14,7 +14,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { TooltipProvider } from "@/components/ui/tooltip";
 import { WindowControls } from "@/components/WindowControls";
 import { getStrings } from "@/lib/i18n";
 import { useSonataStore } from "@/store/useSonataStore";
@@ -272,18 +271,17 @@ export function App() {
 
   if (miniMode) {
     return (
-      <TooltipProvider delayDuration={350}>
+      <>
         <MiniPlayerView />
         <Modals />
         <CommandPalette />
         {connectPairDialog}
-      </TooltipProvider>
+      </>
     );
   }
 
   return (
-    <TooltipProvider delayDuration={350}>
-      <div className="relative flex h-screen w-screen overflow-hidden bg-[var(--bg-app)] p-2 gap-2">
+    <div className="relative flex h-screen w-screen overflow-hidden bg-[var(--bg-app)] p-2 gap-2">
         {/* Top-right native window controls above the inline QueuePanel */}
         {showWindowControls && queueOpen && !isCompactQueue && (
           <div className="absolute right-3 top-2.5 z-30">
@@ -344,7 +342,6 @@ export function App() {
         <CommandPalette />
         {connectPairDialog}
       </div>
-    </TooltipProvider>
   );
 }
 

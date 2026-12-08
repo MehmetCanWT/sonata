@@ -26,7 +26,7 @@ const REPO_BASE = "https://github.com/MehmetCanWT/sonata";
 const SEMVER_TAG_RE = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
 const FALLBACK_VERSION = SEMVER_TAG_RE.exec(packageVersion.trim())?.[1] ?? "";
 
-export function buildReleaseInfo(rawVersion: string): ReleaseInfo {
+function buildReleaseInfo(rawVersion: string): ReleaseInfo {
   const matched = SEMVER_TAG_RE.exec(rawVersion.trim());
   const version = matched?.[1] || FALLBACK_VERSION;
   const tag = `v${version}`;

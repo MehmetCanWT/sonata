@@ -678,4 +678,46 @@ class PlaybackOrchestrationTest {
         )
         assertTrue((PlaybackService.SESSION_ACTIVITY_PENDING_INTENT_FLAGS and PendingIntent.FLAG_IMMUTABLE) != 0)
     }
+
+    @Test
+    fun repeatAll_loopsThreeTrackPlaylistOnNaturalEnd() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val gateway = FakeSonataEngineGateway()
+        val player = FakeSwapPlayer()
+        val tracks = listOf(track("t1"), track("t2"), track("t3"))
+
+        gateway.resolveStreamHandler = { t ->
+            stream("https://stream.test/${t.id}", "OPUS 160kbps · HQ")
+        }
+
+        val orchestrator = PlaybackOrchestrationController(
+            scope = this,
+            gateway = gateway,
+            player = player,
+            ioDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+        )
+        orchestrator.setQueueOptions(
+            repeatMode = Player.REPEAT_MODE_ALL,
+            shuffleEnabled = false,
+            autoplayEnabled = false,
+        )
+
+        orchestrator.playTrack(tracks[0], tracks, attemptHifiUpgrade = false)
+        advanceUntilIdle()
+        assertEquals("t1", orchestrator.state.value.activeTrack?.id)
+
+        orchestrator.onUnderlyingPlaybackEnded()
+        advanceUntilIdle()
+        assertEquals("t2", orchestrator.state.value.activeTrack?.id)
+
+        orchestrator.onUnderlyingPlaybackEnded()
+        advanceUntilIdle()
+        assertEquals("t3", orchestrator.state.value.activeTrack?.id)
+
+        orchestrator.onUnderlyingPlaybackEnded()
+        advanceUntilIdle()
+        assertEquals("t1", orchestrator.state.value.activeTrack?.id)
+        assertEquals(0, orchestrator.state.value.queueIndex)
+    }
 }

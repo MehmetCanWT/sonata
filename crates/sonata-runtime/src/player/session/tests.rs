@@ -36,7 +36,8 @@ enum TestDriverCall {
     Gapless(bool),
     Equalizer {
         enabled: bool,
-        bands_db: [f32; 5],
+        bands_db: [f32; 10],
+        preamp_db: f32,
     },
     NormalizationMode(crate::config::NormalizationMode),
     AudioDevice(String),
@@ -160,11 +161,15 @@ impl PlaybackAudioDriver for RecordingDriver {
             .push(TestDriverCall::Gapless(enabled));
     }
 
-    fn set_equalizer(&self, enabled: bool, bands_db: [f32; 5]) {
+    fn set_equalizer(&self, enabled: bool, bands_db: [f32; 10], preamp_db: f32) {
         self.calls
             .lock()
             .expect("driver lock")
-            .push(TestDriverCall::Equalizer { enabled, bands_db });
+            .push(TestDriverCall::Equalizer {
+                enabled,
+                bands_db,
+                preamp_db,
+            });
     }
 
     fn set_normalization_mode(&self, mode: crate::config::NormalizationMode) {
@@ -382,7 +387,8 @@ fn fast_test_config() -> PlaybackSessionConfig {
         initial_automix_enabled: false,
         automix_service: None,
         initial_eq_enabled: false,
-        initial_eq_bands_db: [0.0; 5],
+        initial_eq_bands_db: [0.0; 10],
+        initial_eq_preamp_db: 0.0,
         initial_normalization_mode: crate::config::NormalizationMode::Off,
         initial_audio_device: crate::config::DEFAULT_AUDIO_DEVICE.to_string(),
         initial_audio_exclusive: false,
@@ -1457,7 +1463,7 @@ async fn pushes_initial_and_updated_equalizer_and_normalization_to_driver() {
     });
     let mut cfg = fast_test_config();
     cfg.initial_eq_enabled = true;
-    cfg.initial_eq_bands_db = [15.0, 2.5, 0.0, -20.0, f32::NAN];
+    cfg.initial_eq_bands_db = [15.0, 2.5, 0.0, -20.0, f32::NAN, 1.0, 0.0, -1.5, 0.0, 2.0];
     cfg.initial_normalization_mode = NormalizationMode::ReplayGainTrack;
 
     let (_mpv_tx, mpv_rx) = mpsc::channel(16);
@@ -1472,7 +1478,8 @@ async fn pushes_initial_and_updated_equalizer_and_normalization_to_driver() {
     let startup_calls = driver.calls();
     assert!(startup_calls.contains(&TestDriverCall::Equalizer {
         enabled: true,
-        bands_db: [12.0, 2.5, 0.0, -12.0, 0.0],
+        bands_db: [12.0, 2.5, 0.0, -12.0, 0.0, 1.0, 0.0, -1.5, 0.0, 2.0],
+        preamp_db: 0.0,
     }));
     assert!(startup_calls.contains(&TestDriverCall::NormalizationMode(
         NormalizationMode::ReplayGainTrack
@@ -1482,7 +1489,7 @@ async fn pushes_initial_and_updated_equalizer_and_normalization_to_driver() {
         .handle
         .send(SessionCommand::SetEqualizer {
             enabled: true,
-            bands_db: [4.5, 2.5, 0.0, 0.5, 1.0],
+            bands_db: [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
         })
         .await
         .unwrap();
@@ -1499,7 +1506,8 @@ async fn pushes_initial_and_updated_equalizer_and_normalization_to_driver() {
     let calls = driver.calls();
     assert!(calls.contains(&TestDriverCall::Equalizer {
         enabled: true,
-        bands_db: [4.5, 2.5, 0.0, 0.5, 1.0],
+        bands_db: [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
+        preamp_db: 0.0,
     }));
     assert!(calls.contains(&TestDriverCall::NormalizationMode(
         NormalizationMode::Dynamic

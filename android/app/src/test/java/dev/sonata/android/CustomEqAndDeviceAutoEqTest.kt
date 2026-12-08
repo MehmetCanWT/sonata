@@ -158,26 +158,35 @@ class CustomEqAndDeviceAutoEqTest {
         val saved = SonataPreferences.saveCustomEqPreset(
             state = initial,
             name = "  Studio Warm  ",
-            bandsDb = listOf(3.0f, 1.5f, -0.5f, 2.0f, 20.0f),
+            bandsDb = listOf(3.0f, 1.5f, -0.5f, 2.0f, 20.0f, 0f, -1.0f, 2.5f, 4.0f, 1.0f),
         )
         assertNotNull(saved)
         val withPreset = saved!!
         assertEquals("Studio Warm", withPreset.eqPreset)
-        assertEquals(listOf(3.0f, 1.5f, -0.5f, 2.0f, 12.0f), withPreset.eqBandsDb)
+        assertEquals(
+            listOf(3.0f, 1.5f, -0.5f, 2.0f, 12.0f, 0f, -1.0f, 2.5f, 4.0f, 1.0f),
+            withPreset.eqBandsDb,
+        )
         assertEquals(1, withPreset.customEqPresets.size)
         assertEquals(
-            listOf(3.0f, 1.5f, -0.5f, 2.0f, 12.0f),
+            listOf(3.0f, 1.5f, -0.5f, 2.0f, 12.0f, 0f, -1.0f, 2.5f, 4.0f, 1.0f),
             SonataPreferences.resolveEqPresetBands(withPreset, "studio warm"),
         )
 
         // Rejected reserved name returns null.
-        assertNull(SonataPreferences.saveCustomEqPreset(withPreset, "Bass Boost", listOf(1f, 2f, 3f, 4f, 5f)))
+        assertNull(
+            SonataPreferences.saveCustomEqPreset(
+                withPreset,
+                "Bass Boost",
+                listOf(1f, 2f, 3f, 4f, 5f, 0f, 0f, 0f, 0f, 0f),
+            ),
+        )
 
         // Case-insensitive overwrite updates existing entry rather than duplicating.
         val updated = SonataPreferences.saveCustomEqPreset(
             state = withPreset,
             name = "studio warm",
-            bandsDb = listOf(4.0f, 0f, 0f, 1f, 2f),
+            bandsDb = listOf(4.0f, 0f, 0f, 1f, 2f, 0f, 0f, 0f, 0f, 0f),
         )!!
         assertEquals(1, updated.customEqPresets.size)
         assertEquals("studio warm", updated.customEqPresets.first().name)
@@ -202,7 +211,7 @@ class CustomEqAndDeviceAutoEqTest {
 
     @Test
     fun resolveAutoEqForDeviceHandlesFlatDisabledAndNonFlatEnabled() {
-        val custom = CustomEqPreset("Desk Reference", listOf(-1f, 0f, 2f, 3f, 1f))
+        val custom = CustomEqPreset("Desk Reference", listOf(-1f, 0f, 2f, 3f, 1f, 0f, 0f, 0f, 0f, 0f))
         val state = SonataSettingsState(
             deviceAutoEqEnabled = true,
             customEqPresets = listOf(custom),
@@ -217,13 +226,13 @@ class CustomEqAndDeviceAutoEqTest {
         assertNotNull(speakerRes)
         assertFalse(speakerRes!!.eqEnabled)
         assertEquals("Flat", speakerRes.presetName)
-        assertEquals(listOf(0f, 0f, 0f, 0f, 0f), speakerRes.bandsDb)
+        assertEquals(List(10) { 0f }, speakerRes.bandsDb)
 
         val btRes = SonataPreferences.resolveAutoEqForDevice(state, "bt:xm5")
         assertNotNull(btRes)
         assertTrue(btRes!!.eqEnabled)
         assertEquals("Desk Reference", btRes.presetName)
-        assertEquals(listOf(-1f, 0f, 2f, 3f, 1f), btRes.bandsDb)
+        assertEquals(listOf(-1f, 0f, 2f, 3f, 1f, 0f, 0f, 0f, 0f, 0f), btRes.bandsDb)
 
         val usbRes = SonataPreferences.resolveAutoEqForDevice(state, "usb:dac")
         assertNotNull(usbRes)

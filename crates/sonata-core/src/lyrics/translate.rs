@@ -39,18 +39,6 @@ const MAX_TRANSLATE_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_TRANSLATE_CACHE_FILES: usize = 512;
 const CACHE_SCHEMA_VERSION: u32 = 1;
 
-/// High-level script classification discovered in a lyric line or track.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScriptKind {
-    Latin,
-    JapaneseKana,
-    Han,
-    Hangul,
-    Cyrillic,
-    Greek,
-    OtherNonLatin,
-}
-
 /// Detailed output from portable offline romanization.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RomanizedText {
@@ -114,31 +102,6 @@ pub fn text_contains_non_latin_letter(text: &str) -> bool {
 /// Returns `true` when `text` contains any Han/Kanji/Hanja ideograph.
 pub fn contains_han(text: &str) -> bool {
     text.chars().any(is_han_char)
-}
-
-/// Returns the primary non-Latin script encountered in `text`, or `ScriptKind::Latin` when none.
-pub fn detect_primary_script(text: &str) -> ScriptKind {
-    for ch in text.chars() {
-        if is_hiragana(ch) || is_katakana(ch) || is_halfwidth_katakana(ch) {
-            return ScriptKind::JapaneseKana;
-        }
-        if is_hangul_syllable(ch) || is_hangul_jamo(ch) {
-            return ScriptKind::Hangul;
-        }
-        if is_cyrillic(ch) {
-            return ScriptKind::Cyrillic;
-        }
-        if is_greek(ch) {
-            return ScriptKind::Greek;
-        }
-        if is_han_char(ch) {
-            return ScriptKind::Han;
-        }
-        if is_non_latin_letter(ch) {
-            return ScriptKind::OtherNonLatin;
-        }
-    }
-    ScriptKind::Latin
 }
 
 /// Translates `lines` into `target_lang` while preserving blank lines and exact 1:1 indices.
@@ -917,20 +880,12 @@ fn is_katakana(ch: char) -> bool {
     ('\u{30A0}'..='\u{30FF}').contains(&ch) && ch != 'ー'
 }
 
-fn is_halfwidth_katakana(ch: char) -> bool {
-    ('\u{FF65}'..='\u{FF9F}').contains(&ch)
-}
-
 fn is_kana(ch: char) -> bool {
     is_hiragana(ch) || is_katakana(ch)
 }
 
 fn is_hangul_syllable(ch: char) -> bool {
     ('\u{AC00}'..='\u{D7A3}').contains(&ch)
-}
-
-fn is_hangul_jamo(ch: char) -> bool {
-    ('\u{1100}'..='\u{11FF}').contains(&ch) || ('\u{3130}'..='\u{318F}').contains(&ch)
 }
 
 fn is_cyrillic(ch: char) -> bool {

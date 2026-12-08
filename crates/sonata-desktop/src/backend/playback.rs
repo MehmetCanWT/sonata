@@ -390,7 +390,7 @@ impl BackendEngine {
                 }
                 if let Some(notice) = status {
                     self.status_line =
-                        sonata_runtime::i18n::format_queue_status(self.ytm_language, &notice);
+                        sonata_runtime::i18n::format_queue_status(self.config.language, &notice);
                 }
                 self.maybe_prefetch_endless_autoplay();
             }
@@ -407,7 +407,7 @@ impl BackendEngine {
                 self.playback.current_index = Some(index);
                 self.playback.position_secs = 0.0;
                 self.playback.duration_secs = track.duration_secs.unwrap_or(0) as f64;
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.playback.loading_track = true;
                 self.playback.paused = true;
                 self.playback.stream_badge = s.badge_resolving.to_string();
@@ -443,7 +443,7 @@ impl BackendEngine {
                 self.sync_discord_rpc();
             }
             SessionEvent::PreparingNextTrack { track, .. } => {
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.playback.loading_track = true;
                 self.playback.paused = true;
                 self.playback.stream_badge = s.badge_preparing_next.to_string();
@@ -469,7 +469,7 @@ impl BackendEngine {
                     self.playback.stream_badge = stream.badge;
                 }
                 if let Some(track) = self.playback.current_track().filter(|t| t.id == track_id) {
-                    let s = sonata_runtime::i18n::strings(self.ytm_language);
+                    let s = sonata_runtime::i18n::strings(self.config.language);
                     self.status_line =
                         format!("{}: {} — {}", s.starting_prefix, track.title, track.artist);
                 }
@@ -501,7 +501,7 @@ impl BackendEngine {
                                 .await;
                         }
                     }
-                    let s = sonata_runtime::i18n::strings(self.ytm_language);
+                    let s = sonata_runtime::i18n::strings(self.config.language);
                     self.status_line =
                         format!("{}: {} — {}", s.playing_prefix, track.title, track.artist);
                     if sonata_core::playlists::is_personal_track_id(&track.id) {
@@ -680,7 +680,7 @@ impl BackendEngine {
                 if !self.video_mode {
                     self.playback.stream_badge = stream.badge.clone();
                 }
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = format!("{}: {}", s.upgraded_audio_quality, stream.badge);
             }
             SessionEvent::UpgradeUnavailable { generation, .. } => {
@@ -702,7 +702,7 @@ impl BackendEngine {
                 self.playback.paused = true;
                 self.playback.set_active_stream(stream.clone());
                 self.playback.stream_badge = stream.badge;
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = s.upgrade_failed_continuing.to_string();
             }
             SessionEvent::RecoveryStarted {
@@ -711,13 +711,13 @@ impl BackendEngine {
                 if generation.value() != self.play_seq {
                     return;
                 }
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.upgrading_quality = false;
                 self.playback.loading_track = true;
                 self.playback.paused = true;
                 self.playback.stream_badge = s.badge_retrying.to_string();
                 self.status_line = sonata_runtime::i18n::fmt_stream_expired_refreshing(
-                    self.ytm_language,
+                    self.config.language,
                     &track.title,
                 );
             }
@@ -747,7 +747,7 @@ impl BackendEngine {
                     let playlist_id = self.active_queue_playlist_id.clone();
                     let ytm = self.ytm.clone();
                     let int_tx = self.int_tx.clone();
-                    let s = sonata_runtime::i18n::strings(self.ytm_language);
+                    let s = sonata_runtime::i18n::strings(self.config.language);
                     self.playback.loading_track = true;
                     self.playback.paused = true;
                     self.playback.stream_badge = s.badge_radio.to_string();
@@ -766,7 +766,7 @@ impl BackendEngine {
                             int_tx.send(InternalEvent::AutoplayTracksReady { play_seq, tracks });
                     });
                 } else {
-                    let s = sonata_runtime::i18n::strings(self.ytm_language);
+                    let s = sonata_runtime::i18n::strings(self.config.language);
                     self.playback.paused = true;
                     self.playback.loading_track = false;
                     self.playback.position_secs = 0.0;
@@ -782,7 +782,7 @@ impl BackendEngine {
                 self.active_listen_session = None;
                 self.play_seq = generation.value();
                 self.media_tasks.restart();
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.playback.paused = true;
                 self.playback.loading_track = false;
                 self.upgrading_quality = false;
@@ -812,14 +812,15 @@ impl BackendEngine {
                 if generation.value() != self.play_seq {
                     return;
                 }
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.playback.loading_track = false;
                 self.upgrading_quality = false;
                 self.playback.paused = true;
                 self.playback.stream_badge =
-                    sonata_runtime::i18n::format_error_badge(self.ytm_language, badge).to_string();
+                    sonata_runtime::i18n::format_error_badge(self.config.language, badge)
+                        .to_string();
                 let localized =
-                    sonata_runtime::i18n::localize_playback_error(self.ytm_language, &error);
+                    sonata_runtime::i18n::localize_playback_error(self.config.language, &error);
                 self.status_line = format!("{}: {localized}", s.playback_failed);
                 self.sync_discord_rpc();
             }
@@ -942,7 +943,7 @@ impl BackendEngine {
         let int_tx = self.int_tx.clone();
 
         if self.config.lyrics_translate && self.translated_lyrics.is_none() {
-            let target_lang = self.ytm_language.code().to_string();
+            let target_lang = self.config.language.code().to_string();
             let track_id = track.id.clone();
             let http_t = http.clone();
             let paths_t = paths.clone();
@@ -1005,7 +1006,7 @@ impl BackendEngine {
                     seek_secs: Some(music_pos),
                 })
                 .await;
-            let s = sonata_runtime::i18n::strings(self.ytm_language);
+            let s = sonata_runtime::i18n::strings(self.config.language);
             self.status_line = s.switched_to_music_mode.to_string();
             return;
         }
@@ -1014,7 +1015,7 @@ impl BackendEngine {
             return;
         };
         let Some(cand) = self.music_video_candidate.clone() else {
-            self.status_line = sonata_runtime::i18n::strings(self.ytm_language)
+            self.status_line = sonata_runtime::i18n::strings(self.config.language)
                 .video_unavailable
                 .to_string();
             return;
@@ -1032,7 +1033,7 @@ impl BackendEngine {
         }
 
         self.video_loading = true;
-        self.status_line = sonata_runtime::i18n::strings(self.ytm_language)
+        self.status_line = sonata_runtime::i18n::strings(self.config.language)
             .loading_video
             .to_string();
         let play_seq = self.play_seq;
@@ -1077,7 +1078,7 @@ impl BackendEngine {
                 if was_video {
                     self.sync_lyrics_offset_for_active_track().await;
                 }
-                self.status_line = sonata_runtime::i18n::strings(self.ytm_language)
+                self.status_line = sonata_runtime::i18n::strings(self.config.language)
                     .video_unavailable
                     .to_string();
             }
@@ -1089,7 +1090,7 @@ impl BackendEngine {
                 }
                 self.status_line = format!(
                     "{}: {err}",
-                    sonata_runtime::i18n::strings(self.ytm_language).video_unavailable
+                    sonata_runtime::i18n::strings(self.config.language).video_unavailable
                 );
             }
         }
@@ -1108,7 +1109,7 @@ impl BackendEngine {
             if was_video {
                 self.sync_lyrics_offset_for_active_track().await;
             }
-            self.status_line = sonata_runtime::i18n::strings(self.ytm_language)
+            self.status_line = sonata_runtime::i18n::strings(self.config.language)
                 .video_unavailable
                 .to_string();
             return;
@@ -1137,7 +1138,7 @@ impl BackendEngine {
         } else {
             stream.quality_label.clone()
         };
-        let s = sonata_runtime::i18n::strings(self.ytm_language);
+        let s = sonata_runtime::i18n::strings(self.config.language);
         self.playback.stream_badge = format!("{q_label} · {}", s.badge_video);
         let _ = self
             .session
@@ -1175,7 +1176,7 @@ impl BackendEngine {
         }
         self.status_line = format!(
             "{}: {}",
-            sonata_runtime::i18n::strings(self.ytm_language).video_quality,
+            sonata_runtime::i18n::strings(self.config.language).video_quality,
             normalized
         );
     }

@@ -49,7 +49,10 @@ import dev.sonata.android.playback.ClientAwareHttpDataSourceFactory
 import dev.sonata.android.playback.DualDeckCrossfadeController
 import dev.sonata.android.playback.DualDeckHost
 import dev.sonata.android.playback.EndedStateTransitionGuard
+import dev.sonata.android.playback.EqDefaults
+import dev.sonata.android.playback.EqualizerState
 import dev.sonata.android.playback.MediaPipelineStore
+import dev.sonata.android.playback.migrateOrSanitizeBands
 import dev.sonata.android.playback.MediaPipelineTelemetry
 import dev.sonata.android.playback.ParsedReplayGainTags
 import dev.sonata.android.playback.QueueAwarePlayer
@@ -135,9 +138,11 @@ internal fun isTrustedMediaController(
 
 internal object PlaybackQueueBridge {
     private val defaultFalse: () -> Boolean = { false }
+    private val defaultRepeatOff: () -> Int = { Player.REPEAT_MODE_OFF }
     private val defaultUnit: () -> Unit = {}
     private val defaultStringUnit: (String) -> Unit = {}
     private val defaultLongUnit: (Long) -> Unit = {}
+    private val defaultIntUnit: (Int) -> Unit = {}
     private val defaultBooleanUnit: (Boolean) -> Unit = {}
 
     @Volatile
@@ -148,6 +153,15 @@ internal object PlaybackQueueBridge {
 
     @Volatile
     var shouldAutoAdvanceOnEnd: () -> Boolean = defaultFalse
+
+    @Volatile
+    var currentRepeatMode: () -> Int = defaultRepeatOff
+
+    @Volatile
+    var isSleepAtEndOfTrack: () -> Boolean = defaultFalse
+
+    @Volatile
+    var onRepeatModeChangedExternally: (Int) -> Unit = defaultIntUnit
 
     @Volatile
     var onSkipNext: () -> Unit = defaultUnit
@@ -177,6 +191,9 @@ internal object PlaybackQueueBridge {
         canSkipNext = defaultFalse
         canSkipPrevious = defaultFalse
         shouldAutoAdvanceOnEnd = defaultFalse
+        currentRepeatMode = defaultRepeatOff
+        isSleepAtEndOfTrack = defaultFalse
+        onRepeatModeChangedExternally = defaultIntUnit
         onSkipNext = defaultUnit
         onSkipPrevious = defaultUnit
         onPlayFromEmpty = defaultUnit
@@ -191,6 +208,9 @@ internal object PlaybackQueueBridge {
         return canSkipNext !== defaultFalse ||
             canSkipPrevious !== defaultFalse ||
             shouldAutoAdvanceOnEnd !== defaultFalse ||
+            currentRepeatMode !== defaultRepeatOff ||
+            isSleepAtEndOfTrack !== defaultFalse ||
+            onRepeatModeChangedExternally !== defaultIntUnit ||
             onSkipNext !== defaultUnit ||
             onSkipPrevious !== defaultUnit ||
             onPlayFromEmpty !== defaultUnit ||
@@ -220,7 +240,10 @@ object PlaybackAudioBridge {
     private var eqEnabled: Boolean = false
 
     @Volatile
-    private var eqBandsDb: List<Float> = listOf(0f, 0f, 0f, 0f, 0f)
+    private var eqBandsDb: List<Float> = List(EqDefaults.BAND_COUNT) { 0f }
+
+    @Volatile
+    private var equalizerState: EqualizerState = EqualizerState()
 
     @Volatile
     private var normalizationMode: NormalizationMode = NormalizationMode.OFF
@@ -359,9 +382,11 @@ object PlaybackAudioBridge {
 
     internal fun currentPlaybackSpeed(): Float = playbackSpeed
 
-    internal fun currentEqEnabled(): Boolean = eqEnabled
+    internal fun currentEqEnabled(): Boolean = equalizerState.enabled
 
-    internal fun currentEqBandsDb(): List<Float> = eqBandsDb
+    internal fun currentEqBandsDb(): List<Float> = equalizerState.bandsDb()
+
+    internal fun currentEqualizerState(): EqualizerState = equalizerState
 
     internal fun currentNormalizationMode(): NormalizationMode = normalizationMode
 
@@ -381,18 +406,31 @@ object PlaybackAudioBridge {
     }
 
     fun applyEqualizer(enabled: Boolean, bandsDb: List<Float>) {
-        val sanitized = List(SonataDspAudioProcessor.BAND_COUNT) { index ->
-            val raw = bandsDb.getOrElse(index) { 0f }
-            if (raw.isFinite()) {
-                raw.coerceIn(SonataDspAudioProcessor.MIN_EQ_DB, SonataDspAudioProcessor.MAX_EQ_DB)
-            } else {
-                0f
-            }
+        val sanitized = migrateOrSanitizeBands(bandsDb)
+        val next = equalizerState.copy(enabled = enabled).withBandGains(sanitized)
+        applyEqualizer(next)
+    }
+
+    fun applyEqualizer(state: EqualizerState) {
+        val clean = state.sanitized()
+        equalizerState = clean
+        eqEnabled = clean.enabled
+        eqBandsDb = clean.bandsDb()
+        AudioPipelineBus.update { it.copy(eqActive = clean.enabled) }
+        activeService?.applyEqualizerInternal(clean)
+    }
+
+    fun setEqSpectrumEnabled(enabled: Boolean) {
+        activeService?.setEqSpectrumEnabledInternal(enabled)
+    }
+
+    fun copyEqSpectrum(outBands: FloatArray) {
+        val service = activeService
+        if (service != null) {
+            service.copyEqSpectrumInternal(outBands)
+        } else {
+            outBands.fill(0f)
         }
-        eqEnabled = enabled
-        eqBandsDb = sanitized
-        AudioPipelineBus.update { it.copy(eqActive = enabled) }
-        activeService?.applyEqualizerInternal(enabled, sanitized)
     }
 
     fun applyNormalizationMode(mode: NormalizationMode) {
@@ -603,6 +641,10 @@ object PlaybackAudioBridge {
         activeService?.clearEndedTransitionSuppressionInternal()
     }
 
+    internal fun syncSingleItemRepeatMode() {
+        activeService?.syncSingleItemRepeatModeInternal()
+    }
+
     private const val MAX_REGISTERED_STREAM_HEADERS = 64
     private val streamHeadersLock = Any()
     private val streamHeadersByUrl = object : LinkedHashMap<String, Map<String, String>>(64, 0.75f, true) {
@@ -671,7 +713,7 @@ object PlaybackAudioBridge {
         if (skipSilenceEnabled) {
             service.applySkipSilenceInternal(true)
         }
-        service.applyEqualizerInternal(eqEnabled, eqBandsDb)
+        service.applyEqualizerInternal(equalizerState)
         service.applyNormalizationInternal(mode, linear)
         service.applyGaplessInternal(gaplessEnabled)
         service.applyCrossfadeInternal(crossfadeEnabled, crossfadeSeconds)
@@ -682,6 +724,8 @@ object PlaybackAudioBridge {
 
 class PlaybackService : MediaLibraryService() {
     private var mediaSession: MediaLibrarySession? = null
+    @OptIn(UnstableApi::class)
+    private var activeSessionPlayer: QueueAwarePlayer? = null
     private var exoPlayerInstance: ExoPlayer? = null
     @OptIn(UnstableApi::class)
     private var videoSourceFactory: ProgressiveMediaSource.Factory? = null
@@ -791,6 +835,8 @@ class PlaybackService : MediaLibraryService() {
             onSetCurrentTrackLiked = { liked -> PlaybackQueueBridge.onSetCurrentTrackLiked(liked) },
         )
         val sessionPlayer = createSessionPlayer(exoPlayer)
+        activeSessionPlayer = sessionPlayer
+        sessionPlayer.syncEngineRepeatMode()
         val sessionActivityIntent = PendingIntent.getActivity(
             this,
             SESSION_ACTIVITY_REQUEST_CODE,
@@ -822,6 +868,7 @@ class PlaybackService : MediaLibraryService() {
         override fun isSkipSilenceEnabled(): Boolean = PlaybackAudioBridge.isSkipSilenceEnabled()
         override fun currentEqEnabled(): Boolean = PlaybackAudioBridge.currentEqEnabled()
         override fun currentEqBandsDb(): List<Float> = PlaybackAudioBridge.currentEqBandsDb()
+        override fun currentEqualizerState(): EqualizerState = PlaybackAudioBridge.currentEqualizerState()
         override fun currentNormalizationMode(): NormalizationMode = PlaybackAudioBridge.currentNormalizationMode()
         override fun currentSleepFadeMultiplier(): Float = PlaybackAudioBridge.currentSleepFadeMultiplier()
         override fun currentStagedNext(): StagedCrossfadeNext? = PlaybackAudioBridge.currentStagedCrossfadeNext()
@@ -844,7 +891,10 @@ class PlaybackService : MediaLibraryService() {
             preserveActiveTempo: Boolean,
             cachedTags: ParsedReplayGainTags?,
         ) {
-            mediaSession?.setPlayer(createSessionPlayer(newPlayer))
+            val sessionPlayer = createSessionPlayer(newPlayer)
+            activeSessionPlayer = sessionPlayer
+            sessionPlayer.syncEngineRepeatMode()
+            mediaSession?.setPlayer(sessionPlayer)
             pipelineTelemetry?.resetPipelineForMediaItem(promotedItem)
             PlaybackAudioBridge.onMediaItemTransition(promotedItem.mediaId)
             PlaybackAudioBridge.syncAllTo(
@@ -880,6 +930,9 @@ class PlaybackService : MediaLibraryService() {
             onSkipNext = { PlaybackQueueBridge.onSkipNext() },
             onSkipPrevious = { PlaybackQueueBridge.onSkipPrevious() },
             onPlayFromEmpty = { PlaybackQueueBridge.onPlayFromEmpty() },
+            initialRepeatMode = PlaybackQueueBridge.currentRepeatMode(),
+            isSleepAtEndOfTrack = { PlaybackQueueBridge.isSleepAtEndOfTrack() },
+            onLogicalRepeatModeChanged = { mode -> PlaybackQueueBridge.onRepeatModeChangedExternally(mode) },
             onPauseOverride = { crossfadeController?.handleOverlapPause() },
             onPlayOverride = { crossfadeController?.handleOverlapPlay() },
             onCancelOverlapOverride = { crossfadeController?.cancelActiveOverlap() },
@@ -1210,9 +1263,30 @@ class PlaybackService : MediaLibraryService() {
     }
 
     @OptIn(UnstableApi::class)
+    internal fun applyEqualizerInternal(state: EqualizerState) {
+        dspProcessor?.updateEqualizer(state)
+        crossfadeController?.applyEqualizer(state)
+    }
+
+    @OptIn(UnstableApi::class)
     internal fun applyEqualizerInternal(enabled: Boolean, bandsDb: List<Float>) {
         dspProcessor?.updateEqualizer(enabled, bandsDb)
         crossfadeController?.applyEqualizer(enabled, bandsDb)
+    }
+
+    @OptIn(UnstableApi::class)
+    internal fun setEqSpectrumEnabledInternal(enabled: Boolean) {
+        dspProcessor?.setSpectrumEnabled(enabled)
+    }
+
+    @OptIn(UnstableApi::class)
+    internal fun copyEqSpectrumInternal(outBands: FloatArray) {
+        val proc = dspProcessor
+        if (proc != null) {
+            proc.copySpectrum(outBands)
+        } else {
+            outBands.fill(0f)
+        }
     }
 
     internal fun applyNormalizationInternal(mode: NormalizationMode, replayGainLinear: Float) {
@@ -1250,6 +1324,13 @@ class PlaybackService : MediaLibraryService() {
     internal fun clearEndedTransitionSuppressionInternal() {
         endedTransitionGuard.clear()
         crossfadeController?.clearEndedTransitionSuppression()
+    }
+
+    @OptIn(UnstableApi::class)
+    internal fun syncSingleItemRepeatModeInternal() {
+        postOnPlayer {
+            activeSessionPlayer?.syncEngineRepeatMode()
+        }
     }
 
     internal fun attachVideoTextureViewInternal(textureView: TextureView) {
@@ -1359,6 +1440,7 @@ class PlaybackService : MediaLibraryService() {
         playerHandler = null
         val activePlayer = exoPlayerInstance
         exoPlayerInstance = null
+        activeSessionPlayer = null
         mediaSession?.run {
             runCatching { release() }
         }

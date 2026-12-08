@@ -45,7 +45,7 @@ impl PlaybackCoordinator {
                 push_history,
             } => Self::start_play(state, index, push_history),
             PlaybackCommand::Next => {
-                let index = state.peek_next_index()?;
+                let index = state.manual_next_index()?;
                 Self::start_play(state, index, true)
             }
             PlaybackCommand::Previous => {
@@ -170,5 +170,36 @@ mod tests {
             PlaybackCoordinator::apply(&mut state, PlaybackCommand::Seek(f64::INFINITY)).is_none()
         );
         assert_eq!(state.position_secs, pos_before);
+    }
+
+    #[test]
+    fn repeat_all_loops_queue_and_repeat_one_advances_on_manual_next() {
+        let mut state = PlaybackState::new(80);
+        PlaybackCoordinator::apply(
+            &mut state,
+            PlaybackCommand::QueueChanged(vec![track("a", 100), track("b", 200), track("c", 300)]),
+        );
+        PlaybackCoordinator::apply(
+            &mut state,
+            PlaybackCommand::Play {
+                index: 2,
+                push_history: false,
+            },
+        );
+        state.repeat = crate::player::RepeatMode::All;
+
+        let looped = PlaybackCoordinator::apply(&mut state, PlaybackCommand::Next);
+        assert!(matches!(
+            looped,
+            Some(PlaybackTransition::Play { index: 0, .. })
+        ));
+
+        state.repeat = crate::player::RepeatMode::One;
+        assert_eq!(state.peek_next_index(), Some(0));
+        let manual_next = PlaybackCoordinator::apply(&mut state, PlaybackCommand::Next);
+        assert!(matches!(
+            manual_next,
+            Some(PlaybackTransition::Play { index: 1, .. })
+        ));
     }
 }

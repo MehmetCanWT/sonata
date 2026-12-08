@@ -125,6 +125,7 @@ import dev.sonata.android.ui.components.WatchSessionSyncDialog
 import dev.sonata.android.ui.components.normalizeCollectionId
 import dev.sonata.android.ui.player.AudioControlsSheet
 import dev.sonata.android.ui.player.AudioPipelineModal
+import dev.sonata.android.ui.player.EqualizerStudioSheet
 import dev.sonata.android.ui.player.SleepTimerSheet
 import dev.sonata.android.ui.screens.ArtistReleaseItem
 import dev.sonata.android.ui.screens.ArtistScreen
@@ -376,6 +377,7 @@ private fun SonataAppContent(
     var showDownloadsSheet by remember { mutableStateOf(false) }
     var showAudioOutputSheet by remember { mutableStateOf(false) }
     var showAudioPipeline by remember { mutableStateOf(false) }
+    var showEqualizerStudio by remember { mutableStateOf(false) }
     var showSleepTimer by remember { mutableStateOf(false) }
     var showAudioControls by remember { mutableStateOf(false) }
     var showEditPlaylistDialog by remember { mutableStateOf(false) }
@@ -502,6 +504,7 @@ private fun SonataAppContent(
         showDownloadsSheet ||
         showAudioOutputSheet ||
         showAudioPipeline ||
+        showEqualizerStudio ||
         showSleepTimer ||
         showAudioControls ||
         trackOptionsTarget != null ||
@@ -668,6 +671,10 @@ private fun SonataAppContent(
         AudioPipelineModal(
             info = audioPipelineInfo,
             onDismiss = { showAudioPipeline = false },
+            onOpenEqualizerStudio = {
+                showAudioPipeline = false
+                showEqualizerStudio = true
+            },
         )
     }
 
@@ -690,6 +697,28 @@ private fun SonataAppContent(
             onSpeedChange = { speed -> vm.updateSettings { it.copy(playbackSpeed = speed) } },
             onSkipSilenceToggle = { enabled -> vm.updateSettings { it.copy(skipSilenceEnabled = enabled) } },
             onDismiss = { showAudioControls = false },
+            onOpenEqualizerStudio = {
+                showAudioControls = false
+                showEqualizerStudio = true
+            },
+        )
+    }
+
+    if (showEqualizerStudio) {
+        val eqPlaying by remember(vm) {
+            vm.playbackState.map { it.isPlaying }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.isPlaying)
+        EqualizerStudioSheet(
+            settings = settings,
+            isPlaying = eqPlaying,
+            onUpdateEqualizer = vm::updateEqualizerState,
+            onApplyPreset = vm::applyEqPreset,
+            onImportAutoEq = vm::importAutoEqProfile,
+            onUpdateSettings = vm::updateSettings,
+            onResetEqualizer = vm::resetEqualizer,
+            onSetSpectrumActive = vm::setEqSpectrumActive,
+            onReadSpectrum = vm::readEqSpectrum,
+            onDismiss = { showEqualizerStudio = false },
         )
     }
 
@@ -952,6 +981,7 @@ private fun SonataAppContent(
                     showDownloadsSheet ||
                     showAudioOutputSheet ||
                     showAudioPipeline ||
+                    showEqualizerStudio ||
                     showSleepTimer ||
                     showAudioControls ||
                     collectionOpen,
@@ -1165,6 +1195,7 @@ private fun SonataAppContent(
                 settings = settings,
                 onRequestLocalPermission = requestLocalAudioPermission,
                 onAddLocalMusicFolder = { addLocalFolderLauncher.launch(null) },
+                onOpenEqualizerStudio = { showEqualizerStudio = true },
                 onOpenWatchSync = { showWatchSyncDialog = true },
             )
         }
@@ -1214,6 +1245,7 @@ private fun SonataAppContent(
                 onOpenAudioControls = { showAudioControls = true },
                 onOpenSleepTimer = { showSleepTimer = true },
                 onOpenAudioPipeline = { showAudioPipeline = true },
+                onOpenEqualizerStudio = { showEqualizerStudio = true },
                 onOpenAudioOutput = { showAudioOutputSheet = true },
                 onShareTrack = { shareTarget = it },
                 onStatusMessage = { msg -> visiblePlaylistStatus = msg },
@@ -2505,6 +2537,7 @@ private fun SettingsSheetHost(
     settings: SonataSettingsState,
     onRequestLocalPermission: () -> Unit,
     onAddLocalMusicFolder: () -> Unit,
+    onOpenEqualizerStudio: () -> Unit,
     onOpenWatchSync: () -> Unit,
 ) {
     BackHandler { vm.dismissSettingsSheet() }
@@ -2606,6 +2639,7 @@ private fun SettingsSheetHost(
         automixModelsStatus = ecosystemState.automixModelsStatus,
         onDownloadAutomixModels = vm::downloadAutomixModels,
         onDeleteAutomixModels = vm::deleteAutomixModels,
+        onOpenEqualizerStudio = onOpenEqualizerStudio,
         onToggleLocalMusicFolder = { folder ->
             val normalizedTarget = dev.sonata.android.data.LocalMusicScanner.normalizeFolderPath(folder)
             val targetKey = normalizedTarget.lowercase(Locale.ROOT)
@@ -2730,6 +2764,7 @@ private fun NowPlayingHost(
     onOpenAudioControls: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenAudioPipeline: () -> Unit,
+    onOpenEqualizerStudio: () -> Unit,
     onOpenAudioOutput: () -> Unit,
     onShareTrack: (SonataShareTarget.Track) -> Unit,
     onStatusMessage: (String) -> Unit,
@@ -2794,6 +2829,7 @@ private fun NowPlayingHost(
         onOpenAudioControls = onOpenAudioControls,
         onOpenSleepTimer = onOpenSleepTimer,
         onOpenAudioPipeline = onOpenAudioPipeline,
+        onOpenEqualizerStudio = onOpenEqualizerStudio,
         onToggleLyricsTranslation = {
             vm.updateSettings { it.copy(lyricsTranslationEnabled = !it.lyricsTranslationEnabled) }
         },

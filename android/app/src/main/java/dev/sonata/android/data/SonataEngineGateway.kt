@@ -5,7 +5,6 @@ import uniffi.sonata_android.AndroidAccountProfile
 import uniffi.sonata_android.AndroidAlbumStat
 import uniffi.sonata_android.AndroidArtistPage
 import uniffi.sonata_android.AndroidArtistStat
-import uniffi.sonata_android.AndroidAutomixModelSpec
 import uniffi.sonata_android.AndroidAutomixModelsStatus
 import uniffi.sonata_android.AndroidBeatThisMel
 import uniffi.sonata_android.AndroidDecodedBeats
@@ -13,7 +12,6 @@ import uniffi.sonata_android.AndroidDeduplicateResult
 import uniffi.sonata_android.AndroidExploreFeed
 import uniffi.sonata_android.AndroidHomeShelf
 import uniffi.sonata_android.AndroidIntroOutroAndRms
-import uniffi.sonata_android.AndroidJellyfinAuth
 import uniffi.sonata_android.AndroidJioSaavnStream
 import uniffi.sonata_android.AndroidJsCipherSolver
 import uniffi.sonata_android.AndroidLastFmConfig
@@ -35,7 +33,6 @@ import uniffi.sonata_android.AndroidServerLibrary
 import uniffi.sonata_android.AndroidServerProfile
 import uniffi.sonata_android.AndroidServerSearchResult
 import uniffi.sonata_android.AndroidServerSpeedTestReport
-import uniffi.sonata_android.AndroidServerStream
 import uniffi.sonata_android.AndroidSourceStat
 import uniffi.sonata_android.AndroidStatsSummary
 import uniffi.sonata_android.AndroidStatsWindow
@@ -98,7 +95,6 @@ interface SonataEngineGateway {
     suspend fun fetchHomeMoodFeed(params: String?): List<AndroidHomeShelf>
     suspend fun searchSongs(query: String): List<AndroidTrack>
     suspend fun fetchCollectionTracks(browseId: String): List<AndroidTrack>
-    suspend fun fetchCollectionTracksFresh(browseId: String): List<AndroidTrack>
     suspend fun fetchArtistPage(browseId: String): AndroidArtistPage
     suspend fun resolveArtistBrowseId(name: String): String?
     suspend fun fetchArtistByName(name: String): AndroidArtistPage
@@ -168,12 +164,6 @@ interface SonataEngineGateway {
     suspend fun deleteServer(serverId: String): List<AndroidServerProfile>
     suspend fun setServerEnabled(serverId: String, enabled: Boolean): List<AndroidServerProfile>
     suspend fun testServerConnection(profile: AndroidServerProfile): String
-    suspend fun authenticateJellyfin(
-        baseUrl: String,
-        username: String,
-        password: String,
-        deviceId: String,
-    ): AndroidJellyfinAuth
     suspend fun listServerLibraries(serverId: String): List<AndroidServerLibrary>
     suspend fun listServerArtists(serverId: String, libraryId: String?): List<uniffi.sonata_android.AndroidHomeCard>
     suspend fun listServerAlbums(
@@ -187,7 +177,6 @@ interface SonataEngineGateway {
     suspend fun browseWebdavFolder(serverId: String, folderPath: String?): AndroidWebDavListing
     suspend fun searchServer(serverId: String, query: String, limit: UInt): AndroidServerSearchResult
     suspend fun searchAllServers(query: String, limitPerServer: UInt): AndroidServerSearchResult
-    suspend fun resolveServerStream(track: AndroidTrack): AndroidServerStream
     suspend fun probeServerHealth(serverId: String): AndroidServerHealthReport
     suspend fun runServerSpeedTest(serverId: String): AndroidServerSpeedTestReport
 
@@ -222,7 +211,6 @@ interface SonataEngineGateway {
     )
     suspend fun queryListeningStats(window: AndroidStatsWindow): AndroidStatsSummary
 
-    suspend fun automixModelSpecs(): List<AndroidAutomixModelSpec>
     suspend fun automixModelsStatus(): AndroidAutomixModelsStatus
     suspend fun downloadAutomixModels(): AndroidAutomixModelsStatus
     suspend fun deleteAutomixModels(): AndroidAutomixModelsStatus
@@ -263,21 +251,6 @@ interface SonataEngineGateway {
         outgoingAnalysis: AndroidTrackAnalysis?,
         incomingAnalysis: AndroidTrackAnalysis?,
     ): AndroidTransitionPlan
-    suspend fun signalsmithTempoRampPcm(
-        interleavedPcm: List<Float>,
-        channels: UInt,
-        sampleRate: UInt,
-        startRatio: Double,
-        endRatio: Double,
-    ): List<Float>
-    suspend fun synthesizeLoopmixTailPcm(
-        interleavedPcm: List<Float>,
-        channels: UInt,
-        sampleRate: UInt,
-        loopStartFrame: ULong,
-        loopEndFrame: ULong,
-        repeatCount: UByte,
-    ): List<Float>
 }
 
 /** Production [SonataEngineGateway] backed directly by UniFFI async [SonataAndroidEngine]. */
@@ -326,9 +299,6 @@ class NativeSonataEngineGateway(
 
     override suspend fun fetchCollectionTracks(browseId: String): List<AndroidTrack> =
         engine.fetchCollectionTracks(browseId)
-
-    override suspend fun fetchCollectionTracksFresh(browseId: String): List<AndroidTrack> =
-        engine.fetchCollectionTracksFresh(browseId)
 
     override suspend fun fetchArtistPage(browseId: String): AndroidArtistPage =
         engine.fetchArtistPage(browseId)
@@ -492,13 +462,6 @@ class NativeSonataEngineGateway(
     override suspend fun testServerConnection(profile: AndroidServerProfile): String =
         engine.testServerConnection(profile)
 
-    override suspend fun authenticateJellyfin(
-        baseUrl: String,
-        username: String,
-        password: String,
-        deviceId: String,
-    ): AndroidJellyfinAuth = engine.authenticateJellyfin(baseUrl, username, password, deviceId)
-
     override suspend fun listServerLibraries(serverId: String): List<AndroidServerLibrary> =
         engine.listServerLibraries(serverId)
 
@@ -538,9 +501,6 @@ class NativeSonataEngineGateway(
         query: String,
         limitPerServer: UInt,
     ): AndroidServerSearchResult = engine.searchAllServers(query, limitPerServer)
-
-    override suspend fun resolveServerStream(track: AndroidTrack): AndroidServerStream =
-        engine.resolveServerStream(track)
 
     override suspend fun probeServerHealth(serverId: String): AndroidServerHealthReport =
         engine.probeServerHealth(serverId)
@@ -631,9 +591,6 @@ class NativeSonataEngineGateway(
     override suspend fun queryListeningStats(window: AndroidStatsWindow): AndroidStatsSummary =
         engine.queryListeningStats(window)
 
-    override suspend fun automixModelSpecs(): List<AndroidAutomixModelSpec> =
-        engine.automixModelSpecs()
-
     override suspend fun automixModelsStatus(): AndroidAutomixModelsStatus =
         engine.automixModelsStatus()
 
@@ -716,35 +673,5 @@ class NativeSonataEngineGateway(
         incomingDurationSecs = incomingDurationSecs,
         outgoingAnalysis = outgoingAnalysis,
         incomingAnalysis = incomingAnalysis,
-    )
-
-    override suspend fun signalsmithTempoRampPcm(
-        interleavedPcm: List<Float>,
-        channels: UInt,
-        sampleRate: UInt,
-        startRatio: Double,
-        endRatio: Double,
-    ): List<Float> = engine.signalsmithTempoRampPcm(
-        interleavedPcm = interleavedPcm,
-        channels = channels,
-        sampleRate = sampleRate,
-        startRatio = startRatio,
-        endRatio = endRatio,
-    )
-
-    override suspend fun synthesizeLoopmixTailPcm(
-        interleavedPcm: List<Float>,
-        channels: UInt,
-        sampleRate: UInt,
-        loopStartFrame: ULong,
-        loopEndFrame: ULong,
-        repeatCount: UByte,
-    ): List<Float> = engine.synthesizeLoopmixTailPcm(
-        interleavedPcm = interleavedPcm,
-        channels = channels,
-        sampleRate = sampleRate,
-        loopStartFrame = loopStartFrame,
-        loopEndFrame = loopEndFrame,
-        repeatCount = repeatCount,
     )
 }

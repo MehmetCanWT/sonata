@@ -3,8 +3,6 @@ package dev.sonata.android
 import dev.sonata.android.data.CanvasResolver
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.artworkMemoryCacheKey
-import dev.sonata.android.ui.components.MoodTheme
-import dev.sonata.android.ui.components.resolveMoodTheme
 import dev.sonata.android.ui.croppedAt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
@@ -12,7 +10,6 @@ import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -179,36 +176,6 @@ class JioSaavnAndMediaTest {
         )
         assertNull(artworkMemoryCacheKey(" ", 480))
         assertNull((null as String?).artworkAt(480))
-    }
-
-    @Test
-    fun moodAnimationsAreDistinctAcrossNamedMoodsEspeciallyBlueVsHeartbreak() {
-        val feelingBlue = resolveMoodTheme("Feeling Blue", 0)
-        val heartbreak = resolveMoodTheme("Heartbreak", 1)
-        assertEquals(MoodTheme.MELANCHOLY, feelingBlue)
-        assertEquals(MoodTheme.HEARTBREAK, heartbreak)
-        assertNotEquals(feelingBlue, heartbreak)
-
-        assertEquals(MoodTheme.ENERGY, resolveMoodTheme("Energy", 0))
-        assertEquals(MoodTheme.ENERGY, resolveMoodTheme("Workout", 1))
-        assertEquals(MoodTheme.CHILL, resolveMoodTheme("Relax", 2))
-        assertEquals(MoodTheme.FOCUS, resolveMoodTheme("Focus", 3))
-        assertEquals(MoodTheme.ROMANCE, resolveMoodTheme("Romance", 4))
-        assertEquals(MoodTheme.SLEEP, resolveMoodTheme("Sleep", 5))
-        assertEquals(MoodTheme.PARTY, resolveMoodTheme("Party", 6))
-        assertEquals(MoodTheme.COMMUTE, resolveMoodTheme("Commute", 7))
-        assertEquals(MoodTheme.FEEL_GOOD, resolveMoodTheme("Feel Good", 8))
-        assertEquals(MoodTheme.FOLK_ACOUSTIC, resolveMoodTheme("Folk & Acoustic", 9))
-        assertEquals(MoodTheme.URBAN_PRISM, resolveMoodTheme("Hip-Hop & R&B", 10))
-        assertEquals(MoodTheme.BOTANICAL_INDIE, resolveMoodTheme("Indie & Alt", 11))
-        assertEquals(MoodTheme.HARMONIC_JAZZ, resolveMoodTheme("Jazz Classics", 12))
-        assertEquals(MoodTheme.SYNTH_WAVE, resolveMoodTheme("Electronic Gaming", 13))
-
-        // Unknown mood titles deterministically scatter by title + index.
-        val firstFallback = resolveMoodTheme("Celestial Wander", 0)
-        val secondFallback = resolveMoodTheme("Celestial Wander", 1)
-        assertTrue(firstFallback in MoodTheme.entries)
-        assertNotEquals(firstFallback, secondFallback)
     }
 
     @Test

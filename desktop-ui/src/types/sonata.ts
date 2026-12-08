@@ -1,7 +1,7 @@
 export type PlatformKind = "macos" | "windows" | "linux";
 export type AppLanguage = "en" | "tr" | "ru";
 export type ThemeModePref = "system" | "dark" | "light";
-export type RepeatMode = "Off" | "All" | "One";
+export type RepeatMode = "off" | "all" | "one";
 export type NormalizationMode = "off" | "replaygain_track" | "replaygain_album" | "dynamic";
 export type ProviderSource = "YouTubeMusic" | "Spotify";
 export type ProviderMode = "both" | "you_tube_music" | "spotify";
@@ -324,6 +324,7 @@ export interface DesktopConfigDto {
   automix_enabled: boolean;
   eq_enabled: boolean;
   eq_bands_db: number[];
+  eq_preamp_db: number;
   custom_eq_presets?: CustomEqPresetDto[];
   device_auto_eq_enabled?: boolean;
   device_eq_profiles?: Record<string, string>;
@@ -341,8 +342,6 @@ export interface DesktopSettingsDto {
   theme_mode: ThemeModePref;
   adaptive_art_color: boolean;
   show_queue_panel: boolean;
-  show_lyrics_panel: boolean;
-  double_click_to_play: boolean;
   pinned_collections: Array<{
     id: string;
     title: string;
@@ -821,6 +820,19 @@ export type BackendCmdDto =
       password?: string | null;
       api_key?: string | null;
       bearer_token?: string | null;
+      share?: string | null;
+      allow_insecure_lan_http?: boolean;
+    }
+  | {
+      type: "TestServerDraft";
+      name: string;
+      kind: ServerKind;
+      base_url: string;
+      username?: string | null;
+      password?: string | null;
+      api_key?: string | null;
+      bearer_token?: string | null;
+      share?: string | null;
       allow_insecure_lan_http?: boolean;
     }
   | { type: "ProbeServerHealth"; id: string }
@@ -834,6 +846,7 @@ export type BackendCmdDto =
   | { type: "DownloadAutomixModels" }
   | { type: "DeleteAutomixModels" }
   | { type: "SetEqualizer"; enabled: boolean; bands_db: number[]; persist?: boolean }
+  | { type: "SetEqualizerPreamp"; preamp_db: number; persist?: boolean }
   | { type: "SaveCustomEqPreset"; name: string; bands_db: number[] }
   | { type: "DeleteCustomEqPreset"; name: string }
   | { type: "SetDeviceAutoEqEnabled"; enabled: boolean }

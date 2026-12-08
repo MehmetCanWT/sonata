@@ -76,15 +76,6 @@ impl RepeatMode {
         }
     }
 
-    /// Returns the stable i18n lookup key for this repeat mode.
-    pub const fn i18n_key(self) -> &'static str {
-        match self {
-            Self::Off => "repeat_mode_off",
-            Self::All => "repeat_mode_all",
-            Self::One => "repeat_mode_one",
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "Off",
@@ -138,6 +129,82 @@ impl PlaybackState {
 
     pub fn clear_upcoming(&mut self) {
         self.upcoming_index = None;
+    }
+
+    /// Remaps `current_index` and `history` after inserting a track at `insert_at`, and clears `upcoming_index`.
+    pub fn on_insert(&mut self, insert_at: usize) {
+        if let Some(cur) = self.current_index {
+            if insert_at <= cur {
+                self.current_index = Some(cur + 1);
+            }
+        }
+        for idx in &mut self.history {
+            if *idx >= insert_at {
+                *idx += 1;
+            }
+        }
+        self.clear_upcoming();
+    }
+
+    /// Remaps `current_index` and `history` after removing `removed_idx`, and clears `upcoming_index`.
+    pub fn on_remove(&mut self, removed_idx: usize) {
+        if let Some(cur) = self.current_index {
+            if removed_idx < cur {
+                self.current_index = Some(cur - 1);
+            } else if removed_idx == cur {
+                self.current_index = None;
+            }
+        }
+        self.history.retain_mut(|idx| {
+            if *idx == removed_idx {
+                false
+            } else {
+                if *idx > removed_idx {
+                    *idx -= 1;
+                }
+                true
+            }
+        });
+        self.clear_upcoming();
+    }
+
+    /// Remaps `current_index` and `history` after moving an item from `from` to `to`, and clears `upcoming_index`.
+    pub fn on_move(&mut self, from: usize, to: usize) {
+        let remap = |idx: usize| -> usize {
+            if idx == from {
+                to
+            } else if from < idx && idx <= to {
+                idx - 1
+            } else if to <= idx && idx < from {
+                idx + 1
+            } else {
+                idx
+            }
+        };
+        self.current_index = self.current_index.map(remap);
+        for idx in &mut self.history {
+            *idx = remap(*idx);
+        }
+        self.clear_upcoming();
+    }
+
+    /// Shuffles upcoming tracks (keeping the current track at index `0`) and clears stale `history`/`upcoming_index`.
+    pub fn shuffle_queue(&mut self) -> bool {
+        if self.queue.len() <= 2 {
+            return false;
+        }
+        let cur_track = self.current_index.map(|i| self.queue.remove(i));
+        for i in (1..self.queue.len()).rev() {
+            let j = (random_u64() as usize) % (i + 1);
+            self.queue.swap(i, j);
+        }
+        if let Some(t) = cur_track {
+            self.queue.insert(0, t);
+            self.current_index = Some(0);
+        }
+        self.history.clear();
+        self.clear_upcoming();
+        true
     }
 
     pub fn commit_play(&mut self, index: usize, push_history: bool) {
@@ -215,6 +282,42 @@ impl PlaybackState {
         self.prev_index()
     }
 
+    fn pick_shuffled_other_index(&self, cur: usize) -> usize {
+        let others = self.queue.len() - 1;
+        let pick = (random_u64() as usize) % others;
+        if pick >= cur {
+            pick + 1
+        } else {
+            pick
+        }
+    }
+
+    pub fn manual_next_index(&mut self) -> Option<usize> {
+        let cur = self.current_index?;
+        if self.queue.is_empty() {
+            self.upcoming_index = None;
+            return None;
+        }
+        if self.repeat == RepeatMode::One {
+            self.upcoming_index = None;
+        }
+        if self.shuffle && self.queue.len() > 1 {
+            if let Some(cached) = self.upcoming_index {
+                if cached < self.queue.len() && cached != cur {
+                    return Some(cached);
+                }
+            }
+            return Some(self.pick_shuffled_other_index(cur));
+        }
+        if cur + 1 < self.queue.len() {
+            Some(cur + 1)
+        } else if self.repeat == RepeatMode::All {
+            Some(0)
+        } else {
+            None
+        }
+    }
+
     pub fn next_index(&self) -> Option<usize> {
         let cur = self.current_index?;
         if self.queue.is_empty() {
@@ -224,19 +327,7 @@ impl PlaybackState {
             return Some(cur);
         }
         if self.shuffle && self.queue.len() > 1 {
-            let others = self.queue.len() - 1;
-            let mut rand_bytes = [0u8; 8];
-            let raw = if getrandom::fill(&mut rand_bytes).is_ok() {
-                u64::from_le_bytes(rand_bytes) as usize
-            } else {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.subsec_nanos() as usize)
-                    .unwrap_or(1)
-            };
-            let pick = raw % others;
-            let next = if pick >= cur { pick + 1 } else { pick };
-            return Some(next);
+            return Some(self.pick_shuffled_other_index(cur));
         }
         if cur + 1 < self.queue.len() {
             Some(cur + 1)
@@ -259,6 +350,18 @@ impl PlaybackState {
         } else {
             Some(0)
         }
+    }
+}
+
+fn random_u64() -> u64 {
+    let mut rand_bytes = [0u8; 8];
+    if getrandom::fill(&mut rand_bytes).is_ok() {
+        u64::from_le_bytes(rand_bytes)
+    } else {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(17)
     }
 }
 
@@ -313,5 +416,78 @@ mod tests {
             seen.insert(candidate);
         }
         assert!(seen.len() >= 2);
+    }
+
+    #[test]
+    fn repeat_all_loops_playlist_and_repeat_one_only_repeats_on_auto_peek() {
+        let mut st = PlaybackState::new(80);
+        st.queue = vec![dummy_track("t0"), dummy_track("t1"), dummy_track("t2")];
+        st.repeat = RepeatMode::All;
+        st.commit_play(0, false);
+
+        assert_eq!(st.peek_next_index(), Some(1));
+        assert_eq!(st.prev_index(), Some(2));
+        st.commit_play(2, true);
+        assert_eq!(st.peek_next_index(), Some(0));
+        assert_eq!(st.manual_next_index(), Some(0));
+
+        st.repeat = RepeatMode::One;
+        st.commit_play(0, false);
+        assert_eq!(st.peek_next_index(), Some(0));
+        assert_eq!(st.manual_next_index(), Some(1));
+
+        st.commit_play(2, false);
+        assert_eq!(st.manual_next_index(), None);
+    }
+
+    #[test]
+    fn queue_mutations_remap_or_invalidate_history_and_upcoming() {
+        let mut st = PlaybackState::new(80);
+        st.queue = vec![
+            dummy_track("t0"),
+            dummy_track("t1"),
+            dummy_track("t2"),
+            dummy_track("t3"),
+        ];
+        st.current_index = Some(2);
+        st.history = vec![0, 1];
+        st.upcoming_index = Some(3);
+
+        // Insert after current (PlayTrackNext at 3): history [0, 1] unchanged, upcoming cleared.
+        st.queue.insert(3, dummy_track("tx"));
+        st.on_insert(3);
+        assert_eq!(st.current_index, Some(2));
+        assert_eq!(st.history, vec![0, 1]);
+        assert_eq!(st.upcoming_index, None);
+
+        // Insert before history index 1 (at 1): history becomes [0, 2], current shifts 2 -> 3.
+        st.queue.insert(1, dummy_track("ty"));
+        st.on_insert(1);
+        assert_eq!(st.current_index, Some(3));
+        assert_eq!(st.history, vec![0, 2]);
+
+        // Move item from 0 to 4: current 3 -> 2, history [0, 2] -> [4, 1].
+        let moved = st.queue.remove(0);
+        st.queue.insert(4, moved);
+        st.on_move(0, 4);
+        assert_eq!(st.current_index, Some(2));
+        assert_eq!(st.history, vec![4, 1]);
+        assert_eq!(st.upcoming_index, None);
+
+        // Remove item at 1 (in history): dropped, history index 4 -> 3, current 2 -> 1.
+        st.queue.remove(1);
+        st.on_remove(1);
+        assert_eq!(st.current_index, Some(1));
+        assert_eq!(st.history, vec![3]);
+        assert_eq!(st.upcoming_index, None);
+
+        // Shuffle clears history & upcoming and keeps current track at 0.
+        st.upcoming_index = Some(2);
+        let cur_id = st.current_track().unwrap().id.clone();
+        assert!(st.shuffle_queue());
+        assert_eq!(st.current_index, Some(0));
+        assert_eq!(st.current_track().unwrap().id, cur_id);
+        assert!(st.history.is_empty());
+        assert_eq!(st.upcoming_index, None);
     }
 }

@@ -298,4 +298,73 @@ class QueueShuffleReorderAndDownloadNotifTest {
         val restored = filterDislikedFromShelves(listOf(shelf), emptySet())
         assertEquals(listOf("test-track-1", "test-track-2"), restored.single().tracks.map { it.id })
     }
+
+    @Test
+    fun singleItemEngineRepeatModeKeepsRepeatAllAtOffAndHonorsSleepTimer() {
+        assertEquals(
+            Player.REPEAT_MODE_OFF,
+            dev.sonata.android.playback.resolveSingleItemEngineRepeatMode(Player.REPEAT_MODE_OFF),
+        )
+        assertEquals(
+            Player.REPEAT_MODE_OFF,
+            dev.sonata.android.playback.resolveSingleItemEngineRepeatMode(Player.REPEAT_MODE_ALL),
+        )
+        assertEquals(
+            Player.REPEAT_MODE_ONE,
+            dev.sonata.android.playback.resolveSingleItemEngineRepeatMode(Player.REPEAT_MODE_ONE),
+        )
+        assertEquals(
+            Player.REPEAT_MODE_OFF,
+            dev.sonata.android.playback.resolveSingleItemEngineRepeatMode(
+                Player.REPEAT_MODE_ONE,
+                sleepAtEndOfTrack = true,
+            ),
+        )
+    }
+
+    @Test
+    fun repeatAllLoopsPlaylistAndPrecachesHeadWhileRepeatOneAdvancesOnManualNext() {
+        val tracks = (1..3).map(::testTrack)
+
+        assertEquals(
+            1,
+            PlaybackQueueShuffler.nextIndex(3, 0, Player.REPEAT_MODE_ALL, isAutoAdvance = true),
+        )
+        assertEquals(
+            0,
+            PlaybackQueueShuffler.nextIndex(3, 2, Player.REPEAT_MODE_ALL, isAutoAdvance = true),
+        )
+        assertEquals(
+            0,
+            PlaybackQueueShuffler.nextIndex(3, 2, Player.REPEAT_MODE_ALL, isAutoAdvance = false),
+        )
+
+        assertEquals(
+            0,
+            PlaybackQueueShuffler.nextIndex(3, 0, Player.REPEAT_MODE_ONE, isAutoAdvance = true),
+        )
+        assertEquals(
+            1,
+            PlaybackQueueShuffler.nextIndex(3, 0, Player.REPEAT_MODE_ONE, isAutoAdvance = false),
+        )
+        assertNull(
+            PlaybackQueueShuffler.nextIndex(3, 2, Player.REPEAT_MODE_ONE, isAutoAdvance = false),
+        )
+
+        val precacheWrap = PlaybackEligibility.selectUpcomingPrecacheCandidates(
+            queue = tracks,
+            currentIndex = 2,
+            lookaheadCount = 2,
+            repeatMode = Player.REPEAT_MODE_ALL,
+        )
+        assertEquals(listOf("test-track-1", "test-track-2"), precacheWrap.map { it.id })
+
+        val precacheNoWrap = PlaybackEligibility.selectUpcomingPrecacheCandidates(
+            queue = tracks,
+            currentIndex = 2,
+            lookaheadCount = 2,
+            repeatMode = Player.REPEAT_MODE_OFF,
+        )
+        assertTrue(precacheNoWrap.isEmpty())
+    }
 }

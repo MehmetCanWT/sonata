@@ -107,7 +107,7 @@ impl BackendEngine {
         track: Track,
         collection: Option<DownloadCollectionRef>,
     ) {
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let Some(store) = self.ensure_download_store().await else {
             let s = sonata_runtime::i18n::strings(lang);
             self.status_line = s.downloads_store_open_failed.to_string();
@@ -153,7 +153,7 @@ impl BackendEngine {
             return;
         };
         let int_tx = self.int_tx.clone();
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         tokio::spawn(async move {
             match store.delete_track_async(track_id).await {
                 Ok(true) => {
@@ -187,7 +187,7 @@ impl BackendEngine {
         if norm_id.is_empty() || tracks.is_empty() {
             return;
         }
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let Some(store) = self.ensure_download_store().await else {
             let s = sonata_runtime::i18n::strings(lang);
             self.status_line = s.downloads_store_open_failed.to_string();
@@ -214,7 +214,7 @@ impl BackendEngine {
         artwork_url: Option<String>,
         tracks: Vec<Track>,
     ) {
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let Some(store) = self.ensure_download_store().await else {
             return;
         };
@@ -339,7 +339,7 @@ impl BackendEngine {
             return;
         };
         let int_tx = self.int_tx.clone();
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         tokio::spawn(async move {
             let removed = store
                 .unmark_collection_synced_and_prune_async(norm_id)
@@ -399,7 +399,7 @@ impl BackendEngine {
             .map(|p| p.name.clone())
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| {
-                sonata_runtime::i18n::strings(self.ytm_language)
+                sonata_runtime::i18n::strings(self.config.language)
                     .liked_music
                     .to_string()
             })
@@ -452,7 +452,7 @@ impl BackendEngine {
         let Some(store) = self.ensure_download_store().await else {
             return;
         };
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let title = self.liked_collection_title();
         let artwork_url = tracks.first().and_then(|t| t.thumbnail_url.clone());
         let _ = store
@@ -505,7 +505,7 @@ impl BackendEngine {
         let Some(store) = self.ensure_download_store().await else {
             return;
         };
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let title = self.liked_collection_title();
         let ytm = self.ytm.clone();
         let cache_db = self.cache_db.clone();
@@ -587,7 +587,7 @@ impl BackendEngine {
             return;
         };
         let int_tx = self.int_tx.clone();
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         self.status_line = s.clearing_offline_downloads.to_string();
         tokio::spawn(async move {
@@ -616,7 +616,7 @@ impl BackendEngine {
         let open_res = tokio::task::spawn_blocking(move || DownloadStore::open(&open_dir))
             .await
             .unwrap_or_else(|e| Err(anyhow::anyhow!("download store open task failed: {e}")));
-        let s = sonata_runtime::i18n::strings(self.ytm_language);
+        let s = sonata_runtime::i18n::strings(self.config.language);
         match open_res {
             Ok(store) => {
                 self.resolver.set_downloads_store(Some(store.clone()));
@@ -661,11 +661,14 @@ impl BackendEngine {
                 });
             }
         }
-        let s = sonata_runtime::i18n::strings(self.ytm_language);
+        let s = sonata_runtime::i18n::strings(self.config.language);
         self.status_line = format!(
             "{}: {}",
             s.downloads_limit,
-            AppConfig::downloads_limit_label_for(self.ytm_language, self.config.downloads_limit_gb)
+            AppConfig::downloads_limit_label_for(
+                self.config.language,
+                self.config.downloads_limit_gb
+            )
         );
     }
 }

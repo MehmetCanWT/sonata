@@ -726,6 +726,8 @@ pub enum BackendCmdDto {
         api_key: Option<String>,
         bearer_token: Option<String>,
         #[serde(default)]
+        share: Option<String>,
+        #[serde(default)]
         allow_insecure_lan_http: bool,
     },
     TestServerDraft {
@@ -736,6 +738,8 @@ pub enum BackendCmdDto {
         password: Option<String>,
         api_key: Option<String>,
         bearer_token: Option<String>,
+        #[serde(default)]
+        share: Option<String>,
         #[serde(default)]
         allow_insecure_lan_http: bool,
     },
@@ -770,6 +774,11 @@ pub enum BackendCmdDto {
     SetEqualizer {
         enabled: bool,
         bands_db: Vec<f32>,
+        #[serde(default = "default_true")]
+        persist: bool,
+    },
+    SetEqualizerPreamp {
+        preamp_db: f32,
         #[serde(default = "default_true")]
         persist: bool,
     },
@@ -1091,6 +1100,7 @@ impl From<BackendCmdDto> for BackendCmd {
                 password,
                 api_key,
                 bearer_token,
+                share,
                 allow_insecure_lan_http,
             } => Self::SaveServerProfile {
                 id,
@@ -1101,7 +1111,7 @@ impl From<BackendCmdDto> for BackendCmd {
                 password,
                 api_key,
                 bearer_token,
-                share: None,
+                share,
                 domain: None,
                 local_mount_path: None,
                 allow_insecure_lan_http,
@@ -1114,6 +1124,7 @@ impl From<BackendCmdDto> for BackendCmd {
                 password,
                 api_key,
                 bearer_token,
+                share,
                 allow_insecure_lan_http,
             } => Self::TestServerDraft {
                 name,
@@ -1123,7 +1134,7 @@ impl From<BackendCmdDto> for BackendCmd {
                 password,
                 api_key,
                 bearer_token,
-                share: None,
+                share,
                 domain: None,
                 local_mount_path: None,
                 allow_insecure_lan_http,
@@ -1153,6 +1164,9 @@ impl From<BackendCmdDto> for BackendCmd {
                 bands_db: sanitize_eq_bands_slice(&bands_db),
                 persist,
             },
+            BackendCmdDto::SetEqualizerPreamp { preamp_db, persist } => {
+                Self::SetEqualizerPreamp { preamp_db, persist }
+            }
             BackendCmdDto::SaveCustomEqPreset { name, bands_db } => Self::SaveCustomEqPreset {
                 name,
                 bands_db: sanitize_eq_bands_slice(&bands_db),

@@ -60,7 +60,7 @@ impl BackendEngine {
                 self.sign_in_error = None;
                 self.cookies = cookies;
                 self.ytm = YtMusicClient::new(self.http.clone(), self.cookies.clone())
-                    .with_language(self.ytm_language.code());
+                    .with_language(self.config.language.code());
                 self.resolver = LinuxStreamResolver::with_profile(
                     self.http.clone(),
                     self.ytm.clone(),
@@ -89,7 +89,7 @@ impl BackendEngine {
                 self.put_library_async("ytm", ytm_playlists.clone());
                 self.ytm_playlists = ytm_playlists;
                 self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = s.signed_in_ytm.to_string();
                 self.load_home_feed();
                 self.load_explore();
@@ -130,7 +130,7 @@ impl BackendEngine {
                 self.ytm_playlists = ytm_playlists;
                 self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
                 self.status_line = sonata_runtime::i18n::fmt_synced_ytm_playlists(
-                    self.ytm_language,
+                    self.config.language,
                     self.ytm_playlists.len(),
                 );
             }
@@ -162,11 +162,11 @@ impl BackendEngine {
                     self.status_line = error;
                 } else if target_liked {
                     self.status_line =
-                        sonata_runtime::i18n::fmt_liked_track(self.ytm_language, &title);
+                        sonata_runtime::i18n::fmt_liked_track(self.config.language, &title);
                     self.trigger_auto_download_liked_track(track).await;
                 } else {
                     self.status_line =
-                        sonata_runtime::i18n::fmt_removed_like(self.ytm_language, &title);
+                        sonata_runtime::i18n::fmt_removed_like(self.config.language, &title);
                     self.detach_liked_track_and_prune(track_id);
                 }
             }
@@ -191,7 +191,7 @@ impl BackendEngine {
                 if !shelves.is_empty() {
                     self.sync_loaded_shelves_liked(&mut shelves);
                     self.home_shelves = shelves;
-                    let s = sonata_runtime::i18n::strings(self.ytm_language);
+                    let s = sonata_runtime::i18n::strings(self.config.language);
                     self.status_line = s.home_ready.to_string();
                 }
                 self.revisions.home = self.revisions.home.wrapping_add(1);
@@ -219,7 +219,8 @@ impl BackendEngine {
                     return;
                 }
                 self.mood_page_loading = false;
-                self.status_line = sonata_runtime::i18n::fmt_loaded_item(self.ytm_language, &title);
+                self.status_line =
+                    sonata_runtime::i18n::fmt_loaded_item(self.config.language, &title);
                 self.mood_page_title = title;
                 self.sync_loaded_shelves_liked(&mut shelves);
                 self.mood_page_shelves = shelves;
@@ -277,7 +278,7 @@ impl BackendEngine {
             InternalEvent::RadioQueueReady { tracks, label } => {
                 if tracks.is_empty() {
                     self.status_line =
-                        sonata_runtime::i18n::fmt_could_not_start(self.ytm_language, &label);
+                        sonata_runtime::i18n::fmt_could_not_start(self.config.language, &label);
                     return;
                 }
                 let _ = self
@@ -289,13 +290,13 @@ impl BackendEngine {
                     })
                     .await;
                 self.status_line =
-                    sonata_runtime::i18n::fmt_playing_item(self.ytm_language, &label);
+                    sonata_runtime::i18n::fmt_playing_item(self.config.language, &label);
             }
             InternalEvent::AutoplayTracksReady { play_seq, tracks } => {
                 if play_seq != self.play_seq {
                     return;
                 }
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 if tracks.is_empty() {
                     self.playback.paused = true;
                     self.playback.loading_track = false;
@@ -362,7 +363,7 @@ impl BackendEngine {
                     self.sync_loaded_tracks_liked(&mut alb.tracks);
                     self.active_nav = NavTarget::Album(alb.id.clone());
                     self.status_line =
-                        sonata_runtime::i18n::fmt_loaded_item(self.ytm_language, &alb.title);
+                        sonata_runtime::i18n::fmt_loaded_item(self.config.language, &alb.title);
                 }
                 self.album_detail = album;
                 self.revisions.detail = self.revisions.detail.wrapping_add(1);
@@ -393,7 +394,7 @@ impl BackendEngine {
                 }
                 self.artist_page = artist;
                 self.revisions.detail = self.revisions.detail.wrapping_add(1);
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = self
                     .artist_error
                     .as_ref()
@@ -412,7 +413,7 @@ impl BackendEngine {
                 self.search_loading = false;
                 if let Some(err) = error {
                     self.revisions.search = self.revisions.search.wrapping_add(1);
-                    let s = sonata_runtime::i18n::strings(self.ytm_language);
+                    let s = sonata_runtime::i18n::strings(self.config.language);
                     self.status_line = format!("{}: {err}", s.search_failed);
                     return;
                 }
@@ -424,7 +425,7 @@ impl BackendEngine {
                 self.search_rich = rich;
                 self.revisions.search = self.revisions.search.wrapping_add(1);
                 self.status_line =
-                    sonata_runtime::i18n::fmt_found_ytm_songs(self.ytm_language, count);
+                    sonata_runtime::i18n::fmt_found_ytm_songs(self.config.language, count);
             }
             InternalEvent::CollectionLoaded {
                 req_id,
@@ -480,9 +481,9 @@ impl BackendEngine {
                 )
                 .await;
                 self.status_line = if silent_replace {
-                    sonata_runtime::i18n::fmt_synced_tracks(self.ytm_language, count)
+                    sonata_runtime::i18n::fmt_synced_tracks(self.config.language, count)
                 } else {
-                    sonata_runtime::i18n::fmt_loaded_tracks(self.ytm_language, count)
+                    sonata_runtime::i18n::fmt_loaded_tracks(self.config.language, count)
                 };
             }
             InternalEvent::CollectionAppended { req_id, mut tracks } => {
@@ -543,7 +544,7 @@ impl BackendEngine {
             } => {
                 if play_seq == self.play_seq
                     && self.config.lyrics_translate
-                    && self.ytm_language.code() == target_lang
+                    && self.config.language.code() == target_lang
                     && self
                         .playback
                         .current_track()
@@ -696,7 +697,7 @@ impl BackendEngine {
                 self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
                 self.put_library_async("ytm", self.ytm_playlists.clone());
                 self.status_line =
-                    sonata_runtime::i18n::fmt_created_playlist(self.ytm_language, &pl.name);
+                    sonata_runtime::i18n::fmt_created_playlist(self.config.language, &pl.name);
             }
             InternalEvent::PlaylistUpdated {
                 playlist_id,
@@ -720,7 +721,7 @@ impl BackendEngine {
                     }
                     self.put_library_async("ytm", self.ytm_playlists.clone());
                 }
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = if cover_updated {
                     s.playlist_cover_updated_ytm.to_string()
                 } else {
@@ -816,7 +817,7 @@ impl BackendEngine {
                 self.checking_updates = false;
                 if info.update_available {
                     self.status_line = sonata_runtime::i18n::fmt_update_available_ver(
-                        self.ytm_language,
+                        self.config.language,
                         &info.latest_version,
                     );
                 }
@@ -968,15 +969,17 @@ impl BackendEngine {
                                 }
                             });
                         }
-                        self.status_line =
-                            sonata_runtime::i18n::fmt_downloaded_track(self.ytm_language, &title);
+                        self.status_line = sonata_runtime::i18n::fmt_downloaded_track(
+                            self.config.language,
+                            &title,
+                        );
                         if refresh_after {
                             self.refresh_downloads();
                         }
                     }
                     Err(err) => {
                         self.status_line = sonata_runtime::i18n::fmt_download_failed(
-                            self.ytm_language,
+                            self.config.language,
                             &title,
                             &err,
                         );
@@ -995,14 +998,14 @@ impl BackendEngine {
                 }
                 self.refresh_downloads();
                 self.status_line = sonata_runtime::i18n::fmt_downloaded_collection(
-                    self.ytm_language,
+                    self.config.language,
                     saved,
                     &title,
                     errors,
                 );
             }
             InternalEvent::ServerTested { server_id, result } => {
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 if let Some(sid) = server_id {
                     let badge = match &result {
                         Ok(msg) => msg.clone(),
@@ -1028,7 +1031,7 @@ impl BackendEngine {
                 let save_paths = self.paths.clone();
                 let save_list = self.server_profiles.clone();
                 let int_tx = self.int_tx.clone();
-                let lang = self.ytm_language;
+                let lang = self.config.language;
                 tokio::spawn(async move {
                     let save_res = tokio::task::spawn_blocking(move || {
                         sonata_core::providers::servers::save_server_profiles(
@@ -1056,15 +1059,15 @@ impl BackendEngine {
                 self.load_server_browse(active_id, None, None);
             }
             InternalEvent::ServerHealthProbed { server_id, report } => {
-                let badge = format_server_health_badge_for(&report, self.ytm_language);
+                let badge = format_server_health_badge_for(&report, self.config.language);
                 self.server_statuses.insert(server_id.clone(), badge);
                 self.server_health.insert(server_id, report);
                 self.revisions.servers = self.revisions.servers.wrapping_add(1);
             }
             InternalEvent::ServerSpeedTestFinished { server_id, report } => {
                 self.server_speed_testing.remove(&server_id);
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
-                let badge = format_server_speed_badge_for(&report, self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
+                let badge = format_server_speed_badge_for(&report, self.config.language);
                 self.server_statuses
                     .insert(server_id.clone(), badge.clone());
                 self.status_line = format!("{}: {badge}", s.speed_test);
@@ -1081,7 +1084,7 @@ impl BackendEngine {
                 self.local_scan = scan;
                 self.revisions.local = self.revisions.local.wrapping_add(1);
                 self.status_line = sonata_runtime::i18n::fmt_local_scan_summary(
-                    self.ytm_language,
+                    self.config.language,
                     track_count,
                     album_count,
                 );
@@ -1139,7 +1142,7 @@ impl BackendEngine {
                 self.active_server_id = Some(server_id.clone());
                 self.server_current_folder = folder_path;
                 self.revisions.servers = self.revisions.servers.wrapping_add(1);
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 if let Some(err) = error {
                     self.server_statuses
                         .insert(server_id, format!("{}: {err}", s.error_label));
@@ -1156,15 +1159,17 @@ impl BackendEngine {
             }
             InternalEvent::AutomixModelsDownloadFinished(res) => {
                 self.automix_downloading = false;
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 match res {
                     Ok(_) => {
                         self.automix_error = None;
                         self.status_line = s.automix_models_downloaded_notice.to_string();
                     }
                     Err(err) => {
-                        let localized =
-                            sonata_runtime::i18n::localize_automix_error(self.ytm_language, &err);
+                        let localized = sonata_runtime::i18n::localize_automix_error(
+                            self.config.language,
+                            &err,
+                        );
                         self.automix_error = Some(localized.clone());
                         self.status_line =
                             format!("{}: {localized}", s.automix_models_download_failed);

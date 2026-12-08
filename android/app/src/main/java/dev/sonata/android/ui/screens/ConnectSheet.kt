@@ -810,12 +810,18 @@ private data class RemoteEqPresetSpec(
 )
 
 private val REMOTE_BUILTIN_EQ_PRESETS = listOf(
-    RemoteEqPresetSpec("Flat", listOf(0f, 0f, 0f, 0f, 0f)) { it.eqPresetFlat },
-    RemoteEqPresetSpec("Bass Boost", listOf(4.5f, 2.5f, 0f, 0.5f, 1.0f)) { it.eqPresetBassBoost },
-    RemoteEqPresetSpec("Vocal", listOf(-1.5f, 1.0f, 3.5f, 2.5f, 0.5f)) { it.eqPresetVocal },
-    RemoteEqPresetSpec("Acoustic", listOf(2.0f, 1.0f, 1.5f, 2.0f, 2.5f)) { it.eqPresetAcoustic },
-    RemoteEqPresetSpec("Electronic", listOf(4.0f, 2.0f, -0.5f, 2.0f, 3.5f)) { it.eqPresetElectronic },
-    RemoteEqPresetSpec("Late Night", listOf(2.5f, 1.0f, 0f, -1.0f, -2.5f)) { it.eqPresetLateNight },
+    RemoteEqPresetSpec("Flat", listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)) { it.eqPresetFlat },
+    RemoteEqPresetSpec("Harman", listOf(3.5f, 4.0f, 2.0f, 0f, -0.5f, 0f, 1.5f, 2.5f, 1.5f, 0.5f)) { it.eqPresetHarman },
+    RemoteEqPresetSpec("Bass Boost", listOf(5.0f, 4.5f, 3.0f, 1.5f, 0f, 0f, 0.5f, 0.5f, 1.0f, 1.0f)) { it.eqPresetBassBoost },
+    RemoteEqPresetSpec("Deep Sub", listOf(7.5f, 6.0f, 2.5f, 0f, -0.5f, 0f, 0.5f, 1.0f, 0.5f, 0f)) { it.eqPresetDeepSub },
+    RemoteEqPresetSpec("Vocal", listOf(-2.0f, -1.5f, -0.5f, 0.5f, 2.0f, 3.5f, 4.0f, 3.0f, 1.0f, 0.5f)) { it.eqPresetVocal },
+    RemoteEqPresetSpec("Acoustic", listOf(2.0f, 2.0f, 1.5f, 1.0f, 1.0f, 1.5f, 2.0f, 2.0f, 2.5f, 2.0f)) { it.eqPresetAcoustic },
+    RemoteEqPresetSpec("Electronic", listOf(4.5f, 4.0f, 2.0f, 0.5f, -0.5f, -0.5f, 1.0f, 2.5f, 3.5f, 3.5f)) { it.eqPresetElectronic },
+    RemoteEqPresetSpec("Rock", listOf(4.0f, 3.5f, 2.0f, 0.5f, -1.0f, 0f, 1.5f, 3.0f, 3.5f, 3.0f)) { it.eqPresetRock },
+    RemoteEqPresetSpec("Classical", listOf(1.5f, 1.5f, 0.5f, 0f, 0f, 0.5f, 1.0f, 2.0f, 2.5f, 3.0f)) { it.eqPresetClassical },
+    RemoteEqPresetSpec("Late Night", listOf(3.0f, 2.5f, 1.5f, 0.5f, 0f, 0f, -0.5f, -1.5f, -2.5f, -3.0f)) { it.eqPresetLateNight },
+    RemoteEqPresetSpec("Treble Sparkle", listOf(0f, 0f, 0f, 0f, 0f, 0.5f, 1.5f, 3.0f, 4.5f, 5.0f)) { it.eqPresetTrebleSparkle },
+    RemoteEqPresetSpec("Podcast", listOf(-4.0f, -3.0f, -1.0f, 0.5f, 2.5f, 4.0f, 4.0f, 2.5f, 1.0f, -1.0f)) { it.eqPresetPodcast },
 )
 
 private val REMOTE_NORMALIZATION_MODES: List<Pair<String, (SonataStrings) -> String>> = listOf(
@@ -1016,7 +1022,7 @@ private fun RemoteAudioControlsCard(
                             ConnectCommand.SetEqualizer(
                                 enabled = enabled,
                                 preset = settings.eqPreset.takeIf { it.isNotBlank() },
-                                bandsDb = settings.eqBandsDb.takeIf { it.size == 5 },
+                                bandsDb = settings.eqBandsDb.takeIf { it.size == 5 || it.size == 10 },
                             ),
                         )
                     },

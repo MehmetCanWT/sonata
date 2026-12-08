@@ -54,7 +54,7 @@ export function Navbar({
         <div className="flex items-center gap-3">
           <a href="#top" className="inline-flex min-h-11 items-center gap-2.5 text-foreground">
             <img
-              src="./media/sonata-logo.svg"
+              src="./favicon.svg"
               alt=""
               width={28}
               height={28}

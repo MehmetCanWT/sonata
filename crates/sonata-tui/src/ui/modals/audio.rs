@@ -724,7 +724,7 @@ fn format_channels(channels: Option<u32>, s: &sonata_runtime::i18n::UiStrings) -
 fn active_dsp_stages(app: &App, s: &sonata_runtime::i18n::UiStrings) -> Vec<String> {
     let mut stages = Vec::new();
     let bands = sanitize_eq_bands(app.config.eq_bands_db);
-    if is_effective_eq_active(app.config.eq_enabled, &bands) {
+    if is_effective_eq_active(app.config.eq_enabled, &bands, app.config.eq_preamp_db) {
         stages.push(format!(
             "{} ({})",
             s.dsp_stage_eq,
@@ -752,7 +752,9 @@ fn active_dsp_stages(app: &App, s: &sonata_runtime::i18n::UiStrings) -> Vec<Stri
     } else {
         sanitize_crossfade_secs(app.config.crossfade_secs)
     };
-    if crossfade > 0 {
+    if !app.video_mode && !app.config.audio_exclusive && app.config.automix_enabled {
+        stages.push(s.automix.to_string());
+    } else if crossfade > 0 {
         stages.push(format!("{} ({crossfade}s)", s.dsp_stage_crossfade));
     }
     if (app.playback_speed - 1.0).abs() >= 0.01 {

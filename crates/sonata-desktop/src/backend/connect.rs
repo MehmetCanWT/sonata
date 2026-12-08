@@ -74,7 +74,7 @@ impl BackendEngine {
                 self.publish_connect_snapshot();
             }
             Err(err) => {
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 let safe = sensitive_text(&err.to_string());
                 tracing::warn!(client = "desktop", error = %safe, "failed to start Sonata Connect");
                 self.connect_error = Some(format!("{}: {safe}", s.connect_start_failed));
@@ -179,7 +179,7 @@ impl BackendEngine {
                 .await
                 .unwrap_or(None);
                 let Some((filtered, idx)) = filtered_res else {
-                    let s = sonata_runtime::i18n::strings(self.ytm_language);
+                    let s = sonata_runtime::i18n::strings(self.config.language);
                     self.status_line = s.connect_handoff_ignored.to_string();
                     return;
                 };
@@ -187,7 +187,7 @@ impl BackendEngine {
                     .get(idx)
                     .filter(|_| position_secs.is_finite() && position_secs > 0.5)
                     .map(|t| (t.id.clone(), position_secs.max(0.0)));
-                let s = sonata_runtime::i18n::strings(self.ytm_language);
+                let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = s.connect_queue_adopted.to_string();
                 let _ = self
                     .session

@@ -8,11 +8,7 @@ use crate::app::{
     ActiveModal, App, FocusPane, LastFmField, ListenBrainzField, ModalButtonAction,
     ServerBrowserTab, ServerFormField, SplitTarget, StatsModalState, TextInputTarget,
 };
-use crate::ui::modals::{
-    SettingsRow, SETTINGS_ROW_AUDIO_DEVICE, SETTINGS_ROW_AUDIO_PIPELINE, SETTINGS_ROW_CONNECT,
-    SETTINGS_ROW_CONNECT_NAME, SETTINGS_ROW_COUNT, SETTINGS_ROW_DOWNLOADS_DIR, SETTINGS_ROW_LASTFM,
-    SETTINGS_ROW_LISTENBRAINZ, SETTINGS_ROW_LOCAL_MUSIC, SETTINGS_ROW_SERVERS,
-};
+use crate::ui::modals::SettingsRow;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use sonata_core::providers::servers::ServerKind;
@@ -203,7 +199,7 @@ fn handle_modal_scroll(
             app.apply_theme_by_index(next);
         }
         ActiveModal::Settings(sel) => {
-            let n = SETTINGS_ROW_COUNT as isize;
+            let n = SettingsRow::COUNT as isize;
             *sel = ((*sel as isize + delta).rem_euclid(n)) as usize;
         }
         ActiveModal::AddToPlaylist(sel) if writable_count > 0 => {
@@ -251,36 +247,38 @@ fn close_active_modal(app: &mut App) {
         ActiveModal::Equalizer { .. } => app.close_equalizer_modal(),
         ActiveModal::AudioPipeline => {
             app.modal = if app.audio_pipeline_opened_from_settings {
-                ActiveModal::Settings(SETTINGS_ROW_AUDIO_PIPELINE)
+                ActiveModal::Settings(SettingsRow::AudioPipeline as usize)
             } else {
                 ActiveModal::None
             };
             app.audio_pipeline_opened_from_settings = false;
         }
         ActiveModal::LocalMusicManager(_) => {
-            app.modal = ActiveModal::Settings(SETTINGS_ROW_LOCAL_MUSIC);
+            app.modal = ActiveModal::Settings(SettingsRow::LocalMusic as usize);
         }
         ActiveModal::ServerManager(_) => {
-            app.modal = ActiveModal::Settings(SETTINGS_ROW_SERVERS);
+            app.modal = ActiveModal::Settings(SettingsRow::Servers as usize);
         }
         ActiveModal::AddServer(_) => {
             app.modal = ActiveModal::ServerManager(0);
         }
         ActiveModal::LastFmConfig(_) => {
-            app.modal = ActiveModal::Settings(SETTINGS_ROW_LASTFM);
+            app.modal = ActiveModal::Settings(SettingsRow::LastFm as usize);
         }
         ActiveModal::ListenBrainzConfig(_) => {
-            app.modal = ActiveModal::Settings(SETTINGS_ROW_LISTENBRAINZ);
+            app.modal = ActiveModal::Settings(SettingsRow::ListenBrainz as usize);
         }
         ActiveModal::ConnectManager(_) => {
-            app.modal = ActiveModal::Settings(SETTINGS_ROW_CONNECT);
+            app.modal = ActiveModal::Settings(SettingsRow::Connect as usize);
         }
         ActiveModal::TextInput { target, .. } => {
             app.modal = match target {
                 TextInputTarget::LocalMusicDir => ActiveModal::LocalMusicManager(0),
-                TextInputTarget::DownloadsDir => ActiveModal::Settings(SETTINGS_ROW_DOWNLOADS_DIR),
+                TextInputTarget::DownloadsDir => {
+                    ActiveModal::Settings(SettingsRow::DownloadsDir as usize)
+                }
                 TextInputTarget::ConnectDeviceName => {
-                    ActiveModal::Settings(SETTINGS_ROW_CONNECT_NAME)
+                    ActiveModal::Settings(SettingsRow::ConnectName as usize)
                 }
             };
         }
@@ -401,11 +399,11 @@ fn handle_modal_button(app: &mut App, action: ModalButtonAction) {
                 app.save_server_form(&form);
             }
             ActiveModal::LastFmConfig(form) => {
-                app.modal = ActiveModal::Settings(SETTINGS_ROW_LASTFM);
+                app.modal = ActiveModal::Settings(SettingsRow::LastFm as usize);
                 app.save_lastfm_form(&form);
             }
             ActiveModal::ListenBrainzConfig(form) => {
-                app.modal = ActiveModal::Settings(SETTINGS_ROW_LISTENBRAINZ);
+                app.modal = ActiveModal::Settings(SettingsRow::ListenBrainz as usize);
                 app.save_listenbrainz_form(&form);
             }
             _ => {}
@@ -491,7 +489,7 @@ fn handle_modal_button(app: &mut App, action: ModalButtonAction) {
         ModalButtonAction::PipelineRefresh => app.refresh_audio_devices(),
         ModalButtonAction::PipelineDevice => {
             app.audio_pipeline_opened_from_settings = false;
-            app.modal = ActiveModal::Settings(SETTINGS_ROW_AUDIO_DEVICE);
+            app.modal = ActiveModal::Settings(SettingsRow::AudioDevice as usize);
         }
         ModalButtonAction::PipelineEq => {
             app.audio_pipeline_opened_from_settings = false;

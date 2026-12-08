@@ -658,7 +658,11 @@ impl App {
             Vec::with_capacity(1 + EqPreset::BUILTIN.len() + self.config.custom_eq_presets.len());
         candidates.push(None);
         for preset in EqPreset::BUILTIN {
-            candidates.push(Some(preset.label().to_string()));
+            let canonical = self
+                .config
+                .canonical_eq_preset_name(preset.label())
+                .unwrap_or_else(|| preset.label().to_string());
+            candidates.push(Some(canonical));
         }
         for custom in &self.config.custom_eq_presets {
             candidates.push(Some(custom.name.clone()));
@@ -748,14 +752,18 @@ impl App {
         } else {
             sanitize_crossfade_secs(self.config.crossfade_secs)
         };
+        let effective_automix =
+            !self.video_mode && !self.config.audio_exclusive && self.config.automix_enabled;
         sonata_runtime::player::mpv::is_bit_transparent_dsp(
             self.config.skip_silence,
             self.video_mode,
             self.config.eq_enabled,
             &self.config.eq_bands_db,
+            self.config.eq_preamp_db,
             self.config.normalization_mode,
             self.playback_speed,
             crossfade,
+            effective_automix,
         )
     }
 
@@ -2546,7 +2554,7 @@ mod tests {
         assert_eq!(app.config.custom_eq_presets[0].name, "Warm Studio");
         assert_eq!(
             app.config.custom_eq_presets[0].bands_db,
-            [3.0, 0.0, 0.0, 0.0, -1.5]
+            [3.0, 0.0, 0.0, 0.0, -1.5, 0.0, 0.0, 0.0, 0.0, 0.0]
         );
         assert!(app.status_line.contains(s.eq_preset_saved));
         assert_eq!(app.current_eq_preset_label(), "Warm Studio");
@@ -2555,7 +2563,10 @@ mod tests {
         app.cycle_eq_preset(true);
         assert_eq!(app.config.eq_bands_db, EqPreset::Flat.bands_db().unwrap());
         app.cycle_eq_preset(false);
-        assert_eq!(app.config.eq_bands_db, [3.0, 0.0, 0.0, 0.0, -1.5]);
+        assert_eq!(
+            app.config.eq_bands_db,
+            [3.0, 0.0, 0.0, 0.0, -1.5, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
         assert_eq!(app.current_eq_preset_label(), "Warm Studio");
 
         // Built-in presets cannot be deleted.
@@ -2576,8 +2587,11 @@ mod tests {
         use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry};
 
         let mut cfg = AppConfig::default();
-        cfg.upsert_custom_eq_preset("Warm Studio", [2.5, 1.0, 0.0, -0.5, 1.5])
-            .expect("custom preset");
+        cfg.upsert_custom_eq_preset(
+            "Warm Studio",
+            [2.5, 1.0, 0.0, -0.5, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+        )
+        .expect("custom preset");
         assert!(cfg.set_device_eq_profile("alsa/hw:CARD=DAC,DEV=0", Some("Bass Boost")));
         assert!(cfg.set_device_eq_profile("auto", Some("Flat")));
         assert!(cfg.set_device_eq_profile("pipewire/hdmi", Some("Warm Studio")));
@@ -2631,7 +2645,10 @@ mod tests {
             ..Default::default()
         }));
         assert!(app.pending_session_cmds.is_empty());
-        assert!((app.config.eq_bands_db[2] - 1.5).abs() < 1e-4);
+        assert!(
+            (app.config.eq_bands_db[2] - (EqPreset::BassBoost.bands_db().unwrap()[2] + 1.5)).abs()
+                < 1e-4
+        );
 
         // Stepping to HDMI applies custom preset and enables EQ.
         app.config.audio_device = "alsa/hw:CARD=DAC,DEV=0".to_string();
@@ -2639,7 +2656,10 @@ mod tests {
         assert_eq!(app.config.audio_device, "pipewire/hdmi");
         assert_eq!(app.last_auto_eq_device.as_deref(), Some("pipewire/hdmi"));
         assert!(app.config.eq_enabled);
-        assert_eq!(app.config.eq_bands_db, [2.5, 1.0, 0.0, -0.5, 1.5]);
+        assert_eq!(
+            app.config.eq_bands_db,
+            [2.5, 1.0, 0.0, -0.5, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
 
         // Stepping to auto (bound to Flat) disables EQ.
         app.step_audio_device(true);

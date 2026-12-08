@@ -7,9 +7,9 @@
 
 use super::BackendEngine;
 use sonata_runtime::config::{
-    detect_eq_preset, resolve_builtin_eq_preset_bands, sanitize_audio_device,
-    sanitize_crossfade_secs, sanitize_eq_bands, AppConfig, NormalizationMode, DEFAULT_AUDIO_DEVICE,
-    EQ_BAND_COUNT,
+    detect_eq_preset, migrate_eq_bands_5_to_10, resolve_builtin_eq_preset_bands,
+    sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands, sanitize_eq_preamp_db,
+    AppConfig, NormalizationMode, DEFAULT_AUDIO_DEVICE, EQ_BAND_COUNT,
 };
 use sonata_runtime::player::mpv::{audio_backend_supports_exclusive, is_bit_transparent_dsp};
 use sonata_runtime::player::SessionCommand;
@@ -24,14 +24,17 @@ pub(crate) fn compute_bit_transparent_dsp(
     } else {
         sanitize_crossfade_secs(config.crossfade_secs)
     };
+    let effective_automix = !video_mode && !config.audio_exclusive && config.automix_enabled;
     is_bit_transparent_dsp(
         config.skip_silence,
         video_mode,
         config.eq_enabled,
         &config.eq_bands_db,
+        config.eq_preamp_db,
         config.normalization_mode,
         playback_speed,
         effective_crossfade,
+        effective_automix,
     )
 }
 
@@ -74,11 +77,7 @@ pub(crate) fn resolve_connect_eq_bands(
         }
     }
     if let Some(raw_bands) = bands_db.filter(|b| !b.is_empty()) {
-        let mut bands = [0.0_f32; EQ_BAND_COUNT];
-        for (slot, val) in bands.iter_mut().zip(raw_bands.iter().copied()) {
-            *slot = val;
-        }
-        return sanitize_eq_bands(bands);
+        return migrate_eq_bands_5_to_10(raw_bands);
     }
     sanitize_eq_bands(config.eq_bands_db)
 }
@@ -247,11 +246,12 @@ impl BackendEngine {
         bands_db: [f32; EQ_BAND_COUNT],
         persist: bool,
     ) {
+        let lang = self.config.language;
         let sanitized = apply_equalizer_state(
             &mut self.config,
             &mut self.config_dirty,
             &mut self.status_line,
-            self.ytm_language,
+            lang,
             enabled,
             bands_db,
             persist,
@@ -267,12 +267,29 @@ impl BackendEngine {
             .await;
     }
 
+    pub(super) async fn apply_equalizer_preamp_command(&mut self, preamp_db: f32, persist: bool) {
+        let sanitized = sanitize_eq_preamp_db(preamp_db);
+        self.config.eq_preamp_db = sanitized;
+        if persist {
+            self.config_dirty = true;
+            let s = sonata_runtime::i18n::strings(self.config.language);
+            self.status_line = format!("{}: {:+.1} dB", s.eq_preamp, sanitized);
+        }
+        self.revisions.config = self.revisions.config.wrapping_add(1);
+        self.refresh_bit_transparent_dsp();
+        let _ = self
+            .session
+            .send(SessionCommand::SetEqualizerPreamp(sanitized))
+            .await;
+    }
+
     pub(super) async fn apply_normalization_command(&mut self, mode: NormalizationMode) {
+        let lang = self.config.language;
         apply_normalization_state(
             &mut self.config,
             &mut self.config_dirty,
             &mut self.status_line,
-            self.ytm_language,
+            lang,
             mode,
         );
         self.revisions.config = self.revisions.config.wrapping_add(1);

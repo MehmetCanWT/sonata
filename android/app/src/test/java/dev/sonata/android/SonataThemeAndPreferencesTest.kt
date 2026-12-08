@@ -81,7 +81,7 @@ class SonataThemeAndPreferencesTest {
             crossfadeSeconds = 99,
             playbackSpeed = 5.0f,
             eqPreset = "   ",
-            eqBandsDb = listOf(-40f, Float.NaN, 3.5f, 50f),
+            eqBandsDb = listOf(-40f, Float.NaN, 3.5f, 50f, 0f, 0f, 0f, 0f, 0f, 0f),
             lyricsTranslationLang = "  TR ",
             lyricsOffsetMs = -99_000L,
         )
@@ -90,7 +90,7 @@ class SonataThemeAndPreferencesTest {
         assertEquals(12, clean.crossfadeSeconds)
         assertEquals(2.0f, clean.playbackSpeed, 0.001f)
         assertEquals("Flat", clean.eqPreset)
-        assertEquals(listOf(-12f, 0f, 3.5f, 12f, 0f), clean.eqBandsDb)
+        assertEquals(listOf(-12f, 0f, 3.5f, 12f, 0f, 0f, 0f, 0f, 0f, 0f), clean.eqBandsDb)
         assertEquals("tr", clean.lyricsTranslationLang)
         assertEquals(-30_000L, clean.lyricsOffsetMs)
 
@@ -112,15 +112,15 @@ class SonataThemeAndPreferencesTest {
 
     @Test
     fun eqBandsAndTrackOffsetsJsonHelpersRoundtrip() {
-        val bands = listOf(-3.5f, 0f, 2.5f, 4.0f, -1.0f)
+        val bands = listOf(-3.5f, 0f, 2.5f, 4.0f, -1.0f, 1.5f, -2.0f, 0.5f, 3.0f, -0.5f)
         val encodedBands = SonataPreferences.encodeBands(bands)
-        val decodedBands = SonataPreferences.parseBands(encodedBands, listOf(0f, 0f, 0f, 0f, 0f))
-        assertEquals(5, decodedBands.size)
+        val decodedBands = SonataPreferences.parseBands(encodedBands, List(10) { 0f })
+        assertEquals(10, decodedBands.size)
         for (i in bands.indices) {
             assertEquals(bands[i], decodedBands[i], 0.01f)
         }
 
-        val fallback = listOf(1f, 1f, 1f, 1f, 1f)
+        val fallback = List(10) { 1f }
         assertEquals(fallback, SonataPreferences.parseBands("not json", fallback))
         assertEquals(fallback, SonataPreferences.parseBands("", fallback))
 

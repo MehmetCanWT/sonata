@@ -157,12 +157,12 @@ install_system_deps() {
     if command -v pacman >/dev/null 2>&1; then
         run_as_root pacman -S --needed --noconfirm \
             base-devel pkgconf openssl sqlite ca-certificates curl ffmpeg git mpv nodejs npm yt-dlp \
-            webkit2gtk-4.1 gtk3 libayatana-appindicator librsvg dbus
+            webkit2gtk-4.1 gtk3 librsvg dbus
     elif command -v apt-get >/dev/null 2>&1; then
         run_as_root apt-get update
         run_as_root apt-get install -y \
             build-essential pkg-config ca-certificates curl ffmpeg git mpv nodejs npm python3 \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
             libdbus-1-dev libssl-dev libsqlite3-dev
         if ! run_as_root apt-get install -y yt-dlp; then
             echo "apt-get yt-dlp unavailable; installing standalone yt-dlp binary..." >&2
@@ -184,7 +184,7 @@ install_system_deps() {
             'pkgconfig(webkit2gtk-4.1)' 'pkgconfig(gtk+-3.0)' 'pkgconfig(ayatana-appindicator3-0.1)' \
             'pkgconfig(librsvg-2.0)' dbus-1-devel libopenssl-devel sqlite3-devel
     else
-        echo "Unsupported package manager. Install mpv, yt-dlp, ffmpeg, nodejs, npm, WebKitGTK 4.1, GTK3, libayatana-appindicator, librsvg, D-Bus dev libraries, git, curl, and a C compiler first." >&2
+        echo "Unsupported package manager. Install mpv, yt-dlp, ffmpeg, nodejs, npm, WebKitGTK 4.1, GTK3, librsvg, D-Bus dev libraries, git, curl, and a C compiler first." >&2
         exit 1
     fi
 }

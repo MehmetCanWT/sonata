@@ -30,181 +30,17 @@ import coil3.toBitmap
 import dev.sonata.android.data.runSuspendCatching
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 import kotlin.math.roundToInt
-
-/**
- * Artwork-derived color tokens for player surfaces and contrast scrims.
- */
-data class SonataArtworkPalette(
-    val background: Color,
-    val wash: Color,
-    val elevated: Color,
-    val accent: Color,
-    val onBackgroundVariant: Color,
-    val topBandLuminance: Float,
-)
 
 private const val MESH_GRID = 6
 private const val MESH_SIZE = 32
 private const val MESH_CACHE_LIMIT = 32
-private const val NEUTRAL_SATURATION_THRESHOLD = 0.12f
 
 private val bakedMeshCache = object : LinkedHashMap<String, Bitmap>(MESH_CACHE_LIMIT, 0.75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>): Boolean =
         size > MESH_CACHE_LIMIT
-}
-
-/**
- * Extracts a harmonious palette from [bitmap] in pure Kotlin.
- *
- * Includes a neutral-cover saturation guard (`sat < 0.12f` stays neutral so monochrome
- * artwork never shifts red/maroon) and computes the top-10% WCAG linear relative luminance
- * (`topBandLuminance`) for header contrast scrims.
- */
-fun extractSonataArtworkPalette(
-    bitmap: Bitmap,
-    darkTheme: Boolean = true,
-): SonataArtworkPalette {
-    val sample = prepareSoftwareSample(bitmap, maxEdge = 64)
-    val w = sample.width
-    val h = sample.height
-    val pixels = IntArray(w * h)
-    sample.getPixels(pixels, 0, w, 0, 0, w, h)
-    if (sample !== bitmap) sample.recycle()
-
-    // 1. Top-10% WCAG linear relative luminance
-    val topRows = max(1, (h * 0.10f).roundToInt())
-    var lumSum = 0.0
-    var lumCount = 0
-    for (y in 0 until topRows) {
-        val rowOffset = y * w
-        for (x in 0 until w) {
-            val c = pixels[rowOffset + x]
-            lumSum += wcagRelativeLuminance(
-                AndroidColor.red(c) / 255f,
-                AndroidColor.green(c) / 255f,
-                AndroidColor.blue(c) / 255f,
-            )
-            lumCount++
-        }
-    }
-    val topBandLuminance = if (lumCount > 0) (lumSum / lumCount).toFloat().coerceIn(0f, 1f) else 0f
-
-    // 2. Dominant hue & saturation analysis
-    val hsv = FloatArray(3)
-    var satSum = 0f
-    var valSum = 0f
-    var count = 0
-    val hueBins = FloatArray(36)
-    val hueSatWeight = FloatArray(36)
-    var bestAccentScore = -1f
-    var bestAccentH = 0f
-    var bestAccentS = 0f
-    var bestAccentV = 0.6f
-
-    for (pixel in pixels) {
-        AndroidColor.colorToHSV(pixel, hsv)
-        val hue = hsv[0]
-        val sat = hsv[1]
-        val value = hsv[2]
-        satSum += sat
-        valSum += value
-        count++
-
-        if (sat >= NEUTRAL_SATURATION_THRESHOLD && value in 0.10f..0.95f) {
-            val bin = ((hue / 10f).toInt()).coerceIn(0, 35)
-            val weight = sat * (0.4f + 0.6f * value)
-            hueBins[bin] += weight
-            hueSatWeight[bin] += sat * weight
-        }
-
-        // Accent candidate prefers vivid mid-bright tones
-        val vibrance = sat * 1.4f + (1f - abs(value - 0.68f)) * 0.6f
-        if (sat >= NEUTRAL_SATURATION_THRESHOLD && vibrance > bestAccentScore) {
-            bestAccentScore = vibrance
-            bestAccentH = hue
-            bestAccentS = sat
-            bestAccentV = value
-        }
-    }
-
-    val meanSat = if (count > 0) satSum / count else 0f
-    var dominantBin = 0
-    var dominantWeight = 0f
-    for (i in hueBins.indices) {
-        if (hueBins[i] > dominantWeight) {
-            dominantWeight = hueBins[i]
-            dominantBin = i
-        }
-    }
-
-    val isNeutral = dominantWeight <= 0.001f || meanSat < NEUTRAL_SATURATION_THRESHOLD
-    val domHue = dominantBin * 10f + 5f
-    val domSat = if (isNeutral) 0f else (hueSatWeight[dominantBin] / dominantWeight).coerceIn(0.14f, 0.78f)
-
-    return if (darkTheme) {
-        if (isNeutral) {
-            SonataArtworkPalette(
-                background = Color(0xFF0E0E10),
-                wash = Color(0xFF1C1C20),
-                elevated = Color(0xFF26262B),
-                accent = Color(0xFFDCDCE2),
-                onBackgroundVariant = Color(0xFFB4B4BC),
-                topBandLuminance = topBandLuminance,
-            )
-        } else {
-            val bgColor = hsvToComposeColor(domHue, min(domSat * 0.55f, 0.42f), 0.11f)
-            val washColor = hsvToComposeColor(domHue, min(domSat * 0.65f, 0.52f), 0.22f)
-            val elevatedColor = hsvToComposeColor(domHue, min(domSat * 0.48f, 0.38f), 0.28f)
-            val accentColor = hsvToComposeColor(
-                bestAccentH,
-                bestAccentS.coerceIn(0.42f, 0.85f),
-                max(bestAccentV, 0.78f).coerceAtMost(0.96f),
-            )
-            val onBgVariant = hsvToComposeColor(domHue, min(domSat * 0.22f, 0.18f), 0.80f)
-            SonataArtworkPalette(
-                background = bgColor,
-                wash = washColor,
-                elevated = elevatedColor,
-                accent = accentColor,
-                onBackgroundVariant = onBgVariant,
-                topBandLuminance = topBandLuminance,
-            )
-        }
-    } else {
-        if (isNeutral) {
-            SonataArtworkPalette(
-                background = Color(0xFFF4F4F6),
-                wash = Color(0xFFE7E7EC),
-                elevated = Color(0xFFFFFFFF),
-                accent = Color(0xFF28282E),
-                onBackgroundVariant = Color(0xFF56565F),
-                topBandLuminance = topBandLuminance,
-            )
-        } else {
-            val bgColor = hsvToComposeColor(domHue, min(domSat * 0.14f, 0.12f), 0.96f)
-            val washColor = hsvToComposeColor(domHue, min(domSat * 0.22f, 0.18f), 0.90f)
-            val elevatedColor = hsvToComposeColor(domHue, min(domSat * 0.10f, 0.08f), 0.99f)
-            val accentColor = hsvToComposeColor(
-                bestAccentH,
-                bestAccentS.coerceIn(0.50f, 0.88f),
-                min(bestAccentV, 0.58f).coerceAtLeast(0.38f),
-            )
-            val onBgVariant = hsvToComposeColor(domHue, min(domSat * 0.30f, 0.24f), 0.34f)
-            SonataArtworkPalette(
-                background = bgColor,
-                wash = washColor,
-                elevated = elevatedColor,
-                accent = accentColor,
-                onBackgroundVariant = onBgVariant,
-                topBandLuminance = topBandLuminance,
-            )
-        }
-    }
 }
 
 /**
@@ -435,17 +271,6 @@ private fun prepareSoftwareSample(source: Bitmap, maxEdge: Int): Bitmap {
     val scaled = Bitmap.createScaledBitmap(software, targetW, targetH, true)
     if (software !== source && software !== scaled) software.recycle()
     return scaled
-}
-
-private fun wcagRelativeLuminance(r: Float, g: Float, b: Float): Double {
-    fun linearize(c: Float): Double =
-        if (c <= 0.04045f) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
-    return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
-}
-
-private fun hsvToComposeColor(hue: Float, sat: Float, value: Float): Color {
-    val argb = AndroidColor.HSVToColor(floatArrayOf(hue, sat.coerceIn(0f, 1f), value.coerceIn(0f, 1f)))
-    return Color(argb)
 }
 
 private fun smoothstep(t: Float): Float {

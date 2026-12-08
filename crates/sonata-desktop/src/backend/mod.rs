@@ -51,8 +51,8 @@ use sonata_core::stats::{StatsSummary, StatsWindow};
 use sonata_runtime::auth::{list_supported_browsers, BrowserOption};
 use sonata_runtime::automix::AutomixService;
 use sonata_runtime::config::{
-    sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands, sanitize_playback_speed,
-    AppConfig,
+    sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands, sanitize_eq_preamp_db,
+    sanitize_playback_speed, AppConfig,
 };
 use sonata_runtime::discord::{DiscordRpcHandle, DiscordRpcStatus};
 use sonata_runtime::downloads::{DownloadStore, DownloadedCollection, DownloadedTrack};
@@ -70,6 +70,7 @@ use tokio::sync::{mpsc, watch};
 pub fn spawn_backend(win_tx: mpsc::UnboundedSender<UiWindowCmd>) -> anyhow::Result<BackendHandle> {
     let mut config = AppConfig::load();
     config.eq_bands_db = sanitize_eq_bands(config.eq_bands_db);
+    config.eq_preamp_db = sanitize_eq_preamp_db(config.eq_preamp_db);
     config.audio_device = sanitize_audio_device(&config.audio_device);
     let paths = linux_core_paths();
     let available_browsers = list_supported_browsers();
@@ -393,6 +394,7 @@ async fn run_backend_loop(
     .unwrap_or(fallback_lang);
     config.language = initial_lang;
     config.eq_bands_db = sanitize_eq_bands(config.eq_bands_db);
+    config.eq_preamp_db = sanitize_eq_preamp_db(config.eq_preamp_db);
     config.audio_device = sanitize_audio_device(&config.audio_device);
     let ytm = YtMusicClient::new(http.clone(), cookies.clone()).with_language(initial_lang.code());
     let mut resolver = LinuxStreamResolver::with_profile(
@@ -436,6 +438,7 @@ async fn run_backend_loop(
     session_cfg.set_automix_service(Some(automix_service.clone()));
     session_cfg.initial_eq_enabled = config.eq_enabled;
     session_cfg.initial_eq_bands_db = sanitize_eq_bands(config.eq_bands_db);
+    session_cfg.initial_eq_preamp_db = sanitize_eq_preamp_db(config.eq_preamp_db);
     session_cfg.initial_normalization_mode = config.normalization_mode;
     session_cfg.initial_audio_device = config.audio_device.clone();
     session_cfg.initial_audio_exclusive = config.audio_exclusive;
@@ -505,7 +508,6 @@ async fn run_backend_loop(
         http,
         cookies,
         ytm,
-        ytm_language: initial_lang,
         resolver,
         cache_db,
         session,
@@ -695,7 +697,7 @@ async fn run_backend_loop(
             engine.load_radio_mixes();
         }
     } else {
-        let s = sonata_runtime::i18n::strings(engine.ytm_language);
+        let s = sonata_runtime::i18n::strings(engine.config.language);
         engine.status_line = s.personal_only_active.to_string();
     }
     engine.spawn_update_check();

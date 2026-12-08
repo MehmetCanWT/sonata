@@ -8,7 +8,7 @@ use crate::downloads::default_downloads_dir;
 use crate::i18n::AppLanguage;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use sonata_core::auth::{create_private_file, ensure_private_dir};
+use sonata_core::auth::{ensure_private_dir, write_private_file_atomic};
 pub use sonata_core::cache::{
     DEFAULT_CACHE_LIMIT_BYTES, DEFAULT_CACHE_LIMIT_GB, GIGABYTE, MAX_CACHE_LIMIT_GB,
 };
@@ -17,7 +17,6 @@ use sonata_core::player::RepeatMode;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -29,28 +28,97 @@ pub const DEFAULT_VIDEO_QUALITY: &str = "Auto";
 pub const MAX_CROSSFADE_SECS: u8 = 12;
 pub const DEFAULT_CONNECT_DEVICE_NAME: &str = "Sonata Linux";
 pub const DEFAULT_AUDIO_DEVICE: &str = "auto";
-pub const EQ_BAND_COUNT: usize = 5;
-pub const EQ_BAND_FREQUENCIES_HZ: [u32; EQ_BAND_COUNT] = [60, 230, 910, 3600, 14000];
-pub const EQ_BAND_LABELS: [&str; EQ_BAND_COUNT] =
-    ["60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz"];
+pub const EQ_BAND_COUNT: usize = 10;
+pub const EQ_BAND_FREQUENCIES_HZ: [u32; EQ_BAND_COUNT] =
+    [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+pub const EQ_BAND_LABELS: [&str; EQ_BAND_COUNT] = [
+    "31 Hz", "62 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz",
+];
 pub const EQ_MIN_DB: f32 = -12.0;
 pub const EQ_MAX_DB: f32 = 12.0;
 pub const EQ_STEP_DB: f32 = 0.5;
 pub const CUSTOM_EQ_PRESET_MAX_NAME_LEN: usize = 48;
-pub const RESERVED_EQ_PRESET_NAMES: [&str; 7] = [
-    "Flat",
-    "Bass Boost",
-    "Vocal",
-    "Acoustic",
-    "Electronic",
-    "Late Night",
-    "Custom",
-];
 
-/// User-defined named 5-band equalizer preset persisted in `config.toml`.
+const LEGACY_EQ_FREQS_HZ: [f64; 5] = [60.0, 230.0, 910.0, 3600.0, 14000.0];
+
+/// Migrates a legacy 5-band EQ curve (`60, 230, 910, 3600, 14000 Hz`) onto the 10 ISO bands
+/// via log-frequency linear interpolation, or passes through 10-band inputs with sanitization.
+pub fn migrate_eq_bands_5_to_10(raw: &[f32]) -> [f32; EQ_BAND_COUNT] {
+    if raw.len() == EQ_BAND_COUNT {
+        let mut out = [0.0_f32; EQ_BAND_COUNT];
+        out.copy_from_slice(raw);
+        return sanitize_eq_bands(out);
+    }
+    if raw.len() == 5 {
+        let legacy: [f32; 5] = std::array::from_fn(|i| {
+            let v = raw[i];
+            if v.is_finite() {
+                v.clamp(EQ_MIN_DB, EQ_MAX_DB)
+            } else {
+                0.0
+            }
+        });
+        let mut out = [0.0_f32; EQ_BAND_COUNT];
+        for (idx, &freq) in EQ_BAND_FREQUENCIES_HZ.iter().enumerate() {
+            let log_f = (freq as f64).ln();
+            let val = if log_f <= LEGACY_EQ_FREQS_HZ[0].ln() {
+                legacy[0] as f64
+            } else if log_f >= LEGACY_EQ_FREQS_HZ[4].ln() {
+                legacy[4] as f64
+            } else {
+                let mut seg = 0;
+                for i in 0..4 {
+                    if log_f >= LEGACY_EQ_FREQS_HZ[i].ln()
+                        && log_f <= LEGACY_EQ_FREQS_HZ[i + 1].ln()
+                    {
+                        seg = i;
+                        break;
+                    }
+                }
+                let l0 = LEGACY_EQ_FREQS_HZ[seg].ln();
+                let l1 = LEGACY_EQ_FREQS_HZ[seg + 1].ln();
+                let t = ((log_f - l0) / (l1 - l0)).clamp(0.0, 1.0);
+                (legacy[seg] as f64) + ((legacy[seg + 1] as f64) - (legacy[seg] as f64)) * t
+            };
+            out[idx] = ((val * 2.0).round() / 2.0) as f32;
+        }
+        return sanitize_eq_bands(out);
+    }
+    let mut out = [0.0_f32; EQ_BAND_COUNT];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = raw.get(i).copied().unwrap_or(0.0);
+    }
+    sanitize_eq_bands(out)
+}
+
+/// Clamps equalizer preamp gain in dB into `[-12.0, 12.0]` (defaulting non-finite to `0.0`).
+pub fn sanitize_eq_preamp_db(preamp_db: f32) -> f32 {
+    if !preamp_db.is_finite() {
+        return 0.0;
+    }
+    let clamped = preamp_db.clamp(EQ_MIN_DB, EQ_MAX_DB);
+    if clamped == 0.0 {
+        0.0
+    } else {
+        clamped
+    }
+}
+
+fn deserialize_eq_bands_compat<'de, D>(
+    deserializer: D,
+) -> std::result::Result<[f32; EQ_BAND_COUNT], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Vec::<f32>::deserialize(deserializer)?;
+    Ok(migrate_eq_bands_5_to_10(&raw))
+}
+
+/// User-defined named 10-band equalizer preset persisted in `config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CustomEqPreset {
     pub name: String,
+    #[serde(deserialize_with = "deserialize_eq_bands_compat")]
     pub bands_db: [f32; EQ_BAND_COUNT],
 }
 
@@ -106,64 +174,58 @@ impl NormalizationMode {
     }
 }
 
-/// Built-in 5-band equalizer curves matching Sonata's Android DSP presets.
+/// Built-in 10-band equalizer curves shared across Sonata clients.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum EqPreset {
     #[default]
     Flat,
+    Harman,
     BassBoost,
+    DeepSub,
     Vocal,
     Acoustic,
     Electronic,
+    Rock,
+    Classical,
     LateNight,
+    TrebleSparkle,
+    Podcast,
     Custom,
 }
 
 impl EqPreset {
     /// Ordered list of built-in selectable equalizer presets.
-    pub const BUILTIN: [Self; 6] = [
+    pub const BUILTIN: [Self; 12] = [
         Self::Flat,
+        Self::Harman,
         Self::BassBoost,
+        Self::DeepSub,
         Self::Vocal,
         Self::Acoustic,
         Self::Electronic,
+        Self::Rock,
+        Self::Classical,
         Self::LateNight,
+        Self::TrebleSparkle,
+        Self::Podcast,
     ];
 
-    /// Returns the 5-band dB curve for built-in presets, or `None` for [`Self::Custom`].
+    /// Returns the 10-band dB curve for built-in presets, or `None` for [`Self::Custom`].
     pub fn bands_db(self) -> Option<[f32; EQ_BAND_COUNT]> {
         match self {
-            Self::Flat => Some([0.0, 0.0, 0.0, 0.0, 0.0]),
-            Self::BassBoost => Some([4.5, 2.5, 0.0, 0.5, 1.0]),
-            Self::Vocal => Some([-1.5, 1.0, 3.5, 2.5, 0.5]),
-            Self::Acoustic => Some([2.0, 1.0, 1.5, 2.0, 2.5]),
-            Self::Electronic => Some([4.0, 2.0, -0.5, 2.0, 3.5]),
-            Self::LateNight => Some([2.5, 1.0, 0.0, -1.0, -2.5]),
+            Self::Flat => Some([0.0; EQ_BAND_COUNT]),
+            Self::Harman => Some([3.5, 4.0, 2.0, 0.0, -0.5, 0.0, 1.5, 2.5, 1.5, 0.5]),
+            Self::BassBoost => Some([5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0]),
+            Self::DeepSub => Some([7.5, 6.0, 2.5, 0.0, -0.5, 0.0, 0.5, 1.0, 0.5, 0.0]),
+            Self::Vocal => Some([-2.0, -1.5, -0.5, 0.5, 2.0, 3.5, 4.0, 3.0, 1.0, 0.5]),
+            Self::Acoustic => Some([2.0, 2.0, 1.5, 1.0, 1.0, 1.5, 2.0, 2.0, 2.5, 2.0]),
+            Self::Electronic => Some([4.5, 4.0, 2.0, 0.5, -0.5, -0.5, 1.0, 2.5, 3.5, 3.5]),
+            Self::Rock => Some([4.0, 3.5, 2.0, 0.5, -1.0, 0.0, 1.5, 3.0, 3.5, 3.0]),
+            Self::Classical => Some([1.5, 1.5, 0.5, 0.0, 0.0, 0.5, 1.0, 2.0, 2.5, 3.0]),
+            Self::LateNight => Some([3.0, 2.5, 1.5, 0.5, 0.0, 0.0, -0.5, -1.5, -2.5, -3.0]),
+            Self::TrebleSparkle => Some([0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 1.5, 3.0, 4.5, 5.0]),
+            Self::Podcast => Some([-4.0, -3.0, -1.0, 0.5, 2.5, 4.0, 4.0, 2.5, 1.0, -1.0]),
             Self::Custom => None,
-        }
-    }
-
-    /// Cycles forward through built-in presets (jumping from `Custom` to `Flat`).
-    pub fn next_builtin(self) -> Self {
-        match self {
-            Self::Flat => Self::BassBoost,
-            Self::BassBoost => Self::Vocal,
-            Self::Vocal => Self::Acoustic,
-            Self::Acoustic => Self::Electronic,
-            Self::Electronic => Self::LateNight,
-            Self::LateNight | Self::Custom => Self::Flat,
-        }
-    }
-
-    /// Cycles backward through built-in presets (jumping from `Custom` to `LateNight`).
-    pub fn prev_builtin(self) -> Self {
-        match self {
-            Self::Flat => Self::LateNight,
-            Self::BassBoost => Self::Flat,
-            Self::Vocal => Self::BassBoost,
-            Self::Acoustic => Self::Vocal,
-            Self::Electronic => Self::Acoustic,
-            Self::LateNight | Self::Custom => Self::Electronic,
         }
     }
 
@@ -177,11 +239,17 @@ impl EqPreset {
         let s = crate::i18n::strings(lang);
         match self {
             Self::Flat => s.eq_preset_flat,
+            Self::Harman => s.eq_preset_harman,
             Self::BassBoost => s.eq_preset_bass_boost,
+            Self::DeepSub => s.eq_preset_deep_sub,
             Self::Vocal => s.eq_preset_vocal,
             Self::Acoustic => s.eq_preset_acoustic,
             Self::Electronic => s.eq_preset_electronic,
+            Self::Rock => s.eq_preset_rock,
+            Self::Classical => s.eq_preset_classical,
             Self::LateNight => s.eq_preset_late_night,
+            Self::TrebleSparkle => s.eq_preset_treble_sparkle,
+            Self::Podcast => s.eq_preset_podcast,
             Self::Custom => s.eq_preset_custom,
         }
     }
@@ -218,7 +286,7 @@ pub fn eq_headroom_trim_db(bands: &[f32; EQ_BAND_COUNT]) -> f32 {
     }
 }
 
-/// Matches a 5-band gain curve against the built-in presets, returning [`EqPreset::Custom`] otherwise.
+/// Matches a 10-band gain curve against the built-in presets, returning [`EqPreset::Custom`] otherwise.
 pub fn detect_eq_preset(bands: &[f32; EQ_BAND_COUNT]) -> EqPreset {
     let sanitized = sanitize_eq_bands(*bands);
     for preset in EqPreset::BUILTIN {
@@ -238,7 +306,7 @@ pub fn detect_eq_preset(bands: &[f32; EQ_BAND_COUNT]) -> EqPreset {
 /// Validates and normalizes a custom EQ preset name.
 ///
 /// Trims leading and trailing whitespace, rejects empty names, control characters, names longer
-/// than 48 characters, and any case-insensitive match against the 7 reserved built-in preset names.
+/// than 48 characters, and any case-insensitive match against built-in preset names or `"Custom"`.
 pub fn sanitize_custom_eq_preset_name(name: &str) -> Option<String> {
     let trimmed = name.trim();
     if trimmed.is_empty()
@@ -247,9 +315,8 @@ pub fn sanitize_custom_eq_preset_name(name: &str) -> Option<String> {
     {
         return None;
     }
-    if RESERVED_EQ_PRESET_NAMES
-        .iter()
-        .any(|reserved| reserved.eq_ignore_ascii_case(trimmed))
+    if canonical_builtin_eq_preset_entry(trimmed).is_some()
+        || trimmed.eq_ignore_ascii_case("Custom")
     {
         return None;
     }
@@ -260,22 +327,37 @@ fn canonical_builtin_eq_preset_entry(name: &str) -> Option<(&'static str, EqPres
     let trimmed = name.trim();
     if trimmed.eq_ignore_ascii_case("Flat") {
         Some(("Flat", EqPreset::Flat))
+    } else if trimmed.eq_ignore_ascii_case("Harman Target")
+        || trimmed.eq_ignore_ascii_case("Harman")
+    {
+        Some(("Harman", EqPreset::Harman))
     } else if trimmed.eq_ignore_ascii_case("Bass Boost") {
         Some(("Bass Boost", EqPreset::BassBoost))
-    } else if trimmed.eq_ignore_ascii_case("Vocal") {
+    } else if trimmed.eq_ignore_ascii_case("Deep Sub") {
+        Some(("Deep Sub", EqPreset::DeepSub))
+    } else if trimmed.eq_ignore_ascii_case("Vocal") || trimmed.eq_ignore_ascii_case("Vocal Clarity")
+    {
         Some(("Vocal", EqPreset::Vocal))
     } else if trimmed.eq_ignore_ascii_case("Acoustic") {
         Some(("Acoustic", EqPreset::Acoustic))
     } else if trimmed.eq_ignore_ascii_case("Electronic") {
         Some(("Electronic", EqPreset::Electronic))
+    } else if trimmed.eq_ignore_ascii_case("Rock") || trimmed.eq_ignore_ascii_case("Rock / Metal") {
+        Some(("Rock", EqPreset::Rock))
+    } else if trimmed.eq_ignore_ascii_case("Classical") {
+        Some(("Classical", EqPreset::Classical))
     } else if trimmed.eq_ignore_ascii_case("Late Night") {
         Some(("Late Night", EqPreset::LateNight))
+    } else if trimmed.eq_ignore_ascii_case("Treble Sparkle") {
+        Some(("Treble Sparkle", EqPreset::TrebleSparkle))
+    } else if trimmed.eq_ignore_ascii_case("Podcast") {
+        Some(("Podcast", EqPreset::Podcast))
     } else {
         None
     }
 }
 
-/// Resolves the 5-band dB curve for a built-in selectable EQ preset name (case-insensitive).
+/// Resolves the 10-band dB curve for a built-in selectable EQ preset name (case-insensitive).
 pub fn resolve_builtin_eq_preset_bands(name: &str) -> Option<[f32; EQ_BAND_COUNT]> {
     canonical_builtin_eq_preset_entry(name).and_then(|(_, preset)| preset.bands_db())
 }
@@ -657,13 +739,16 @@ pub struct AppConfig {
     /// Display name advertised by this Linux instance over Sonata Connect.
     #[serde(default = "default_connect_device_name")]
     pub connect_device_name: String,
-    /// Whether the 5-band parametric equalizer is enabled.
+    /// Whether the 10-band parametric equalizer is enabled.
     #[serde(default)]
     pub eq_enabled: bool,
-    /// 5-band equalizer gains in dB (`60 Hz`, `230 Hz`, `910 Hz`, `3.6 kHz`, `14 kHz`).
+    /// Preamp gain in dB applied ahead of EQ (`-12.0..=12.0`).
     #[serde(default)]
+    pub eq_preamp_db: f32,
+    /// 10-band equalizer gains in dB (`31 Hz` .. `16 kHz`).
+    #[serde(default, deserialize_with = "deserialize_eq_bands_compat")]
     pub eq_bands_db: [f32; EQ_BAND_COUNT],
-    /// Saved user-defined 5-band equalizer presets.
+    /// Saved user-defined 10-band equalizer presets.
     #[serde(default)]
     pub custom_eq_presets: Vec<CustomEqPreset>,
     /// Whether automatic per-device equalizer profile switching is enabled.
@@ -731,6 +816,7 @@ impl Default for AppConfig {
             connect_enabled: false,
             connect_device_name: DEFAULT_CONNECT_DEVICE_NAME.to_string(),
             eq_enabled: false,
+            eq_preamp_db: 0.0,
             eq_bands_db: [0.0; EQ_BAND_COUNT],
             custom_eq_presets: Vec::new(),
             device_auto_eq_enabled: true,
@@ -846,10 +932,6 @@ impl AppConfig {
         CorePaths::new(Self::config_dir(), Self::cache_dir())
     }
 
-    pub fn cache_limit_label(gigabytes: u8) -> String {
-        Self::cache_limit_label_for(AppLanguage::En, gigabytes)
-    }
-
     pub fn cache_limit_label_for(lang: AppLanguage, gigabytes: u8) -> String {
         match gigabytes.min(MAX_CACHE_LIMIT_GB) {
             0 => crate::i18n::strings(lang)
@@ -941,21 +1023,27 @@ error = "#f38ba8"
         Self::load_from(&Self::config_path())
     }
 
+    fn sanitize(&mut self) {
+        self.cache_limit_gb = self.cache_limit_gb.min(MAX_CACHE_LIMIT_GB);
+        self.playback_speed = sanitize_playback_speed(self.playback_speed);
+        self.crossfade_secs = sanitize_crossfade_secs(self.crossfade_secs);
+        self.eq_preamp_db = sanitize_eq_preamp_db(self.eq_preamp_db);
+        self.eq_bands_db = sanitize_eq_bands(self.eq_bands_db);
+        let custom = std::mem::take(&mut self.custom_eq_presets);
+        self.custom_eq_presets = sanitize_custom_eq_presets(custom);
+        self.audio_device = sanitize_audio_device(&self.audio_device);
+        if self.video_quality.trim().is_empty() {
+            self.video_quality = default_video_quality();
+        }
+        if self.connect_device_name.trim().is_empty() {
+            self.connect_device_name = default_connect_device_name();
+        }
+    }
+
     pub fn load_from(path: &Path) -> Self {
         if let Ok(raw) = fs::read_to_string(path) {
             if let Ok(mut cfg) = toml::from_str::<Self>(&raw) {
-                cfg.cache_limit_gb = cfg.cache_limit_gb.min(MAX_CACHE_LIMIT_GB);
-                cfg.playback_speed = sanitize_playback_speed(cfg.playback_speed);
-                cfg.crossfade_secs = sanitize_crossfade_secs(cfg.crossfade_secs);
-                cfg.eq_bands_db = sanitize_eq_bands(cfg.eq_bands_db);
-                cfg.custom_eq_presets = sanitize_custom_eq_presets(cfg.custom_eq_presets);
-                cfg.audio_device = sanitize_audio_device(&cfg.audio_device);
-                if cfg.video_quality.trim().is_empty() {
-                    cfg.video_quality = default_video_quality();
-                }
-                if cfg.connect_device_name.trim().is_empty() {
-                    cfg.connect_device_name = default_connect_device_name();
-                }
+                cfg.sanitize();
                 return cfg;
             }
         }
@@ -970,43 +1058,10 @@ error = "#f38ba8"
     }
 
     pub fn save_to(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            ensure_private_dir(parent)?;
-        }
         let mut persisted = self.clone();
-        persisted.cache_limit_gb = persisted.cache_limit_gb.min(MAX_CACHE_LIMIT_GB);
-        persisted.playback_speed = sanitize_playback_speed(persisted.playback_speed);
-        persisted.crossfade_secs = sanitize_crossfade_secs(persisted.crossfade_secs);
-        persisted.eq_bands_db = sanitize_eq_bands(persisted.eq_bands_db);
-        persisted.custom_eq_presets = sanitize_custom_eq_presets(persisted.custom_eq_presets);
-        persisted.audio_device = sanitize_audio_device(&persisted.audio_device);
-        if persisted.video_quality.trim().is_empty() {
-            persisted.video_quality = default_video_quality();
-        }
-        if persisted.connect_device_name.trim().is_empty() {
-            persisted.connect_device_name = default_connect_device_name();
-        }
+        persisted.sanitize();
         let body = toml::to_string_pretty(&persisted)?;
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("config.toml");
-        let tmp = path.with_file_name(format!(
-            ".{file_name}.{}.{}.tmp",
-            std::process::id(),
-            sonata_core::connect::generate_request_id()
-        ));
-        let write_res = (|| -> Result<()> {
-            let mut file = create_private_file(&tmp)?;
-            file.write_all(body.as_bytes())?;
-            file.sync_all()?;
-            fs::rename(&tmp, path)?;
-            Ok(())
-        })();
-        if let Err(err) = write_res {
-            let _ = fs::remove_file(&tmp);
-            return Err(err);
-        }
+        write_private_file_atomic(path, body.as_bytes())?;
         Ok(())
     }
 
@@ -1026,9 +1081,9 @@ error = "#f38ba8"
             .map(|preset| preset.name.clone())
     }
 
-    /// Inserts or updates a named custom 5-band EQ preset (case-insensitive on name).
+    /// Inserts or updates a named custom 10-band EQ preset (case-insensitive on name).
     ///
-    /// Rejects empty, >48 character, control-character, or reserved built-in names and sanitizes band gains.
+    /// Rejects empty, >48 character, control-character, or reserved built-in/`Custom` names and sanitizes band gains.
     pub fn upsert_custom_eq_preset(
         &mut self,
         name: &str,
@@ -1083,7 +1138,7 @@ error = "#f38ba8"
         true
     }
 
-    /// Resolves the 5-band dB curve for a built-in or saved custom EQ preset (case-insensitive).
+    /// Resolves the 10-band dB curve for a built-in or saved custom EQ preset (case-insensitive).
     pub fn resolve_eq_preset_bands(&self, preset_name: &str) -> Option<[f32; EQ_BAND_COUNT]> {
         if let Some(bands) = resolve_builtin_eq_preset_bands(preset_name) {
             return Some(bands);
@@ -1473,61 +1528,110 @@ mod tests {
     #[test]
     fn eq_constants_presets_helpers_and_config_roundtrip() {
         use super::{
-            detect_eq_preset, eq_bands_are_flat, eq_headroom_trim_db, sanitize_eq_bands, EqPreset,
-            NormalizationMode, EQ_BAND_COUNT, EQ_BAND_FREQUENCIES_HZ, EQ_BAND_LABELS, EQ_MAX_DB,
-            EQ_MIN_DB, EQ_STEP_DB,
+            detect_eq_preset, eq_bands_are_flat, eq_headroom_trim_db, migrate_eq_bands_5_to_10,
+            sanitize_eq_bands, EqPreset, NormalizationMode, EQ_BAND_COUNT, EQ_BAND_FREQUENCIES_HZ,
+            EQ_BAND_LABELS, EQ_MAX_DB, EQ_MIN_DB, EQ_STEP_DB,
         };
 
-        assert_eq!(EQ_BAND_COUNT, 5);
-        assert_eq!(EQ_BAND_FREQUENCIES_HZ, [60, 230, 910, 3600, 14000]);
+        assert_eq!(EQ_BAND_COUNT, 10);
+        assert_eq!(
+            EQ_BAND_FREQUENCIES_HZ,
+            [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
+        );
         assert_eq!(
             EQ_BAND_LABELS,
-            ["60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz"]
+            [
+                "31 Hz", "62 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz",
+                "16 kHz"
+            ]
         );
         assert!((EQ_MIN_DB - (-12.0)).abs() < 1e-6);
         assert!((EQ_MAX_DB - 12.0).abs() < 1e-6);
         assert!((EQ_STEP_DB - 0.5).abs() < 1e-6);
 
         assert_eq!(
-            sanitize_eq_bands([f32::NAN, f32::INFINITY, -25.0, 25.0, -0.0]),
-            [0.0, 0.0, -12.0, 12.0, 0.0]
+            sanitize_eq_bands([
+                f32::NAN,
+                f32::INFINITY,
+                -25.0,
+                25.0,
+                -0.0,
+                1.0,
+                2.0,
+                -3.0,
+                0.5,
+                -0.5
+            ]),
+            [0.0, 0.0, -12.0, 12.0, 0.0, 1.0, 2.0, -3.0, 0.5, -0.5]
         );
-        assert!(eq_bands_are_flat(&[0.0, 0.04, -0.04, 0.0, 0.0]));
-        assert!(!eq_bands_are_flat(&[0.0, 0.05, 0.0, 0.0, 0.0]));
-        assert!(!eq_bands_are_flat(&[f32::NAN, 0.0, 0.0, 0.0, 0.0]));
+        assert!(eq_bands_are_flat(&[
+            0.0, 0.04, -0.04, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+        ]));
+        assert!(!eq_bands_are_flat(&[
+            0.0, 0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+        ]));
+        assert!(!eq_bands_are_flat(&[
+            f32::NAN,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+        ]));
 
-        assert_eq!(eq_headroom_trim_db(&[0.0, 0.0, 0.0, 0.0, 0.0]), 0.0);
-        assert_eq!(eq_headroom_trim_db(&[-4.0, -1.5, -2.0, -3.0, -6.0]), 0.0);
-        assert_eq!(eq_headroom_trim_db(&[4.5, 2.5, 0.0, 0.5, 1.0]), -4.5);
-        assert_eq!(eq_headroom_trim_db(&[20.0, 0.0, 0.0, 0.0, 0.0]), -12.0);
+        assert_eq!(eq_headroom_trim_db(&[0.0; 10]), 0.0);
+        assert_eq!(
+            eq_headroom_trim_db(&[-4.0, -1.5, -2.0, -3.0, -6.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            0.0
+        );
+        assert_eq!(
+            eq_headroom_trim_db(&[5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0]),
+            -5.0
+        );
+        assert_eq!(
+            eq_headroom_trim_db(&[20.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            -12.0
+        );
+
+        // Legacy 5-band -> 10-band interpolation check
+        let migrated = migrate_eq_bands_5_to_10(&[4.5, 2.5, 0.0, 0.5, 1.0]);
+        assert!((migrated[0] - 4.5).abs() <= 0.5);
+        assert!((migrated[9] - 1.0).abs() <= 0.5);
 
         for preset in EqPreset::BUILTIN {
             let curve = preset.bands_db().expect("builtin preset has curve");
             assert_eq!(detect_eq_preset(&curve), preset);
         }
         assert_eq!(
-            detect_eq_preset(&[1.0, 0.0, 0.0, 0.0, 0.0]),
+            detect_eq_preset(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
             EqPreset::Custom
         );
         assert_eq!(EqPreset::Custom.bands_db(), None);
 
-        // AppConfig defaults and legacy TOML compatibility
+        // AppConfig defaults and legacy TOML compatibility (including 5-band eq_bands_db)
         let default_cfg = AppConfig::default();
         assert!(!default_cfg.eq_enabled);
-        assert_eq!(default_cfg.eq_bands_db, [0.0; 5]);
+        assert_eq!(default_cfg.eq_bands_db, [0.0; 10]);
+        assert_eq!(default_cfg.eq_preamp_db, 0.0);
         assert_eq!(default_cfg.normalization_mode, NormalizationMode::Off);
 
-        let legacy: AppConfig = toml::from_str("").expect("legacy empty config should parse");
+        let legacy: AppConfig = toml::from_str("eq_bands_db = [4.0, 2.0, 0.0, 0.0, 1.0]\n")
+            .expect("legacy 5-band config should parse");
         assert!(!legacy.eq_enabled);
-        assert_eq!(legacy.eq_bands_db, [0.0; 5]);
-        assert_eq!(legacy.normalization_mode, NormalizationMode::Off);
+        assert_eq!(legacy.eq_bands_db[0], 4.0);
+        assert_eq!(legacy.eq_bands_db[9], 1.0);
 
         // Serialization format + roundtrip + sanitization on save & load
         let dir = TempTestDir::new("cfg_eq_norm_roundtrip");
         let cfg_path = dir.path().join("config.toml");
         let custom = AppConfig {
             eq_enabled: true,
-            eq_bands_db: [15.0, -18.0, f32::NAN, 2.5, 1.0],
+            eq_preamp_db: 2.0,
+            eq_bands_db: [15.0, -18.0, f32::NAN, 2.5, 1.0, 0.0, -1.0, 0.5, 1.5, 2.0],
             normalization_mode: NormalizationMode::ReplayGainAlbum,
             ..AppConfig::default()
         };
@@ -1537,7 +1641,11 @@ mod tests {
 
         let reloaded = AppConfig::load_from(&cfg_path);
         assert!(reloaded.eq_enabled);
-        assert_eq!(reloaded.eq_bands_db, [12.0, -12.0, 0.0, 2.5, 1.0]);
+        assert_eq!(reloaded.eq_preamp_db, 2.0);
+        assert_eq!(
+            reloaded.eq_bands_db,
+            [12.0, -12.0, 0.0, 2.5, 1.0, 0.0, -1.0, 0.5, 1.5, 2.0]
+        );
         assert_eq!(
             reloaded.normalization_mode,
             NormalizationMode::ReplayGainAlbum
@@ -1600,10 +1708,7 @@ mod tests {
 
     #[test]
     fn custom_eq_preset_name_validation_and_reserved_rejection() {
-        use super::{
-            resolve_builtin_eq_preset_bands, sanitize_custom_eq_preset_name, EqPreset,
-            RESERVED_EQ_PRESET_NAMES,
-        };
+        use super::{resolve_builtin_eq_preset_bands, sanitize_custom_eq_preset_name, EqPreset};
 
         assert_eq!(sanitize_custom_eq_preset_name(""), None);
         assert_eq!(sanitize_custom_eq_preset_name("   \t\n "), None);
@@ -1618,7 +1723,25 @@ mod tests {
             Some("Studio Monitors".to_string())
         );
 
-        for reserved in RESERVED_EQ_PRESET_NAMES {
+        let reserved_names = [
+            "Flat",
+            "Harman",
+            "Harman Target",
+            "Bass Boost",
+            "Deep Sub",
+            "Vocal",
+            "Vocal Clarity",
+            "Acoustic",
+            "Electronic",
+            "Rock",
+            "Rock / Metal",
+            "Classical",
+            "Late Night",
+            "Treble Sparkle",
+            "Podcast",
+            "Custom",
+        ];
+        for reserved in reserved_names {
             assert_eq!(sanitize_custom_eq_preset_name(reserved), None);
             assert_eq!(
                 sanitize_custom_eq_preset_name(&reserved.to_ascii_lowercase()),
@@ -1629,6 +1752,24 @@ mod tests {
                 None
             );
         }
+
+        let cfg = AppConfig::default();
+        assert_eq!(
+            cfg.canonical_eq_preset_name("Harman Target"),
+            Some("Harman".to_string())
+        );
+        assert_eq!(
+            cfg.canonical_eq_preset_name("harman"),
+            Some("Harman".to_string())
+        );
+        assert_eq!(
+            resolve_builtin_eq_preset_bands("harman"),
+            EqPreset::Harman.bands_db()
+        );
+        assert_eq!(
+            resolve_builtin_eq_preset_bands("Harman Target"),
+            EqPreset::Harman.bands_db()
+        );
 
         assert_eq!(
             resolve_builtin_eq_preset_bands("flat"),
@@ -1674,39 +1815,48 @@ mod tests {
 
         let mut cfg = AppConfig::default();
         assert_eq!(
-            cfg.upsert_custom_eq_preset("Flat", [1.0, 0.0, 0.0, 0.0, 0.0]),
+            cfg.upsert_custom_eq_preset("Flat", [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
             None
         );
         assert_eq!(
-            cfg.upsert_custom_eq_preset("Custom", [1.0, 0.0, 0.0, 0.0, 0.0]),
+            cfg.upsert_custom_eq_preset(
+                "Custom",
+                [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            ),
             None
         );
 
         let inserted = cfg
-            .upsert_custom_eq_preset("  Warm Headphones ", [25.0, -20.0, f32::NAN, 1.5, -0.0])
+            .upsert_custom_eq_preset(
+                "  Warm Headphones ",
+                [25.0, -20.0, f32::NAN, 1.5, -0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            )
             .expect("valid custom preset");
         assert_eq!(
             inserted,
             CustomEqPreset {
                 name: "Warm Headphones".to_string(),
-                bands_db: [12.0, -12.0, 0.0, 1.5, 0.0],
+                bands_db: [12.0, -12.0, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             }
         );
         assert_eq!(cfg.custom_eq_presets.len(), 1);
         assert_eq!(
             cfg.resolve_eq_preset_bands("warm headphones"),
-            Some([12.0, -12.0, 0.0, 1.5, 0.0])
+            Some([12.0, -12.0, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
         );
 
         // Case-insensitive upsert replaces in place and updates casing.
         let updated = cfg
-            .upsert_custom_eq_preset("warm headphones", [2.0, 1.0, 0.0, -1.0, 0.5])
+            .upsert_custom_eq_preset(
+                "warm headphones",
+                [2.0, 1.0, 0.0, -1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+            )
             .expect("replace custom preset");
         assert_eq!(updated.name, "warm headphones");
         assert_eq!(cfg.custom_eq_presets.len(), 1);
         assert_eq!(
             cfg.resolve_eq_preset_bands("Warm Headphones"),
-            Some([2.0, 1.0, 0.0, -1.0, 0.5])
+            Some([2.0, 1.0, 0.0, -1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0])
         );
 
         // Device profile binding validation & canonical normalization.
@@ -1722,7 +1872,7 @@ mod tests {
             cfg.resolve_auto_eq_for_device("alsa/dac"),
             Some((
                 "warm headphones".to_string(),
-                [2.0, 1.0, 0.0, -1.0, 0.5],
+                [2.0, 1.0, 0.0, -1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
                 true
             ))
         );

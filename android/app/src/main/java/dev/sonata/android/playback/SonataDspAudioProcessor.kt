@@ -8,10 +8,13 @@ import androidx.media3.common.util.UnstableApi
 import dev.sonata.android.data.NormalizationMode
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.log10
+import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -20,11 +23,13 @@ import kotlin.math.tanh
 
 /**
  * Real-time Media3 [BaseAudioProcessor] providing:
- * 1. A 5-band cascaded peaking EQ (`60`, `230`, `910`, `3600`, `14000` Hz, `Q = 1.0`)
- *    with per-channel biquad delay lines and automatic negative headroom trim.
+ * 1. A 10-band studio graphic/parametric 64-bit RBJ biquad bank (`PK`, `LS`, `HS`, `LP`, `HP`)
+ *    plus dedicated Bass/Treble tone shelves, Preamp, Auto-Headroom trim, Soft Limiter,
+ *    Mid/Side Stereo Width, BS2B-style Headphone Crossfeed, and Stereo Balance.
  * 2. 4-mode loudness normalization (`OFF`, `REPLAYGAIN_TRACK`, `REPLAYGAIN_ALBUM`, `DYNAMIC`
- *    targeting `-14 dBFS` RMS with `-50 dBFS` silence gate and `<= 0.98` soft peak limiter).
- * 3. Separate, smoothed DSP gain stages for sleep-timer fade-out and crossfade ramps
+ *    targeting `-14 dBFS` RMS with `-50 dBFS` silence gate and soft peak limiting).
+ * 3. Opt-in zero-allocation 32-band 512-pt Hann-windowed radix-2 FFT spectrum tap for live visualization.
+ * 4. Separate, smoothed DSP gain stages for sleep-timer fade-out and crossfade ramps
  *    that never mutate `player.volume`.
  *
  * Supports both [C.ENCODING_PCM_16BIT] and [C.ENCODING_PCM_FLOAT] streams.
@@ -32,8 +37,7 @@ import kotlin.math.tanh
 @OptIn(UnstableApi::class)
 class SonataDspAudioProcessor : BaseAudioProcessor() {
 
-    private var eqEnabled: Boolean = false
-    private var eqBandsDb: FloatArray = FloatArray(BAND_COUNT)
+    private var eqState: EqualizerState = EqualizerState()
     private var coefficientsDirty: Boolean = true
 
     private var normalizationMode: NormalizationMode = NormalizationMode.OFF
@@ -48,7 +52,11 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
     @Volatile
     private var currentAppliedGainDb: Float? = null
 
+    @Volatile
+    private var spectrumEnabled: Boolean = false
+
     private val paramLock = Any()
+    private val spectrumLock = Any()
 
     // Audio-thread-only format & filter state.
     private var encoding: Int = C.ENCODING_INVALID
@@ -56,6 +64,7 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
     private var channelCount: Int = 0
     private var wasEqActive: Boolean = false
     private var wasNormMode: NormalizationMode = NormalizationMode.OFF
+    private var activeEqSnapshot: EqualizerState = EqualizerState()
     private var currentGain: Double = 1.0
     private var currentNormGain: Double = 1.0
     private var dynamicRmsSq: Double = 0.0
@@ -64,27 +73,58 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
     private var dynamicWarmupFrames: Int = 0
     private var frameScratch = DoubleArray(0)
 
-    private val b0 = DoubleArray(BAND_COUNT) { 1.0 }
-    private val b1 = DoubleArray(BAND_COUNT)
-    private val b2 = DoubleArray(BAND_COUNT)
-    private val a1 = DoubleArray(BAND_COUNT)
-    private val a2 = DoubleArray(BAND_COUNT)
+    private val b0 = DoubleArray(TOTAL_BIQUAD_STAGES) { 1.0 }
+    private val b1 = DoubleArray(TOTAL_BIQUAD_STAGES)
+    private val b2 = DoubleArray(TOTAL_BIQUAD_STAGES)
+    private val a1 = DoubleArray(TOTAL_BIQUAD_STAGES)
+    private val a2 = DoubleArray(TOTAL_BIQUAD_STAGES)
+    private val stageBypassed = BooleanArray(TOTAL_BIQUAD_STAGES) { true }
     private var headroomTrim: Double = 1.0
+    private var crossfeedLpLeft: Double = 0.0
+    private var crossfeedLpRight: Double = 0.0
+    private var crossfeedLpAlpha: Double = 0.087
 
-    // Flattened [band * channelCount + ch] delay lines allocated only on channelCount change.
+    // Flattened [stage * channelCount + ch] delay lines allocated only on channelCount change.
     private var x1 = DoubleArray(0)
     private var x2 = DoubleArray(0)
     private var y1 = DoubleArray(0)
     private var y2 = DoubleArray(0)
 
-    fun updateEqualizer(enabled: Boolean, bandsDb: List<Float>) {
-        val sanitized = FloatArray(BAND_COUNT) { index ->
-            val raw = bandsDb.getOrElse(index) { 0f }
-            if (raw.isFinite()) raw.coerceIn(MIN_EQ_DB, MAX_EQ_DB) else 0f
+    // Pre-allocated 512-pt FFT & 32-band spectrum buffers (zero audio-thread allocations).
+    private val fftRing = FloatArray(FFT_SIZE)
+    private var fftWriteIndex = 0
+    private var fftSamplesSinceHop = 0
+    private val fftReal = FloatArray(FFT_SIZE)
+    private val fftImag = FloatArray(FFT_SIZE)
+    private val hannWindow = FloatArray(FFT_SIZE) { i ->
+        (0.5 * (1.0 - cos(2.0 * PI * i / (FFT_SIZE - 1)))).toFloat()
+    }
+    private val bitRev = IntArray(FFT_SIZE) { i ->
+        var rev = 0
+        var v = i
+        var bit = FFT_BITS - 1
+        while (bit >= 0) {
+            rev = rev or ((v and 1) shl bit)
+            v = v ushr 1
+            bit--
         }
+        rev
+    }
+    private val spectrumBars = FloatArray(SPECTRUM_BAR_COUNT)
+    private val spectrumScratch = FloatArray(SPECTRUM_BAR_COUNT)
+
+    fun updateEqualizer(enabled: Boolean, bandsDb: List<Float>) {
         synchronized(paramLock) {
-            eqEnabled = enabled
-            eqBandsDb = sanitized
+            val updated = eqState.copy(enabled = enabled).withBandGains(bandsDb)
+            eqState = updated
+            coefficientsDirty = true
+        }
+    }
+
+    fun updateEqualizer(state: EqualizerState) {
+        val clean = state.sanitized()
+        synchronized(paramLock) {
+            eqState = clean
             coefficientsDirty = true
         }
     }
@@ -105,6 +145,24 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
     }
 
     fun currentNormalizationGainDb(): Float? = currentAppliedGainDb
+
+    fun setSpectrumEnabled(enabled: Boolean) {
+        spectrumEnabled = enabled
+        if (!enabled) {
+            synchronized(spectrumLock) {
+                spectrumBars.fill(0f)
+            }
+        }
+    }
+
+    fun copySpectrum(outBands: FloatArray) {
+        val count = minOf(outBands.size, SPECTRUM_BAR_COUNT)
+        synchronized(spectrumLock) {
+            for (i in 0 until count) {
+                outBands[i] = spectrumBars[i]
+            }
+        }
+    }
 
     fun setSleepFadeMultiplier(multiplier: Float) {
         targetSleepFadeMultiplier = if (multiplier.isFinite()) {
@@ -136,6 +194,7 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
         encoding = inputAudioFormat.encoding
         sampleRate = inputAudioFormat.sampleRate
         channelCount = inputAudioFormat.channelCount
+        crossfeedLpAlpha = 1.0 - exp(-2.0 * PI * CROSSFEED_LP_HZ / sampleRate.toDouble().coerceAtLeast(8000.0))
         ensureChannelState(channelCount)
         clearFilterState()
         synchronized(paramLock) {
@@ -160,20 +219,24 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
             return
         }
 
+        val stateSnapshot: EqualizerState?
         val eqOn: Boolean
-        val bandsToRecompute: FloatArray?
         val activeNormMode: NormalizationMode
         val activeReplayGain: Double
         synchronized(paramLock) {
-            eqOn = eqEnabled
-            if (eqOn && coefficientsDirty) {
-                bandsToRecompute = eqBandsDb.copyOf()
+            eqOn = eqState.enabled
+            if (coefficientsDirty) {
+                stateSnapshot = eqState
                 coefficientsDirty = false
             } else {
-                bandsToRecompute = null
+                stateSnapshot = null
             }
             activeNormMode = normalizationMode
             activeReplayGain = targetReplayGainLinear.toDouble()
+        }
+        if (stateSnapshot != null) {
+            activeEqSnapshot = stateSnapshot
+            recomputeCoefficients(rate, stateSnapshot)
         }
         if (eqOn != wasEqActive) {
             // Clear delay lines on enable/disable transition to prevent residual filter thumps.
@@ -189,19 +252,20 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
             }
             wasNormMode = activeNormMode
         }
-        if (bandsToRecompute != null) {
-            recomputeCoefficients(rate, bandsToRecompute)
-        }
 
+        val eq = activeEqSnapshot
+        val eqProcessingNeeded = eqOn && eq.hasNonFlatDspStage()
+        val spectrumOn = spectrumEnabled
         val targetGain = (targetSleepFadeMultiplier * targetCrossfadeMultiplier)
             .coerceIn(0f, 1f)
             .toDouble()
 
-        if (!eqOn &&
+        if (!eqProcessingNeeded &&
             activeNormMode == NormalizationMode.OFF &&
             targetGain >= 1.0 &&
             currentGain >= 1.0 &&
-            currentNormGain == 1.0
+            currentNormGain == 1.0 &&
+            !spectrumOn
         ) {
             currentAppliedGainDb = null
             val output = replaceOutputBuffer(remaining)
@@ -214,8 +278,15 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
         output.order(ByteOrder.nativeOrder())
 
         val slewStep = 1.0 / (rate * GAIN_SLEW_SECONDS).coerceAtLeast(1.0)
-        val trim = if (eqOn) headroomTrim else 1.0
-        val applyLimiter = activeNormMode != NormalizationMode.OFF
+        val trim = if (eqProcessingNeeded) headroomTrim else 1.0
+        val applyLimiter = activeNormMode != NormalizationMode.OFF || (eqProcessingNeeded && eq.softLimiter)
+        val stereoSpatialActive = eqProcessingNeeded &&
+            channels == 2 &&
+            (abs(eq.stereoWidth - 1f) >= 0.01f || eq.crossfeedLevel >= 0.01f || abs(eq.balance) >= 0.01f)
+        val stereoWidthD = eq.stereoWidth.toDouble()
+        val crossfeedD = eq.crossfeedLevel.toDouble()
+        val balanceD = eq.balance.toDouble()
+
         val rateD = rate.toDouble().coerceAtLeast(1.0)
         val rmsAttackAlpha = 1.0 - exp(-1.0 / (rateD * RMS_ATTACK_SECONDS))
         val rmsReleaseAlpha = 1.0 - exp(-1.0 / (rateD * RMS_RELEASE_SECONDS))
@@ -233,14 +304,23 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
                     for (ch in 0 until channels) {
                         var sample = inputBuffer.short.toDouble() / PCM_16_FULL_SCALE
                         if (!sample.isFinite()) sample = 0.0
-                        if (eqOn) {
+                        if (eqProcessingNeeded) {
                             sample = processChannelBiquads(ch, channels, sample)
                         }
                         sample *= trim
                         if (!sample.isFinite()) sample = 0.0
                         frameScratch[ch] = sample
-                        sumSq += sample * sample
                     }
+                    if (stereoSpatialActive) {
+                        applyStereoStage(stereoWidthD, crossfeedD, balanceD)
+                    }
+                    var monoMix = 0.0
+                    for (ch in 0 until channels) {
+                        val s = frameScratch[ch]
+                        sumSq += s * s
+                        monoMix += s
+                    }
+                    monoMix /= channels.toDouble()
                     val normG = stepNormalizationGain(
                         mode = activeNormMode,
                         replayGainLinear = activeReplayGain,
@@ -254,6 +334,9 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
                         warmupLimit = warmupLimit,
                     )
                     val totalGain = fadeG * normG
+                    if (spectrumOn) {
+                        pushSpectrumSample((monoMix * totalGain).toFloat(), rate)
+                    }
                     for (ch in 0 until channels) {
                         var outSample = frameScratch[ch] * totalGain
                         if (applyLimiter) {
@@ -279,14 +362,23 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
                     for (ch in 0 until channels) {
                         var sample = inputBuffer.float.toDouble()
                         if (!sample.isFinite()) sample = 0.0
-                        if (eqOn) {
+                        if (eqProcessingNeeded) {
                             sample = processChannelBiquads(ch, channels, sample)
                         }
                         sample *= trim
                         if (!sample.isFinite()) sample = 0.0
                         frameScratch[ch] = sample
-                        sumSq += sample * sample
                     }
+                    if (stereoSpatialActive) {
+                        applyStereoStage(stereoWidthD, crossfeedD, balanceD)
+                    }
+                    var monoMix = 0.0
+                    for (ch in 0 until channels) {
+                        val s = frameScratch[ch]
+                        sumSq += s * s
+                        monoMix += s
+                    }
+                    monoMix /= channels.toDouble()
                     val normG = stepNormalizationGain(
                         mode = activeNormMode,
                         replayGainLinear = activeReplayGain,
@@ -300,6 +392,9 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
                         warmupLimit = warmupLimit,
                     )
                     val totalGain = fadeG * normG
+                    if (spectrumOn) {
+                        pushSpectrumSample((monoMix * totalGain).toFloat(), rate)
+                    }
                     for (ch in 0 until channels) {
                         var outSample = frameScratch[ch] * totalGain
                         if (applyLimiter) {
@@ -353,6 +448,9 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
         wasEqActive = false
         wasNormMode = NormalizationMode.OFF
         clearFilterState()
+        fftRing.fill(0f)
+        fftWriteIndex = 0
+        fftSamplesSinceHop = 0
         dynamicRmsSq = 0.0
         dynamicGateRmsSq = 0.0
         dynamicGain = 1.0
@@ -368,7 +466,7 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
     }
 
     private fun ensureChannelState(channels: Int) {
-        val required = BAND_COUNT * channels
+        val required = TOTAL_BIQUAD_STAGES * channels
         if (x1.size != required) {
             x1 = DoubleArray(required)
             x2 = DoubleArray(required)
@@ -385,71 +483,98 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
         x2.fill(0.0)
         y1.fill(0.0)
         y2.fill(0.0)
+        crossfeedLpLeft = 0.0
+        crossfeedLpRight = 0.0
     }
 
-    private fun recomputeCoefficients(rate: Int, bandsSnapshot: FloatArray) {
-        var maxPositiveDb = 0f
-        val nyquistLimit = (rate / 2.0) - 1.0
-
+    private fun recomputeCoefficients(rate: Int, state: EqualizerState) {
+        val rateD = rate.toDouble()
         for (band in 0 until BAND_COUNT) {
-            val gainDb = bandsSnapshot[band]
-            if (gainDb > maxPositiveDb) {
-                maxPositiveDb = gainDb
-            }
-            val rawFreq = BAND_FREQUENCIES_HZ[band].toDouble()
-            // Keep fixed stage count by substituting identity coefficients when Nyquist is exceeded.
-            if (nyquistLimit < 20.0 || rawFreq >= rate * 0.495 || abs(gainDb) < 0.01f) {
-                b0[band] = 1.0
-                b1[band] = 0.0
-                b2[band] = 0.0
-                a1[band] = 0.0
-                a2[band] = 0.0
+            val cfg = state.bands.getOrNull(band)
+            if (cfg == null || !cfg.enabled) {
+                setIdentityStage(band)
                 continue
             }
-
-            val fc = rawFreq.coerceIn(20.0, nyquistLimit)
-            val w0 = 2.0 * Math.PI * fc / rate.toDouble()
-            val cosW0 = cos(w0)
-            val sinW0 = sin(w0)
-            val alpha = sinW0 / (2.0 * Q_FACTOR)
-            val amp = 10.0.pow(gainDb / 40.0)
-
-            val b0Raw = 1.0 + alpha * amp
-            val b1Raw = -2.0 * cosW0
-            val b2Raw = 1.0 - alpha * amp
-            val a0Raw = 1.0 + alpha / amp
-            val a1Raw = -2.0 * cosW0
-            val a2Raw = 1.0 - alpha / amp
-
-            val invA0 = 1.0 / a0Raw
-            b0[band] = b0Raw * invA0
-            b1[band] = b1Raw * invA0
-            b2[band] = b2Raw * invA0
-            a1[band] = a1Raw * invA0
-            a2[band] = a2Raw * invA0
+            val coeffs = computeBiquadCoeffs(
+                type = cfg.type,
+                freqHz = cfg.freqHz.toDouble(),
+                gainDb = cfg.gainDb.toDouble(),
+                q = cfg.q.toDouble(),
+                sampleRate = rateD,
+            )
+            applyStageCoeffs(band, coeffs)
         }
 
-        headroomTrim = if (maxPositiveDb > 0f) {
-            10.0.pow(-maxPositiveDb.toDouble() / 20.0)
+        // Stage 10: Bass tone shelf (100 Hz Low Shelf)
+        if (abs(state.bassToneDb) >= 0.01f) {
+            applyStageCoeffs(
+                BAND_COUNT,
+                computeBiquadCoeffs(
+                    type = EqFilterType.LOW_SHELF,
+                    freqHz = EqDefaults.BASS_SHELF_FREQ_HZ,
+                    gainDb = state.bassToneDb.toDouble(),
+                    q = EqDefaults.TONE_SHELF_Q,
+                    sampleRate = rateD,
+                ),
+            )
         } else {
-            1.0
+            setIdentityStage(BAND_COUNT)
         }
+
+        // Stage 11: Treble tone shelf (8 kHz High Shelf)
+        if (abs(state.trebleToneDb) >= 0.01f) {
+            applyStageCoeffs(
+                BAND_COUNT + 1,
+                computeBiquadCoeffs(
+                    type = EqFilterType.HIGH_SHELF,
+                    freqHz = EqDefaults.TREBLE_SHELF_FREQ_HZ,
+                    gainDb = state.trebleToneDb.toDouble(),
+                    q = EqDefaults.TONE_SHELF_Q,
+                    sampleRate = rateD,
+                ),
+            )
+        } else {
+            setIdentityStage(BAND_COUNT + 1)
+        }
+
+        val netTrimDb = state.preampDb + computeAutoHeadroomTrimDb(state)
+        headroomTrim = 10.0.pow(netTrimDb.toDouble() / 20.0)
+    }
+
+    private fun setIdentityStage(stage: Int) {
+        b0[stage] = 1.0
+        b1[stage] = 0.0
+        b2[stage] = 0.0
+        a1[stage] = 0.0
+        a2[stage] = 0.0
+        stageBypassed[stage] = true
+    }
+
+    private fun applyStageCoeffs(stage: Int, coeffs: DoubleArray) {
+        val isIdentity = coeffs[0] == 1.0 && coeffs[1] == 0.0 && coeffs[2] == 0.0 && coeffs[3] == 0.0 && coeffs[4] == 0.0
+        b0[stage] = coeffs[0]
+        b1[stage] = coeffs[1]
+        b2[stage] = coeffs[2]
+        a1[stage] = coeffs[3]
+        a2[stage] = coeffs[4]
+        stageBypassed[stage] = isIdentity
     }
 
     private fun processChannelBiquads(channel: Int, channels: Int, input: Double): Double {
         var sample = input
-        for (band in 0 until BAND_COUNT) {
-            val idx = band * channels + channel
+        for (stage in 0 until TOTAL_BIQUAD_STAGES) {
+            if (stageBypassed[stage]) continue
+            val idx = stage * channels + channel
             val x1Prev = x1[idx]
             val x2Prev = x2[idx]
             val y1Prev = y1[idx]
             val y2Prev = y2[idx]
 
-            val y = b0[band] * sample +
-                b1[band] * x1Prev +
-                b2[band] * x2Prev -
-                a1[band] * y1Prev -
-                a2[band] * y2Prev
+            val y = b0[stage] * sample +
+                b1[stage] * x1Prev +
+                b2[stage] * x2Prev -
+                a1[stage] * y1Prev -
+                a2[stage] * y2Prev
             val safeY = if (y.isFinite()) y else 0.0
 
             x2[idx] = x1Prev
@@ -459,6 +584,122 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
             sample = safeY
         }
         return sample
+    }
+
+    private fun applyStereoStage(width: Double, crossfeedLevel: Double, balance: Double) {
+        var left = frameScratch[0]
+        var right = frameScratch[1]
+
+        // 1. Mid/Side Stereo Width (1.0 = original, 0.0 = mono, >1.0 = wider soundstage).
+        if (abs(width - 1.0) >= 0.01) {
+            val mid = 0.5 * (left + right)
+            val side = 0.5 * (left - right) * width
+            left = mid + side
+            right = mid - side
+        }
+
+        // 2. BS2B-style Headphone Crossfeed (700 Hz single-pole low-passed opposite-ear bleed).
+        if (crossfeedLevel >= 0.01) {
+            crossfeedLpLeft += crossfeedLpAlpha * (left - crossfeedLpLeft)
+            crossfeedLpRight += crossfeedLpAlpha * (right - crossfeedLpRight)
+            if (!crossfeedLpLeft.isFinite()) crossfeedLpLeft = 0.0
+            if (!crossfeedLpRight.isFinite()) crossfeedLpRight = 0.0
+            val feed = crossfeedLevel * 0.35
+            val direct = 1.0 - feed * 0.45
+            val cfL = direct * left + feed * crossfeedLpRight
+            val cfR = direct * right + feed * crossfeedLpLeft
+            left = cfL
+            right = cfR
+        }
+
+        // 3. Stereo L/R Balance (-1.0 = Left, +1.0 = Right).
+        if (balance < -0.01) {
+            right *= (1.0 + balance).coerceIn(0.0, 1.0)
+        } else if (balance > 0.01) {
+            left *= (1.0 - balance).coerceIn(0.0, 1.0)
+        }
+
+        frameScratch[0] = left
+        frameScratch[1] = right
+    }
+
+    private fun pushSpectrumSample(monoSample: Float, rate: Int) {
+        fftRing[fftWriteIndex] = if (monoSample.isFinite()) monoSample else 0f
+        fftWriteIndex = (fftWriteIndex + 1) and (FFT_SIZE - 1)
+        fftSamplesSinceHop++
+        if (fftSamplesSinceHop >= FFT_HOP_SIZE) {
+            fftSamplesSinceHop = 0
+            computeSpectrumFrame(rate)
+        }
+    }
+
+    private fun computeSpectrumFrame(rate: Int) {
+        val start = fftWriteIndex
+        for (i in 0 until FFT_SIZE) {
+            val ringIdx = (start + i) and (FFT_SIZE - 1)
+            val revIdx = bitRev[i]
+            fftReal[revIdx] = fftRing[ringIdx] * hannWindow[i]
+            fftImag[revIdx] = 0f
+        }
+
+        // Iterative in-place radix-2 Cooley-Tukey FFT.
+        var size = 2
+        while (size <= FFT_SIZE) {
+            val half = size ushr 1
+            val angleStep = -2.0 * PI / size
+            for (k in 0 until FFT_SIZE step size) {
+                for (j in 0 until half) {
+                    val angle = angleStep * j
+                    val wRe = cos(angle).toFloat()
+                    val wIm = sin(angle).toFloat()
+                    val evenIdx = k + j
+                    val oddIdx = evenIdx + half
+                    val oddRe = fftReal[oddIdx]
+                    val oddIm = fftImag[oddIdx]
+                    val tRe = wRe * oddRe - wIm * oddIm
+                    val tIm = wRe * oddIm + wIm * oddRe
+                    fftReal[oddIdx] = fftReal[evenIdx] - tRe
+                    fftImag[oddIdx] = fftImag[evenIdx] - tIm
+                    fftReal[evenIdx] += tRe
+                    fftImag[evenIdx] += tIm
+                }
+            }
+            size = size shl 1
+        }
+
+        val halfBins = FFT_SIZE / 2
+        val binHz = rate.toDouble().coerceAtLeast(8000.0) / FFT_SIZE.toDouble()
+        val minFreq = 30.0
+        val maxFreq = minOf(18000.0, rate * 0.45)
+        val logSpan = ln(maxFreq / minFreq)
+
+        for (bar in 0 until SPECTRUM_BAR_COUNT) {
+            val f0 = minFreq * kotlin.math.exp(logSpan * bar / SPECTRUM_BAR_COUNT)
+            val f1 = minFreq * kotlin.math.exp(logSpan * (bar + 1) / SPECTRUM_BAR_COUNT)
+            val binStart = max(1, (f0 / binHz).toInt()).coerceAtMost(halfBins - 1)
+            val binEnd = max(binStart, (f1 / binHz).roundToInt()).coerceAtMost(halfBins - 1)
+            var peakMag = 0.0
+            for (b in binStart..binEnd) {
+                val re = fftReal[b].toDouble()
+                val im = fftImag[b].toDouble()
+                val mag = sqrt(re * re + im * im) / (FFT_SIZE * 0.25)
+                if (mag > peakMag) peakMag = mag
+            }
+            val db = 20.0 * log10(max(1e-4, peakMag))
+            val norm = ((db + 60.0) / 54.0).coerceIn(0.0, 1.0).toFloat()
+            val prev = spectrumScratch[bar]
+            spectrumScratch[bar] = if (norm > prev) {
+                prev + (norm - prev) * 0.65f
+            } else {
+                prev + (norm - prev) * 0.28f
+            }
+        }
+
+        synchronized(spectrumLock) {
+            for (i in 0 until SPECTRUM_BAR_COUNT) {
+                spectrumBars[i] = spectrumScratch[i]
+            }
+        }
     }
 
     private fun stepGain(target: Double, slewStep: Double): Double {
@@ -564,11 +805,17 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
     }
 
     companion object {
-        const val BAND_COUNT = 5
-        val BAND_FREQUENCIES_HZ = floatArrayOf(60f, 230f, 910f, 3600f, 14000f)
-        const val Q_FACTOR = 1.0
-        const val MIN_EQ_DB = -12f
-        const val MAX_EQ_DB = 12f
+        const val BAND_COUNT = EqDefaults.BAND_COUNT
+        const val TOTAL_BIQUAD_STAGES = BAND_COUNT + 2
+        val BAND_FREQUENCIES_HZ = EqDefaults.BAND_FREQUENCIES_HZ
+        const val SPECTRUM_BAR_COUNT = 32
+        private const val FFT_BITS = 9
+        private const val FFT_SIZE = 1 shl FFT_BITS // 512
+        private const val FFT_HOP_SIZE = 512
+        private const val CROSSFEED_LP_HZ = 700.0
+        const val Q_FACTOR = 1.41
+        const val MIN_EQ_DB = EqDefaults.MIN_DB
+        const val MAX_EQ_DB = EqDefaults.MAX_DB
         const val MIN_REPLAYGAIN_LINEAR = 0.125f
         const val MAX_REPLAYGAIN_LINEAR = 4.0f
         const val SOFT_LIMIT_CEILING = 0.98

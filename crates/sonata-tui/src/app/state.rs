@@ -245,7 +245,7 @@ pub fn count_tui_playlist_add_targets(
 }
 
 /// Formats a compact server reachability badge from [`ServerHealthReport`].
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn format_tui_health_badge(report: &ServerHealthReport) -> String {
     format_tui_health_badge_for(sonata_runtime::i18n::AppLanguage::En, report)
 }
@@ -259,7 +259,7 @@ pub fn format_tui_health_badge_for(
 }
 
 /// Formats a compact speed test badge from [`ServerSpeedTestReport`].
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn format_tui_speed_badge(report: &ServerSpeedTestReport) -> String {
     format_tui_speed_badge_for(sonata_runtime::i18n::AppLanguage::En, report)
 }
@@ -1552,7 +1552,7 @@ impl App {
         let s = sonata_runtime::i18n::strings(self.config.language);
         let mut stages = Vec::new();
         let bands = sanitize_eq_bands(self.config.eq_bands_db);
-        if is_effective_eq_active(self.config.eq_enabled, &bands) {
+        if is_effective_eq_active(self.config.eq_enabled, &bands, self.config.eq_preamp_db) {
             stages.push(format!(
                 "{} ({})",
                 s.dsp_stage_eq,
@@ -1582,7 +1582,9 @@ impl App {
         } else {
             sanitize_crossfade_secs(self.config.crossfade_secs)
         };
-        if crossfade > 0 {
+        if !self.video_mode && !self.config.audio_exclusive && self.config.automix_enabled {
+            stages.push(s.automix.to_string());
+        } else if crossfade > 0 {
             stages.push(format!("{} ({crossfade}s)", s.dsp_stage_crossfade));
         }
         if (self.playback_speed - 1.0).abs() >= 0.01 {
@@ -1606,7 +1608,7 @@ impl App {
         snapshot.audio_settings = Some(ConnectAudioSettings {
             eq_enabled: self.config.eq_enabled,
             eq_preset,
-            eq_bands_db: sanitize_eq_bands(self.config.eq_bands_db),
+            eq_bands_db: sanitize_eq_bands(self.config.eq_bands_db).to_vec(),
             custom_eq_presets: self
                 .config
                 .custom_eq_presets

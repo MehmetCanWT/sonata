@@ -5,7 +5,7 @@
 
 use super::push_plain_char;
 use crate::app::{ActiveModal, App, TextInputTarget};
-use crate::ui::modals::SETTINGS_ROW_LOCAL_MUSIC;
+use crate::ui::modals::SettingsRow;
 use crossterm::event::{KeyCode, KeyEvent};
 
 pub(super) fn handle_spotify_import_key(app: &mut App, key: KeyEvent) {
@@ -134,7 +134,7 @@ pub(super) fn handle_local_music_manager_key(app: &mut App, key: KeyEvent) {
     let cur = *sel;
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => {
-            app.modal = ActiveModal::Settings(SETTINGS_ROW_LOCAL_MUSIC);
+            app.modal = ActiveModal::Settings(SettingsRow::LocalMusic as usize);
         }
         KeyCode::Down | KeyCode::Char('j') if count > 0 => *sel = (cur + 1) % count,
         KeyCode::Up | KeyCode::Char('k') if count > 0 => *sel = (cur + count - 1) % count,

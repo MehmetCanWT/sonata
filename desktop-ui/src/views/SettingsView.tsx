@@ -1,4 +1,4 @@
-import { Activity, ExternalLink, RefreshCw, RotateCcw, X } from "lucide-react";
+import { Activity, ExternalLink, RefreshCw, RotateCcw, Upload, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Badge } from "@/components/ui/badge";
@@ -16,15 +16,19 @@ import { Switch } from "@/components/ui/switch";
 import {
   bandsMatch,
   buildOutputDevices,
+  clampEqDb,
   detectEqPreset,
+  EQ_BAND_FREQS,
   EQ_BAND_LABELS,
   EQ_MAX_DB,
   EQ_MIN_DB,
   EQ_PRESETS,
   EQ_STEP_DB,
+  evaluateEqCurveDb,
   getActiveDspStages,
   NORMALIZATION_MODES,
   normalizeEqBands,
+  parseAutoEqText,
   resolveDeviceDisplayName,
   resolveEqPresetDisplayLabel,
 } from "@/lib/audioPipeline";
@@ -44,13 +48,173 @@ const DEVICE_EQ_VALUE_PREFIX = "preset:";
 
 const RESERVED_EQ_PRESET_NAMES = new Set([
   "flat",
+  "harman",
   "bass boost",
+  "deep sub",
   "vocal",
   "acoustic",
   "electronic",
+  "rock",
+  "classical",
   "late night",
+  "treble sparkle",
+  "podcast",
   "custom",
 ]);
+
+const CURVE_SAMPLE_FREQS = Array.from({ length: 64 }, (_, i) => {
+  const minLog = Math.log10(20);
+  const maxLog = Math.log10(20000);
+  return Math.pow(10, minLog + ((maxLog - minLog) * i) / 63);
+});
+
+function freqToSvgX(freqHz: number, width: number, padX: number): number {
+  const minLog = Math.log10(20);
+  const maxLog = Math.log10(20000);
+  const norm = Math.max(0, Math.min(1, (Math.log10(freqHz) - minLog) / (maxLog - minLog)));
+  return padX + norm * (width - padX * 2);
+}
+
+function dbToSvgY(db: number, height: number, padY: number): number {
+  const clamped = Math.max(-18, Math.min(18, db));
+  const norm = (18 - clamped) / 36;
+  return padY + norm * (height - padY * 2);
+}
+
+function svgYToDb(y: number, rectTop: number, rectHeight: number): number {
+  const rel = (y - rectTop) / Math.max(1, rectHeight);
+  const rawDb = EQ_MAX_DB - rel * (EQ_MAX_DB - EQ_MIN_DB);
+  return clampEqDb(Math.round(rawDb * 2) / 2);
+}
+
+interface EqStudioCurveProps {
+  enabled: boolean;
+  bandsDb: readonly number[];
+  preampDb: number;
+  onBandDrag: (index: number, db: number) => void;
+  onBandCommit: (index: number, db: number) => void;
+}
+
+function EqStudioCurve({
+  enabled,
+  bandsDb,
+  preampDb,
+  onBandDrag,
+  onBandCommit,
+}: EqStudioCurveProps) {
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [activeBand, setActiveBand] = useState<number | null>(null);
+  const activeBandRef = useRef<number | null>(null);
+
+  const width = 600;
+  const height = 164;
+  const padX = 24;
+  const padY = 18;
+
+  const curveDb = useMemo(
+    () => evaluateEqCurveDb(bandsDb, preampDb, CURVE_SAMPLE_FREQS),
+    [bandsDb, preampDb],
+  );
+
+  const points = CURVE_SAMPLE_FREQS.map((f, idx) => {
+    const x = freqToSvgX(f, width, padX);
+    const y = dbToSvgY(curveDb[idx] ?? 0, height, padY);
+    return `${idx === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(" ");
+
+  const zeroY = dbToSvgY(0, height, padY);
+  const firstX = freqToSvgX(CURVE_SAMPLE_FREQS[0], width, padX).toFixed(1);
+  const lastX = freqToSvgX(CURVE_SAMPLE_FREQS[CURVE_SAMPLE_FREQS.length - 1], width, padX).toFixed(1);
+  const areaPath = `${points} L${lastX},${zeroY.toFixed(1)} L${firstX},${zeroY.toFixed(1)} Z`;
+
+  return (
+    <svg
+      ref={svgRef}
+      viewBox={`0 0 ${width} ${height}`}
+      className={cn(
+        "w-full h-36 select-none touch-none rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 transition-opacity",
+        !enabled && "opacity-55",
+      )}
+      onPointerMove={(e) => {
+        const idx = activeBandRef.current;
+        if (idx === null || !svgRef.current) return;
+        const rect = svgRef.current.getBoundingClientRect();
+        const db = svgYToDb(e.clientY, rect.top, rect.height);
+        onBandDrag(idx, db);
+      }}
+      onPointerUp={(e) => {
+        const idx = activeBandRef.current;
+        if (idx === null || !svgRef.current) return;
+        const rect = svgRef.current.getBoundingClientRect();
+        const db = svgYToDb(e.clientY, rect.top, rect.height);
+        activeBandRef.current = null;
+        setActiveBand(null);
+        onBandCommit(idx, db);
+      }}
+      onPointerCancel={() => {
+        activeBandRef.current = null;
+        setActiveBand(null);
+      }}
+    >
+      {[-12, -6, 0, 6, 12].map((db) => {
+        const y = dbToSvgY(db, height, padY);
+        return (
+          <line
+            key={db}
+            x1={padX}
+            y1={y}
+            x2={width - padX}
+            y2={y}
+            stroke="currentColor"
+            strokeOpacity={db === 0 ? 0.28 : 0.1}
+            strokeDasharray={db === 0 ? "4 4" : undefined}
+            strokeWidth={1}
+          />
+        );
+      })}
+      {EQ_BAND_FREQS.map((freq) => {
+        const x = freqToSvgX(freq, width, padX);
+        return (
+          <line
+            key={freq}
+            x1={x}
+            y1={padY}
+            x2={x}
+            y2={height - padY}
+            stroke="currentColor"
+            strokeOpacity={0.08}
+            strokeWidth={1}
+          />
+        );
+      })}
+      <path d={areaPath} fill="var(--accent)" fillOpacity={0.14} />
+      <path d={points} fill="none" stroke="var(--accent)" strokeWidth={2.25} strokeLinecap="round" />
+      {EQ_BAND_FREQS.map((freq, idx) => {
+        const cx = freqToSvgX(freq, width, padX);
+        const cy = dbToSvgY((bandsDb[idx] ?? 0) + preampDb, height, padY);
+        const isActive = activeBand === idx;
+        return (
+          <circle
+            key={freq}
+            cx={cx}
+            cy={cy}
+            r={isActive ? 6.5 : 5}
+            fill={isActive ? "var(--ink-primary)" : "var(--accent)"}
+            stroke="var(--bg-surface)"
+            strokeWidth={2}
+            className="cursor-ns-resize"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+              activeBandRef.current = idx;
+              setActiveBand(idx);
+            }}
+          />
+        );
+      })}
+    </svg>
+  );
+}
 
 function isReservedEqPresetName(raw: string): boolean {
   return RESERVED_EQ_PRESET_NAMES.has(raw.trim().toLowerCase());
@@ -148,7 +312,12 @@ export function SettingsView() {
   const [draftEqBands, setDraftEqBands] = useState<number[]>(() =>
     normalizeEqBands(snapshot.config.eq_bands_db),
   );
+  const [draftPreampDb, setDraftPreampDb] = useState(snapshot.config.eq_preamp_db ?? 0);
+  const [autoEqNotice, setAutoEqNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(
+    null,
+  );
   const [customPresetName, setCustomPresetName] = useState("");
+  const autoEqFileRef = useRef<HTMLInputElement | null>(null);
 
   const isDraggingEqRef = useRef(false);
   const eqThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -168,8 +337,9 @@ export function SettingsView() {
     if (!isDraggingEqRef.current) {
       setDraftEqEnabled(snapshot.config.eq_enabled);
       setDraftEqBands(normalizeEqBands(snapshot.config.eq_bands_db));
+      setDraftPreampDb(snapshot.config.eq_preamp_db ?? 0);
     }
-  }, [snapshot.config.eq_enabled, snapshot.config.eq_bands_db]);
+  }, [snapshot.config.eq_enabled, snapshot.config.eq_bands_db, snapshot.config.eq_preamp_db]);
 
   useEffect(() => {
     return () => {
@@ -272,6 +442,55 @@ export function SettingsView() {
     });
   };
 
+  const handleEqPreampChange = (preampDb: number) => {
+    isDraggingEqRef.current = true;
+    const clamped = clampEqDb(preampDb);
+    setDraftPreampDb(clamped);
+    void dispatch({ type: "SetEqualizerPreamp", preamp_db: clamped, persist: false });
+  };
+
+  const handleEqPreampCommit = (preampDb: number) => {
+    isDraggingEqRef.current = false;
+    const clamped = clampEqDb(preampDb);
+    setDraftPreampDb(clamped);
+    void dispatch({ type: "SetEqualizerPreamp", preamp_db: clamped, persist: true });
+  };
+
+  const handleAutoEqFileSelected = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseAutoEqText(text);
+      if (!parsed) {
+        setAutoEqNotice({ kind: "err", text: t.eqImportAutoEqError });
+        return;
+      }
+      clearEqThrottleTimer();
+      isDraggingEqRef.current = false;
+      setDraftEqEnabled(true);
+      draftEqEnabledRef.current = true;
+      setDraftEqBands(parsed.bandsDb);
+      draftEqBandsRef.current = parsed.bandsDb;
+      void dispatch({
+        type: "SetEqualizer",
+        enabled: true,
+        bands_db: parsed.bandsDb,
+        persist: true,
+      });
+      if (parsed.preampDb !== null) {
+        setDraftPreampDb(parsed.preampDb);
+        void dispatch({
+          type: "SetEqualizerPreamp",
+          preamp_db: parsed.preampDb,
+          persist: true,
+        });
+      }
+      setAutoEqNotice({ kind: "ok", text: t.eqImportAutoEqSuccess });
+    } catch {
+      setAutoEqNotice({ kind: "err", text: t.eqImportAutoEqError });
+    }
+  };
+
   const t = getStrings(snapshot.config.language);
   const customPresets = snapshot.config.custom_eq_presets ?? [];
   const detectedBuiltinPreset = detectEqPreset(draftEqBands);
@@ -333,7 +552,7 @@ export function SettingsView() {
     a.localeCompare(b),
   );
 
-  const maxPositiveBoost = Math.max(0, ...draftEqBands);
+  const maxPositiveBoost = Math.max(0, ...draftEqBands.map((b) => b + draftPreampDb));
   const activeDspStages = getActiveDspStages(
     t,
     snapshot.config.eq_enabled,
@@ -344,6 +563,7 @@ export function SettingsView() {
     snapshot.config.crossfade_secs,
     snapshot.playback_speed,
     snapshot.config.audio_exclusive,
+    snapshot.config.eq_preamp_db ?? 0,
   );
   const configuredDevice = snapshot.config.audio_device || "auto";
   const outputDevices = buildOutputDevices(configuredDevice, snapshot.audio_devices, t);
@@ -754,11 +974,34 @@ export function SettingsView() {
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
+                <input
+                  ref={autoEqFileRef}
+                  type="file"
+                  accept=".txt,text/plain"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = "";
+                    void handleAutoEqFileSelected(f);
+                  }}
+                />
                 <Button
                   type="button"
                   size="sm"
                   variant="secondary"
-                  onClick={() => handleEqPresetOrReset(EQ_PRESETS[0].bands)}
+                  onClick={() => autoEqFileRef.current?.click()}
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  {t.eqImportAutoEq}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    handleEqPresetOrReset(EQ_PRESETS[0].bands);
+                    handleEqPreampCommit(0);
+                  }}
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   {t.eqReset}
@@ -770,6 +1013,27 @@ export function SettingsView() {
                 />
               </div>
             </div>
+
+            {autoEqNotice && (
+              <p
+                className={cn(
+                  "text-xs",
+                  autoEqNotice.kind === "err"
+                    ? "text-amber-600 dark:text-amber-300"
+                    : "text-emerald-600 dark:text-emerald-300",
+                )}
+              >
+                {autoEqNotice.text}
+              </p>
+            )}
+
+            <EqStudioCurve
+              enabled={draftEqEnabled}
+              bandsDb={draftEqBands}
+              preampDb={draftPreampDb}
+              onBandDrag={handleEqBandChange}
+              onBandCommit={handleEqBandCommit}
+            />
 
             <div className="flex flex-wrap gap-1.5" role="group" aria-label={t.equalizer}>
               {EQ_PRESETS.map((preset) => {
@@ -870,6 +1134,25 @@ export function SettingsView() {
                 !draftEqEnabled && "opacity-65",
               )}
             >
+              <div className="flex items-center gap-3 border-b border-[var(--border-hairline)] pb-2">
+                <span className="w-14 shrink-0 text-xs font-semibold text-[var(--ink-primary)] tabular-nums">
+                  {t.eqPreamp}
+                </span>
+                <div className="flex-1">
+                  <Slider
+                    aria-label={t.eqPreamp}
+                    value={[draftPreampDb]}
+                    min={EQ_MIN_DB}
+                    max={EQ_MAX_DB}
+                    step={EQ_STEP_DB}
+                    onValueChange={([val]) => handleEqPreampChange(val)}
+                    onValueCommit={([val]) => handleEqPreampCommit(val)}
+                  />
+                </div>
+                <span className="w-16 shrink-0 text-right text-xs font-semibold text-[var(--ink-primary)] tabular-nums">
+                  {formatDb(draftPreampDb)}
+                </span>
+              </div>
               {EQ_BAND_LABELS.map((bandLabel, index) => {
                 const db = draftEqBands[index] ?? 0;
                 return (

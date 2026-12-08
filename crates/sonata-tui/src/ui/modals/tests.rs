@@ -6,12 +6,7 @@
 
 use super::general::localized_help_lines;
 use super::settings::{build_settings_entries, SettingValueKind};
-use super::{
-    settings_label_width, settings_popup_rect, sized_popup, SETTINGS_ROW_AUDIO_DEVICE,
-    SETTINGS_ROW_AUDIO_EXCLUSIVE, SETTINGS_ROW_AUDIO_PIPELINE, SETTINGS_ROW_AUTOMIX,
-    SETTINGS_ROW_AUTOMIX_MODELS, SETTINGS_ROW_COUNT, SETTINGS_ROW_EQUALIZER,
-    SETTINGS_ROW_NORMALIZATION,
-};
+use super::{settings_label_width, settings_popup_rect, sized_popup, SettingsRow};
 use ratatui::layout::Rect;
 
 #[test]
@@ -65,34 +60,43 @@ async fn settings_row_count_matches_built_entries_and_includes_dsp_rows() {
     app.audio_pipeline.exclusive_supported = false;
 
     let entries = build_settings_entries(&app);
-    assert_eq!(entries.len(), SETTINGS_ROW_COUNT);
+    assert_eq!(entries.len(), SettingsRow::COUNT);
     let s = sonata_runtime::i18n::strings(AppLanguage::En);
-    assert_eq!(entries[SETTINGS_ROW_AUTOMIX].label, s.automix);
+    assert_eq!(entries[SettingsRow::Automix as usize].label, s.automix);
     assert_eq!(
-        entries[SETTINGS_ROW_AUTOMIX_MODELS].label,
+        entries[SettingsRow::AutomixModels as usize].label,
         s.automix_models_label
     );
-    assert_eq!(entries[SETTINGS_ROW_NORMALIZATION].label, s.normalization);
-    assert_eq!(entries[SETTINGS_ROW_EQUALIZER].label, s.equalizer_title);
-    assert_eq!(entries[SETTINGS_ROW_AUDIO_DEVICE].label, s.output_device);
     assert_eq!(
-        entries[SETTINGS_ROW_AUDIO_DEVICE].description,
+        entries[SettingsRow::Normalization as usize].label,
+        s.normalization
+    );
+    assert_eq!(
+        entries[SettingsRow::Equalizer as usize].label,
+        s.equalizer_title
+    );
+    assert_eq!(
+        entries[SettingsRow::AudioDevice as usize].label,
+        s.output_device
+    );
+    assert_eq!(
+        entries[SettingsRow::AudioDevice as usize].description,
         s.output_device_fallback_notice
     );
     assert_eq!(
-        entries[SETTINGS_ROW_AUDIO_EXCLUSIVE].label,
+        entries[SettingsRow::AudioExclusive as usize].label,
         s.exclusive_mode
     );
     assert_eq!(
-        entries[SETTINGS_ROW_AUDIO_EXCLUSIVE].description,
+        entries[SettingsRow::AudioExclusive as usize].description,
         s.exclusive_unsupported_notice
     );
     assert!(matches!(
-        &entries[SETTINGS_ROW_AUDIO_EXCLUSIVE].value,
+        &entries[SettingsRow::AudioExclusive as usize].value,
         SettingValueKind::Text(txt) if txt.contains(s.enabled) && txt.contains(s.output_shared)
     ));
     assert_eq!(
-        entries[SETTINGS_ROW_AUDIO_PIPELINE].label,
+        entries[SettingsRow::AudioPipeline as usize].label,
         s.audio_pipeline_title
     );
 }
@@ -123,9 +127,9 @@ async fn equalizer_and_help_modals_render_cleanly_in_test_backend() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(screen.contains("5-Band Equalizer"));
+    assert!(screen.contains("10-Band Studio Equalizer"));
     assert!(screen.contains("Bass Boost"));
-    assert!(screen.contains("-4.5 dB"));
+    assert!(screen.contains("-5.0 dB"));
     for lbl in EQ_BAND_LABELS {
         assert!(screen.contains(lbl), "missing band label {lbl}");
     }
@@ -149,7 +153,7 @@ async fn equalizer_and_help_modals_render_cleanly_in_test_backend() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(help_screen.contains("Equalizer:"));
-    assert!(help_screen.contains("5-Band Equalizer"));
+    assert!(help_screen.contains("10-Band Studio Equalizer"));
     assert!(help_screen.contains("Signal Path:"));
     assert!(help_screen.contains("Audio Pipeline (Stats for Nerds)"));
 }
@@ -250,7 +254,7 @@ async fn audio_pipeline_modal_renders_four_stages_for_bit_transparent_and_dsp_mo
     assert!(dsp_screen.contains("Shared"));
     assert!(dsp_screen.contains("Live Stream"));
     assert!(dsp_screen.contains("OPUS · VBR"));
-    assert!(dsp_screen.contains("5-Band EQ (Bass Boost)"));
+    assert!(dsp_screen.contains("10-Band EQ (Bass Boost)"));
     assert!(dsp_screen.contains("Dynamic Loudnorm"));
     assert!(dsp_screen.contains("Speed (1.25x)"));
     assert!(dsp_screen.contains("Resampled (44.1 kHz → 48 kHz)"));
@@ -283,7 +287,7 @@ async fn equalizer_modal_renders_custom_presets_save_prompt_and_device_auto_eq()
 
     let mut cfg = AppConfig {
         eq_enabled: true,
-        eq_bands_db: [2.0, 0.5, 0.0, -0.5, 1.0],
+        eq_bands_db: [2.0, 0.5, 0.0, -0.5, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         device_auto_eq_enabled: true,
         ..Default::default()
     };

@@ -176,10 +176,11 @@ object PlaybackQueueShuffler {
         queueSize: Int,
         queueIndex: Int,
         repeatMode: Int = Player.REPEAT_MODE_OFF,
+        isAutoAdvance: Boolean = false,
     ): Int? {
         if (queueSize <= 0) return null
         return when {
-            repeatMode == Player.REPEAT_MODE_ONE ->
+            isAutoAdvance && repeatMode == Player.REPEAT_MODE_ONE ->
                 if (queueIndex in 0 until queueSize) queueIndex else 0
             queueIndex + 1 in 0 until queueSize -> queueIndex + 1
             repeatMode == Player.REPEAT_MODE_ALL -> 0

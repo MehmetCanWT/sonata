@@ -20,7 +20,7 @@ use crate::process::CliJsCipherBridge;
 use anyhow::{anyhow, Result};
 use reqwest::Client;
 use serde_json::Value;
-use sonata_core::auth::ExtractedCookies;
+use sonata_core::auth::{write_private_file, ExtractedCookies};
 use sonata_core::cache::CacheDb;
 use sonata_core::error::CoreError;
 use sonata_core::paths::CorePaths;
@@ -37,10 +37,6 @@ use sonata_core::redaction::{
     sensitive_text as redact_sensitive_text, stream_url as redact_stream_url,
 };
 use std::collections::HashSet;
-use std::fs::OpenOptions;
-use std::io::Write as _;
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -561,15 +557,6 @@ impl LinuxStreamResolver {
         result
     }
 
-    /// Backward-compatible alias for [`Self::precache_hifi_audio`].
-    pub async fn prefetch_hifi_audio(
-        &self,
-        track: &Track,
-        allow_hifi: bool,
-    ) -> Option<ResolvedStream> {
-        self.precache_hifi_audio(track, allow_hifi).await
-    }
-
     async fn resolve_local_file_stream(&self, track: &Track) -> Result<ResolvedStream> {
         let track_clone = track.clone();
         tokio::task::spawn_blocking(move || {
@@ -949,15 +936,7 @@ async fn copy_cookie_file_private(cookie_file: PathBuf) -> Option<PathBuf> {
             "yt_cookies_run_{}_{unique}_{seq}.txt",
             std::process::id()
         ));
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        opts.mode(0o600);
-        let mut out = opts.open(&run_copy).ok()?;
-        if out.write_all(&bytes).is_err() {
-            let _ = std::fs::remove_file(&run_copy);
-            return None;
-        }
+        write_private_file(&run_copy, &bytes).ok()?;
         Some(run_copy)
     })
     .await
@@ -1130,26 +1109,6 @@ fn strip_file_scheme(raw: &str) -> &str {
     }
 }
 
-fn percent_decode_str(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let h1 = (bytes[i + 1] as char).to_digit(16);
-            let h2 = (bytes[i + 2] as char).to_digit(16);
-            if let (Some(hi), Some(lo)) = (h1, h2) {
-                out.push(((hi << 4) | lo) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 fn resolve_existing_local_path(raw: &str) -> Option<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1159,7 +1118,7 @@ fn resolve_existing_local_path(raw: &str) -> Option<PathBuf> {
     if !stripped.is_empty() && Path::new(stripped).is_file() {
         return Some(PathBuf::from(stripped));
     }
-    let decoded = percent_decode_str(stripped);
+    let decoded = urlencoding::decode(stripped).unwrap_or(std::borrow::Cow::Borrowed(stripped));
     let decoded_stripped = strip_file_scheme(decoded.trim());
     if !decoded_stripped.is_empty() && Path::new(decoded_stripped).is_file() {
         return Some(PathBuf::from(decoded_stripped));
@@ -1188,7 +1147,7 @@ fn join_mounted_relative_path(mount_root: &Path, raw_item: &str) -> Option<PathB
     };
 
     try_join(raw_item).or_else(|| {
-        let decoded = percent_decode_str(raw_item);
+        let decoded = urlencoding::decode(raw_item).unwrap_or(std::borrow::Cow::Borrowed(raw_item));
         try_join(&decoded)
     })
 }
@@ -1201,7 +1160,8 @@ fn contains_smb_escape_attempt(raw_item: &str) -> bool {
                 .components()
                 .any(|c| matches!(c, Component::ParentDir))
     };
-    check(raw_item) || check(&percent_decode_str(raw_item))
+    let decoded = urlencoding::decode(raw_item).unwrap_or(std::borrow::Cow::Borrowed(raw_item));
+    check(raw_item) || check(&decoded)
 }
 
 fn infer_local_codec(path: &Path) -> Option<String> {
@@ -1248,7 +1208,8 @@ fn resolve_smb_mounted_sync(paths: &CorePaths, track: &Track) -> Result<Option<R
         .ok_or_else(|| anyhow!("Track is not an SMB item"))?;
 
     let rest_trimmed = rest.trim();
-    let rest_decoded = percent_decode_str(rest_trimmed);
+    let rest_decoded =
+        urlencoding::decode(rest_trimmed).unwrap_or(std::borrow::Cow::Borrowed(rest_trimmed));
     if rest_trimmed.starts_with("file://")
         || rest_trimmed.starts_with('/')
         || rest_decoded.trim().starts_with("file://")
@@ -1270,48 +1231,35 @@ fn resolve_smb_mounted_sync(paths: &CorePaths, track: &Track) -> Result<Option<R
         ));
     }
     let item_trimmed = raw_item_id.trim();
-    let item_decoded = percent_decode_str(item_trimmed);
+    let item_decoded =
+        urlencoding::decode(item_trimmed).unwrap_or(std::borrow::Cow::Borrowed(item_trimmed));
     let is_abs_item =
         Path::new(item_trimmed).is_absolute() || Path::new(item_decoded.trim()).is_absolute();
 
-    let server_id = percent_decode_str(raw_server_id);
+    let server_id =
+        urlencoding::decode(raw_server_id).unwrap_or(std::borrow::Cow::Borrowed(raw_server_id));
     let mut mount_root: Option<PathBuf> = None;
 
-    let servers_path = paths.servers_config_path();
-    if servers_path.is_file() {
-        if let Ok(raw_json) = std::fs::read_to_string(&servers_path) {
-            if let Ok(parsed) = serde_json::from_str::<Value>(&raw_json) {
-                if let Some(entries) = parsed.get("servers").and_then(Value::as_array) {
-                    if let Some(profile) = entries
-                        .iter()
-                        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(&server_id))
-                    {
-                        if profile.get("enabled").and_then(Value::as_bool) == Some(false) {
-                            let name = profile
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or(&server_id);
-                            return Err(anyhow!("Server '{name}' is disabled"));
-                        }
-                        mount_root = profile
-                            .get("local_mount_path")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(PathBuf::from)
-                            .or_else(|| {
-                                profile
-                                    .get("base_url")
-                                    .and_then(Value::as_str)
-                                    .map(str::trim)
-                                    .filter(|s| s.starts_with("file://") || s.starts_with('/'))
-                                    .map(strip_file_scheme)
-                                    .filter(|s| !s.is_empty())
-                                    .map(PathBuf::from)
-                            });
-                    }
-                }
+    if let Ok(profiles) = load_server_profiles(paths) {
+        if let Some(profile) = profiles.into_iter().find(|p| p.id == server_id.as_ref()) {
+            if !profile.enabled {
+                let name = if profile.name.trim().is_empty() {
+                    server_id.as_ref()
+                } else {
+                    profile.name.as_str()
+                };
+                return Err(anyhow!("Server '{name}' is disabled"));
             }
+            mount_root = profile
+                .local_mount_path
+                .filter(|p| !p.as_os_str().is_empty())
+                .or_else(|| {
+                    let base = profile.base_url.trim();
+                    (base.starts_with("file://") || base.starts_with('/'))
+                        .then(|| strip_file_scheme(base))
+                        .filter(|s| !s.is_empty())
+                        .map(PathBuf::from)
+                });
         }
     }
 

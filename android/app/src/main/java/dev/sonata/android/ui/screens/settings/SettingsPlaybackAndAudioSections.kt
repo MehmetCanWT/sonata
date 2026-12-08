@@ -51,6 +51,7 @@ import dev.sonata.android.data.SmartSyncStatus
 import dev.sonata.android.data.SonataDownloadManager
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.SonataSettingsState
+import dev.sonata.android.playback.EqDefaults
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.EcosystemStrings
 import dev.sonata.android.ui.i18n.LocalSonataStrings
@@ -533,6 +534,7 @@ internal fun PlaybackCategoryContent(
     automixModelsStatus: AndroidAutomixModelsStatus? = null,
     onDownloadAutomixModels: () -> Unit = {},
     onDeleteAutomixModels: () -> Unit = {},
+    onOpenEqualizerStudio: () -> Unit = {},
 ) {
     val strings = LocalSonataStrings.current
     SettingsGroup(
@@ -1003,6 +1005,36 @@ internal fun PlaybackCategoryContent(
                 onCheckedChange = { enabled -> onUpdateSettings { it.copy(eqEnabled = enabled) } },
             )
 
+            addRow(dividerStart = ROW_INSET) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenEqualizerStudio)
+                        .padding(horizontal = ROW_INSET, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = SonataIcons.GraphicEq,
+                        contentDescription = null,
+                        tint = accentTint,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = strings.eqOpenStudio,
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                        color = primaryText,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = SonataIcons.ChevronRight,
+                        contentDescription = strings.eqOpenStudio,
+                        tint = secondaryText,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
             if (settings.eqEnabled) {
                 addRow(dividerStart = ROW_INSET) {
                     Column(
@@ -1011,11 +1043,12 @@ internal fun PlaybackCategoryContent(
                             .padding(horizontal = ROW_INSET, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            EqPresets.take(3).forEach { preset ->
+                            EqPresets.forEach { preset ->
                                 EqPresetChip(
                                     label = eqPresetLabel(preset, strings),
                                     selected = settings.eqPreset.equals(preset, ignoreCase = true),
@@ -1030,30 +1063,6 @@ internal fun PlaybackCategoryContent(
                                             )
                                         }
                                     },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            EqPresets.drop(3).forEach { preset ->
-                                EqPresetChip(
-                                    label = eqPresetLabel(preset, strings),
-                                    selected = settings.eqPreset.equals(preset, ignoreCase = true),
-                                    cardBg = dividerColor,
-                                    primaryText = primaryText,
-                                    secondaryText = secondaryText,
-                                    onClick = {
-                                        onUpdateSettings {
-                                            it.copy(
-                                                eqPreset = preset,
-                                                eqBandsDb = eqPresetCurve(preset, it.customEqPresets),
-                                            )
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
                                 )
                             }
                         }
@@ -1093,7 +1102,7 @@ internal fun PlaybackCategoryContent(
                                 }
                             }
                         }
-                        val bandLabels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
+                        val bandLabels = EqDefaults.BAND_LABELS
                         bandLabels.forEachIndexed { idx, freq ->
                             val gain = settings.eqBandsDb.getOrElse(idx) { 0f }
                             Row(
@@ -1110,7 +1119,7 @@ internal fun PlaybackCategoryContent(
                                     value = gain,
                                     onValueChange = { next ->
                                         val updated = settings.eqBandsDb.toMutableList().apply {
-                                            while (size < 5) add(0f)
+                                            while (size < EqDefaults.BAND_COUNT) add(0f)
                                             this[idx] = (next * 2f).roundToInt() / 2f
                                         }
                                         onUpdateSettings { it.copy(eqPreset = "Custom", eqBandsDb = updated) }

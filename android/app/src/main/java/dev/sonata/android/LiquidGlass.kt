@@ -145,22 +145,6 @@ fun Modifier.lightweightLiquidGlass(
 }
 
 /**
- * Just the directional specular rim of Liquid Glass for controls that keep their own fill.
- */
-@Composable
-fun Modifier.liquidGlassRim(shape: CornerBasedShape): Modifier {
-    if (!LocalLiquidGlassEnabled.current || !isGlassSupported()) return this
-    val shapeBlock: () -> Shape = remember(shape) { { shape } }
-    val shapeProvider = remember(shapeBlock) { ShapeProvider(shapeBlock) }
-    return then(
-        HighlightElement(
-            shapeProvider = shapeProvider,
-            highlight = DefaultGlassHighlight,
-        ),
-    )
-}
-
-/**
  * Renders this composable as a crystal-clear neutral Liquid Glass surface sampling
  * [LocalAppBackdrop]: vibrancy, blur, Android 13+ lens refraction with chromatic aberration,
  * directional highlight, contact shadow, and neutral light/dark surface tint.
@@ -273,28 +257,6 @@ fun Modifier.sonataThemeGlassButton(
         .clip(shape)
         .background(fallbackColor, shape)
         .border(GLASS_EDGE_WIDTH, tokens.cardStroke, shape)
-}
-
-/**
- * Hardware-fast-path capsule shape for Liquid Glass pills.
- */
-val GlassCapsuleShape: Shape = object : Shape {
-    override fun createOutline(
-        size: Size,
-        layoutDirection: LayoutDirection,
-        density: Density,
-    ): Outline {
-        val radius = minOf(size.width, size.height) * 0.5f
-        return Outline.Rounded(
-            RoundRect(
-                left = 0f,
-                top = 0f,
-                right = size.width,
-                bottom = size.height,
-                cornerRadius = CornerRadius(radius, radius),
-            ),
-        )
-    }
 }
 
 /**

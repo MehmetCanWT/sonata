@@ -1031,37 +1031,3 @@ internal fun ReorderableDetailTrackRow(
         }
     }
 }
-
-@Composable
-internal fun MonochromePlaylistActionPill(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val tokens = LocalLunariaColors.current
-    Row(
-        modifier = modifier
-            .clip(CapsulePillShape)
-            .background(tokens.eclipseCard)
-            .border(0.75.dp, tokens.cardStroke, CapsulePillShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tokens.onSurfacePrimary,
-            modifier = Modifier.size(15.dp),
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = tokens.onSurfacePrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}

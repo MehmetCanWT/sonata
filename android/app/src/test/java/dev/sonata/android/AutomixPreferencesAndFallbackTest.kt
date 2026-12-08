@@ -21,6 +21,7 @@ import org.junit.Test
 import uniffi.sonata_android.AndroidAutomixModelsStatus
 import uniffi.sonata_android.AndroidBeatThisMel
 import uniffi.sonata_android.AndroidTrack
+import uniffi.sonata_android.AndroidTrackAnalysis
 import uniffi.sonata_android.AndroidUmxhqStft
 import java.io.File
 import java.nio.file.Files
@@ -336,6 +337,51 @@ class AutomixPreferencesAndFallbackTest {
     }
 
     @Test
+    fun automixEnabledWithZeroCrossfadeUsesDefaultOverlapAndUnknownDurationReturnsTransientBypass() = runTest {
+        val gateway = FakeSonataEngineGateway()
+        val engine = AndroidAutomixEngine(gateway = gateway)
+
+        val defaultOverlapPlan = engine.planTransition(
+            context = null,
+            automixEnabled = true,
+            configuredCrossfadeSecs = 0,
+            videoMode = false,
+            repeatMode = 0,
+            shuffle = false,
+            currentIndex = 0,
+            nextIndex = 1,
+            currentTrack = testTrack("test-track-1", "Album A"),
+            nextTrack = testTrack("test-track-2", "Album B"),
+            outgoingDurationSecs = 180.0,
+            incomingDurationSecs = 180.0,
+            outgoingLocalUri = null,
+            incomingLocalUri = null,
+        )
+        assertEquals(AndroidAutomixEngine.KIND_PLAIN_CROSSFADE_FALLBACK, defaultOverlapPlan.kind)
+        assertEquals(AndroidAutomixEngine.DEFAULT_AUTOMIX_OVERLAP_SECS.toDouble(), defaultOverlapPlan.overlapSecs, 1e-6)
+        assertEquals(180.0 - AndroidAutomixEngine.DEFAULT_AUTOMIX_OVERLAP_SECS, defaultOverlapPlan.outCueSecs, 1e-6)
+
+        val unknownDurationPlan = engine.planTransition(
+            context = null,
+            automixEnabled = true,
+            configuredCrossfadeSecs = 0,
+            videoMode = false,
+            repeatMode = 0,
+            shuffle = false,
+            currentIndex = 0,
+            nextIndex = 1,
+            currentTrack = testTrack("test-track-1", "Album A"),
+            nextTrack = testTrack("test-track-2", "Album B"),
+            outgoingDurationSecs = 0.0,
+            incomingDurationSecs = 180.0,
+            outgoingLocalUri = null,
+            incomingLocalUri = null,
+        )
+        assertEquals(AndroidAutomixEngine.KIND_BYPASS, unknownDurationPlan.kind)
+        assertEquals(AndroidAutomixEngine.REASON_AWAITING_DURATION, unknownDurationPlan.reason)
+    }
+
+    @Test
     fun automixLocalizationProvidesNonEmptyEnTrRuStrings() {
         listOf(AppLanguage.ENGLISH, AppLanguage.TURKISH, AppLanguage.RUSSIAN).forEach { lang ->
             val strings = resolveSonataStrings(lang)
@@ -349,5 +395,52 @@ class AutomixPreferencesAndFallbackTest {
             assertTrue(strings.automixDeleteModels.isNotBlank())
             assertTrue(strings.automixModelsFallbackHint.isNotBlank())
         }
+    }
+
+    @Test
+    fun mergeTrackAnalysesSplicesOutroVocalsWhenIncomingSizeDoesNotExceedExisting() {
+        val existing = AndroidTrackAnalysis(
+            trackId = "test-track-1",
+            analysisVersion = 1u,
+            durationSecs = 180.0,
+            bpm = 120.0,
+            beatsSecs = listOf(1.0, 2.0, 3.0, 140.0, 141.0),
+            downbeatsSecs = listOf(1.0, 140.0),
+            vocalActivity = List(180) { 0.1f },
+            introEndSecs = 15.0,
+            outroStartSecs = null,
+            loudnessRmsDb = -12.0,
+            analyzedAt = 100L,
+        )
+        val incoming = AndroidTrackAnalysis(
+            trackId = "test-track-1",
+            analysisVersion = 1u,
+            durationSecs = 180.0,
+            bpm = 120.0,
+            beatsSecs = listOf(135.0, 136.0, 179.0),
+            downbeatsSecs = listOf(135.0),
+            vocalActivity = List(135) { 0f } + List(45) { 0.85f },
+            introEndSecs = null,
+            outroStartSecs = 165.0,
+            loudnessRmsDb = -12.0,
+            analyzedAt = 200L,
+        )
+
+        val merged = AndroidAutomixEngine.mergeTrackAnalyses(
+            existing = existing,
+            incoming = incoming,
+            isOutro = true,
+        )
+
+        assertEquals(180, merged.vocalActivity.size)
+        for (i in 0 until 135) {
+            assertEquals(0.1f, merged.vocalActivity[i], 1e-6f)
+        }
+        for (i in 135 until 180) {
+            assertEquals(0.85f, merged.vocalActivity[i], 1e-6f)
+        }
+        assertEquals(listOf(1.0, 2.0, 3.0, 135.0, 136.0, 179.0), merged.beatsSecs)
+        assertEquals(listOf(1.0, 135.0), merged.downbeatsSecs)
+        assertEquals(165.0, merged.outroStartSecs ?: -1.0, 1e-6)
     }
 }

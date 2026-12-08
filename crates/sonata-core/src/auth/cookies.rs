@@ -34,7 +34,16 @@ pub fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
     builder.create(path)?;
     #[cfg(unix)]
     {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        use std::os::unix::fs::PermissionsExt as _;
+        if let Err(err) = fs::set_permissions(path, fs::Permissions::from_mode(0o700)) {
+            let is_sticky_shared_dir = err.kind() == std::io::ErrorKind::PermissionDenied
+                && fs::metadata(path)
+                    .map(|m| m.is_dir() && (m.permissions().mode() & 0o1000) != 0)
+                    .unwrap_or(false);
+            if !is_sticky_shared_dir {
+                return Err(err);
+            }
+        }
     }
     Ok(())
 }
@@ -54,6 +63,28 @@ pub fn create_private_file(path: &Path) -> std::io::Result<fs::File> {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
     Ok(file)
+}
+
+/// Pre-creates `path` with `0o600` permissions on Unix if absent, without truncating an existing file.
+pub fn ensure_private_file(path: &Path) -> std::io::Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        ensure_private_dir(parent)?;
+    }
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    match opts.open(path) {
+        Ok(_) => {
+            #[cfg(unix)]
+            {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 /// Atomically writes secret bytes into a `0o600` file via a unique sibling temp file (`0o700` dir).

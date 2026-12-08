@@ -40,7 +40,8 @@ use sonata_core::updater::UpdateCheckResult;
 use sonata_runtime::auth::extract_browser_cookies;
 use sonata_runtime::automix::AutomixService;
 use sonata_runtime::config::{
-    sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands, AppConfig, EQ_BAND_COUNT,
+    migrate_eq_bands_5_to_10, sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands,
+    sanitize_eq_preamp_db, AppConfig,
 };
 use sonata_runtime::connect::{
     ConnectHandle, ConnectServerConfig, PairedDeviceInfo, PendingPairRequest,
@@ -419,8 +420,8 @@ impl App {
         session_cfg.initial_automix_enabled = config.automix_enabled;
         session_cfg.set_automix_service(Some(automix_service.clone()));
         session_cfg.initial_eq_enabled = config.eq_enabled;
-        session_cfg.initial_eq_bands_db =
-            sonata_runtime::config::sanitize_eq_bands(config.eq_bands_db);
+        session_cfg.initial_eq_bands_db = sanitize_eq_bands(config.eq_bands_db);
+        session_cfg.initial_eq_preamp_db = sanitize_eq_preamp_db(config.eq_preamp_db);
         session_cfg.initial_normalization_mode = config.normalization_mode;
         session_cfg.initial_audio_device = initial_audio_device.clone();
         session_cfg.initial_audio_exclusive = initial_audio_exclusive;
@@ -2168,17 +2169,13 @@ impl App {
                         self.active_eq_preset = None;
                         bands_db
                             .as_deref()
-                            .and_then(|raw| <[f32; EQ_BAND_COUNT]>::try_from(raw).ok())
-                            .map(sanitize_eq_bands)
+                            .filter(|raw| !raw.is_empty())
+                            .map(migrate_eq_bands_5_to_10)
                             .unwrap_or_else(|| sanitize_eq_bands(self.config.eq_bands_db))
                     }
-                } else if let Some(raw) = bands_db.as_deref() {
-                    if let Ok(arr) = <[f32; EQ_BAND_COUNT]>::try_from(raw) {
-                        self.active_eq_preset = None;
-                        sanitize_eq_bands(arr)
-                    } else {
-                        sanitize_eq_bands(self.config.eq_bands_db)
-                    }
+                } else if let Some(raw) = bands_db.as_deref().filter(|r| !r.is_empty()) {
+                    self.active_eq_preset = None;
+                    migrate_eq_bands_5_to_10(raw)
                 } else {
                     sanitize_eq_bands(self.config.eq_bands_db)
                 };
@@ -2318,7 +2315,7 @@ mod tests {
             eq_bands_db: EqPreset::BassBoost.bands_db().unwrap(),
             custom_eq_presets: vec![CustomEqPreset {
                 name: "Warm Vinyl".to_string(),
-                bands_db: [2.0, 1.5, 0.0, -0.5, 1.0],
+                bands_db: [2.0, 1.5, 0.0, -0.5, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             }],
             normalization_mode: NormalizationMode::ReplayGainAlbum,
             audio_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
@@ -2383,7 +2380,7 @@ mod tests {
         assert_eq!(settings.eq_preset, "Bass Boost");
         assert_eq!(
             settings.eq_bands_db,
-            EqPreset::BassBoost.bands_db().unwrap()
+            EqPreset::BassBoost.bands_db().unwrap().to_vec()
         );
         assert_eq!(settings.custom_eq_presets, vec!["Warm Vinyl".to_string()]);
         assert_eq!(settings.normalization_mode, "replaygain_album");
@@ -2444,7 +2441,7 @@ mod tests {
         let mut cfg = AppConfig {
             custom_eq_presets: vec![CustomEqPreset {
                 name: "Late Desk".to_string(),
-                bands_db: [1.5, 0.5, 0.0, -1.0, -2.0],
+                bands_db: [1.5, 0.5, 0.0, -1.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             }],
             device_auto_eq_enabled: true,
             ..Default::default()
@@ -2506,18 +2503,35 @@ mod tests {
             bands_db: None,
         });
         expected_saves += 1;
-        assert_eq!(app.config.eq_bands_db, [1.5, 0.5, 0.0, -1.0, -2.0]);
+        assert_eq!(
+            app.config.eq_bands_db,
+            [1.5, 0.5, 0.0, -1.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
         assert_eq!(app.status_line, format!("{}: Late Desk", s.equalizer));
 
         // 1c. SetEqualizer via raw clamped bands + disabled
         app.handle_connect_command(ConnectCommand::SetEqualizer {
             enabled: false,
             preset: None,
-            bands_db: Some(vec![20.0, -20.0, f32::NAN, 3.0, -1.5]),
+            bands_db: Some(vec![
+                20.0,
+                -20.0,
+                f32::NAN,
+                3.0,
+                -1.5,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            ]),
         });
         expected_saves += 1;
         assert!(!app.config.eq_enabled);
-        assert_eq!(app.config.eq_bands_db, [12.0, -12.0, 0.0, 3.0, -1.5]);
+        assert_eq!(
+            app.config.eq_bands_db,
+            [12.0, -12.0, 0.0, 3.0, -1.5, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
         assert_eq!(app.status_line, format!("{}: {}", s.equalizer, s.disabled));
 
         // 2. SetNormalization valid & invalid

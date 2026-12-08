@@ -239,7 +239,7 @@ impl BackendEngine {
         self.signing_in = true;
         self.sign_in_error = None;
         self.revisions.auth = self.revisions.auth.wrapping_add(1);
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         self.status_line = sonata_runtime::i18n::fmt_signing_in_via(lang, &browser_id);
 
         let http = self.http.clone();
@@ -317,7 +317,7 @@ impl BackendEngine {
                 db.invalidate_playlist(None);
             });
         }
-        let s = sonata_runtime::i18n::strings(self.ytm_language);
+        let s = sonata_runtime::i18n::strings(self.config.language);
         self.status_line = s.refreshing_ytm_library.to_string();
 
         tokio::spawn(async move {
@@ -355,7 +355,7 @@ impl BackendEngine {
         self.save_config_async();
         self.cookies = ExtractedCookies::default();
         self.ytm = YtMusicClient::new(self.http.clone(), self.cookies.clone())
-            .with_language(self.ytm_language.code());
+            .with_language(self.config.language.code());
         self.resolver = LinuxStreamResolver::with_profile(
             self.http.clone(),
             self.ytm.clone(),
@@ -433,7 +433,7 @@ impl BackendEngine {
             self.playlist_loading = false;
             self.revisions.detail = self.revisions.detail.wrapping_add(1);
         }
-        let s = sonata_runtime::i18n::strings(self.ytm_language);
+        let s = sonata_runtime::i18n::strings(self.config.language);
         self.status_line = s.signed_out_ytm.to_string();
         self.load_home_feed();
         self.load_explore();
@@ -505,7 +505,7 @@ impl BackendEngine {
     }
 
     pub(super) fn open_mood_category(&mut self, title: String, browse_id: String, params: String) {
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         if self.config.personal_only_mode {
             self.status_line = s.personal_only_short.to_string();
@@ -572,15 +572,16 @@ impl BackendEngine {
             .iter()
             .find(|t| {
                 t.title.trim().to_lowercase() == needle
-                    || sonata_runtime::i18n::localize_mood_title(self.ytm_language, &t.title)
+                    || sonata_runtime::i18n::localize_mood_title(self.config.language, &t.title)
                         .trim()
                         .to_lowercase()
                         == needle
             })
             .cloned()
         {
-            let display = sonata_runtime::i18n::localize_mood_title(self.ytm_language, &tile.title)
-                .into_owned();
+            let display =
+                sonata_runtime::i18n::localize_mood_title(self.config.language, &tile.title)
+                    .into_owned();
             self.open_mood_category(display, tile.browse_id, tile.params);
             return;
         }
@@ -589,7 +590,7 @@ impl BackendEngine {
             .iter()
             .find(|c| {
                 c.label.trim().to_lowercase() == needle
-                    || sonata_runtime::i18n::localize_mood_title(self.ytm_language, &c.label)
+                    || sonata_runtime::i18n::localize_mood_title(self.config.language, &c.label)
                         .trim()
                         .to_lowercase()
                         == needle
@@ -710,7 +711,7 @@ impl BackendEngine {
         self.artist_page = None;
         self.artist_banner_url = None;
         self.revisions.detail = self.revisions.detail.wrapping_add(1);
-        let s = sonata_runtime::i18n::strings(self.ytm_language);
+        let s = sonata_runtime::i18n::strings(self.config.language);
         self.status_line = s.loading_artist_generic.to_string();
 
         if let Some(item_ref) = parse_server_item_id(&browse_id) {
@@ -851,7 +852,7 @@ impl BackendEngine {
         }
         // Extract primary artist name (avoid passing "Artist A, Artist B" or play-count noise).
         let clean = extract_primary_artist_name(raw);
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         if clean.is_empty() || clean.eq_ignore_ascii_case("unknown artist") {
             self.status_line = s.artist_info_unavailable.to_string();
@@ -909,7 +910,7 @@ impl BackendEngine {
         artist: String,
         thumbnail_url: Option<String>,
     ) {
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         if let Some(id) = album_id
             .as_deref()
@@ -1127,7 +1128,7 @@ impl BackendEngine {
     }
 
     pub(super) fn start_track_radio(&mut self, seed: Track) {
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         if self.config.personal_only_mode {
             self.status_line = s.personal_only_radio_disabled.to_string();
@@ -1187,7 +1188,7 @@ impl BackendEngine {
     }
 
     pub(super) fn start_quick_radio(&mut self) {
-        let s = sonata_runtime::i18n::strings(self.ytm_language);
+        let s = sonata_runtime::i18n::strings(self.config.language);
         if self.config.personal_only_mode {
             self.status_line = s.personal_only_radio_disabled.to_string();
             return;
@@ -1243,7 +1244,7 @@ impl BackendEngine {
             title
         };
         let subtitle = if subtitle.trim().is_empty() && matched_ytm.is_some() {
-            let s = sonata_runtime::i18n::strings(self.ytm_language);
+            let s = sonata_runtime::i18n::strings(self.config.language);
             if is_liked_songs_playlist_id(&id) {
                 s.ytm_liked_subtitle.to_string()
             } else {
@@ -1303,7 +1304,7 @@ impl BackendEngine {
                 self.playlist_loading = true;
                 let client = self.server_client.clone();
                 let int_tx = self.int_tx.clone();
-                let lang = self.ytm_language;
+                let lang = self.config.language;
                 let paths = self.paths.clone();
                 let cache_limit = self.config.cache_limit_bytes();
                 tokio::spawn(async move {
@@ -1353,7 +1354,7 @@ impl BackendEngine {
         if self.config.personal_only_mode {
             self.playlist_tracks.clear();
             self.playlist_loading = false;
-            let s = sonata_runtime::i18n::strings(self.ytm_language);
+            let s = sonata_runtime::i18n::strings(self.config.language);
             self.status_line = s.personal_only_short.to_string();
             return;
         }
@@ -1387,7 +1388,7 @@ impl BackendEngine {
         let ytm = self.ytm.clone();
         let cache_db = self.cache_db.clone();
         let int_tx = self.int_tx.clone();
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let silent_replace = had_cached && !force_refresh;
 
         tokio::spawn(async move {
@@ -1515,11 +1516,11 @@ impl BackendEngine {
         let personal_only = self.config.personal_only_mode;
         let jiosaavn_enabled = self.config.effective_jiosaavn_enabled();
         self.status_line = if personal_only {
-            sonata_runtime::i18n::fmt_searching_personal(self.ytm_language, &q)
+            sonata_runtime::i18n::fmt_searching_personal(self.config.language, &q)
         } else if jiosaavn_enabled {
-            sonata_runtime::i18n::fmt_searching_ytm_jiosaavn(self.ytm_language, &q)
+            sonata_runtime::i18n::fmt_searching_ytm_jiosaavn(self.config.language, &q)
         } else {
-            sonata_runtime::i18n::fmt_searching_ytm(self.ytm_language, &q)
+            sonata_runtime::i18n::fmt_searching_ytm(self.config.language, &q)
         };
 
         let ytm = self.ytm.clone();
@@ -1676,7 +1677,7 @@ impl BackendEngine {
     }
 
     pub(super) fn dislike_track(&mut self, track: Track) {
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         if self.config.personal_only_mode {
             self.status_line = s.personal_only_short.to_string();
@@ -1709,7 +1710,7 @@ impl BackendEngine {
     }
 
     pub(super) fn toggle_save_album(&mut self) {
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         if self.config.personal_only_mode {
             self.status_line = s.personal_only_short.to_string();
@@ -1785,7 +1786,7 @@ impl BackendEngine {
     }
 
     pub(super) fn set_track_like_status(&mut self, track: Track, target_liked: bool) {
-        let lang = self.ytm_language;
+        let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         if self.config.personal_only_mode {
             self.status_line = s.personal_only_short.to_string();

@@ -28,7 +28,8 @@ use sonata_core::updater::UpdateCheckResult;
 use sonata_runtime::auth::BrowserOption;
 use sonata_runtime::config::{
     detect_eq_preset, eq_bands_are_flat, sanitize_audio_device, sanitize_crossfade_secs,
-    sanitize_eq_bands, AppConfig, EqPreset, NormalizationMode, EQ_BAND_COUNT,
+    sanitize_eq_bands, sanitize_eq_preamp_db, AppConfig, EqPreset, NormalizationMode,
+    EQ_BAND_COUNT,
 };
 use sonata_runtime::connect::{PairedDeviceInfo, PendingPairRequest};
 use sonata_runtime::discord::DiscordRpcStatus;
@@ -292,6 +293,10 @@ pub enum BackendCmd {
     SetEqualizer {
         enabled: bool,
         bands_db: [f32; EQ_BAND_COUNT],
+        persist: bool,
+    },
+    SetEqualizerPreamp {
+        preamp_db: f32,
         persist: bool,
     },
     SaveCustomEqPreset {
@@ -1126,7 +1131,10 @@ pub fn collect_connect_dsp_stages(
     let s = sonata_runtime::i18n::strings(config.language);
     let sanitized_bands = sanitize_eq_bands(config.eq_bands_db);
     let mut stages = Vec::new();
-    if config.eq_enabled && !eq_bands_are_flat(&sanitized_bands) {
+    if config.eq_enabled
+        && (!eq_bands_are_flat(&sanitized_bands)
+            || sanitize_eq_preamp_db(config.eq_preamp_db).abs() >= 0.05)
+    {
         stages.push(s.dsp_stage_eq.to_string());
     }
     match config.normalization_mode {
@@ -1141,9 +1149,12 @@ pub fn collect_connect_dsp_stages(
     if skip_silence && !video_mode {
         stages.push(s.dsp_stage_skip_silence.to_string());
     }
-    if !video_mode && !config.audio_exclusive && sanitize_crossfade_secs(config.crossfade_secs) > 0
-    {
-        stages.push(s.dsp_stage_crossfade.to_string());
+    if !video_mode && !config.audio_exclusive {
+        if config.automix_enabled {
+            stages.push(s.automix.to_string());
+        } else if sanitize_crossfade_secs(config.crossfade_secs) > 0 {
+            stages.push(s.dsp_stage_crossfade.to_string());
+        }
     }
     if (playback_speed - 1.0).abs() >= 0.01 {
         stages.push(s.dsp_stage_speed.to_string());
@@ -1159,7 +1170,7 @@ pub fn build_connect_audio_settings(
     ConnectAudioSettings {
         eq_enabled: config.eq_enabled,
         eq_preset: resolve_connect_eq_preset_name(config),
-        eq_bands_db: sanitize_eq_bands(config.eq_bands_db),
+        eq_bands_db: sanitize_eq_bands(config.eq_bands_db).to_vec(),
         custom_eq_presets: config
             .custom_eq_presets
             .iter()
@@ -1202,14 +1213,17 @@ pub fn build_connect_audio_pipeline(
     } else {
         sanitize_crossfade_secs(config.crossfade_secs)
     };
+    let effective_automix = !video_mode && !config.audio_exclusive && config.automix_enabled;
     let bit_transparent_dsp = is_bit_transparent_dsp(
         skip_silence,
         video_mode,
         config.eq_enabled,
         &config.eq_bands_db,
+        config.eq_preamp_db,
         config.normalization_mode,
         playback_speed,
         effective_crossfade,
+        effective_automix,
     );
     ConnectAudioPipeline {
         source_label: audio_pipeline.source_label.clone(),
@@ -1862,10 +1876,11 @@ mod tests {
         let mut desktop_snap = sample_desktop_snapshot();
         desktop_snap.config.connect_device_name = "Test Desk".to_string();
         desktop_snap.config.eq_enabled = true;
-        desktop_snap.config.eq_bands_db = [3.0, 1.0, -1.0, 2.0, 0.5];
-        desktop_snap
-            .config
-            .upsert_custom_eq_preset("Studio Test", [3.0, 1.0, -1.0, 2.0, 0.5]);
+        desktop_snap.config.eq_bands_db = [3.0, 1.0, -1.0, 2.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0];
+        desktop_snap.config.upsert_custom_eq_preset(
+            "Studio Test",
+            [3.0, 1.0, -1.0, 2.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+        );
         desktop_snap.config.normalization_mode = NormalizationMode::ReplayGainAlbum;
         desktop_snap.config.audio_device = "alsa/hw:1,0".to_string();
         desktop_snap.config.audio_exclusive = false;
@@ -1918,7 +1933,10 @@ mod tests {
             .expect("audio_settings should be populated");
         assert!(settings.eq_enabled);
         assert_eq!(settings.eq_preset, "Studio Test");
-        assert_eq!(settings.eq_bands_db, [3.0, 1.0, -1.0, 2.0, 0.5]);
+        assert_eq!(
+            settings.eq_bands_db,
+            vec![3.0, 1.0, -1.0, 2.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
         assert_eq!(settings.custom_eq_presets, vec!["Studio Test".to_string()]);
         assert_eq!(settings.normalization_mode, "replaygain_album");
         assert_eq!(settings.audio_device, "alsa/hw:1,0");
@@ -2005,9 +2023,9 @@ mod tests {
 
         let mut cfg = AppConfig::default();
         assert_eq!(resolve_connect_eq_preset_name(&cfg), "Flat");
-        cfg.eq_bands_db = [4.5, 2.5, 0.0, 0.5, 1.0];
+        cfg.eq_bands_db = [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0];
         assert_eq!(resolve_connect_eq_preset_name(&cfg), "Bass Boost");
-        cfg.eq_bands_db = [1.0, 0.0, 0.0, 0.0, 0.0];
+        cfg.eq_bands_db = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         assert_eq!(resolve_connect_eq_preset_name(&cfg), "Custom");
     }
 }

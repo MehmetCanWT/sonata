@@ -112,39 +112,7 @@ impl SettingsRow {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-pub const SETTINGS_ROW_LOCAL_MUSIC: usize = SettingsRow::LocalMusic as usize;
-#[cfg_attr(not(test), allow(dead_code))]
-pub const SETTINGS_ROW_AUTO_DOWNLOAD_LIKED: usize = SettingsRow::AutoDownloadLiked as usize;
-#[cfg_attr(not(test), allow(dead_code))]
-pub const SETTINGS_ROW_SERVERS: usize = SettingsRow::Servers as usize;
-#[cfg_attr(not(test), allow(dead_code))]
-pub const SETTINGS_ROW_AUTOMIX: usize = SettingsRow::Automix as usize;
-#[cfg_attr(not(test), allow(dead_code))]
-pub const SETTINGS_ROW_AUTOMIX_MODELS: usize = SettingsRow::AutomixModels as usize;
-#[cfg_attr(not(test), allow(dead_code))]
-pub const SETTINGS_ROW_NORMALIZATION: usize = SettingsRow::Normalization as usize;
-#[cfg_attr(not(test), allow(dead_code))]
-pub const SETTINGS_ROW_EQUALIZER: usize = SettingsRow::Equalizer as usize;
-#[cfg_attr(not(test), allow(dead_code))]
-pub const SETTINGS_ROW_AUDIO_DEVICE: usize = SettingsRow::AudioDevice as usize;
-#[cfg_attr(not(test), allow(dead_code))]
-pub const SETTINGS_ROW_AUDIO_EXCLUSIVE: usize = SettingsRow::AudioExclusive as usize;
-#[cfg_attr(not(test), allow(dead_code))]
-pub const SETTINGS_ROW_AUDIO_PIPELINE: usize = SettingsRow::AudioPipeline as usize;
-#[cfg_attr(not(test), allow(dead_code))]
-pub const SETTINGS_ROW_DOWNLOADS_DIR: usize = SettingsRow::DownloadsDir as usize;
-#[cfg_attr(not(test), allow(dead_code))]
-pub const SETTINGS_ROW_LASTFM: usize = SettingsRow::LastFm as usize;
-#[cfg_attr(not(test), allow(dead_code))]
-pub const SETTINGS_ROW_LISTENBRAINZ: usize = SettingsRow::ListenBrainz as usize;
-#[cfg_attr(not(test), allow(dead_code))]
-pub const SETTINGS_ROW_CONNECT: usize = SettingsRow::Connect as usize;
-#[cfg_attr(not(test), allow(dead_code))]
-pub const SETTINGS_ROW_CONNECT_NAME: usize = SettingsRow::ConnectName as usize;
-pub const SETTINGS_ROW_COUNT: usize = SettingsRow::COUNT;
-
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn settings_popup_rect(area: Rect, row_count: usize) -> Rect {
     let target_h = (row_count as u16 + 5).min(area.height);
     sized_popup(40, 84, target_h, area)
@@ -647,7 +615,7 @@ pub(crate) fn build_settings_entries(app: &App) -> Vec<SettingEntry> {
 
 pub(super) fn render_settings(frame: &mut Frame<'_>, area: Rect, app: &mut App, selected: usize) {
     let s = sonata_runtime::i18n::strings(app.config.language);
-    let selected = selected.min(SETTINGS_ROW_COUNT - 1);
+    let selected = selected.min(SettingsRow::COUNT - 1);
     let entries = build_settings_entries(app);
 
     // Total inner rows: 3 section headers + 11 items + 2 spacers + divider + description + footer.

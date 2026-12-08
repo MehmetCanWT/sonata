@@ -39,7 +39,12 @@ import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.VideoQualityPreference
 import dev.sonata.android.data.isPersonalTrackId
 import dev.sonata.android.data.runSuspendCatching
+import dev.sonata.android.data.toEqualizerState
+import dev.sonata.android.data.withEqualizerState
 import dev.sonata.android.discord.DiscordRpcStatus
+import dev.sonata.android.playback.AutoEqParser
+import dev.sonata.android.playback.EqDefaults
+import dev.sonata.android.playback.EqualizerState
 import dev.sonata.android.playback.LiveAutoDataProvider
 import dev.sonata.android.playback.ScrobbleAndStatsTracker
 import dev.sonata.android.ui.i18n.SonataStrings
@@ -545,6 +550,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     val currentCanvas: StateFlow<CanvasMedia?> get() = playbackController.currentCanvas
     val audioPipelineInfo: StateFlow<AudioPipelineInfo> = AudioPipelineBus.info
     val mixingState: StateFlow<MixingVisualState> = PlaybackAudioBridge.mixingState
+    val settingsState: StateFlow<SonataSettingsState> get() = preferences.state
     val sleepTimerRemainingMinutes: StateFlow<Int?> get() = playbackController.sleepTimerRemainingMinutes
     val activeLyricsSource: StateFlow<String> get() = playbackController.activeLyricsSource
     val lastPlayedTracks: StateFlow<List<AndroidTrack>> get() = libraryController.lastPlayedTracks
@@ -657,14 +663,59 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         if (!force && cleanId == lastAutoEqDeviceId) return
         lastAutoEqDeviceId = cleanId
         val resolved = SonataPreferences.resolveAutoEqForDevice(currentSettings, cleanId) ?: return
-        PlaybackAudioBridge.applyEqualizer(resolved.eqEnabled, resolved.bandsDb)
         preferences.update { state ->
-            state.copy(
-                eqEnabled = resolved.eqEnabled,
-                eqPreset = resolved.presetName,
-                eqBandsDb = resolved.bandsDb,
+            val nextEq = state.toEqualizerState()
+                .copy(enabled = resolved.eqEnabled)
+                .withBandGains(resolved.bandsDb, resolved.presetName)
+            PlaybackAudioBridge.applyEqualizer(nextEq)
+            state.withEqualizerState(nextEq)
+        }
+    }
+
+    fun updateEqualizerState(transform: (EqualizerState) -> EqualizerState) {
+        preferences.update { state ->
+            val nextEq = transform(state.toEqualizerState()).sanitized()
+            state.withEqualizerState(nextEq)
+        }
+    }
+
+    fun applyEqPreset(presetName: String) {
+        val bands = SonataPreferences.resolveEqPresetBands(preferences.state.value, presetName) ?: return
+        val canonical = SonataPreferences.canonicalEqPresetName(preferences.state.value, presetName) ?: presetName
+        updateEqualizerState { current ->
+            current.copy(enabled = true).withBandGains(bands, canonical)
+        }
+    }
+
+    fun importAutoEqProfile(text: String): Boolean {
+        val parsed = AutoEqParser.parse(text) ?: return false
+        updateEqualizerState { current ->
+            current.copy(
+                enabled = true,
+                bands = parsed.bands,
+                preampDb = parsed.preampDb ?: current.preampDb,
+                activePresetName = "Custom",
             )
         }
+        return true
+    }
+
+    fun resetEqualizer() {
+        updateEqualizerState { current ->
+            EqualizerState(
+                enabled = current.enabled,
+                autoHeadroom = current.autoHeadroom,
+                softLimiter = current.softLimiter,
+            )
+        }
+    }
+
+    fun setEqSpectrumActive(active: Boolean) {
+        PlaybackAudioBridge.setEqSpectrumEnabled(active)
+    }
+
+    fun readEqSpectrum(outBands: FloatArray) {
+        PlaybackAudioBridge.copyEqSpectrum(outBands)
     }
 
     private fun observePreferences(supports120Hz: Boolean) {

@@ -73,6 +73,7 @@ function AudioPipelineModalContent({ t }: { t: UiStrings }) {
     snapshot.config.crossfade_secs,
     snapshot.playback_speed,
     snapshot.config.audio_exclusive,
+    snapshot.config.eq_preamp_db,
   );
 
   const deliveryLabel =
@@ -310,6 +311,7 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
   const [serverUrl, setServerUrl] = useState("");
   const [serverUser, setServerUser] = useState("");
   const [serverSecret, setServerSecret] = useState("");
+  const [serverShare, setServerShare] = useState("");
   const [allowInsecureLanHttp, setAllowInsecureLanHttp] = useState(false);
 
   const t = getStrings(snapshot.config.language);
@@ -324,6 +326,7 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
       setServerUrl(p?.base_url ?? "");
       setServerUser(p?.username ?? "");
       setServerSecret("");
+      setServerShare(p?.share ?? "");
       setAllowInsecureLanHttp(Boolean(p?.allow_insecure_lan_http));
     } else if (activeModal.type === "editPlaylist") {
       setPlaylistName(activeModal.currentTitle);
@@ -404,6 +407,7 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
     setServerUrl("");
     setServerUser("");
     setServerSecret("");
+    setServerShare("");
     setAllowInsecureLanHttp(false);
     setModal(null);
   };
@@ -948,6 +952,10 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
                 </button>
               ))}
               {!snapshot.config.personal_only_mode &&
+                activeModal.track.source === "YouTubeMusic" &&
+                !["local:", "jellyfin:", "subsonic:", "smb:", "webdav:", "jiosaavn:"].some(
+                  (prefix) => activeModal.track.id.trim().toLowerCase().startsWith(prefix),
+                ) &&
                 snapshot.ytm_playlists
                   .filter((p) => p.is_owned && p.id !== "VLLM" && p.id !== "LM")
                   .map((pl) => (
@@ -1042,12 +1050,14 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
                   password,
                   api_key,
                   bearer_token,
+                  ...(serverKind === "Smb" ? { share: serverShare.trim() || null } : {}),
                   allow_insecure_lan_http: isHttpServerUrl && allowInsecureLanHttp,
                 });
                 setServerName("");
                 setServerUrl("");
                 setServerUser("");
                 setServerSecret("");
+                setServerShare("");
                 setAllowInsecureLanHttp(false);
                 setModal(null);
               }}
@@ -1074,6 +1084,13 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
                 onChange={(e) => setServerUrl(e.target.value)}
                 placeholder={t.serverUrlPlaceholder}
               />
+              {serverKind === "Smb" && (
+                <Input
+                  value={serverShare}
+                  onChange={(e) => setServerShare(e.target.value)}
+                  placeholder={t.serverSharePlaceholder}
+                />
+              )}
               <Input
                 value={serverUser}
                 onChange={(e) => setServerUser(e.target.value)}

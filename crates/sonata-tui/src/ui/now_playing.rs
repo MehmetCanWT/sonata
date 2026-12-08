@@ -56,10 +56,12 @@ pub struct DspStatusInput<'a> {
     pub video_mode: bool,
     pub eq_enabled: bool,
     pub eq_bands_db: &'a [f32; sonata_runtime::config::EQ_BAND_COUNT],
+    pub eq_preamp_db: f32,
     pub normalization_mode: sonata_runtime::config::NormalizationMode,
     pub playback_speed: f64,
     pub crossfade_secs: u8,
     pub audio_exclusive: bool,
+    pub automix_enabled: bool,
 }
 
 /// Formats a concise localized DSP / Signal Path status badge and whether playback is bit-transparent.
@@ -69,14 +71,17 @@ pub fn format_dsp_status_badge(input: DspStatusInput<'_>) -> (String, bool) {
     } else {
         input.crossfade_secs
     };
+    let effective_automix = !input.video_mode && !input.audio_exclusive && input.automix_enabled;
     let bit_transparent = sonata_runtime::player::mpv::is_bit_transparent_dsp(
         input.skip_silence,
         input.video_mode,
         input.eq_enabled,
         input.eq_bands_db,
+        input.eq_preamp_db,
         input.normalization_mode,
         input.playback_speed,
         effective_crossfade,
+        effective_automix,
     );
     let s = sonata_runtime::i18n::strings(input.lang);
     if bit_transparent {
@@ -84,7 +89,11 @@ pub fn format_dsp_status_badge(input: DspStatusInput<'_>) -> (String, bool) {
     }
 
     let mut stages: Vec<String> = Vec::new();
-    if sonata_runtime::player::mpv::is_effective_eq_active(input.eq_enabled, input.eq_bands_db) {
+    if sonata_runtime::player::mpv::is_effective_eq_active(
+        input.eq_enabled,
+        input.eq_bands_db,
+        input.eq_preamp_db,
+    ) {
         stages.push("EQ".to_string());
     }
     match input.normalization_mode {
@@ -100,7 +109,9 @@ pub fn format_dsp_status_badge(input: DspStatusInput<'_>) -> (String, bool) {
     if input.skip_silence && !input.video_mode {
         stages.push(s.dsp_stage_skip_silence.to_string());
     }
-    if effective_crossfade > 0 {
+    if effective_automix {
+        stages.push(s.automix.to_string());
+    } else if effective_crossfade > 0 {
         stages.push(format!("{} {effective_crossfade}s", s.dsp_stage_crossfade));
     }
     if (input.playback_speed - 1.0).abs() >= 0.01 {
@@ -205,12 +216,14 @@ pub fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                     video_mode: app.video_mode,
                     eq_enabled: app.config.eq_enabled,
                     eq_bands_db: &app.config.eq_bands_db,
+                    eq_preamp_db: app.config.eq_preamp_db,
                     normalization_mode: app.config.normalization_mode,
                     playback_speed: app.playback_speed,
                     crossfade_secs: sonata_runtime::config::sanitize_crossfade_secs(
                         app.config.crossfade_secs,
                     ),
                     audio_exclusive: app.config.audio_exclusive,
+                    automix_enabled: app.config.automix_enabled,
                 });
                 let style = if bit_transparent {
                     Style::default().fg(app.theme.success)
@@ -1243,8 +1256,8 @@ mod tests {
         use sonata_runtime::config::NormalizationMode;
         use sonata_runtime::i18n::AppLanguage;
 
-        let flat = [0.0; 5];
-        let boosted = [4.5, 2.5, 0.0, 0.5, 1.0];
+        let flat = [0.0; sonata_runtime::config::EQ_BAND_COUNT];
+        let boosted = [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0];
 
         assert_eq!(
             super::format_dsp_status_badge(DspStatusInput {
@@ -1253,10 +1266,12 @@ mod tests {
                 video_mode: false,
                 eq_enabled: false,
                 eq_bands_db: &flat,
+                eq_preamp_db: 0.0,
                 normalization_mode: NormalizationMode::Off,
                 playback_speed: 1.0,
                 crossfade_secs: 0,
                 audio_exclusive: false,
+                automix_enabled: false,
             }),
             ("Bit-Transparent".to_string(), true)
         );
@@ -1268,10 +1283,12 @@ mod tests {
                 video_mode: false,
                 eq_enabled: true,
                 eq_bands_db: &flat,
+                eq_preamp_db: 0.0,
                 normalization_mode: NormalizationMode::Off,
                 playback_speed: 1.0,
                 crossfade_secs: 0,
                 audio_exclusive: false,
+                automix_enabled: false,
             }),
             ("Bit Şeffaf".to_string(), true)
         );
@@ -1283,10 +1300,12 @@ mod tests {
                 video_mode: false,
                 eq_enabled: false,
                 eq_bands_db: &flat,
+                eq_preamp_db: 0.0,
                 normalization_mode: NormalizationMode::Off,
                 playback_speed: 1.0,
                 crossfade_secs: 5,
                 audio_exclusive: true,
+                automix_enabled: false,
             }),
             ("Bit-Transparent".to_string(), true)
         );
@@ -1298,10 +1317,12 @@ mod tests {
                 video_mode: false,
                 eq_enabled: true,
                 eq_bands_db: &boosted,
+                eq_preamp_db: 0.0,
                 normalization_mode: NormalizationMode::ReplayGainTrack,
                 playback_speed: 1.0,
                 crossfade_secs: 0,
                 audio_exclusive: false,
+                automix_enabled: false,
             }),
             ("EQ · RG".to_string(), false)
         );
@@ -1313,10 +1334,12 @@ mod tests {
                 video_mode: false,
                 eq_enabled: false,
                 eq_bands_db: &flat,
+                eq_preamp_db: 0.0,
                 normalization_mode: NormalizationMode::Dynamic,
                 playback_speed: 1.25,
                 crossfade_secs: 0,
                 audio_exclusive: false,
+                automix_enabled: false,
             }),
             ("Dynamic Loudnorm · 1.25x".to_string(), false)
         );
@@ -1336,7 +1359,7 @@ mod tests {
 
         let mut cfg = AppConfig {
             eq_enabled: true,
-            eq_bands_db: [4.5, 2.5, 0.0, 0.5, 1.0],
+            eq_bands_db: [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
             normalization_mode: NormalizationMode::ReplayGainAlbum,
             ..Default::default()
         };

@@ -766,7 +766,7 @@ fn is_track_title_artist_header(line: &str, track: &Track) -> bool {
     line_words.len() <= core_words.len() + max_matched_artist_words + 4
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn is_metadata_line(line: &str, track: &Track) -> bool {
     crate::lyrics::is_generic_credit_line(line) || is_track_title_artist_header(line, track)
 }

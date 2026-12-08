@@ -8,13 +8,14 @@
 //! 4. **Quality Formatting**: `format_measured_audio_badge` and `compute_local_file_bitrate_kbps` turn live
 //!    codec, bitrate, bit-depth, and sample-rate telemetry into crisp quality badges.
 //! 5. **Unified DSP & Commands**: `MpvController` manages load, stop, pause, seek, volume, playback speed (`0.5..=2.0`),
-//!    labeled `af` filter pipelines (5-band peaking EQ with negative headroom trim and live `af-command` updates,
+//!    labeled `af` filter pipelines (10-band peaking EQ with `-12.0..=+12.0 dB` preamp/headroom trim and live `af-command` updates,
 //!    EBU R128 dynamic loudnorm, and skip-silence), ReplayGain flags, bit-transparent DSP detection, audio device/exclusive switching, and video-mode reload.
 //! 6. **Lifecycle**: `shutdown` and `Drop` terminate the child process and clean up the socket.
 
 use crate::config::{
     eq_bands_are_flat, eq_headroom_trim_db, sanitize_audio_device, sanitize_eq_bands,
-    NormalizationMode, DEFAULT_AUDIO_DEVICE, EQ_BAND_COUNT, EQ_BAND_FREQUENCIES_HZ,
+    sanitize_eq_preamp_db, NormalizationMode, DEFAULT_AUDIO_DEVICE, EQ_BAND_COUNT,
+    EQ_BAND_FREQUENCIES_HZ,
 };
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
@@ -86,32 +87,41 @@ pub fn skip_silence_af_filter(enabled: bool, video_mode: bool) -> &'static str {
     }
 }
 
-/// Returns `true` when the 5-band equalizer is enabled and has at least one non-flat band.
-pub fn is_effective_eq_active(eq_enabled: bool, eq_bands_db: &[f32; EQ_BAND_COUNT]) -> bool {
+/// Returns `true` when the 10-band equalizer or non-zero preamp (`-12.0..=+12.0 dB`) is active.
+pub fn is_effective_eq_active(
+    eq_enabled: bool,
+    eq_bands_db: &[f32; EQ_BAND_COUNT],
+    eq_preamp_db: f32,
+) -> bool {
     if !eq_enabled {
         return false;
     }
     let sanitized = sanitize_eq_bands(*eq_bands_db);
-    !eq_bands_are_flat(&sanitized)
+    let preamp = sanitize_eq_preamp_db(eq_preamp_db);
+    !eq_bands_are_flat(&sanitized) || preamp.abs() >= 0.05
 }
 
-/// Returns `true` when no DSP stage (skip-silence, effective EQ, normalization, non-1x speed, or crossfade) alters the audio stream.
+/// Returns `true` when no DSP stage (skip-silence, effective EQ/preamp, normalization, non-1x speed, crossfade, or automix) alters the audio stream.
+#[allow(clippy::too_many_arguments)]
 pub fn is_bit_transparent_dsp(
     skip_silence: bool,
     video_mode: bool,
     eq_enabled: bool,
     eq_bands_db: &[f32; EQ_BAND_COUNT],
+    eq_preamp_db: f32,
     normalization_mode: NormalizationMode,
     speed: f64,
     crossfade_secs: u8,
+    automix_enabled: bool,
 ) -> bool {
     let effective_skip_silence = skip_silence && !video_mode;
-    let effective_eq_active = is_effective_eq_active(eq_enabled, eq_bands_db);
+    let effective_eq_active = is_effective_eq_active(eq_enabled, eq_bands_db, eq_preamp_db);
+    let effective_crossfade_active = !video_mode && (crossfade_secs > 0 || automix_enabled);
     !effective_skip_silence
         && !effective_eq_active
         && normalization_mode == NormalizationMode::Off
         && (speed - 1.0).abs() < 0.01
-        && crossfade_secs == 0
+        && !effective_crossfade_active
 }
 
 /// Maps [`NormalizationMode`] to `mpv`'s `replaygain` property value (`"no"`, `"track"`, or `"album"`).
@@ -123,18 +133,28 @@ pub fn mpv_replaygain_property_value(mode: NormalizationMode) -> &'static str {
     }
 }
 
-/// Builds the comma-separated labeled `mpv` `af` filter chain combining EQ, dynamic loudnorm, and skip-silence.
+/// Computes the net `volume@trim` dB offset (`clean_preamp + eq_headroom_trim_db`),
+/// trimming positive band boosts without cancelling the user's preamp gain.
+pub fn compute_effective_eq_trim_db(bands: &[f32; EQ_BAND_COUNT], preamp_db: f32) -> f32 {
+    let sanitized = sanitize_eq_bands(*bands);
+    let clean_preamp = sanitize_eq_preamp_db(preamp_db);
+    clean_preamp + eq_headroom_trim_db(&sanitized)
+}
+
+/// Builds the comma-separated labeled `mpv` `af` filter chain combining 10-band ISO EQ (`w=1.41`) + preamp trim, dynamic loudnorm, and skip-silence.
 pub fn build_mpv_af_filter(
     skip_silence: bool,
     video_mode: bool,
     eq_enabled: bool,
     eq_bands_db: &[f32; EQ_BAND_COUNT],
+    eq_preamp_db: f32,
     normalization_mode: NormalizationMode,
 ) -> String {
     let mut nodes: Vec<String> = Vec::new();
     let sanitized = sanitize_eq_bands(*eq_bands_db);
-    if eq_enabled && !eq_bands_are_flat(&sanitized) {
-        let trim = eq_headroom_trim_db(&sanitized);
+    let clean_preamp = sanitize_eq_preamp_db(eq_preamp_db);
+    if is_effective_eq_active(eq_enabled, &sanitized, clean_preamp) {
+        let trim = compute_effective_eq_trim_db(&sanitized, clean_preamp);
         let mut eq_chain = Vec::with_capacity(1 + EQ_BAND_COUNT);
         eq_chain.push(format!("volume@trim={trim:.1}dB"));
         for (i, (&freq, &db)) in EQ_BAND_FREQUENCIES_HZ
@@ -142,7 +162,7 @@ pub fn build_mpv_af_filter(
             .zip(sanitized.iter())
             .enumerate()
         {
-            eq_chain.push(format!("equalizer@eq{i}=f={freq}:t=q:w=1.0:g={db:.1}"));
+            eq_chain.push(format!("equalizer@eq{i}=f={freq}:t=q:w=1.41:g={db:.1}"));
         }
         nodes.push(format!("@sonata_eq:lavfi=[{}]", eq_chain.join(",")));
     }
@@ -166,16 +186,17 @@ pub struct MpvFilterMountState {
 }
 
 impl MpvFilterMountState {
-    /// Computes the mount state matching an `mpv` instance configured with these flags.
+    /// Computes the mount state matching an `mpv` instance configured with these flags and preamp gain.
     pub fn from_flags(
         skip_silence: bool,
         video_mode: bool,
         eq_enabled: bool,
         eq_bands_db: &[f32; EQ_BAND_COUNT],
+        eq_preamp_db: f32,
         normalization_mode: NormalizationMode,
     ) -> Self {
         Self {
-            eq_mounted: is_effective_eq_active(eq_enabled, eq_bands_db),
+            eq_mounted: is_effective_eq_active(eq_enabled, eq_bands_db, eq_preamp_db),
             dynamic_mounted: normalization_mode == NormalizationMode::Dynamic,
             silence_mounted: skip_silence && !video_mode,
             replaygain_mode: normalization_mode,
@@ -200,14 +221,17 @@ pub fn plan_mpv_filter_update(
     video_mode: bool,
     eq_enabled: bool,
     eq_bands_db: &[f32; EQ_BAND_COUNT],
+    eq_preamp_db: f32,
     normalization_mode: NormalizationMode,
 ) -> MpvFilterUpdatePlan {
     let sanitized = sanitize_eq_bands(*eq_bands_db);
+    let clean_preamp = sanitize_eq_preamp_db(eq_preamp_db);
     let next_mount_state = MpvFilterMountState::from_flags(
         skip_silence,
         video_mode,
         eq_enabled,
         &sanitized,
+        clean_preamp,
         normalization_mode,
     );
     let mut ipc_commands = Vec::new();
@@ -226,7 +250,7 @@ pub fn plan_mpv_filter_update(
         && prev.silence_mounted == next_mount_state.silence_mounted;
 
     if prev.eq_mounted && next_mount_state.eq_mounted && other_nodes_unchanged {
-        let trim = eq_headroom_trim_db(&sanitized);
+        let trim = compute_effective_eq_trim_db(&sanitized, clean_preamp);
         ipc_commands.push(json!([
             "af-command",
             "sonata_eq",
@@ -249,6 +273,7 @@ pub fn plan_mpv_filter_update(
             video_mode,
             eq_enabled,
             &sanitized,
+            clean_preamp,
             normalization_mode,
         );
         ipc_commands.push(json!(["set_property", "af", spec]));
@@ -627,87 +652,47 @@ pub fn format_measured_audio_badge(
     Some(parts.join(" · "))
 }
 
-/// Builds the `mpv` CLI argument list for spawning an IPC-controlled player instance with gapless enabled.
-pub fn build_mpv_spawn_args(
-    volume: u8,
-    speed: f64,
-    skip_silence: bool,
-    video_mode: bool,
-    sock_path: &Path,
-) -> Vec<String> {
-    build_mpv_spawn_args_with_gapless(volume, speed, skip_silence, video_mode, true, sock_path)
+/// Options used to construct `mpv` spawn CLI arguments.
+#[derive(Debug, Clone)]
+pub struct MpvSpawnConfig<'a> {
+    pub volume: u8,
+    pub speed: f64,
+    pub skip_silence: bool,
+    pub video_mode: bool,
+    pub gapless_enabled: bool,
+    pub eq_enabled: bool,
+    pub eq_bands_db: [f32; EQ_BAND_COUNT],
+    pub eq_preamp_db: f32,
+    pub normalization_mode: NormalizationMode,
+    pub audio_device: &'a str,
+    pub audio_exclusive: bool,
 }
 
-/// Builds the `mpv` CLI argument list with explicit gapless-audio mode (`yes` or `no`).
-pub fn build_mpv_spawn_args_with_gapless(
-    volume: u8,
-    speed: f64,
-    skip_silence: bool,
-    video_mode: bool,
-    gapless_enabled: bool,
-    sock_path: &Path,
-) -> Vec<String> {
-    build_mpv_spawn_args_with_dsp(
-        volume,
-        speed,
-        skip_silence,
-        video_mode,
-        gapless_enabled,
-        false,
-        &[0.0; EQ_BAND_COUNT],
-        NormalizationMode::Off,
-        sock_path,
-    )
+impl Default for MpvSpawnConfig<'_> {
+    fn default() -> Self {
+        Self {
+            volume: 100,
+            speed: 1.0,
+            skip_silence: false,
+            video_mode: false,
+            gapless_enabled: true,
+            eq_enabled: false,
+            eq_bands_db: [0.0; EQ_BAND_COUNT],
+            eq_preamp_db: 0.0,
+            normalization_mode: NormalizationMode::Off,
+            audio_device: DEFAULT_AUDIO_DEVICE,
+            audio_exclusive: false,
+        }
+    }
 }
 
-/// Builds the `mpv` CLI argument list with explicit gapless, EQ, and loudness normalization flags.
-#[allow(clippy::too_many_arguments)]
-pub fn build_mpv_spawn_args_with_dsp(
-    volume: u8,
-    speed: f64,
-    skip_silence: bool,
-    video_mode: bool,
-    gapless_enabled: bool,
-    eq_enabled: bool,
-    eq_bands_db: &[f32; EQ_BAND_COUNT],
-    normalization_mode: NormalizationMode,
-    sock_path: &Path,
-) -> Vec<String> {
-    build_mpv_spawn_args_with_audio(
-        volume,
-        speed,
-        skip_silence,
-        video_mode,
-        gapless_enabled,
-        eq_enabled,
-        eq_bands_db,
-        normalization_mode,
-        DEFAULT_AUDIO_DEVICE,
-        false,
-        sock_path,
-    )
-}
-
-/// Builds the `mpv` CLI argument list with explicit gapless, DSP, audio output device, and exclusive-mode flags.
-#[allow(clippy::too_many_arguments)]
-pub fn build_mpv_spawn_args_with_audio(
-    volume: u8,
-    speed: f64,
-    skip_silence: bool,
-    video_mode: bool,
-    gapless_enabled: bool,
-    eq_enabled: bool,
-    eq_bands_db: &[f32; EQ_BAND_COUNT],
-    normalization_mode: NormalizationMode,
-    audio_device: &str,
-    audio_exclusive: bool,
-    sock_path: &Path,
-) -> Vec<String> {
-    let clamped_speed = clamp_playback_speed(speed);
-    let gapless_flag = if gapless_enabled { "yes" } else { "no" };
-    let replaygain_flag = mpv_replaygain_property_value(normalization_mode);
-    let effective_device = sanitize_audio_device(audio_device);
-    let exclusive_flag = if audio_exclusive { "yes" } else { "no" };
+/// Builds the `mpv` CLI argument list for spawning an IPC-controlled player instance.
+pub fn build_mpv_spawn_args(cfg: &MpvSpawnConfig<'_>, sock_path: &Path) -> Vec<String> {
+    let clamped_speed = clamp_playback_speed(cfg.speed);
+    let gapless_flag = if cfg.gapless_enabled { "yes" } else { "no" };
+    let replaygain_flag = mpv_replaygain_property_value(cfg.normalization_mode);
+    let effective_device = sanitize_audio_device(cfg.audio_device);
+    let exclusive_flag = if cfg.audio_exclusive { "yes" } else { "no" };
     #[cfg(target_os = "macos")]
     let ao_flag = "--ao=coreaudio";
     #[cfg(target_os = "windows")]
@@ -730,7 +715,7 @@ pub fn build_mpv_spawn_args_with_audio(
         "--mute=no".to_string(),
         "--cache=yes".to_string(),
         "--cache-secs=20".to_string(),
-        if video_mode {
+        if cfg.video_mode {
             "--demuxer-max-bytes=32M"
         } else {
             "--demuxer-max-bytes=16M"
@@ -740,24 +725,25 @@ pub fn build_mpv_spawn_args_with_audio(
         "--network-timeout=8".to_string(),
         "--force-seekable=yes".to_string(),
         "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2".to_string(),
-        format!("--volume={volume}"),
+        format!("--volume={}", cfg.volume),
         format!("--speed={clamped_speed:.2}"),
         format!("--input-ipc-server={}", sock_path.display()),
         // The resolver supplies a direct media URL; mpv must not re-resolve it as a page.
         "--ytdl=no".to_string(),
     ];
-    if video_mode {
+    if cfg.video_mode {
         args.push("--vid=auto".to_string());
     } else {
         args.push("--no-video".to_string());
         args.push("--audio-display=no".to_string());
     }
     let af = build_mpv_af_filter(
-        skip_silence,
-        video_mode,
-        eq_enabled,
-        eq_bands_db,
-        normalization_mode,
+        cfg.skip_silence,
+        cfg.video_mode,
+        cfg.eq_enabled,
+        &cfg.eq_bands_db,
+        cfg.eq_preamp_db,
+        cfg.normalization_mode,
     );
     if !af.is_empty() {
         args.push(format!("--af={af}"));
@@ -873,6 +859,7 @@ struct MpvRuntimeState {
     video_mode: bool,
     eq_enabled: bool,
     eq_bands_db: [f32; EQ_BAND_COUNT],
+    eq_preamp_db: f32,
     normalization_mode: NormalizationMode,
     audio_device: String,
     audio_exclusive: bool,
@@ -981,6 +968,45 @@ fn resolve_unix_ipc_socket_path_with_suffix(
 }
 
 impl MpvController {
+    #[cfg(test)]
+    pub(super) fn new_test_stub() -> (Self, mpsc::UnboundedReceiver<Value>) {
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (event_tx, _event_rx) = mpsc::channel(4);
+        let ctrl = Self {
+            child: Arc::new(Mutex::new(None)),
+            cmd_tx: std::sync::Mutex::new(cmd_tx),
+            sock_path: PathBuf::new(),
+            tmp_sock_dir: None,
+            event_tx,
+            runtime: Arc::new(std::sync::Mutex::new(MpvRuntimeState {
+                volume: 80,
+                speed: 1.0,
+                skip_silence: false,
+                gapless_enabled: true,
+                video_mode: false,
+                eq_enabled: false,
+                eq_bands_db: [0.0; EQ_BAND_COUNT],
+                eq_preamp_db: 0.0,
+                normalization_mode: NormalizationMode::Off,
+                audio_device: DEFAULT_AUDIO_DEVICE.to_string(),
+                audio_exclusive: false,
+                filter_mount: MpvFilterMountState::default(),
+                alive: true,
+                last_url: None,
+                last_headers: Vec::new(),
+                ipc_generation: 1,
+            })),
+            ipc_tasks: Arc::new(std::sync::Mutex::new(Vec::new())),
+            shutdown: Arc::new(AtomicBool::new(false)),
+        };
+        (ctrl, cmd_rx)
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_eq_preamp_db(&self) -> f32 {
+        self.runtime.lock().expect("mpv runtime lock").eq_preamp_db
+    }
+
     pub async fn spawn(volume: u8, event_tx: mpsc::Sender<MpvEvent>) -> Result<Self> {
         Self::spawn_with_suffix(volume, event_tx, "").await
     }
@@ -1073,6 +1099,7 @@ impl MpvController {
             video_mode: false,
             eq_enabled: false,
             eq_bands_db: [0.0; EQ_BAND_COUNT],
+            eq_preamp_db: 0.0,
             normalization_mode: NormalizationMode::Off,
             audio_device: DEFAULT_AUDIO_DEVICE.to_string(),
             audio_exclusive: false,
@@ -1122,54 +1149,36 @@ impl MpvController {
     ) -> Result<Child> {
         let _ = tokio::task::spawn_blocking(mpv_supports_loadfile_insert_index).await;
         remove_ipc_endpoint(sock_path);
-        let (
-            volume,
-            speed,
-            skip_silence,
-            gapless_enabled,
-            video_mode,
-            eq_enabled,
-            eq_bands_db,
-            normalization_mode,
-            audio_device,
-            audio_exclusive,
-        ) = {
+        let (args, video_mode) = {
             let mut guard = runtime.lock().expect("mpv runtime lock");
             guard.filter_mount = MpvFilterMountState::from_flags(
                 guard.skip_silence,
                 guard.video_mode,
                 guard.eq_enabled,
                 &guard.eq_bands_db,
+                guard.eq_preamp_db,
                 guard.normalization_mode,
             );
+            let spawn_cfg = MpvSpawnConfig {
+                volume: guard.volume,
+                speed: guard.speed,
+                skip_silence: guard.skip_silence,
+                video_mode: guard.video_mode,
+                gapless_enabled: guard.gapless_enabled,
+                eq_enabled: guard.eq_enabled,
+                eq_bands_db: guard.eq_bands_db,
+                eq_preamp_db: guard.eq_preamp_db,
+                normalization_mode: guard.normalization_mode,
+                audio_device: &guard.audio_device,
+                audio_exclusive: guard.audio_exclusive,
+            };
             (
-                guard.volume,
-                guard.speed,
-                guard.skip_silence,
-                guard.gapless_enabled,
+                build_mpv_spawn_args(&spawn_cfg, sock_path),
                 guard.video_mode,
-                guard.eq_enabled,
-                guard.eq_bands_db,
-                guard.normalization_mode,
-                guard.audio_device.clone(),
-                guard.audio_exclusive,
             )
         };
 
         let mpv_bin = crate::config::resolve_distro_binary("mpv");
-        let args = build_mpv_spawn_args_with_audio(
-            volume,
-            speed,
-            skip_silence,
-            video_mode,
-            gapless_enabled,
-            eq_enabled,
-            &eq_bands_db,
-            normalization_mode,
-            &audio_device,
-            audio_exclusive,
-            sock_path,
-        );
         let mut cmd = Command::new(&mpv_bin);
         crate::config::configure_background_std_command(&mut cmd);
         cmd.args(&args);
@@ -1500,6 +1509,7 @@ impl MpvController {
                 guard.video_mode,
                 guard.eq_enabled,
                 &guard.eq_bands_db,
+                guard.eq_preamp_db,
                 guard.normalization_mode,
             );
             guard.filter_mount = plan.next_mount_state;
@@ -1508,19 +1518,43 @@ impl MpvController {
         self.apply_filter_plan(plan);
     }
 
-    /// Configures the 5-band parametric equalizer, using glitch-free `af-command` updates when already mounted.
-    pub fn set_equalizer(&self, enabled: bool, bands_db: [f32; EQ_BAND_COUNT]) {
+    /// Configures the 10-band parametric equalizer and preamp trim (`-12.0..=+12.0 dB`) via glitch-free `af-command` updates when mounted.
+    pub fn set_equalizer(&self, enabled: bool, bands_db: [f32; EQ_BAND_COUNT], preamp_db: f32) {
         let sanitized = sanitize_eq_bands(bands_db);
+        let sanitized_preamp = sanitize_eq_preamp_db(preamp_db);
         let plan = {
             let mut guard = self.runtime.lock().expect("mpv runtime lock");
             guard.eq_enabled = enabled;
             guard.eq_bands_db = sanitized;
+            guard.eq_preamp_db = sanitized_preamp;
             let plan = plan_mpv_filter_update(
                 guard.filter_mount,
                 guard.skip_silence,
                 guard.video_mode,
                 guard.eq_enabled,
                 &guard.eq_bands_db,
+                guard.eq_preamp_db,
+                guard.normalization_mode,
+            );
+            guard.filter_mount = plan.next_mount_state;
+            plan
+        };
+        self.apply_filter_plan(plan);
+    }
+
+    /// Updates only the equalizer preamp gain (`-12.0..=+12.0 dB`).
+    pub fn set_equalizer_preamp(&self, preamp_db: f32) {
+        let sanitized_preamp = sanitize_eq_preamp_db(preamp_db);
+        let plan = {
+            let mut guard = self.runtime.lock().expect("mpv runtime lock");
+            guard.eq_preamp_db = sanitized_preamp;
+            let plan = plan_mpv_filter_update(
+                guard.filter_mount,
+                guard.skip_silence,
+                guard.video_mode,
+                guard.eq_enabled,
+                &guard.eq_bands_db,
+                guard.eq_preamp_db,
                 guard.normalization_mode,
             );
             guard.filter_mount = plan.next_mount_state;
@@ -1540,6 +1574,7 @@ impl MpvController {
                 guard.video_mode,
                 guard.eq_enabled,
                 &guard.eq_bands_db,
+                guard.eq_preamp_db,
                 guard.normalization_mode,
             );
             guard.filter_mount = plan.next_mount_state;
@@ -1977,10 +2012,11 @@ impl Drop for MpvController {
 #[cfg(test)]
 mod tests {
     use super::{
-        bit_depth_from_mpv_format, build_mpv_spawn_args, build_mpv_spawn_args_with_gapless,
-        clamp_playback_speed, compute_bitrate_kbps_from_bytes, compute_local_file_bitrate_kbps,
-        format_measured_audio_badge, format_sample_rate_khz, parse_mpv_audio_params,
-        skip_silence_af_filter, MpvAudioParams, SKIP_SILENCE_AF_FILTER,
+        bit_depth_from_mpv_format, build_mpv_spawn_args, clamp_playback_speed,
+        compute_bitrate_kbps_from_bytes, compute_effective_eq_trim_db,
+        compute_local_file_bitrate_kbps, format_measured_audio_badge, format_sample_rate_khz,
+        parse_mpv_audio_params, skip_silence_af_filter, MpvAudioParams, MpvSpawnConfig,
+        SKIP_SILENCE_AF_FILTER,
     };
     use crate::downloads::test_support::TempTestDir;
     use serde_json::json;
@@ -2127,7 +2163,15 @@ mod tests {
         assert_eq!(skip_silence_af_filter(true, false), SKIP_SILENCE_AF_FILTER);
         assert_eq!(skip_silence_af_filter(true, true), "");
 
-        let audio_args = build_mpv_spawn_args(85, 1.5, true, false, Path::new("/tmp/test.sock"));
+        let audio_args = build_mpv_spawn_args(
+            &MpvSpawnConfig {
+                volume: 85,
+                speed: 1.5,
+                skip_silence: true,
+                ..Default::default()
+            },
+            Path::new("/tmp/test.sock"),
+        );
         assert!(!audio_args.contains(&"--really-quiet".to_string()));
         assert!(audio_args.contains(&"--no-terminal".to_string()));
         assert!(audio_args.contains(&"--msg-level=all=error".to_string()));
@@ -2139,7 +2183,16 @@ mod tests {
         assert!(audio_args.contains(&"--speed=1.50".to_string()));
         assert!(audio_args.contains(&format!("--af={SKIP_SILENCE_AF_FILTER}")));
 
-        let video_args = build_mpv_spawn_args(85, 1.25, true, true, Path::new("/tmp/test.sock"));
+        let video_args = build_mpv_spawn_args(
+            &MpvSpawnConfig {
+                volume: 85,
+                speed: 1.25,
+                skip_silence: true,
+                video_mode: true,
+                ..Default::default()
+            },
+            Path::new("/tmp/test.sock"),
+        );
         assert!(video_args.contains(&"--vid=auto".to_string()));
         assert!(!video_args.contains(&"--no-video".to_string()));
         assert!(video_args.contains(&"--demuxer-max-bytes=32M".to_string()));
@@ -2147,12 +2200,12 @@ mod tests {
         assert!(!video_args.iter().any(|arg| arg.starts_with("--af=")));
         assert!(video_args.contains(&"--gapless-audio=yes".to_string()));
 
-        let no_gapless_args = build_mpv_spawn_args_with_gapless(
-            85,
-            1.0,
-            false,
-            false,
-            false,
+        let no_gapless_args = build_mpv_spawn_args(
+            &MpvSpawnConfig {
+                volume: 85,
+                gapless_enabled: false,
+                ..Default::default()
+            },
             Path::new("/tmp/test.sock"),
         );
         assert!(no_gapless_args.contains(&"--gapless-audio=no".to_string()));
@@ -2162,109 +2215,177 @@ mod tests {
 
     #[test]
     fn builds_unified_dsp_spawn_args_and_detects_bit_transparent_path() {
-        use super::{build_mpv_af_filter, build_mpv_spawn_args_with_dsp, is_bit_transparent_dsp};
+        use super::{build_mpv_af_filter, is_bit_transparent_dsp};
         use crate::config::NormalizationMode;
 
         assert!(is_bit_transparent_dsp(
             false,
             false,
             false,
-            &[0.0; 5],
+            &[0.0; 10],
+            0.0,
             NormalizationMode::Off,
             1.0,
-            0
+            0,
+            false,
         ));
         // Flat EQ stays bit-transparent even when eq_enabled=true
         assert!(is_bit_transparent_dsp(
             false,
             false,
             true,
-            &[0.0, 0.04, -0.04, 0.0, 0.0],
+            &[0.0, 0.04, -0.04, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            0.0,
             NormalizationMode::Off,
             1.0,
-            0
+            0,
+            false,
         ));
-        // Video mode bypasses skip_silence so it remains bit-transparent when nothing else is active
+        // Non-zero preamp when EQ is disabled stays bit-transparent; when enabled breaks bit-transparency
+        assert!(is_bit_transparent_dsp(
+            false,
+            false,
+            false,
+            &[0.0; 10],
+            4.0,
+            NormalizationMode::Off,
+            1.0,
+            0,
+            false,
+        ));
+        assert!(!is_bit_transparent_dsp(
+            false,
+            false,
+            true,
+            &[0.0; 10],
+            3.5,
+            NormalizationMode::Off,
+            1.0,
+            0,
+            false,
+        ));
+        // Video mode bypasses skip_silence & automix so it remains bit-transparent when nothing else is active
         assert!(is_bit_transparent_dsp(
             true,
             true,
             false,
-            &[0.0; 5],
+            &[0.0; 10],
+            0.0,
             NormalizationMode::Off,
             1.0,
-            0
+            0,
+            true,
         ));
         // Any active DSP disables bit-transparent status
         assert!(!is_bit_transparent_dsp(
             true,
             false,
             false,
-            &[0.0; 5],
+            &[0.0; 10],
+            0.0,
             NormalizationMode::Off,
             1.0,
-            0
+            0,
+            false,
         ));
         assert!(!is_bit_transparent_dsp(
             false,
             true,
             true,
-            &[4.5, 0.0, 0.0, 0.0, 0.0],
+            &[4.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            0.0,
             NormalizationMode::Off,
             1.0,
-            0
+            0,
+            false,
         ));
         assert!(!is_bit_transparent_dsp(
             false,
             false,
             false,
-            &[0.0; 5],
+            &[0.0; 10],
+            0.0,
             NormalizationMode::ReplayGainTrack,
             1.0,
-            0
+            0,
+            false,
         ));
         assert!(!is_bit_transparent_dsp(
             false,
             false,
             false,
-            &[0.0; 5],
+            &[0.0; 10],
+            0.0,
             NormalizationMode::Off,
             1.25,
-            0
+            0,
+            false,
         ));
         assert!(!is_bit_transparent_dsp(
             false,
             false,
             false,
-            &[0.0; 5],
+            &[0.0; 10],
+            0.0,
             NormalizationMode::Off,
             1.0,
-            3
+            3,
+            false,
         ));
+        // Standalone automix (even with crossfade_secs == 0) is not bit-transparent
+        assert!(!is_bit_transparent_dsp(
+            false,
+            false,
+            false,
+            &[0.0; 10],
+            0.0,
+            NormalizationMode::Off,
+            1.0,
+            0,
+            true,
+        ));
+
+        // Positive preamp applies cleanly without cancelling against headroom
+        assert!((compute_effective_eq_trim_db(&[0.0; 10], 4.5) - 4.5).abs() < 1e-6);
+        assert!(
+            (compute_effective_eq_trim_db(
+                &[4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                3.0
+            ) - (-1.0))
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            (compute_effective_eq_trim_db(
+                &[-2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                5.0
+            ) - 5.0)
+                .abs()
+                < 1e-6
+        );
 
         // Flat EQ bypass omits af filter completely
         assert_eq!(
-            build_mpv_af_filter(
-                false,
-                false,
-                true,
-                &[0.0, 0.0, 0.0, 0.0, 0.0],
-                NormalizationMode::Off
-            ),
+            build_mpv_af_filter(false, false, true, &[0.0; 10], 0.0, NormalizationMode::Off),
             ""
         );
+        let preamp_only_af =
+            build_mpv_af_filter(false, false, true, &[0.0; 10], 3.5, NormalizationMode::Off);
+        assert!(preamp_only_af.starts_with("@sonata_eq:lavfi=[volume@trim=3.5dB,"));
 
         // Video mode bypasses ONLY skip_silence; EQ and Dynamic loudnorm stay active
         let video_dsp_af = build_mpv_af_filter(
             true,
             true,
             true,
-            &[4.5, 2.5, 0.0, 0.5, 1.0],
+            &[4.5, 3.0, 2.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
+            0.0,
             NormalizationMode::Dynamic,
         );
         assert!(video_dsp_af.starts_with(
-            "@sonata_eq:lavfi=[volume@trim=-4.5dB,equalizer@eq0=f=60:t=q:w=1.0:g=4.5,"
+            "@sonata_eq:lavfi=[volume@trim=-4.5dB,equalizer@eq0=f=31:t=q:w=1.41:g=4.5,"
         ));
-        assert!(video_dsp_af.contains("equalizer@eq4=f=14000:t=q:w=1.0:g=1.0]"));
+        assert!(video_dsp_af.contains("equalizer@eq9=f=16000:t=q:w=1.41:g=1.0]"));
         assert!(video_dsp_af.contains("@sonata_loudnorm:lavfi=[loudnorm=I=-14:TP=-1.5:LRA=11]"));
         assert!(!video_dsp_af.contains("@sonata_silence"));
 
@@ -2273,36 +2394,34 @@ mod tests {
             false,
             false,
             true,
-            &[-3.0, -1.0, 0.0, 0.0, -2.0],
+            &[-3.0, -1.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            0.0,
             NormalizationMode::Off,
         );
         assert!(cut_only_af.starts_with("@sonata_eq:lavfi=[volume@trim=0.0dB,"));
 
         // ReplayGain spawn args
-        let track_args = build_mpv_spawn_args_with_dsp(
-            80,
-            1.0,
-            false,
-            false,
-            true,
-            false,
-            &[0.0; 5],
-            NormalizationMode::ReplayGainTrack,
+        let track_args = build_mpv_spawn_args(
+            &MpvSpawnConfig {
+                volume: 80,
+                normalization_mode: NormalizationMode::ReplayGainTrack,
+                ..Default::default()
+            },
             Path::new("/tmp/test.sock"),
         );
         assert!(track_args.contains(&"--replaygain=track".to_string()));
         assert!(track_args.contains(&"--replaygain-clip=no".to_string()));
         assert!(!track_args.iter().any(|a| a.starts_with("--af=")));
 
-        let album_args = build_mpv_spawn_args_with_dsp(
-            80,
-            1.0,
-            false,
-            true,
-            true,
-            true,
-            &[4.5, 2.5, 0.0, 0.5, 1.0],
-            NormalizationMode::ReplayGainAlbum,
+        let album_args = build_mpv_spawn_args(
+            &MpvSpawnConfig {
+                volume: 80,
+                video_mode: true,
+                eq_enabled: true,
+                eq_bands_db: [4.5, 3.0, 2.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
+                normalization_mode: NormalizationMode::ReplayGainAlbum,
+                ..Default::default()
+            },
             Path::new("/tmp/test.sock"),
         );
         assert!(album_args.contains(&"--replaygain=album".to_string()));
@@ -2311,15 +2430,13 @@ mod tests {
             .iter()
             .any(|a| a.starts_with("--af=@sonata_eq:lavfi=[volume@trim=-4.5dB,")));
 
-        let dynamic_args = build_mpv_spawn_args_with_dsp(
-            80,
-            1.0,
-            true,
-            false,
-            true,
-            false,
-            &[0.0; 5],
-            NormalizationMode::Dynamic,
+        let dynamic_args = build_mpv_spawn_args(
+            &MpvSpawnConfig {
+                volume: 80,
+                skip_silence: true,
+                normalization_mode: NormalizationMode::Dynamic,
+                ..Default::default()
+            },
             Path::new("/tmp/test.sock"),
         );
         assert!(dynamic_args.contains(&"--replaygain=no".to_string()));
@@ -2341,7 +2458,8 @@ mod tests {
             false,
             false,
             true,
-            &[4.0, 0.0, 0.0, 0.0, 0.0],
+            &[4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            0.0,
             NormalizationMode::Off,
         );
         assert!(mount_plan.next_mount_state.eq_mounted);
@@ -2349,17 +2467,18 @@ mod tests {
         assert_eq!(mount_plan.ipc_commands[0][0], "set_property");
         assert_eq!(mount_plan.ipc_commands[0][1], "af");
 
-        // 2. Dragging slider while EQ already mounted -> 6 glitch-free 4-arg `af-command` updates
+        // 2. Dragging slider while EQ already mounted -> 11 glitch-free 4-arg `af-command` updates
         let drag_plan = plan_mpv_filter_update(
             mount_plan.next_mount_state,
             false,
             false,
             true,
-            &[6.5, 1.5, 0.0, -1.0, 2.0],
+            &[6.5, 1.5, 0.0, -1.0, 2.0, 0.0, 0.5, -0.5, 1.0, 1.5],
+            0.0,
             NormalizationMode::Off,
         );
         assert!(drag_plan.next_mount_state.eq_mounted);
-        assert_eq!(drag_plan.ipc_commands.len(), 6);
+        assert_eq!(drag_plan.ipc_commands.len(), 11);
         assert_eq!(
             drag_plan.ipc_commands[0],
             json!(["af-command", "sonata_eq", "volume", "-6.5dB", "volume@trim"])
@@ -2372,6 +2491,10 @@ mod tests {
             drag_plan.ipc_commands[4],
             json!(["af-command", "sonata_eq", "g", "-1.0", "equalizer@eq3"])
         );
+        assert_eq!(
+            drag_plan.ipc_commands[10],
+            json!(["af-command", "sonata_eq", "g", "1.5", "equalizer@eq9"])
+        );
 
         // 3. Resetting to flat while enabled -> unmounts EQ via set_property("af", "")
         let flat_plan = plan_mpv_filter_update(
@@ -2379,7 +2502,8 @@ mod tests {
             false,
             false,
             true,
-            &[0.0; 5],
+            &[0.0; 10],
+            0.0,
             NormalizationMode::Off,
         );
         assert!(!flat_plan.next_mount_state.eq_mounted);
@@ -2394,7 +2518,8 @@ mod tests {
             false,
             false,
             false,
-            &[5.0, 0.0, 0.0, 0.0, 0.0],
+            &[5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            0.0,
             NormalizationMode::Off,
         );
         assert!(disabled_drag.ipc_commands.is_empty());
@@ -2405,22 +2530,24 @@ mod tests {
             false,
             false,
             true,
-            &[4.0, 0.0, 0.0, 0.0, 0.0],
+            &[4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            0.0,
             NormalizationMode::ReplayGainTrack,
         );
-        // ReplayGain property changes AND EQ stays mounted -> set_property("replaygain", "track") + 6 af-commands
+        // ReplayGain property changes AND EQ stays mounted -> set_property("replaygain", "track") + 11 af-commands
         assert_eq!(
             rg_track.ipc_commands[0],
             json!(["set_property", "replaygain", "track"])
         );
-        assert_eq!(rg_track.ipc_commands.len(), 7);
+        assert_eq!(rg_track.ipc_commands.len(), 12);
 
         let dyn_plan = plan_mpv_filter_update(
             rg_track.next_mount_state,
             false,
             false,
             true,
-            &[4.0, 0.0, 0.0, 0.0, 0.0],
+            &[4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            0.0,
             NormalizationMode::Dynamic,
         );
         assert_eq!(
@@ -2546,7 +2673,8 @@ mod tests {
             gapless_enabled: true,
             video_mode: false,
             eq_enabled: false,
-            eq_bands_db: [0.0; 5],
+            eq_bands_db: [0.0; super::EQ_BAND_COUNT],
+            eq_preamp_db: 0.0,
             normalization_mode: crate::config::NormalizationMode::Off,
             audio_device: crate::config::DEFAULT_AUDIO_DEVICE.to_string(),
             audio_exclusive: false,
@@ -2682,10 +2810,9 @@ mod tests {
     #[test]
     fn resolves_unplugged_device_fallback_exclusive_support_and_spawn_args() {
         use super::{
-            audio_backend_supports_exclusive, build_mpv_spawn_args_with_audio,
-            resolve_effective_audio_device, AudioOutputDevice,
+            audio_backend_supports_exclusive, build_mpv_spawn_args, resolve_effective_audio_device,
+            AudioOutputDevice, MpvSpawnConfig,
         };
-        use crate::config::NormalizationMode;
 
         let devices = vec![
             AudioOutputDevice {
@@ -2746,23 +2873,25 @@ mod tests {
         assert!(audio_backend_supports_exclusive("auto", Some("coreaudio")));
 
         // Spawn args include device and exclusive flag
-        let args = build_mpv_spawn_args_with_audio(
-            90,
-            1.0,
-            false,
-            false,
-            true,
-            false,
-            &[0.0; 5],
-            NormalizationMode::Off,
-            "alsa/hw:CARD=DAC,DEV=0",
-            true,
+        let args = build_mpv_spawn_args(
+            &MpvSpawnConfig {
+                volume: 90,
+                audio_device: "alsa/hw:CARD=DAC,DEV=0",
+                audio_exclusive: true,
+                ..Default::default()
+            },
             Path::new("/tmp/test.sock"),
         );
         assert!(args.contains(&"--audio-device=alsa/hw:CARD=DAC,DEV=0".to_string()));
         assert!(args.contains(&"--audio-exclusive=yes".to_string()));
 
-        let default_args = build_mpv_spawn_args(85, 1.0, false, false, Path::new("/tmp/test.sock"));
+        let default_args = build_mpv_spawn_args(
+            &MpvSpawnConfig {
+                volume: 85,
+                ..Default::default()
+            },
+            Path::new("/tmp/test.sock"),
+        );
         assert!(default_args.contains(&"--audio-device=auto".to_string()));
         assert!(default_args.contains(&"--audio-exclusive=no".to_string()));
     }
@@ -2786,7 +2915,8 @@ mod tests {
             gapless_enabled: true,
             video_mode: false,
             eq_enabled: false,
-            eq_bands_db: [0.0; 5],
+            eq_bands_db: [0.0; super::EQ_BAND_COUNT],
+            eq_preamp_db: 0.0,
             normalization_mode: crate::config::NormalizationMode::Off,
             audio_device: crate::config::DEFAULT_AUDIO_DEVICE.to_string(),
             audio_exclusive: false,
@@ -2933,7 +3063,8 @@ mod tests {
             gapless_enabled: true,
             video_mode: false,
             eq_enabled: false,
-            eq_bands_db: [0.0; 5],
+            eq_bands_db: [0.0; super::EQ_BAND_COUNT],
+            eq_preamp_db: 0.0,
             normalization_mode: crate::config::NormalizationMode::Off,
             audio_device: crate::config::DEFAULT_AUDIO_DEVICE.to_string(),
             audio_exclusive: false,

@@ -94,6 +94,35 @@ object RateLimitPolicy {
 }
 
 /**
+ * Clamps any arbitrary integer into one of Media3's supported repeat modes.
+ */
+fun sanitizeRepeatMode(repeatMode: Int): Int = when (repeatMode) {
+    Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_ONE
+    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ALL
+    else -> Player.REPEAT_MODE_OFF
+}
+
+/**
+ * Maps Sonata's logical queue [logicalRepeatMode] onto the underlying single-item `ExoPlayer`.
+ *
+ * Sonata loads one `MediaItem` at a time into `ExoPlayer` and manages multi-track queues in
+ * `PlaybackQueueController`. Passing `Player.REPEAT_MODE_ALL` to a 1-item `ExoPlayer` causes
+ * `ExoPlayer` to loop item `0` forever without emitting `STATE_ENDED`, so `REPEAT_MODE_ALL`
+ * must keep the underlying engine at `Player.REPEAT_MODE_OFF` and advance/loop on completion.
+ */
+fun resolveSingleItemEngineRepeatMode(
+    logicalRepeatMode: Int,
+    sleepAtEndOfTrack: Boolean = false,
+): Int {
+    if (sleepAtEndOfTrack) return Player.REPEAT_MODE_OFF
+    return if (sanitizeRepeatMode(logicalRepeatMode) == Player.REPEAT_MODE_ONE) {
+        Player.REPEAT_MODE_ONE
+    } else {
+        Player.REPEAT_MODE_OFF
+    }
+}
+
+/**
  * Shared pure eligibility and queue navigation predicates used by both [dev.sonata.android.SonataViewModel]
  * and [dev.sonata.android.PlaybackService].
  */
@@ -128,10 +157,12 @@ object PlaybackEligibility {
         queueIndex: Int,
         repeatMode: Int,
         @Suppress("UNUSED_PARAMETER") shuffleEnabled: Boolean = false,
+        isAutoAdvance: Boolean = false,
     ): Int? = PlaybackQueueShuffler.nextIndex(
         queueSize = queueSize,
         queueIndex = queueIndex,
         repeatMode = repeatMode,
+        isAutoAdvance = isAutoAdvance,
     )
 
     fun resolvePreviousIndex(
@@ -165,12 +196,20 @@ object PlaybackEligibility {
         queue: List<AndroidTrack>,
         currentIndex: Int,
         lookaheadCount: Int = 2,
+        repeatMode: Int = Player.REPEAT_MODE_OFF,
     ): List<AndroidTrack> {
-        if (queue.isEmpty() || currentIndex !in queue.indices) return emptyList()
+        if (queue.isEmpty() || currentIndex !in queue.indices || lookaheadCount <= 0) return emptyList()
         return buildList {
             for (offset in 1..lookaheadCount) {
-                val nextIdx = currentIndex + offset
-                if (nextIdx in queue.indices) add(queue[nextIdx])
+                val rawIdx = currentIndex + offset
+                val nextIdx = when {
+                    rawIdx in queue.indices -> rawIdx
+                    repeatMode == Player.REPEAT_MODE_ALL && queue.size > 1 -> rawIdx % queue.size
+                    else -> -1
+                }
+                if (nextIdx in queue.indices && nextIdx != currentIndex) {
+                    add(queue[nextIdx])
+                }
             }
         }.distinctBy { it.id }
     }
@@ -707,12 +746,13 @@ class PlaybackOrchestrationController(
         lyricsJob = null
     }
 
-    fun nextTrack(): Boolean {
+    fun nextTrack(isAutoAdvance: Boolean = false): Boolean {
         val snapshot = _state.value
         val nextIdx = PlaybackQueueShuffler.nextIndex(
             queueSize = snapshot.queue.size,
             queueIndex = snapshot.queueIndex,
             repeatMode = snapshot.repeatMode,
+            isAutoAdvance = isAutoAdvance,
         ) ?: return false
         playTrack(snapshot.queue[nextIdx], snapshot.queue)
         return true
@@ -745,7 +785,7 @@ class PlaybackOrchestrationController(
         endedGuard.onUnderlyingPlaybackStateChanged(Player.STATE_ENDED, shouldTransition)
         val effective = endedGuard.effectivePlaybackState(Player.STATE_ENDED)
         if (shouldTransition) {
-            if (!nextTrack() && snapshot.autoplayEnabled && snapshot.activeTrack != null) {
+            if (!nextTrack(isAutoAdvance = true) && snapshot.autoplayEnabled && snapshot.activeTrack != null) {
                 val seed = snapshot.activeTrack
                 val gen = snapshot.generation
                 autoplayJob?.cancel()

@@ -5,6 +5,9 @@ import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
 import dev.sonata.android.discord.DiscordActivityType
 import dev.sonata.android.discord.DiscordApplication
+import dev.sonata.android.playback.EqDefaults
+import dev.sonata.android.playback.EqualizerState
+import dev.sonata.android.playback.migrateOrSanitizeBands
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -250,7 +253,8 @@ data class SonataSettingsState(
     val playbackSpeed: Float = 1.0f,
     val eqEnabled: Boolean = false,
     val eqPreset: String = "Flat",
-    val eqBandsDb: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
+    val eqBandsDb: List<Float> = List(EqDefaults.BAND_COUNT) { 0f },
+    val eqStateJson: String = "",
     val customEqPresets: List<CustomEqPreset> = emptyList(),
     val deviceAutoEqEnabled: Boolean = true,
     val deviceEqProfiles: Map<String, String> = emptyMap(),
@@ -335,6 +339,33 @@ data class SonataSettingsState(
 
     fun effectiveJioSaavnEnabled(): Boolean =
         SonataPreferences.effectiveJioSaavnEnabled(personalOnlyMode, jioSaavnEnabled)
+}
+
+fun SonataSettingsState.toEqualizerState(): EqualizerState {
+    val cleanBands = migrateOrSanitizeBands(eqBandsDb)
+    val decoded = EqualizerState.fromJsonString(eqStateJson)
+    if (decoded != null) {
+        val synced = if (decoded.bandsDb() != cleanBands) {
+            decoded.withBandGains(cleanBands, eqPreset)
+        } else {
+            decoded.copy(activePresetName = eqPreset)
+        }
+        return synced.copy(enabled = eqEnabled).sanitized()
+    }
+    return EqualizerState(
+        enabled = eqEnabled,
+        activePresetName = eqPreset,
+    ).withBandGains(cleanBands, eqPreset).sanitized()
+}
+
+fun SonataSettingsState.withEqualizerState(eq: EqualizerState): SonataSettingsState {
+    val clean = eq.sanitized()
+    return copy(
+        eqEnabled = clean.enabled,
+        eqPreset = clean.activePresetName,
+        eqBandsDb = clean.bandsDb(),
+        eqStateJson = clean.toJsonString(),
+    )
 }
 
 /**
@@ -729,6 +760,7 @@ class SonataPreferences(
                     ?.takeIf { it.isNotBlank() }
                     ?: defaults.eqPreset,
                 eqBandsDb = parsedBands,
+                eqStateJson = prefs.getString(KEY_EQ_STATE_JSON, "") ?: "",
                 customEqPresets = parsedCustomPresets,
                 deviceAutoEqEnabled = prefs.getBoolean(KEY_DEVICE_AUTO_EQ_ENABLED, defaults.deviceAutoEqEnabled),
                 deviceEqProfiles = parsedDeviceProfiles,
@@ -890,6 +922,7 @@ class SonataPreferences(
             .putBoolean(KEY_EQ_ENABLED, state.eqEnabled)
             .putString(KEY_EQ_PRESET, state.eqPreset)
             .putString(KEY_EQ_BANDS_DB, encodeBands(state.eqBandsDb))
+            .putString(KEY_EQ_STATE_JSON, state.eqStateJson)
             .putString(KEY_CUSTOM_EQ_PRESETS, encodeCustomEqPresets(state.customEqPresets))
             .putBoolean(KEY_DEVICE_AUTO_EQ_ENABLED, state.deviceAutoEqEnabled)
             .putString(KEY_DEVICE_EQ_PROFILES, encodeDeviceEqProfiles(state.deviceEqProfiles))
@@ -1101,6 +1134,7 @@ class SonataPreferences(
                         eqPreset = settingsObj.optString(KEY_EQ_PRESET, defaults.eqPreset)
                             .ifBlank { defaults.eqPreset },
                         eqBandsDb = parsedBands,
+                        eqStateJson = settingsObj.optString(KEY_EQ_STATE_JSON, ""),
                         customEqPresets = parsedCustomPresets,
                         deviceAutoEqEnabled = settingsObj.optBoolean(
                             KEY_DEVICE_AUTO_EQ_ENABLED,
@@ -1320,6 +1354,14 @@ class SonataPreferences(
                 trimmedPreset.equals("Custom", ignoreCase = true) -> "Custom"
                 else -> canonicalEqPresetName(customState, trimmedPreset) ?: trimmedPreset
             }
+            val normalizedEqStateJson = if (state.eqStateJson.isNotBlank()) {
+                EqualizerState.fromJsonString(state.eqStateJson)
+                    ?.sanitized()
+                    ?.toJsonString()
+                    .orEmpty()
+            } else {
+                ""
+            }
             val normalizedSpeed = if (state.playbackSpeed.isFinite()) {
                 state.playbackSpeed.coerceIn(MIN_SPEED, MAX_SPEED)
             } else {
@@ -1337,6 +1379,7 @@ class SonataPreferences(
                 playbackSpeed = normalizedSpeed,
                 eqPreset = normalizedEqPreset,
                 eqBandsDb = normalizedBands,
+                eqStateJson = normalizedEqStateJson,
                 customEqPresets = normalizedCustomPresets,
                 deviceEqProfiles = normalizedDeviceProfiles,
                 repeatMode = state.repeatMode.coerceIn(0, 2),
@@ -1426,16 +1469,14 @@ class SonataPreferences(
             if (raw.isNullOrBlank()) return fallback
             return runCatching {
                 val array = JSONArray(raw)
-                List(EQ_BAND_COUNT) { index ->
-                    if (index < array.length()) array.optDouble(index, 0.0).toFloat() else 0f
+                val parsed = List(array.length()) { index ->
+                    array.optDouble(index, 0.0).toFloat()
                 }
+                migrateOrSanitizeBands(parsed)
             }.getOrDefault(fallback)
         }
 
-        fun sanitizeEqBands(bandsDb: List<Float>): List<Float> = List(EQ_BAND_COUNT) { index ->
-            val raw = bandsDb.getOrElse(index) { 0f }
-            if (raw.isFinite()) raw.coerceIn(MIN_EQ_DB, MAX_EQ_DB) else 0f
-        }
+        fun sanitizeEqBands(bandsDb: List<Float>): List<Float> = migrateOrSanitizeBands(bandsDb)
 
         fun sanitizeCustomEqPresetName(name: String): String? {
             val trimmed = name.trim()
@@ -1555,7 +1596,7 @@ class SonataPreferences(
             if (canonical == "Flat") {
                 return AutoEqResolution(
                     presetName = "Flat",
-                    bandsDb = listOf(0f, 0f, 0f, 0f, 0f),
+                    bandsDb = List(EqDefaults.BAND_COUNT) { 0f },
                     eqEnabled = false,
                 )
             }
@@ -1602,9 +1643,10 @@ class SonataPreferences(
                 val name = obj.optString("name", "")
                 val bandsArray = obj.optJSONArray("bands_db") ?: obj.optJSONArray("bandsDb")
                 val bands = if (bandsArray != null) {
-                    List(EQ_BAND_COUNT) { idx ->
-                        if (idx < bandsArray.length()) bandsArray.optDouble(idx, 0.0).toFloat() else 0f
+                    val rawList = List(bandsArray.length()) { idx ->
+                        bandsArray.optDouble(idx, 0.0).toFloat()
                     }
+                    migrateOrSanitizeBands(rawList)
                 } else {
                     List(EQ_BAND_COUNT) { 0f }
                 }
@@ -1661,27 +1703,13 @@ class SonataPreferences(
             }
         }
 
-        private const val EQ_BAND_COUNT = 5
-        private const val MIN_EQ_DB = -12f
-        private const val MAX_EQ_DB = 12f
+        private const val EQ_BAND_COUNT = EqDefaults.BAND_COUNT
+        private const val MIN_EQ_DB = EqDefaults.MIN_DB
+        private const val MAX_EQ_DB = EqDefaults.MAX_DB
         internal const val MAX_CUSTOM_EQ_PRESET_NAME_LENGTH = 48
-        internal val BUILTIN_EQ_PRESET_CURVES: List<Pair<String, List<Float>>> = listOf(
-            "Flat" to listOf(0f, 0f, 0f, 0f, 0f),
-            "Bass Boost" to listOf(5.5f, 3.5f, 0.5f, 0.0f, 1.0f),
-            "Vocal" to listOf(-1.5f, 1.0f, 4.0f, 3.0f, 0.5f),
-            "Acoustic" to listOf(2.0f, 1.5f, 1.0f, 2.5f, 2.0f),
-            "Electronic" to listOf(4.5f, 2.0f, -1.0f, 2.5f, 4.0f),
-            "Late Night" to listOf(-2.0f, 1.0f, 2.0f, 1.0f, -2.5f),
-        )
-        private val RESERVED_EQ_PRESET_NAMES = setOf(
-            "Flat",
-            "Bass Boost",
-            "Vocal",
-            "Acoustic",
-            "Electronic",
-            "Late Night",
-            "Custom",
-        )
+        internal val BUILTIN_EQ_PRESET_CURVES: List<Pair<String, List<Float>>> =
+            EqDefaults.BUILTIN_EQ_PRESETS
+        private val RESERVED_EQ_PRESET_NAMES = EqDefaults.RESERVED_PRESET_NAMES
         private const val MIN_SPEED = 0.5f
         private const val MAX_SPEED = 2.0f
         private const val MIN_CROSSFADE_SEC = 1
@@ -1742,6 +1770,7 @@ class SonataPreferences(
         private const val KEY_EQ_ENABLED = "eq_enabled"
         private const val KEY_EQ_PRESET = "eq_preset"
         private const val KEY_EQ_BANDS_DB = "eq_bands_db"
+        private const val KEY_EQ_STATE_JSON = "eq_state_json"
         private const val KEY_CUSTOM_EQ_PRESETS = "custom_eq_presets"
         private const val KEY_DEVICE_AUTO_EQ_ENABLED = "device_auto_eq_enabled"
         private const val KEY_DEVICE_EQ_PROFILES = "device_eq_profiles"
@@ -1846,6 +1875,7 @@ class SonataPreferences(
                 put(KEY_EQ_ENABLED, current.eqEnabled)
                 put(KEY_EQ_PRESET, current.eqPreset)
                 put(KEY_EQ_BANDS_DB, JSONArray().apply { current.eqBandsDb.forEach { put(it.toDouble()) } })
+                put(KEY_EQ_STATE_JSON, current.eqStateJson)
                 put(KEY_CUSTOM_EQ_PRESETS, encodeCustomEqPresetsJsonArray(current.customEqPresets))
                 put(KEY_DEVICE_AUTO_EQ_ENABLED, current.deviceAutoEqEnabled)
                 put(KEY_DEVICE_EQ_PROFILES, encodeDeviceEqProfilesJsonObject(current.deviceEqProfiles))

@@ -405,8 +405,6 @@ export const useSonataStore = create<SonataStore>((set, get) => ({
     theme_mode: "dark",
     adaptive_art_color: true,
     show_queue_panel: true,
-    show_lyrics_panel: false,
-    double_click_to_play: false,
     pinned_collections: [],
   },
   platform: "linux",

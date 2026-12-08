@@ -1,6 +1,6 @@
 # Maintainer: MehmetCanWT
 pkgname=sonata
-pkgver=1.1.3
+pkgver=1.1.4
 pkgrel=1
 pkgdesc="Rust terminal music player for YouTube Music and Spotify"
 arch=('x86_64' 'aarch64')
@@ -29,7 +29,7 @@ build() {
 
 check() {
     cd "$pkgname-$pkgver"
-    cargo test --frozen -p sonata-core -p sonata-tui
+    cargo test --frozen -p sonata-core -p sonata-runtime -p sonata-tui
 }
 
 package() {

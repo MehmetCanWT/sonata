@@ -132,21 +132,6 @@ pub async fn resolve_motion_cover_with_path(
     Some((cache_path, cover))
 }
 
-/// Resolves, caches (`motion_<hex>.mp4`), and decodes an animated motion cover into RGBA8 frames.
-pub async fn resolve_motion_cover(
-    http: &Client,
-    track: &Track,
-    paths: &CorePaths,
-    enabled: bool,
-    max_dim: u32,
-    target_fps: f32,
-    max_frames: usize,
-) -> Option<MotionCover> {
-    resolve_motion_cover_with_path(http, track, paths, enabled, max_dim, target_fps, max_frames)
-        .await
-        .map(|(_, cover)| cover)
-}
-
 async fn download_and_cache_motion_mp4(
     http: &Client,
     track: &Track,
@@ -387,8 +372,9 @@ async fn transcode_hls_via_ffmpeg(hls_url: &str, cache_path: &Path) -> Option<()
     if !is_safe_public_https_url(hls_url) {
         return None;
     }
-    if let Some(parent) = cache_path.parent() {
-        let _ = tokio::fs::create_dir_all(parent).await;
+    if let Some(parent) = cache_path.parent().map(Path::to_path_buf) {
+        let _ = tokio::task::spawn_blocking(move || sonata_core::auth::ensure_private_dir(&parent))
+            .await;
     }
     let tmp = unique_motion_tmp(cache_path, "hls.mp4");
     let ffmpeg_bin = resolve_distro_binary("ffmpeg");
@@ -627,11 +613,15 @@ async fn normalize_motion_mp4(src: &Path, dst: &Path) -> bool {
 }
 
 async fn persist_motion_mp4(cache_path: &Path, bytes: &[u8]) {
-    if let Some(parent) = cache_path.parent() {
-        let _ = tokio::fs::create_dir_all(parent).await;
-    }
     let raw_tmp = unique_motion_tmp(cache_path, "raw");
-    if tokio::fs::write(&raw_tmp, bytes).await.is_err() {
+    let raw_tmp_write = raw_tmp.clone();
+    let owned_bytes = bytes.to_vec();
+    let wrote = tokio::task::spawn_blocking(move || {
+        sonata_core::auth::write_private_file(&raw_tmp_write, &owned_bytes)
+    })
+    .await
+    .is_ok_and(|res| res.is_ok());
+    if !wrote {
         let _ = tokio::fs::remove_file(&raw_tmp).await;
         return;
     }
