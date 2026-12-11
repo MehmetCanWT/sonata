@@ -11,6 +11,7 @@ import dev.sonata.android.data.PlayerBackdropMode
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.ThemeMode
+import dev.sonata.android.data.WidgetTheme
 import dev.sonata.android.ui.theme.BasicDarkTokens
 import dev.sonata.android.ui.theme.BasicLightTokens
 import dev.sonata.android.ui.theme.BasicPalette
@@ -32,6 +33,7 @@ class SonataThemeAndPreferencesTest {
         val defaults = SonataSettingsState()
         assertEquals(DesignTheme.BASIC, defaults.designTheme)
         assertEquals(ThemeMode.SYSTEM, defaults.themeMode)
+        assertEquals(WidgetTheme.ONE_UI, defaults.widgetTheme)
         assertEquals(DesignTheme.BASIC, defaults.resolvedDesignTheme())
         assertFalse(defaults.isDarkActive(systemDark = false))
         assertTrue(defaults.isDarkActive(systemDark = true))
@@ -246,6 +248,7 @@ class SonataThemeAndPreferencesTest {
             hideHomeVideos = true,
             squareVideoThumbnails = true,
             fullScreenCoverArt = false,
+            widgetTheme = WidgetTheme.LIQUID_GLASS,
             fullScreenDetailCover = true,
             showTotalDuration = true,
             animatedArtworkCellular = false,
@@ -264,6 +267,7 @@ class SonataThemeAndPreferencesTest {
         assertTrue(backup.contains("\"hide_top_picks\": true"))
         assertTrue(backup.contains("\"square_video_thumbnails\": true"))
         assertTrue(backup.contains("\"full_screen_cover_art\": false"))
+        assertTrue(backup.contains("\"widget_theme\": \"LIQUID_GLASS\""))
         assertTrue(backup.contains("\"full_screen_detail_cover\": true"))
         assertTrue(backup.contains("\"show_total_duration\": true"))
         assertTrue(backup.contains("\"hide_lyrics_preview\": true"))

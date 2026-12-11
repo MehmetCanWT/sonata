@@ -1906,31 +1906,33 @@ internal fun shareYouTubeMusicUrl(
 ) {
     val cleanUrl = url.trim()
     if (cleanUrl.isBlank()) return
+    runCatching { context.startActivity(musicShareChooser(cleanUrl, title, chooserFallback)) }
+}
+
+private fun musicShareChooser(url: String, title: String, chooserFallback: String = ""): Intent {
     val sendIntent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(Intent.EXTRA_TEXT, cleanUrl)
+        putExtra(Intent.EXTRA_TEXT, url)
         if (title.isNotBlank()) {
             putExtra(Intent.EXTRA_SUBJECT, title)
             putExtra(Intent.EXTRA_TITLE, title)
         }
     }
-    runCatching {
-        context.startActivity(Intent.createChooser(sendIntent, title.ifBlank { chooserFallback.ifBlank { cleanUrl } }))
-    }
+    return Intent.createChooser(sendIntent, title.ifBlank { chooserFallback.ifBlank { url } })
 }
 
 internal fun encodeUrlQuery(value: String): String =
     java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
-internal fun shareTrackLink(context: android.content.Context, track: AndroidTrack) {
-    val url = if (track.id.isNotBlank() && !track.id.startsWith("jiosaavn:") && !track.id.startsWith("local:")) {
-        "https://music.youtube.com/watch?v=${track.id}"
+internal fun trackShareChooser(trackId: String, title: String, artist: String): Intent {
+    val details = listOf(title, artist).filter { it.isNotBlank() }
+    val url = if (trackId.matches(Regex("[a-zA-Z0-9_-]{11}"))) {
+        "https://music.youtube.com/watch?v=$trackId"
     } else {
-        val query = listOf(track.title, track.artist).filter { it.isNotBlank() }.joinToString(" ")
-        "https://music.youtube.com/search?q=${encodeUrlQuery(query)}"
+        val query = encodeUrlQuery(details.joinToString(" "))
+        "https://music.youtube.com/search?q=$query"
     }
-    val label = listOf(track.title, track.artist).filter { it.isNotBlank() }.joinToString(" — ")
-    shareYouTubeMusicUrl(context, url, label)
+    return musicShareChooser(url, details.joinToString(" — "))
 }
 
 internal fun buildShareUrlForCollection(browseId: String, title: String): String {

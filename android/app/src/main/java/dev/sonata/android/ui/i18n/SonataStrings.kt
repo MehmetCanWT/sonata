@@ -1425,6 +1425,7 @@ data class SonataStrings(
     val fontPicker: FontPickerStrings = EnglishFontPickerStrings,
     val overhaulExtra: OverhaulExtraStrings = EnglishOverhaulExtraStrings,
     val settingsV2: SettingsV2Strings = EnglishSettingsV2Strings,
+    val widget: WidgetStrings = EnglishWidgetStrings,
 ) {
     val tabHome: String get() = common.tabHome
     val tabExplore: String get() = common.tabExplore
@@ -3061,6 +3062,7 @@ val EnglishSonataStrings = SonataStrings(
     ),
     servers = EnglishServerStrings,
     themes = EnglishThemeOverhaulStrings,
+    widget = EnglishWidgetStrings,
 )
 
 val TurkishSonataStrings = SonataStrings(
@@ -3890,6 +3892,7 @@ val TurkishSonataStrings = SonataStrings(
     fontPicker = TurkishFontPickerStrings,
     overhaulExtra = TurkishOverhaulExtraStrings,
     settingsV2 = TurkishSettingsV2Strings,
+    widget = TurkishWidgetStrings,
 )
 
 val RussianSonataStrings = SonataStrings(
@@ -4766,6 +4769,7 @@ val RussianSonataStrings = SonataStrings(
     fontPicker = RussianFontPickerStrings,
     overhaulExtra = RussianOverhaulExtraStrings,
     settingsV2 = RussianSettingsV2Strings,
+    widget = RussianWidgetStrings,
 )
 
 /**

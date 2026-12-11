@@ -56,6 +56,14 @@ enum class DesignTheme {
 }
 
 /**
+ * Home-screen widget visual theme for Sonata Android.
+ */
+enum class WidgetTheme {
+    ONE_UI,
+    LIQUID_GLASS,
+}
+
+/**
  * Application color theme preference for Sonata Android.
  */
 enum class ThemeMode {
@@ -234,6 +242,7 @@ data class SonataSettingsState(
     val appLanguage: AppLanguage = AppLanguage.SYSTEM,
     val designTheme: DesignTheme = DesignTheme.BASIC,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val widgetTheme: WidgetTheme = WidgetTheme.ONE_UI,
     val materialDynamicColor: Boolean = true,
     val liquidGlassEnabled: Boolean = true,
     val glassPerformance: Boolean = false,
@@ -731,6 +740,7 @@ class SonataPreferences(
                 appLanguage = parseEnum(prefs.getString(KEY_APP_LANGUAGE, null), defaults.appLanguage),
                 designTheme = parseEnum(prefs.getString(KEY_DESIGN_THEME, null), defaults.designTheme),
                 themeMode = parseThemeMode(prefs.getString(KEY_THEME_MODE, null), defaults.themeMode),
+                widgetTheme = parseEnum(prefs.getString(KEY_WIDGET_THEME, null), defaults.widgetTheme),
                 materialDynamicColor = prefs.getBoolean(
                     KEY_MATERIAL_DYNAMIC_COLOR,
                     defaults.materialDynamicColor,
@@ -922,6 +932,7 @@ class SonataPreferences(
             .putString(KEY_APP_LANGUAGE, state.appLanguage.name)
             .putString(KEY_DESIGN_THEME, state.designTheme.name)
             .putString(KEY_THEME_MODE, state.themeMode.name)
+            .putString(KEY_WIDGET_THEME, state.widgetTheme.name)
             .putBoolean(KEY_MATERIAL_DYNAMIC_COLOR, state.materialDynamicColor)
             .putBoolean(KEY_LIQUID_GLASS_ENABLED, state.liquidGlassEnabled)
             .putBoolean(KEY_GLASS_PERFORMANCE, state.glassPerformance)
@@ -1088,6 +1099,7 @@ class SonataPreferences(
                         appLanguage = parseEnum(settingsObj.optString(KEY_APP_LANGUAGE), defaults.appLanguage),
                         designTheme = parseEnum(settingsObj.optString(KEY_DESIGN_THEME), defaults.designTheme),
                         themeMode = parseThemeMode(settingsObj.optString(KEY_THEME_MODE), defaults.themeMode),
+                        widgetTheme = parseEnum(settingsObj.optString(KEY_WIDGET_THEME), defaults.widgetTheme),
                         materialDynamicColor = settingsObj.optBoolean(
                             KEY_MATERIAL_DYNAMIC_COLOR,
                             defaults.materialDynamicColor,
@@ -1772,6 +1784,7 @@ class SonataPreferences(
         private const val KEY_APP_LANGUAGE = "app_language"
         private const val KEY_DESIGN_THEME = "design_theme"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_WIDGET_THEME = "widget_theme"
         private const val KEY_MATERIAL_DYNAMIC_COLOR = "material_dynamic_color"
         private const val KEY_LIQUID_GLASS_ENABLED = "liquid_glass_enabled"
         private const val KEY_GLASS_PERFORMANCE = "glass_performance"
@@ -1879,6 +1892,7 @@ class SonataPreferences(
                 put(KEY_APP_LANGUAGE, current.appLanguage.name)
                 put(KEY_DESIGN_THEME, current.designTheme.name)
                 put(KEY_THEME_MODE, current.themeMode.name)
+                put(KEY_WIDGET_THEME, current.widgetTheme.name)
                 put(KEY_MATERIAL_DYNAMIC_COLOR, current.materialDynamicColor)
                 put(KEY_LIQUID_GLASS_ENABLED, current.liquidGlassEnabled)
                 put(KEY_GLASS_PERFORMANCE, current.glassPerformance)

@@ -5,6 +5,7 @@
  */
 package dev.sonata.android.viewmodel
 
+import dev.sonata.android.widget.WidgetControl
 import android.app.Application
 import android.content.ComponentName
 import android.content.Context
@@ -806,6 +807,7 @@ internal class PlaybackQueueController(
                 _lyricsState.update {
                     it.copy(
                         lyrics = fetched,
+                        trackId = track.id,
                         lyricsLoading = false,
                         lyricsUnavailable = fetched.isEmpty(),
                     )
@@ -896,6 +898,7 @@ internal class PlaybackQueueController(
         }
         PlaybackQueueBridge.onSkipNext = { scope.launch { nextTrack() } }
         PlaybackQueueBridge.onSkipPrevious = { scope.launch { prevTrack() } }
+        PlaybackQueueBridge.onTogglePlayPause = { scope.launch { togglePlayPause() } }
         PlaybackQueueBridge.onPlayFromEmpty = { scope.launch { togglePlayPause() } }
         PlaybackQueueBridge.onPlayMediaId = { mediaId -> onPlayAutoMediaId(mediaId) }
         PlaybackQueueBridge.onTrackEnded = {
@@ -907,6 +910,17 @@ internal class PlaybackQueueController(
             if (!isRemoteConnectActive()) {
                 playbackClock.onSeek(positionMs.coerceAtLeast(0L))
                 onNotifyDiscordSeek()
+            }
+        }
+        PlaybackQueueBridge.onWidgetTrackAction = { action, trackId ->
+            scope.launch(mainDispatcher) {
+                if (_playbackState.value.activeTrack?.id != trackId) return@launch
+                when (action) {
+                    WidgetControl.LIKE -> onToggleLikeTrack(trackId)
+                    WidgetControl.SHUFFLE -> toggleShuffle()
+                    WidgetControl.REPEAT -> toggleRepeatMode()
+                    else -> Unit
+                }
             }
         }
         PlaybackQueueBridge.onSetCurrentTrackLiked = { desiredLiked ->

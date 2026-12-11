@@ -1,3 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="widget_apple_control_label">Sonata · Wide Player</string>
+    <string name="widget_apple_control_desc">Dark or light music control panel with waveform and album art</string>
+    <string name="widget_portrait_cover_label">Sonata · Portrait Player</string>
+    <string name="widget_portrait_cover_desc">Full-cover portrait player with floating controls</string>
+    <string name="widget_stacked_amber_label">Sonata · Amber Player</string>
+    <string name="widget_stacked_amber_desc">Layered warm album player with compact controls</string>
 </resources>

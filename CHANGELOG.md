@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Android Home-Screen Music Widgets (`android`)**:
+  - Added three launcher and in-app picker entries: the light/dark horizontal player with synced lyrics, the full-cover portrait player, and the stacked amber player with softened album art.
+  - Connected the widgets to track artwork, playback progress, and transport controls. Portrait and amber support likes, and amber adds sharing, shuffle, and repeat.
+  - Matched the configuration preview to the launcher widget.
+  - Refined widget typography, artwork placement, and touch targets. Playback and track controls stay on the home screen, and sharing opens Android's share sheet.
+  - Keep timed lyrics on the horizontal widget monotonic without stutter across clock corrections, remove button tap flash with transparent no-ripple touch targets, and adapt all three widgets to fill their resized launcher host bounds without wasted space.
+- **Android Baseline Profile & Macrobenchmark Infrastructure (`android`)**:
+  - Added a release-only `:baselineprofile` module with FOSS/GMS variant matching, an isolated Pixel 6 API 35 AOSP ATD managed emulator, deterministic startup/Home/Search profile journeys, and cold-start/Home-scroll/Search-open macrobenchmarks.
+  - Wired generated profiles into release builds with dex layout optimization, added device-free source compilation to CI, and prohibited running profile instrumentation on user physical devices.
 ## [1.1.4] - 2026-12-08
 
 ### Added

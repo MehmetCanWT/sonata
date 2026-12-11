@@ -1,5 +1,6 @@
 package dev.sonata.android
 
+import dev.sonata.android.widget.WidgetControl
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -170,6 +171,9 @@ internal object PlaybackQueueBridge {
     var onSkipPrevious: () -> Unit = defaultUnit
 
     @Volatile
+    var onTogglePlayPause: () -> Unit = defaultUnit
+
+    @Volatile
     var onPlayFromEmpty: () -> Unit = defaultUnit
 
     @Volatile
@@ -187,6 +191,9 @@ internal object PlaybackQueueBridge {
     @Volatile
     var onSetCurrentTrackLiked: (Boolean) -> Unit = defaultBooleanUnit
 
+    @Volatile
+    var onWidgetTrackAction: ((WidgetControl, String) -> Unit)? = null
+
     fun reset() {
         canSkipNext = defaultFalse
         canSkipPrevious = defaultFalse
@@ -196,12 +203,14 @@ internal object PlaybackQueueBridge {
         onRepeatModeChangedExternally = defaultIntUnit
         onSkipNext = defaultUnit
         onSkipPrevious = defaultUnit
+        onTogglePlayPause = defaultUnit
         onPlayFromEmpty = defaultUnit
         onTrackEnded = defaultUnit
         onPlayMediaId = defaultStringUnit
         onCrossfadeCommitted = defaultStringUnit
         onExternalSeek = defaultLongUnit
         onSetCurrentTrackLiked = defaultBooleanUnit
+        onWidgetTrackAction = null
     }
 
     fun hasActiveCallbacks(): Boolean {
@@ -213,6 +222,7 @@ internal object PlaybackQueueBridge {
             onRepeatModeChangedExternally !== defaultIntUnit ||
             onSkipNext !== defaultUnit ||
             onSkipPrevious !== defaultUnit ||
+            onTogglePlayPause !== defaultUnit ||
             onPlayFromEmpty !== defaultUnit ||
             onTrackEnded !== defaultUnit ||
             onPlayMediaId !== defaultStringUnit ||
@@ -645,6 +655,11 @@ object PlaybackAudioBridge {
         activeService?.syncSingleItemRepeatModeInternal()
     }
 
+    internal fun dispatchWidgetAction(action: String): Boolean {
+        val service = activeService ?: return false
+        return service.handleWidgetActionInternal(action)
+    }
+
     private const val MAX_REGISTERED_STREAM_HEADERS = 64
     private val streamHeadersLock = Any()
     private val streamHeadersByUrl = object : LinkedHashMap<String, Map<String, String>>(64, 0.75f, true) {
@@ -906,6 +921,11 @@ class PlaybackService : MediaLibraryService() {
                     mediaId = promotedItem.mediaId,
                 )
             }
+            dev.sonata.android.widget.SonataWidgetUpdater.onServicePlaybackChanged(
+                applicationContext,
+                newPlayer,
+                movedPosition = true,
+            )
         }
     }
 
@@ -1065,6 +1085,26 @@ class PlaybackService : MediaLibraryService() {
             xf?.onActiveIsPlayingChanged(exoPlayer, isPlaying)
         }
 
+        private var widgetPositionMoved = false
+
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (exoPlayer !== exoPlayerInstance) return
+            if (events.containsAny(
+                    Player.EVENT_MEDIA_ITEM_TRANSITION,
+                    Player.EVENT_MEDIA_METADATA_CHANGED,
+                    Player.EVENT_IS_PLAYING_CHANGED,
+                    Player.EVENT_TIMELINE_CHANGED,
+                    Player.EVENT_POSITION_DISCONTINUITY,
+                    Player.EVENT_PLAYBACK_PARAMETERS_CHANGED,
+                )
+            ) {
+                dev.sonata.android.widget.SonataWidgetUpdater.onServicePlaybackChanged(
+                    applicationContext, player, movedPosition = widgetPositionMoved,
+                )
+                widgetPositionMoved = false
+            }
+        }
+
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (exoPlayer !== exoPlayerInstance) return
             endedTransitionGuard.onPlayWhenReadyChanged(playWhenReady)
@@ -1077,6 +1117,10 @@ class PlaybackService : MediaLibraryService() {
             reason: Int,
         ) {
             if (exoPlayer !== exoPlayerInstance) return
+            widgetPositionMoved = widgetPositionMoved ||
+                reason == Player.DISCONTINUITY_REASON_SEEK ||
+                reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT ||
+                reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                 crossfadeController?.onActiveSeekDiscontinuity()
             }
@@ -1388,6 +1432,41 @@ class PlaybackService : MediaLibraryService() {
         return true
     }
 
+    @OptIn(UnstableApi::class)
+    internal fun handleWidgetActionInternal(action: String): Boolean {
+        if (isServiceDestroyed) return false
+        val sessionPlayer = activeSessionPlayer ?: return false
+        postOnPlayer {
+            when (action) {
+                dev.sonata.android.widget.SonataWidgetActionReceiver.ACTION_PLAY_PAUSE -> {
+                    if (sessionPlayer.isPlaying) {
+                        sessionPlayer.pause()
+                    } else {
+                        if (sessionPlayer.playbackState == Player.STATE_ENDED) {
+                            sessionPlayer.seekTo(0L)
+                        }
+                        sessionPlayer.play()
+                    }
+                }
+                dev.sonata.android.widget.SonataWidgetActionReceiver.ACTION_NEXT -> {
+                    if (sessionPlayer.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT) ||
+                        PlaybackQueueBridge.canSkipNext()
+                    ) {
+                        sessionPlayer.seekToNext()
+                    }
+                }
+                dev.sonata.android.widget.SonataWidgetActionReceiver.ACTION_PREVIOUS -> {
+                    if (sessionPlayer.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS) ||
+                        PlaybackQueueBridge.canSkipPrevious()
+                    ) {
+                        sessionPlayer.seekToPrevious()
+                    }
+                }
+            }
+        }
+        return true
+    }
+
     private fun postOnPlayer(block: () -> Unit) {
         if (isServiceDestroyed) return
         val handler = playerHandler ?: return
@@ -1437,6 +1516,7 @@ class PlaybackService : MediaLibraryService() {
         if (PlaybackAudioBridge.activeService === this) {
             PlaybackAudioBridge.activeService = null
         }
+        dev.sonata.android.widget.SonataWidgetUpdater.onServicePlaybackChanged(applicationContext, null)
         SonataStringsResolver.clearProvider()
         outputDeviceRouter?.unregister()
         outputDeviceRouter = null

@@ -43,6 +43,9 @@ import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.data.SonataDownloadManager
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.ThemeMode
+import dev.sonata.android.widget.SonataAppleControlWidgetProvider
+import dev.sonata.android.widget.SonataPortraitCoverWidgetProvider
+import dev.sonata.android.widget.SonataStackedAmberWidgetProvider
 import dev.sonata.android.isGlassSupported
 import dev.sonata.android.ui.PillSegmentedControl
 import dev.sonata.android.ui.SonataIcons
@@ -241,6 +244,60 @@ internal fun AppearanceCategoryContent(
                     },
                 )
             }
+        }
+        Spacer(Modifier.height(14.dp))
+    }
+
+    if (search.matches("Widget", "Wide", "Portrait", "Amber", "Home Screen", "Ana Ekran", "Виджет")) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val widgetStrings = strings.widget
+        val widgetModes = listOf(
+            widgetStrings.widgetWide to SonataAppleControlWidgetProvider::class.java,
+            widgetStrings.widgetPortrait to SonataPortraitCoverWidgetProvider::class.java,
+            widgetStrings.widgetAmber to SonataStackedAmberWidgetProvider::class.java,
+        )
+        var selectedWidgetIdx by remember { mutableStateOf(0) }
+        SettingsGroup(
+            cardBg = cardBg,
+            dividerColor = dividerColor,
+            header = widgetStrings.sectionHomeWidget,
+            secondaryText = secondaryText,
+        ) {
+            addRow(dividerStart = ROW_INSET) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = ROW_INSET, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(widgetStrings.widgetStyle, style = MaterialTheme.typography.bodyLarge, color = primaryText)
+                    PillSegmentedControl(
+                        options = widgetModes.map { it.first },
+                        selectedIndex = selectedWidgetIdx,
+                        onSelect = { selectedWidgetIdx = it },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            SettingsActionRow(
+                title = widgetStrings.widgetAddToHome,
+                subtitle = widgetStrings.widgetAddToHomeDesc,
+                titleColor = primaryText,
+                secondaryText = secondaryText,
+                onClick = {
+                    val manager = android.appwidget.AppWidgetManager.getInstance(context)
+                    val providerClass = widgetModes[selectedWidgetIdx].second
+                    val component = android.content.ComponentName(context, providerClass)
+                    val supported = manager.isRequestPinAppWidgetSupported
+                    val requested = supported && manager.requestPinAppWidget(component, null, null)
+                    val feedback = if (requested) {
+                        widgetStrings.widgetPinRequested
+                    } else {
+                        widgetStrings.widgetPinUnsupported
+                    }
+                    android.widget.Toast.makeText(context, feedback, android.widget.Toast.LENGTH_SHORT).show()
+                },
+            )
         }
         Spacer(Modifier.height(14.dp))
     }

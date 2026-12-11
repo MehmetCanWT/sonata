@@ -1,6 +1,7 @@
 package dev.sonata.android
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
@@ -142,6 +143,9 @@ import dev.sonata.android.ui.screens.StatsScreen
 import dev.sonata.android.ui.wear.SonataWearApp
 import dev.sonata.android.ui.wear.isWatchDevice
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import uniffi.sonata_android.AndroidArtistPage
@@ -151,13 +155,36 @@ import uniffi.sonata_android.AndroidTrack
 import java.io.File
 
 
+data class WidgetLaunchEvent(val openNowPlaying: Boolean = false)
+
 class MainActivity : ComponentActivity() {
     private val notifLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
 
+    private val widgetLaunchFlow = MutableStateFlow<WidgetLaunchEvent?>(null)
+
+    private fun dispatchWidgetLaunchIntent(intent: Intent?) {
+        if (intent == null) return
+        val openNowPlaying = intent.getBooleanExtra(
+            dev.sonata.android.widget.SonataWidgetActionReceiver.EXTRA_OPEN_NOW_PLAYING,
+            false,
+        )
+        if (openNowPlaying) {
+            widgetLaunchFlow.value = WidgetLaunchEvent(openNowPlaying = true)
+            intent.removeExtra(dev.sonata.android.widget.SonataWidgetActionReceiver.EXTRA_OPEN_NOW_PLAYING)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        dispatchWidgetLaunchIntent(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        dispatchWidgetLaunchIntent(intent)
         if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             StrictMode.setThreadPolicy(
                 StrictMode.ThreadPolicy.Builder()
@@ -214,14 +241,21 @@ class MainActivity : ComponentActivity() {
             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         setContent {
-            SonataApp()
+            SonataApp(
+                widgetLaunchFlow = widgetLaunchFlow,
+                onConsumeWidgetLaunch = { widgetLaunchFlow.value = null },
+            )
         }
     }
 }
 
 
 @Composable
-fun SonataApp(vm: SonataViewModel = viewModel()) {
+fun SonataApp(
+    vm: SonataViewModel = viewModel(),
+    widgetLaunchFlow: StateFlow<WidgetLaunchEvent?> = MutableStateFlow(null),
+    onConsumeWidgetLaunch: () -> Unit = {},
+) {
     val context = LocalContext.current
     if (remember(context) { isWatchDevice(context) }) {
         SonataWearApp(vm = vm)
@@ -334,6 +368,8 @@ fun SonataApp(vm: SonataViewModel = viewModel()) {
                 settings = settings,
                 appBackdrop = appBackdrop,
                 vm = vm,
+                widgetLaunchFlow = widgetLaunchFlow,
+                onConsumeWidgetLaunch = onConsumeWidgetLaunch,
             )
         }
     }
@@ -344,6 +380,8 @@ private fun SonataAppContent(
     settings: SonataSettingsState,
     appBackdrop: LayerBackdrop,
     vm: SonataViewModel,
+    widgetLaunchFlow: StateFlow<WidgetLaunchEvent?>,
+    onConsumeWidgetLaunch: () -> Unit,
 ) {
     val context = LocalContext.current
     val strings = LocalSonataStrings.current
@@ -370,6 +408,14 @@ private fun SonataAppContent(
         vm.connectState.map { it.activePeer != null }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = vm.connectState.value.activePeer != null)
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
+    val pendingWidgetLaunch by widgetLaunchFlow.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingWidgetLaunch, hasActiveTrack) {
+        val event = pendingWidgetLaunch ?: return@LaunchedEffect
+        if (event.openNowPlaying && hasActiveTrack) {
+            showNowPlaying = true
+            onConsumeWidgetLaunch()
+        }
+    }
     var showAllMoods by remember { mutableStateOf(false) }
     var showListeningHistory by rememberSaveable { mutableStateOf(false) }
     var showUserMenu by remember { mutableStateOf(false) }

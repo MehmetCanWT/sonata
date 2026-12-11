@@ -90,6 +90,7 @@ data class LyricsUiState(
     val lyricsLoading: Boolean = false,
     val lyricsUnavailable: Boolean = false,
     val showLyrics: Boolean = false,
+    val trackId: String? = null,
 )
 
 @Immutable

@@ -73,9 +73,18 @@ import dev.sonata.android.viewmodel.VideoModeUiState
 import dev.sonata.android.viewmodel.WebViewJsCipherSolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import android.os.SystemClock
+import androidx.compose.runtime.snapshotFlow
+import dev.sonata.android.widget.SonataWidgetUpdater
+import dev.sonata.android.ui.player.trackLyricOffsetStorageKey
+import dev.sonata.android.widget.WidgetLyrics
+import dev.sonata.android.widget.WidgetPlaybackSnapshot
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import uniffi.sonata_android.AndroidHomeCard
@@ -593,6 +602,8 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    private val widgetLyricOffsetRevision = MutableStateFlow(0)
+
     init {
         val displayManager = application.getSystemService(DisplayManager::class.java)
         val defaultDisplay = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
@@ -622,6 +633,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         }
         observePreferences(supports120Hz)
         observeOutputDeviceAutoEq()
+        observeWidgetPlaybackState()
         playbackController.startObservers()
         ecosystemController.startObservers()
         startColdLaunchBootstrap(application, supports120Hz)
@@ -643,6 +655,55 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     private fun ensureEngineBootstrapIfFailed() {
         if (authEngineController.shouldRestartBootstrap()) {
             startColdLaunchBootstrap(getApplication(), ecosystemController.ecosystemState.value.supports120Hz)
+        }
+    }
+
+    private fun observeWidgetPlaybackState() {
+        viewModelScope.launch {
+            val clock = snapshotFlow {
+                Triple(playbackClock.positionMs / 1_000L, playbackClock.durationMs, playbackClock.seekDiscontinuity)
+            }
+            val likes = libraryState.map { it.likedTrackIds }.distinctUntilChanged()
+            combine(playbackState, clock, likes) { state, (seconds, duration, seek), likedIds ->
+                val track = state.activeTrack
+                val snapshot = WidgetPlaybackSnapshot(
+                    trackId = track?.id.orEmpty(),
+                    title = track?.title.orEmpty(),
+                    artist = track?.artist.orEmpty(),
+                    album = track?.album.orEmpty(),
+                    artworkUrl = track?.thumbnailUrl,
+                    isPlaying = state.isPlaying,
+                    hasNext = state.hasNext,
+                    hasPrevious = state.hasPreviousInQueue,
+                    positionMs = if (state.isRemoteConnectActive) seconds * 1_000L else 0L,
+                    durationMs = if (state.isRemoteConnectActive) duration else (track?.durationSecs?.toLong() ?: 0L) * 1_000L,
+                    isLiked = track?.id?.let(likedIds::contains) == true,
+                    shuffleEnabled = state.shuffleEnabled,
+                    repeatMode = state.repeatMode,
+                )
+                Triple(snapshot, state.isRemoteConnectActive, seek.takeIf { state.isRemoteConnectActive })
+            }.distinctUntilChanged().collect { (snapshot, useAppClock, appSeek) ->
+                SonataWidgetUpdater.onPlaybackStateChanged(
+                    getApplication(),
+                    if (useAppClock) snapshot.copy(
+                        positionMs = playbackClock.positionMs,
+                        sampledAtElapsedMs = SystemClock.elapsedRealtime(),
+                    ) else snapshot,
+                    useAppClock,
+                    appSeek,
+                )
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val offsets = preferences.state.map { it.lyricsOffsetMs }.distinctUntilChanged()
+            val videoMode = videoState.map { it.videoModeEnabled }.distinctUntilChanged()
+            combine(lyricsState, offsets, videoMode, widgetLyricOffsetRevision) { lyrics, offset, video, _ ->
+                val trackId = lyrics.trackId ?: return@combine null
+                val key = trackLyricOffsetStorageKey(trackId, video)
+                WidgetLyrics.from(trackId, lyrics.lyrics, offset + preferences.getTrackLyricOffsetMs(key))
+            }.distinctUntilChanged().collect { timeline ->
+                if (timeline != null) SonataWidgetUpdater.onLyricsChanged(getApplication(), timeline)
+            }
         }
     }
 
@@ -1003,6 +1064,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         preferences.update(transform)
         val newSettings = preferences.state.value
         playbackController.applyAudioSettings(newSettings)
+        if (oldSettings.appLanguage != newSettings.appLanguage ||
+            oldSettings.themeMode != newSettings.themeMode ||
+            oldSettings.widgetTheme != newSettings.widgetTheme
+        ) {
+            dev.sonata.android.widget.SonataWidgetUpdater.requestUpdateAll(getApplication())
+        }
         if (oldSettings.crossfadeEnabled != newSettings.crossfadeEnabled ||
             oldSettings.crossfadeSeconds != newSettings.crossfadeSeconds ||
             oldSettings.automixEnabled != newSettings.automixEnabled
@@ -1065,7 +1132,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun getTrackLyricOffsetMs(videoId: String): Long = preferences.getTrackLyricOffsetMs(videoId)
-    fun setTrackLyricOffsetMs(videoId: String, offsetMs: Long) = preferences.setTrackLyricOffsetMs(videoId, offsetMs)
+    fun setTrackLyricOffsetMs(videoId: String, offsetMs: Long) {
+        preferences.setTrackLyricOffsetMs(videoId, offsetMs)
+        widgetLyricOffsetRevision.update { it + 1 }
+    }
     fun exportSettingsBackup(): String = preferences.exportBackupJson()
 
     fun importSettingsBackup(json: String): Boolean {

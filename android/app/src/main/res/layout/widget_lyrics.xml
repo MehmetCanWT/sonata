@@ -1,0 +1,42 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_lyrics"
+    android:layout_width="0dp"
+    android:layout_height="0dp"
+    android:layout_gravity="top|start"
+    android:importantForAccessibility="noHideDescendants"
+    android:orientation="vertical"
+    android:visibility="gone">
+    <TextView
+        android:id="@+id/widget_lyric_previous"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:fontFamily="@font/sonata_sans_regular"
+        android:gravity="center_vertical|start"
+        android:includeFontPadding="false"
+        android:singleLine="true"
+        android:textDirection="firstStrong" />
+    <TextView
+        android:id="@+id/widget_lyric_current"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:fontFamily="@font/sonata_sans_semibold"
+        android:gravity="center_vertical|start"
+        android:includeFontPadding="false"
+        android:singleLine="true"
+        android:textDirection="firstStrong" />
+    <TextView
+        android:id="@+id/widget_lyric_next"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:fontFamily="@font/sonata_sans_regular"
+        android:gravity="center_vertical|start"
+        android:includeFontPadding="false"
+        android:singleLine="true"
+        android:textDirection="firstStrong" />
+</LinearLayout>

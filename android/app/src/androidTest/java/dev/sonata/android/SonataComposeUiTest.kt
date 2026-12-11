@@ -290,8 +290,6 @@ class SonataComposeUiTest {
                     onSignIn = {},
                     onSignOut = {},
                     onClearMediaCache = {},
-                    onExportBackup = {},
-                    onImportBackup = {},
                     onCheckForUpdates = {},
                     onDownloadUpdate = {},
                     onBack = {},

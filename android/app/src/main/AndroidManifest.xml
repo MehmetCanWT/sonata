@@ -107,6 +107,23 @@
             android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="false" />
 
+        <receiver android:name=".widget.SonataAppleControlWidgetProvider" android:exported="true" android:label="@string/widget_apple_control_label"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info_apple_control" /></receiver>
+        <receiver android:name=".widget.SonataPortraitCoverWidgetProvider" android:exported="true" android:label="@string/widget_portrait_cover_label"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info_portrait_cover" /></receiver>
+        <receiver android:name=".widget.SonataStackedAmberWidgetProvider" android:exported="true" android:label="@string/widget_stacked_amber_label"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info_stacked_amber" /></receiver>
+
+        <receiver
+            android:name=".widget.SonataWidgetActionReceiver"
+            android:exported="false" />
+
+        <activity
+            android:name=".widget.SonataWidgetConfigActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.NoActionBar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
