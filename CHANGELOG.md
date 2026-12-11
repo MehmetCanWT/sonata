@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.5] - 2026-12-11
+
 ### Added
 
 - **Android Home-Screen Music Widgets (`android`)**:
@@ -17,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Android Baseline Profile & Macrobenchmark Infrastructure (`android`)**:
   - Added a release-only `:baselineprofile` module with FOSS/GMS variant matching, an isolated Pixel 6 API 35 AOSP ATD managed emulator, deterministic startup/Home/Search profile journeys, and cold-start/Home-scroll/Search-open macrobenchmarks.
   - Wired generated profiles into release builds with dex layout optimization, added device-free source compilation to CI, and prohibited running profile instrumentation on user physical devices.
+
 ## [1.1.4] - 2026-12-08
 
 ### Added
