@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "SonataAndroid"
 include(":app")
+include(":baselineprofile")

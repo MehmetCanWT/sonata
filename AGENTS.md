@@ -40,6 +40,7 @@ Sonata is a 5-crate Cargo workspace (`resolver = "2"`) plus a native Jetpack Com
   - `data/` (`SonataEngineGateway.kt`, `SonataPreferences.kt`, `DownloadManager.kt`, `CanvasResolver.kt`, `LyricsTranslator.kt`, `AudioPipelineState.kt`, `ThumbnailFallback.kt`)
   - `src/test/java/dev/sonata/android/` — Kotlin/JVM JUnit tests (`SonataThemeAndPreferencesTest.kt`, `SonataDomainLogicTest.kt`, `JioSaavnAndMediaTest.kt`, `ShareAndChangelogTest.kt`, `SonataEngineGatewayCancellationTest.kt`, `PlaybackOrchestrationTest.kt`)
   - `src/androidTest/java/dev/sonata/android/` — Instrumented Android native-library & cancellation tests (`NativeEngineInstrumentedTest.kt`)
+- `android/baselineprofile/` — Release-only Android Baseline Profile generator and Macrobenchmark suite. It targets FOSS/GMS release variants and runs only on the configured API 35 managed emulator; never run it against a user's physical device.
 
 Note: Local UI/UX design references and Liquid Glass guidelines (`research/PROJECT.md`, `research/liquidglass.md`, `research/images/`, `research/theme/`) reside in `research/` (gitignored).
 
@@ -86,6 +87,18 @@ For Android changes (Kotlin/Compose and UniFFI integration — run with JDK 21):
 
 ```sh
 cd android && ./gradlew testFossDebugUnitTest testGmsDebugUnitTest --console=plain
+```
+
+For Baseline Profile or Macrobenchmark changes, compile both FOSS/GMS test variants without a device:
+
+```sh
+cd android && ./gradlew :baselineprofile:compileFossNonMinifiedReleaseKotlin :baselineprofile:compileFossBenchmarkReleaseKotlin :baselineprofile:compileGmsNonMinifiedReleaseKotlin :baselineprofile:compileGmsBenchmarkReleaseKotlin --console=plain
+```
+
+Generate the checked-in FOSS release profile only on the configured managed emulator:
+
+```sh
+cd android && ./gradlew :app:generateFossReleaseBaselineProfile --console=plain
 ```
 
 When updating or verifying on a **physical Android device**, always build and install a **signed release APK in-place** (`adb -s <serial> install -r -d android/app/build/outputs/apk/release/app-release.apk`) and verify via `am start` / `logcat` so user data and signed-in sessions are preserved. **Never** run `connectedFossDebugAndroidTest` (or `connectedGmsDebugAndroidTest`) or install a `debug` APK on a user's physical device (`debug` and `release` share `dev.sonata.android`, so switching build types uninstalls the app and wipes `/data/data/dev.sonata.android`). Run `./gradlew connectedFossDebugAndroidTest --console=plain` only on an emulator (or when explicitly requested by the user).

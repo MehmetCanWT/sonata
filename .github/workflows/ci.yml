@@ -80,6 +80,9 @@ jobs:
       - name: Run Android JVM unit tests (FOSS & GMS)
         working-directory: android
         run: ./gradlew testFossDebugUnitTest testGmsDebugUnitTest --console=plain
+      - name: Compile Android Baseline Profile and Macrobenchmark sources
+        working-directory: android
+        run: ./gradlew :baselineprofile:compileFossNonMinifiedReleaseKotlin :baselineprofile:compileFossBenchmarkReleaseKotlin :baselineprofile:compileGmsNonMinifiedReleaseKotlin :baselineprofile:compileGmsBenchmarkReleaseKotlin --console=plain
 
   android-native-arm64:
     runs-on: ubuntu-latest

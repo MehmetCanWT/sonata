@@ -32,6 +32,7 @@
 /android/.kotlin/
 /android/build/
 /android/app/build/
+/android/baselineprofile/build/
 /android/app/src/main/jniLibs/
 /android/local.properties
 
@@ -55,4 +56,3 @@
 # Local scratch & audit artifacts
 /tmp/
 /docs/security-audit-*.md
-

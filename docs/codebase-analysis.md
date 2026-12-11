@@ -1,42 +1,117 @@
-# Sonata Codebase Analysis
+# Sonata Codebase Guide
 
-Snapshot of workspace structure, modular splits across Rust and Android, resolved Faz 1–5 milestones, and open refactoring opportunities (`v1.0.7+`).
+This document is a durable map of Sonata's ownership boundaries and high-change areas. It intentionally avoids line counts, test totals, and completed phase histories because those values become stale quickly. Use current source, manifests, workflows, and `AGENTS.md` when exact status matters.
 
-## 1. File-Size and Modularity Breakdown
+## 1. Workspace Ownership
 
-The Rust workspace contains **95,747 Rust lines** across **5 crates** (`sonata-core`: 32,673 total / 31,911 src; `sonata-runtime`: 15,838 total / 14,391 src; `sonata-desktop`: 30,951; `sonata-tui`: 12,240; `sonata-android`: 4,045 total / 3,880 src), paired with **69,361 Kotlin main lines** (excluding generated UniFFI bindings) and **5,197 Kotlin test lines** under `android/`.
+Sonata is a five-crate Cargo workspace plus a native Android application and a webview frontend.
 
-Large Rust and Android monoliths have been split into single-responsibility modules:
-
-| Component | Split modules |
+| Component | Ownership |
 |---|---|
-| `sonata-core` engine & providers | `providers/ytmusic/{mod (2,909), parsers/{mod (1,263), home (509), artist (685), video_sync (517)}, browse, album, search}.rs`, `providers/spotify/{mod, embed}.rs`, `providers/hifi/{innertube (1,459), cipher, matching, cache}.rs`, `providers/servers/{mod, subsonic, jellyfin, smb, webdav}.rs`, `providers/jiosaavn.rs`, `lyrics/{mod, lrclib, providers, translate, ttml}.rs`, `motion.rs`, `player/{mod, coordinator, tasks, precache}.rs`, `scrobble.rs`, `stats.rs`, `connect.rs`, `playlists.rs` |
-| `sonata-runtime` Linux adapters | `player/{mpv, session/{mod (2,203), controls (407), quality (200), tests (691)}}.rs`, `process/{cipher, ytdlp}.rs`, `media/{mod, motion}.rs`, `auth/browser.rs`, `config.rs`, `connect.rs`, `discord.rs`, `downloads.rs`, `hyprland.rs`, `telemetry.rs`, `i18n.rs` |
-| `sonata-desktop` backend & Tauri v2 UI | `backend/{mod, library, playback, types}.rs`, `main.rs`, `ipc.rs`, `settings.rs`, `integrations/{mpris, tray}.rs`, plus `desktop-ui/` (Vite + React 19 + TypeScript + Tailwind CSS v4 + shadcn/ui) |
-| `sonata-tui` engine & UI | `app/{mod, state, playback, library}.rs`, `ui/{mod, fx, modals, now_playing, sidebar, track_list}.rs`, `theme/{mod, tui}.rs` |
-| `sonata-android` bridge | [`crates/sonata-android/src/lib.rs`](../crates/sonata-android/src/lib.rs) (3,872 lines, cancellable async UniFFI `0.29.5` Tokio bridge) + `tests/async_cancellation.rs` |
-| Android UI, playback & data | `SonataViewModel.kt` (7,983), `CategorizedSettingsSheet.kt` (3,915), `SonataStrings.kt` (3,207), `NowPlayingScreen.kt` (2,588), `SonataDesignSystem.kt` (2,321), `playback/PlaybackOrchestrator.kt`, `data/{SonataEngineGateway, SonataPreferences, DownloadManager, CanvasResolver, AudioPipelineState}.kt`, `ui/theme/{BasicTheme, LunariaPalette, SonataGlassTweaks}.kt`, `ui/screens/BasicThemeOverhaul.kt`, `ui/components/{SonataShareSheet, SonataAnimatedArtworks, SonataCards, EditPlaylistDialog, ...}.kt` |
+| [`crates/sonata-core`](../crates/sonata-core) | Portable business logic: paths, authentication, providers, lyrics, metadata and media discovery, cache, playback coordination, playlists, scrobbling, statistics, Sonata Connect protocol types, redaction, and update models. It owns no UI, subprocess, or platform runtime integration. |
+| [`crates/sonata-runtime`](../crates/sonata-runtime) | Shared Desktop/TUI adapters: `mpv` playback, stream resolution, browser cookie extraction, configuration, downloads, telemetry, i18n, Discord, Sonata Connect hosting, image processing, and motion decoding. Platform-specific behavior stays behind this layer. |
+| [`crates/sonata-tui`](../crates/sonata-tui) | Ratatui terminal shell. `app/` adapts shared runtime state; `ui/` renders terminal views and input behavior. TUI-only artwork, lyrics presentation, and modal state remain local. |
+| [`crates/sonata-desktop`](../crates/sonata-desktop) | Tauri v2 host, backend commands, desktop settings, tray, and operating-system media controls. It exposes typed IPC to [`desktop-ui`](../desktop-ui). |
+| [`desktop-ui`](../desktop-ui) | React and TypeScript webview frontend. It owns presentation state, typed command clients, and `en`/`tr`/`ru` UI catalogs, not provider or playback business logic. |
+| [`crates/sonata-android`](../crates/sonata-android) | Cancellable async UniFFI bridge over `sonata-core`. It converts portable Rust types into Kotlin-facing records and must never depend on `sonata-runtime`. |
+| [`android`](../android) | Native Jetpack Compose and Media3 client. ViewModel controllers own Android state orchestration; `PlaybackOrchestrator` owns generation-isolated playback; data modules own platform storage, local media, downloads, Canvas, and preferences. |
+| [`android/baselineprofile`](../android/baselineprofile) | Release-only Baseline Profile generator and Macrobenchmark suite. It measures startup, Home scrolling, and Search navigation on an isolated API 35 managed emulator. |
 
-Largest single files to keep an eye on for future modularization:
-- Android UI & ViewModel: [`SonataViewModel.kt`](../android/app/src/main/java/dev/sonata/android/SonataViewModel.kt) (7,983 lines), [`CategorizedSettingsSheet.kt`](../android/app/src/main/java/dev/sonata/android/ui/screens/CategorizedSettingsSheet.kt) (3,915 lines), [`SonataStrings.kt`](../android/app/src/main/java/dev/sonata/android/ui/i18n/SonataStrings.kt) (3,207 lines), [`NowPlayingScreen.kt`](../android/app/src/main/java/dev/sonata/android/NowPlayingScreen.kt) (2,588 lines), and [`SonataDesignSystem.kt`](../android/app/src/main/java/dev/sonata/android/ui/SonataDesignSystem.kt) (2,321 lines).
-- Rust core, runtime & desktop: [`crates/sonata-android/src/lib.rs`](../crates/sonata-android/src/lib.rs) (3,872 lines), [`crates/sonata-desktop/src/backend/mod.rs`](../crates/sonata-desktop/src/backend/mod.rs) (3,441 lines), [`crates/sonata-core/src/providers/ytmusic/mod.rs`](../crates/sonata-core/src/providers/ytmusic/mod.rs) (2,909 lines), [`crates/sonata-desktop/src/backend/library.rs`](../crates/sonata-desktop/src/backend/library.rs) (2,849 lines), and [`crates/sonata-runtime/src/player/session/mod.rs`](../crates/sonata-runtime/src/player/session/mod.rs) (2,203 lines).
+## 2. Dependency Direction
 
-## 2. Resolved Security, Reliability & Architecture Milestones (Faz 1–5)
+The allowed direction is:
 
-| Area | Verified implementation in codebase |
-|---|---|
-| **ADR-0001 crate boundaries** | Extracted Linux-only adapters into [`crates/sonata-runtime`](../crates/sonata-runtime); eliminated subprocess launches, `cfg!(target_os = "android")` provider branches, and global path/policy statics from [`crates/sonata-core`](../crates/sonata-core); enforced automatically by [`scripts/check_boundaries.sh`](../scripts/check_boundaries.sh). |
-| **Shared Linux `PlaybackSession` & `watch` progress** | Consolidated TUI and Desktop `mpv` orchestration into [`sonata-runtime/src/player/session/mod.rs`](../crates/sonata-runtime/src/player/session/mod.rs) (modularized in Faz 5 with `controls.rs`, `quality.rs`, and `tests.rs`), supporting gapless playback, 0–12 s crossfade ramps (bypassed in Video mode), sleep timer fade-out, and coalesced `PlaybackProgress` `watch` updates. |
-| **Cancellable async UniFFI bridge** | [`crates/sonata-android/src/lib.rs`](../crates/sonata-android/src/lib.rs) exports `#[uniffi::export(async_runtime = "tokio")]` futures with zero `Runtime::block_on`, paired with `SonataEngineGateway.kt` and `PlaybackOrchestrator.kt` generation isolation. |
-| **Consolidated providers, servers & offline downloads (Faz 1–3)** | Unified YTM parsers (split in Faz 5 into `ytmusic/parsers/{mod, home, artist, video_sync}.rs`), JioSaavn DES-ECB/320 kbps matching, `MotionMedia` discovery, self-hosted Subsonic/Jellyfin/SMB/WebDAV servers (`providers/servers/`), personal playlists (`playlists.rs`), Discord Rich Presence (`discord.rs`), and Linux offline downloads (`downloads.rs`). |
-| **Connect, Scrobbling & Listening Stats (Faz 4)** | Added Sonata Connect LAN handoff + HMAC-SHA1 6-digit PIN pairing (`sonata-core/src/connect.rs`, `sonata-runtime/src/connect.rs`), Last.fm & ListenBrainz scrobbling (`scrobble.rs`), on-device SQLite `StatsStore` (`stats.rs`, Desktop `views/stats.rs`, TUI stats modal, Android Stats UI), and Android Auto `MediaLibraryService`. |
-| **Faz 5 modularization, Flatpak & cross-platform plan** | Decomposed `ytmusic/parsers.rs`, `player/session.rs`, and `views/fullscreen.rs` (`fullscreen/{mod, ambient, lyrics, controls}.rs`) with 100% preserved exports and tests; added Flatpak packaging manifests ([`packaging/flatpak/dev.sonata.Desktop.yml`](../packaging/flatpak/dev.sonata.Desktop.yml), [`dev.sonata.Desktop.metainfo.xml`](../packaging/flatpak/dev.sonata.Desktop.metainfo.xml)) and documented the macOS/Windows `sonata-runtime` shim plan in [`docs/cross-platform.md`](cross-platform.md). |
-| **Cookie permissions, backups & redaction** | [`crates/sonata-core/src/auth/cookies.rs`](../crates/sonata-core/src/auth/cookies.rs) enforces `0o600`/`0o700` permissions; [`redaction.rs`](../crates/sonata-core/src/redaction.rs) scrubs headers/URLs; `SonataPreferences.exportBackupJson()` excludes credentials. |
-| **Android FOSS posture & APK updater** | Disabled `dependenciesInfo` in `android/app/build.gradle.kts`, omitted tracking/analytics SDKs, and scoped `REQUEST_INSTALL_PACKAGES` strictly to user-initiated GitHub Releases APK updates via `ApkUpdater.kt` + `FileProvider`. |
-| **Cross-platform test coverage** | **289 Rust unit & integration tests** plus **4 doc-tests** (**293 total**, all passing via `cargo test --offline --locked`: `sonata-core`: 148 unit + 16 integration + 4 doc-tests, `sonata-runtime`: 43 unit + 10 integration, `sonata-desktop`: 39 unit, `sonata-tui`: 21 unit, `sonata-android`: 10 unit + 2 integration) and **86 Android Kotlin tests** (**84** JVM unit tests passing across **12** suites via `./gradlew testDebugUnitTest` + **2** instrumented tests in `NativeEngineInstrumentedTest.kt`). |
+```text
+sonata-tui ---------> sonata-runtime -----> sonata-core
+sonata-desktop -----> sonata-runtime -----> sonata-core
+sonata-android ----------------------------> sonata-core
+android app --------> sonata-android through generated UniFFI bindings
+desktop-ui ---------> sonata-desktop through typed Tauri IPC
+```
 
-## 3. Current Open Maintenance & Refactoring Opportunities
+Forbidden dependencies and platform leaks are enforced by [`scripts/check_boundaries.sh`](../scripts/check_boundaries.sh). The authoritative rules remain in [`AGENTS.md`](../AGENTS.md).
 
-1. **Split remaining oversized UI & backend files**: `SonataViewModel.kt` (7,983 lines), `CategorizedSettingsSheet.kt` (3,915 lines), `sonata-android/src/lib.rs` (3,872 lines), `sonata-desktop/src/backend/mod.rs` (3,441 lines), and `ytmusic/mod.rs` (2,909 lines) are strong candidates for targeted submodule decomposition.
-2. **Execute macOS and Windows `sonata-runtime` shims**: Implement the CoreAudio/AVFoundation/Keychain/`NSWindow` and WASAPI/Credential Manager/Mica/`AppUserModelID` shims outlined in [`docs/cross-platform.md`](cross-platform.md).
-3. **Expand Android Compose UI / instrumented coverage**: Build on `NativeEngineInstrumentedTest.kt` and the `84` JVM unit tests with Compose UI behavior tests for navigation, settings search, and player sheets.
+## 3. Critical Invariants
+
+### Portable core
+
+- `sonata-core` has no UI dependencies, subprocess launches, Linux-only crates, UniFFI dependency, or provider branches based on Android target detection.
+- Workspace dependencies are declared in the root [`Cargo.toml`](../Cargo.toml) and consumed with `.workspace = true`.
+- Every Rust source module starts with a structured `//!` overview and numbered responsibility list.
+
+### Concurrency and playback
+
+- Async and UI threads must not perform unbounded blocking process, file, or SQLite work.
+- Playback side effects remain generation-isolated. Cancellation must not allow stale work to replace a newer stream or queue.
+- Desktop and TUI share `sonata_runtime::player::PlaybackSession`; clients should not recreate its recovery, upgrade, or precache policies.
+- Android keeps queue execution authority in `PlaybackOrchestrator`; ViewModel controllers project and coordinate UI state without creating a second queue.
+
+### Security
+
+- Create credential files with `0o600` and private directories with `0o700` on Unix.
+- Redact URLs, cookies, authorization headers, and tokens before logging or surfacing errors.
+- Credentialed self-hosted profiles require HTTPS unless explicit LAN HTTP opt-in passes post-DNS private-address validation.
+- Authenticated or HTTP artwork is proxied through the private backend cache. Desktop CSP must not allow generic `http:` artwork.
+
+### Cross-client behavior
+
+- Shared provider, lyrics, playback, telemetry, and protocol behavior belongs in core or runtime layers, not duplicated client code.
+- User-visible text uses typed `en`/`tr`/`ru` catalogs across Desktop, Runtime/TUI, and Android.
+- The official Discord Application ID is fixed at `1520387624861438002`.
+- External runtime JSON is serialized from typed structures.
+
+## 4. High-Change Surfaces
+
+These areas deserve small, ownership-preserving changes and focused tests:
+
+- [`crates/sonata-android/src/lib.rs`](../crates/sonata-android/src/lib.rs): UniFFI records, conversions, and exported engine operations share one large bridge surface. Preserve generated binding parity.
+- [`crates/sonata-core/src/providers/ytmusic/mod.rs`](../crates/sonata-core/src/providers/ytmusic/mod.rs): session, request, mutation, history, telemetry, and recommendation operations share one client authority.
+- [`android/app/src/main/java/dev/sonata/android/viewmodel/PlaybackQueueController.kt`](../android/app/src/main/java/dev/sonata/android/viewmodel/PlaybackQueueController.kt): queue, stream upgrade, lyrics, Canvas, crossfade, and Automix orchestration.
+- [`android/app/src/main/java/dev/sonata/android/viewmodel/LibraryAndPlaylistsController.kt`](../android/app/src/main/java/dev/sonata/android/viewmodel/LibraryAndPlaylistsController.kt): history, likes, playlists, collection navigation, and artist loading.
+- [`crates/sonata-tui/src/app/playback.rs`](../crates/sonata-tui/src/app/playback.rs) and [`library.rs`](../crates/sonata-tui/src/app/library.rs): terminal adapters for several independent domains while retaining one `App` state owner.
+- [`android/app/src/main/java/dev/sonata/android/ui/i18n/SonataStrings.kt`](../android/app/src/main/java/dev/sonata/android/ui/i18n/SonataStrings.kt): three language catalogs and their typed access surface.
+
+Large files are not defects by themselves. Extract only coherent private modules. Preserve public APIs, state ownership, cancellation, generation checks, and tests. Do not introduce one-implementation interfaces or duplicate mutable state to reduce file size.
+
+## 5. Verification Sources
+
+Run the gates in [`AGENTS.md`](../AGENTS.md) for the changed scope. The baseline Rust gate is:
+
+```sh
+./scripts/check_boundaries.sh
+cargo fmt --all -- --check
+cargo check --workspace --all-targets --message-format=short
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --offline -p sonata-core -p sonata-runtime -p sonata-desktop -p sonata-tui -p sonata-android
+```
+
+Android JVM changes require JDK 21:
+
+```sh
+cd android
+./gradlew testFossDebugUnitTest testGmsDebugUnitTest --console=plain
+```
+
+Baseline Profile and Macrobenchmark changes require device-free source compilation for both flavors:
+
+```sh
+cd android
+./gradlew :baselineprofile:compileFossNonMinifiedReleaseKotlin :baselineprofile:compileFossBenchmarkReleaseKotlin :baselineprofile:compileGmsNonMinifiedReleaseKotlin :baselineprofile:compileGmsBenchmarkReleaseKotlin --console=plain
+```
+
+Desktop frontend changes require:
+
+```sh
+cd desktop-ui
+npm run typecheck
+npm run build
+npm test
+```
+
+CI definitions in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) are the current automation source. A successful Rust check does not prove Android, Desktop runtime, packaging, emulator, or physical-device behavior.
+
+## 6. Maintenance Rules
+
+Update this guide only when ownership, dependency direction, critical invariants, primary entry points, or verification commands change. Do not add volatile line counts, test counts, temporary audit results, or speculative roadmaps.
+
+Record user-facing product changes under `## [Unreleased]` in [`CHANGELOG.md`](../CHANGELOG.md). Record architecture decisions in [`docs/adr/`](adr/) and integration contracts in [`docs/integrations.md`](integrations.md).

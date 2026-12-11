@@ -51,8 +51,8 @@
     </td>
     <td width="50%" valign="top">
 
-#### Monochrome Basic Design &amp; Crystal-Clear Liquid Glass
-- **Monochrome Basic Theme (`System`, `Light` &amp; True-Black `Dark`)** — unified across Android under a monochrome editorial **Basic** palette (`#FFFFFF` light, `#000000` true-black dark, `#FA2D48` crimson accent) and neutral crystal-clear **Liquid Glass** floating chrome, while Desktop (`sonata-desktop`) uses a clean matte obsidian Dark &amp; Light interface.
+#### Android Design Systems &amp; Crystal-Clear Liquid Glass
+- **Three Android Design Systems (`System`, `Light` &amp; True-Black `Dark`)** — choose monochrome editorial **Basic**, gothic **Crimson Reliquary**, or native **Material 3** while retaining adaptive portrait/landscape layouts and theme-specific chrome. Desktop (`sonata-desktop`) uses a matte obsidian Dark &amp; Light interface.
 - **Duotone Mood Sleeves &amp; 15 Procedural Animations** — duotone mood artwork paired with 15 looping procedural animated mood covers (*Feeling Blue*, *Heartbreak*, *Energy*, *Focus*, and more) driven by a shared frame clock.
 - **Visual Share Cards (`SonataShareSheet`)** — artwork-palette-matched preview cards tailored per Song, Album, Playlist, and Artist with one-tap **Share Link**, **Share Image**, and **Save Image** (`Pictures/Sonata`).
 - **Animated Album Covers (Canvas) &amp; Word-Synced Lyrics** — Apple Music HLS / Tidal / Community Canvas motion covers plus multi-provider word-synced &amp; dual-voice karaoke lyrics (`lrc.red` TTML, BetterLyrics, LyricsPlus, LRCLIB, KuGou, NetEase, QQ Music, YTM, Genius) with live translation, romanization, and per-track timing offsets.
@@ -144,7 +144,7 @@
 |---|---|
 | `crates/sonata-core` | Portable Rust engine (auth, Hi-Fi cipher &amp; stream resolution, YTM/Spotify/JioSaavn providers, multi-provider TTML/YRC/KRC/LRCLIB lyrics, SQLite WAL cache, motion media discovery, redaction, updater) |
 | `crates/sonata-runtime` | Shared desktop/TUI runtime adapter (Linux, macOS, Windows) (`mpv` IPC, `PlaybackSession`, browser cookie extraction, `yt-dlp` fast-start/recovery, `ffmpeg` motion decoding, `en`/`tr`/`ru` i18n, XDG TOML config, Hyprland IPC) |
-| `crates/sonata-android` + `android/` | Cancellable async UniFFI Rust bridge (`libsonata_android.so`) + Jetpack Compose / Media3 ExoPlayer Android app (monochrome `Basic` theme across `System`, `Light` &amp; true-black `Dark`, neutral Liquid Glass, `en`/`tr`/`ru` i18n, YTM playlist/cover editor, Android Auto, Sonata Connect, Discord RPC, Scrobbling &amp; Stats, Share Sheet, Widget, in-app APK updater) |
+| `crates/sonata-android` + `android/` | Cancellable async UniFFI Rust bridge (`libsonata_android.so`) + Jetpack Compose / Media3 ExoPlayer Android app (`Basic`, `Crimson Reliquary`, and `Material 3` design systems across `System`, `Light`, and true-black `Dark`, `en`/`tr`/`ru` i18n, YTM playlist/cover editor, Android Auto, Sonata Connect, Discord RPC, Scrobbling &amp; Stats, Share Sheet, Widget, in-app APK updater) + release Baseline Profile and Macrobenchmark module |
 | `crates/sonata-desktop` + `desktop-ui/` | Cross-platform Tauri v2 desktop client (Linux, macOS, Windows) with React + Tailwind CSS v4 + shadcn/ui matte obsidian UI, MPRIS2 / `souvlaki` media controls &amp; system tray |
 | `crates/sonata-tui` | Ratatui terminal client (Linux &amp; macOS) with Kitty/Ghostty/WezTerm/iTerm2/Sixel/Halfblock artwork, `tachyonfx` transitions &amp; 60 FPS synced lyrics |
 
@@ -167,7 +167,7 @@ cd android && ./gradlew :app:assembleRelease --console=plain
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --offline -p sonata-core -p sonata-runtime -p sonata-desktop -p sonata-tui -p sonata-android
-cd android && ./gradlew testDebugUnitTest --console=plain
+cd android && ./gradlew testFossDebugUnitTest testGmsDebugUnitTest --console=plain
 ```
 
 </details>
