@@ -62,8 +62,6 @@ pub(crate) fn trim_allocator_heap() {}
 use tauri::AppHandle;
 
 #[cfg(not(target_os = "linux"))]
-use crate::backend::BackendHandle;
-#[cfg(not(target_os = "linux"))]
 use crate::integrations::tray::{clear_tray_sink, register_tray_sink, TrayState};
 #[cfg(not(target_os = "linux"))]
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};

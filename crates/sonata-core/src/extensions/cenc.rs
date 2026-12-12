@@ -57,11 +57,11 @@ impl Aes128 {
     fn encrypt_block(&self, block: &[u8; 16]) -> [u8; 16] {
         let mut s = *block;
         add_round_key(&mut s, &self.round_keys[0]);
-        for r in 1..10 {
+        for round_key in &self.round_keys[1..10] {
             sub_bytes(&mut s);
             shift_rows(&mut s);
             mix_columns(&mut s);
-            add_round_key(&mut s, &self.round_keys[r]);
+            add_round_key(&mut s, round_key);
         }
         sub_bytes(&mut s);
         shift_rows(&mut s);
