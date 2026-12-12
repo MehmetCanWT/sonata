@@ -13,8 +13,8 @@ android {
     compileSdk = 35
     ndkVersion = "27.2.12479018"
 
-    val appVersionName = (project.findProperty("sonataVersion") as String?)?.trim().takeIf { !it.isNullOrEmpty() } ?: "1.1.5"
-    val appVersionCode = (project.findProperty("sonataVersionCode") as String?)?.toIntOrNull() ?: 10105
+    val appVersionName = (project.findProperty("sonataVersion") as String?)?.trim().takeIf { !it.isNullOrEmpty() } ?: "1.1.6"
+    val appVersionCode = (project.findProperty("sonataVersionCode") as String?)?.toIntOrNull() ?: 10106
 
     defaultConfig {
         applicationId = "dev.sonata.android"
@@ -122,6 +122,8 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = false
+            // Boa is linked into libsonata_android. cargo-ndk also copies its standalone library.
+            excludes += "**/libboa_engine-*.so"
         }
         resources {
             excludes += setOf(
@@ -178,6 +180,8 @@ dependencies {
     implementation(composeBom)
 
     implementation("androidx.core:core-ktx:1.16.0")
+    implementation("androidx.browser:browser:1.8.0")
+    implementation("androidx.webkit:webkit:1.12.1")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")

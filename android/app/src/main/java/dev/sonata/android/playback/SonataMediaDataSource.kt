@@ -232,6 +232,51 @@ internal object MediaPipelineStore {
         runCatching { active.removeResource(cacheKey) }
     }
 
+    /**
+     * Pre-warms Media3's shared [SimpleCache] for [url] under [cacheKey] so the next track
+     * (or replayed FLAC track) starts immediately from disk without waiting on upstream gateways.
+     */
+    @OptIn(UnstableApi::class)
+    fun prewarmStreamCache(
+        context: Context,
+        url: String,
+        cacheKey: String,
+        headers: Map<String, String> = emptyMap(),
+        maxBytes: Long = 16L * 1024L * 1024L,
+    ) {
+        if (!url.startsWith("http", ignoreCase = true) || cacheKey.isBlank()) return
+        runCatching {
+            val cache = getOrCreateCache(context)
+            val alreadyCached = cache.getCachedBytes(cacheKey, 0L, maxBytes)
+            if (alreadyCached >= 256L * 1024L) return
+            val httpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(30_000)
+                .setAllowCrossProtocolRedirects(true)
+            if (headers.isNotEmpty()) {
+                httpFactory.setDefaultRequestProperties(headers)
+            }
+            val cacheDataSource = androidx.media3.datasource.cache.CacheDataSource.Factory()
+                .setCache(cache)
+                .setUpstreamDataSourceFactory(httpFactory)
+                .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                .createDataSource()
+            val spec = androidx.media3.datasource.DataSpec.Builder()
+                .setUri(android.net.Uri.parse(url))
+                .setKey(cacheKey)
+                .setPosition(0L)
+                .setLength(maxBytes)
+                .build()
+            val writer = androidx.media3.datasource.cache.CacheWriter(
+                cacheDataSource,
+                spec,
+                ByteArray(64 * 1024),
+                null,
+            )
+            writer.cache()
+        }
+    }
+
     fun clearMediaCache(context: Context) {
         val active = sharedCache
         if (active != null) {

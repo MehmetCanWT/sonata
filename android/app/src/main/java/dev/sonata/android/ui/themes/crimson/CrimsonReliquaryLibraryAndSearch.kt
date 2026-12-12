@@ -679,7 +679,10 @@ internal fun CrimsonSearchScreen(
             listOf(primarySegmentLabel, strings.libraryHeading, strings.playlists)
         }
     }
-    val activeKey = if (hasEnabledServers) {
+    val isExtensionSearchActive = !searchState.selectedExtensionProviderId.isNullOrBlank()
+    val activeKey = if (isExtensionSearchActive) {
+        "YOUTUBE"
+    } else if (hasEnabledServers) {
         when (selectedSegment) {
             0 -> "YOUTUBE"
             1 -> "SERVERS"
@@ -814,36 +817,38 @@ internal fun CrimsonSearchScreen(
                 }
             }
         } else {
-            item(key = "crimson_search_segs", contentType = "segments") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    segments.forEachIndexed { idx, label ->
-                        val selected = idx == selectedSegment
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(CircleShape)
-                                .background(if (selected) tokens.petalLavender else tokens.eclipseCard)
-                                .border(
-                                    0.75.dp,
-                                    if (selected) tokens.petalLavender else tokens.cardStroke,
-                                    CircleShape,
+            if (!isExtensionSearchActive) {
+                item(key = "crimson_search_segs", contentType = "segments") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        segments.forEachIndexed { idx, label ->
+                            val selected = idx == selectedSegment
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(CircleShape)
+                                    .background(if (selected) tokens.petalLavender else tokens.eclipseCard)
+                                    .border(
+                                        0.75.dp,
+                                        if (selected) tokens.petalLavender else tokens.cardStroke,
+                                        CircleShape,
+                                    )
+                                    .clickable { selectedSegment = idx }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) Color.White else tokens.onSurfaceSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                                .clickable { selectedSegment = idx }
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (selected) Color.White else tokens.onSurfaceSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            }
                         }
                     }
                 }
@@ -864,6 +869,19 @@ internal fun CrimsonSearchScreen(
 
             when (activeKey) {
                 "YOUTUBE" -> {
+                    if (isExtensionSearchActive && !searchState.loading && searchState.tracks.isEmpty()) {
+                        item(key = "crimson_ext_empty") {
+                            Text(
+                                text = searchState.extensionSearchError?.takeIf { it.isNotBlank() }
+                                    ?: strings.songsFoundCount(0),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = tokens.onSurfaceSecondary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = PAGE_GUTTER, vertical = 20.dp),
+                            )
+                        }
+                    }
                     itemsIndexed(
                         items = searchState.tracks,
                         key = { idx, tr -> "cyt_${idx}_${tr.id}" },

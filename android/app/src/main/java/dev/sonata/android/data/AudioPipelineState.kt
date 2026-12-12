@@ -352,6 +352,55 @@ fun mergeStreamBadgeWithMeasurement(
 }
 
 /**
+ * Formats a concise, user-facing quality pill label such as `FLAC · Qobuz`, `FLAC · Tidal`,
+ * `OPUS · YT Music`, or `AAC · YT Music` without verbose bitrate / kHz / bit-depth noise.
+ */
+fun formatCompactQualityBadge(rawBadge: String, fallbackBaseBadge: String = ""): String {
+    val trimmed = rawBadge.trim()
+    if (trimmed.isBlank()) return ""
+    val combined = if (fallbackBaseBadge.isNotBlank()) "$fallbackBaseBadge · $trimmed" else trimmed
+    val lower = combined.lowercase(Locale.ROOT)
+
+    val isOffline = lower.contains("offline")
+    val provider = when {
+        lower.contains("qobuz") -> "Qobuz"
+        lower.contains("tidal") -> "Tidal"
+        lower.contains("amazon") -> "Amazon"
+        lower.contains("deezer") -> "Deezer"
+        lower.contains("apple") -> "Apple"
+        lower.contains("soundcloud") -> "SoundCloud"
+        lower.contains("beatport") -> "Beatport"
+        lower.contains("jiosaavn") -> "JioSaavn"
+        lower.contains("local") -> "Local"
+        lower.contains("ext ·") -> {
+            trimmed.split('·').map { it.trim() }.getOrNull(1)?.removeSuffix(" Music")?.removeSuffix(" Web")
+        }
+        else -> null
+    }
+
+    val format = when {
+        lower.contains("flac") || lower.contains("hi-res") || lower.contains("hires") || lower.contains("24-bit") -> "FLAC"
+        lower.contains("alac") -> "ALAC"
+        lower.contains("lossless") -> "Lossless"
+        lower.contains("atmos") -> "Atmos"
+        lower.contains("opus") -> "OPUS"
+        lower.contains("aac") || lower.contains("m4a") -> "AAC"
+        lower.contains("mp3") -> "MP3"
+        lower.contains("vorbis") || lower.contains("ogg") -> "OGG"
+        lower.contains("wav") || lower.contains("pcm") -> "WAV"
+        else -> return trimmed
+    }
+
+    val effectiveProvider = provider ?: if (format == "OPUS" || format == "AAC") "YT Music" else null
+    val parts = buildList {
+        if (isOffline) add("Offline")
+        add(format)
+        if (!effectiveProvider.isNullOrBlank()) add(effectiveProvider)
+    }
+    return parts.joinToString(" · ")
+}
+
+/**
  * Process-wide reactive bus connecting Media3 `AnalyticsListener` format callbacks in
  * `PlaybackService` with Jetpack Compose UI observers.
  */

@@ -378,6 +378,15 @@ data class PlayerStrings(
     val alreadyDownloadedShort: String,
     val downloadingNamed: (String) -> String,
     val downloadFailedStreamUnavailable: String,
+    val extensionVerificationTitle: String,
+    val extensionOpenBrowser: String,
+    val extensionUseInApp: String,
+    val extensionVerificationDescription: String,
+    val extensionGrantPlaceholder: String,
+    val extensionApplyGrant: String,
+    val extensionSessionVerified: String,
+    val extensionVerificationFailed: String,
+
     val downloadFailedShort: String,
     val downloadFailedNamed: (String) -> String,
     val downloadedNamed: (String) -> String,
@@ -514,6 +523,10 @@ data class SettingsStrings(
     val footerQualitySources: String,
     val includeJioSaavnDownloads: String,
     val includeJioSaavnDownloadsDesc: String,
+    val includeExtensionsDownloads: String,
+    val includeExtensionsDownloadsDesc: String,
+    val autoDownloadPlayedFlac: String,
+    val autoDownloadPlayedFlacDesc: String,
     val wifiOnlyDownloads: String,
     val wifiOnlyDownloadsDesc: String,
     val autoDownloadLiked: String,
@@ -1801,6 +1814,15 @@ data class SonataStrings(
     val alreadyDownloadedShort: String get() = player.alreadyDownloadedShort
     val downloadingNamed: (String) -> String get() = player.downloadingNamed
     val downloadFailedStreamUnavailable: String get() = player.downloadFailedStreamUnavailable
+    val extensionVerificationTitle: String get() = player.extensionVerificationTitle
+    val extensionOpenBrowser: String get() = player.extensionOpenBrowser
+    val extensionUseInApp: String get() = player.extensionUseInApp
+    val extensionVerificationDescription: String get() = player.extensionVerificationDescription
+    val extensionGrantPlaceholder: String get() = player.extensionGrantPlaceholder
+    val extensionApplyGrant: String get() = player.extensionApplyGrant
+    val extensionSessionVerified: String get() = player.extensionSessionVerified
+    val extensionVerificationFailed: String get() = player.extensionVerificationFailed
+
     val downloadFailedShort: String get() = player.downloadFailedShort
     val downloadFailedNamed: (String) -> String get() = player.downloadFailedNamed
     val downloadedNamed: (String) -> String get() = player.downloadedNamed
@@ -1948,6 +1970,10 @@ data class SonataStrings(
     val footerQualitySources: String get() = settings.footerQualitySources
     val includeJioSaavnDownloads: String get() = settings.includeJioSaavnDownloads
     val includeJioSaavnDownloadsDesc: String get() = settings.includeJioSaavnDownloadsDesc
+    val includeExtensionsDownloads: String get() = settings.includeExtensionsDownloads
+    val includeExtensionsDownloadsDesc: String get() = settings.includeExtensionsDownloadsDesc
+    val autoDownloadPlayedFlac: String get() = settings.autoDownloadPlayedFlac
+    val autoDownloadPlayedFlacDesc: String get() = settings.autoDownloadPlayedFlacDesc
     val wifiOnlyDownloads: String get() = settings.wifiOnlyDownloads
     val wifiOnlyDownloadsDesc: String get() = settings.wifiOnlyDownloadsDesc
     val autoDownloadLiked: String get() = settings.autoDownloadLiked
@@ -2636,6 +2662,14 @@ val EnglishSonataStrings = SonataStrings(
         alreadyDownloadedShort = "Already downloaded",
         downloadingNamed = { title -> "Downloading $title..." },
         downloadFailedStreamUnavailable = "Download failed: stream unavailable",
+        extensionVerificationTitle = "Verify extension",
+        extensionOpenBrowser = "Browser",
+        extensionUseInApp = "Continue in app",
+        extensionVerificationDescription = "Complete verification to restore streaming and downloads",
+        extensionGrantPlaceholder = "Paste grant or callback URL",
+        extensionApplyGrant = "Apply",
+        extensionSessionVerified = "Extension session verified",
+        extensionVerificationFailed = "Extension verification failed. Please try again.",
         downloadFailedShort = "Download failed",
         downloadFailedNamed = { msg -> "Download failed: $msg" },
         downloadedNamed = { title -> "Downloaded $title" },
@@ -2771,6 +2805,10 @@ val EnglishSonataStrings = SonataStrings(
         footerQualitySources = "Average song size assumes a ~3.5 minute track. Enabling Include JioSaavn lets offline downloads pick 320 kbps AAC when higher than YouTube Music.",
         includeJioSaavnDownloads = "Include JioSaavn",
         includeJioSaavnDownloadsDesc = "Search JioSaavn 320 kbps AAC when resolving highest-quality downloads",
+        includeExtensionsDownloads = "Include Extensions in Downloads",
+        includeExtensionsDownloadsDesc = "Use enabled stream extensions (e.g. Lossless FLAC) when downloading tracks",
+        autoDownloadPlayedFlac = "Auto-Download Played FLAC Tracks",
+        autoDownloadPlayedFlacDesc = "Save every played Lossless/FLAC track offline automatically (still cached on disk when off)",
         wifiOnlyDownloads = "Download over Wi-Fi only",
         wifiOnlyDownloadsDesc = "Avoid mobile data usage for offline tracks",
         autoDownloadLiked = "Auto-download liked songs",
@@ -2891,7 +2929,7 @@ val EnglishSonataStrings = SonataStrings(
         qualityHighDetail = "High (256–320 kbps)",
         qualityMediumDetail = "Medium (128 kbps)",
         qualityLowDetail = "Data Saver (64 kbps)",
-        qualityLosslessDesc = "Highest bitrate stream available",
+        qualityLosslessDesc = "Highest bitrate stream available (with extension support)",
         qualityHighDesc = "Best balance of fidelity and fast startup",
         qualityMediumDesc = "Standard streaming bitrate",
         qualityLowDesc = "Minimal mobile data usage",
@@ -3460,6 +3498,14 @@ val TurkishSonataStrings = SonataStrings(
         alreadyDownloadedShort = "Zaten indirildi",
         downloadingNamed = { title -> "$title indiriliyor..." },
         downloadFailedStreamUnavailable = "İndirme başarısız: akış bulunamadı",
+        extensionVerificationTitle = "Eklentiyi doğrula",
+        extensionOpenBrowser = "Tarayıcı",
+        extensionUseInApp = "Uygulamada devam et",
+        extensionVerificationDescription = "Oynatma ve indirmeyi sürdürmek için doğrulamayı tamamlayın",
+        extensionGrantPlaceholder = "Grant veya geri dönüş bağlantısını yapıştırın",
+        extensionApplyGrant = "Uygula",
+        extensionSessionVerified = "Eklenti oturumu doğrulandı",
+        extensionVerificationFailed = "Eklenti doğrulaması başarısız. Lütfen tekrar deneyin.",
         downloadFailedShort = "İndirme başarısız",
         downloadFailedNamed = { msg -> "İndirme başarısız: $msg" },
         downloadedNamed = { title -> "$title indirildi" },
@@ -3595,6 +3641,10 @@ val TurkishSonataStrings = SonataStrings(
         footerQualitySources = "Ortalama boyut ~3,5 dakikalık parça varsayar. JioSaavn Dahil Et açıldığında indirmelerde uygunsa 320 kbps AAC seçilir.",
         includeJioSaavnDownloads = "JioSaavn Dahil Et",
         includeJioSaavnDownloadsDesc = "En yüksek kaliteli indirmelerde JioSaavn 320 kbps AAC ara",
+        includeExtensionsDownloads = "İndirmelere Eklentileri Dahil Et",
+        includeExtensionsDownloadsDesc = "Şarkı indirirken açık stream eklentilerini (Lossless FLAC vb.) kullan",
+        autoDownloadPlayedFlac = "Çalınan FLAC Parçaları Otomatik İndir",
+        autoDownloadPlayedFlacDesc = "Kayıpsız/FLAC çalan her parçayı kalıcı indirir (kapalıysa da önbelleğe alınır)",
         wifiOnlyDownloads = "Yalnızca Wi-Fi ile indir",
         wifiOnlyDownloadsDesc = "Çevrimdışı parçalar için mobil veri kullanımını önle",
         autoDownloadLiked = "Beğenilenleri otomatik indir",
@@ -3715,7 +3765,7 @@ val TurkishSonataStrings = SonataStrings(
         qualityHighDetail = "Yüksek (256–320 kbps)",
         qualityMediumDetail = "Orta (128 kbps)",
         qualityLowDetail = "Veri Tasarrufu (64 kbps)",
-        qualityLosslessDesc = "Kullanılabilir en yüksek bit hızlı akış",
+        qualityLosslessDesc = "Kullanılabilir en yüksek bit hızlı akış (eklenti desteği ile)",
         qualityHighDesc = "Kalite ve hızlı başlangıç arasında en iyi denge",
         qualityMediumDesc = "Standart yayın bit hızı",
         qualityLowDesc = "En düşük mobil veri tüketimi",
@@ -4337,6 +4387,14 @@ val RussianSonataStrings = SonataStrings(
         alreadyDownloadedShort = "Уже скачано",
         downloadingNamed = { title -> "Загрузка: $title..." },
         downloadFailedStreamUnavailable = "Ошибка загрузки: поток недоступен",
+        extensionVerificationTitle = "Подтверждение расширения",
+        extensionOpenBrowser = "Браузер",
+        extensionUseInApp = "Продолжить в приложении",
+        extensionVerificationDescription = "Пройдите проверку для воспроизведения и загрузок",
+        extensionGrantPlaceholder = "Вставьте grant или URL обратного вызова",
+        extensionApplyGrant = "Применить",
+        extensionSessionVerified = "Сессия расширения подтверждена",
+        extensionVerificationFailed = "Проверка расширения не удалась. Попробуйте снова.",
         downloadFailedShort = "Ошибка загрузки",
         downloadFailedNamed = { msg -> "Ошибка загрузки: $msg" },
         downloadedNamed = { title -> "Скачано: $title" },
@@ -4472,6 +4530,10 @@ val RussianSonataStrings = SonataStrings(
         footerQualitySources = "Средний размер рассчитан для ~3,5 мин трека. При включении JioSaavn загрузки выбирают 320 kbps AAC, если доступно.",
         includeJioSaavnDownloads = "Включить JioSaavn",
         includeJioSaavnDownloadsDesc = "Искать 320 kbps AAC в JioSaavn для наивысшего качества",
+        includeExtensionsDownloads = "Включить расширения в загрузки",
+        includeExtensionsDownloadsDesc = "Использовать активные потоковые расширения (Lossless FLAC) при загрузке",
+        autoDownloadPlayedFlac = "Автозагрузка проигрываемых FLAC",
+        autoDownloadPlayedFlacDesc = "Автоматически сохранять каждый Lossless/FLAC трек офлайн (кешируется даже при выкл.)",
         wifiOnlyDownloads = "Загрузка только по Wi-Fi",
         wifiOnlyDownloadsDesc = "Не расходовать мобильный трафик при скачивании",
         autoDownloadLiked = "Автозагрузка лайков",
@@ -4592,7 +4654,7 @@ val RussianSonataStrings = SonataStrings(
         qualityHighDetail = "Высокое (256–320 kbps)",
         qualityMediumDetail = "Среднее (128 kbps)",
         qualityLowDetail = "Экономия данных (64 kbps)",
-        qualityLosslessDesc = "Поток с наивысшим доступным битрейтом",
+        qualityLosslessDesc = "Поток с наивысшим доступным битрейтом (с поддержкой расширений)",
         qualityHighDesc = "Лучший баланс качества и скорости запуска",
         qualityMediumDesc = "Стандартный битрейт потока",
         qualityLowDesc = "Минимальный расход мобильного трафика",

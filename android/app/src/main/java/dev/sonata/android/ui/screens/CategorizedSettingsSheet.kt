@@ -91,6 +91,8 @@ import dev.sonata.android.ui.screens.settings.ConnectCategoryContent
 import dev.sonata.android.ui.screens.settings.ContentPreferencesCategoryContent
 import dev.sonata.android.ui.screens.settings.DiscordCategoryContent
 import dev.sonata.android.ui.screens.settings.DownloadsCategoryContent
+import dev.sonata.android.ui.screens.settings.ExtensionsCategoryContent
+import dev.sonata.android.ui.screens.settings.extensionsStrings
 import dev.sonata.android.ui.screens.settings.MiscellaneousCategoryContent
 import dev.sonata.android.ui.screens.settings.PerformanceCategoryContent
 import dev.sonata.android.ui.screens.settings.PlaybackCategoryContent
@@ -156,6 +158,7 @@ enum class SettingsCategory(
     APPEARANCE(SonataIcons.Sparkles),
     PLAYBACK(SonataIcons.Play),
     SOURCES(SonataIcons.Folder),
+    EXTENSIONS(SonataIcons.Sparkles),
     DOWNLOADS(SonataIcons.Download),
     INTEGRATIONS(SonataIcons.Wifi),
     DATA_UPDATES(SonataIcons.Settings),
@@ -235,6 +238,8 @@ fun SonataSettingsScreen(
     onDeleteAutomixModels: () -> Unit = {},
     onOpenEqualizerStudio: () -> Unit = {},
     onOpenWatchSync: (() -> Unit)? = null,
+    extensionGateway: dev.sonata.android.data.SonataEngineGateway? = null,
+    onExtensionVerificationRequested: (String, String) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val strings = LocalSonataStrings.current
@@ -491,6 +496,7 @@ fun SonataSettingsScreen(
                                         SettingsCategory.APPEARANCE,
                                         SettingsCategory.PLAYBACK,
                                         SettingsCategory.SOURCES,
+                                        SettingsCategory.EXTENSIONS,
                                         SettingsCategory.DOWNLOADS,
                                         SettingsCategory.INTEGRATIONS,
                                         SettingsCategory.DATA_UPDATES,
@@ -505,6 +511,7 @@ fun SonataSettingsScreen(
                                                 SettingsCategory.APPEARANCE -> appLanguageLabel(settings.appLanguage, strings)
                                                 SettingsCategory.PLAYBACK -> audioQualityShortLabel(settings.audioQuality, strings)
                                                 SettingsCategory.SOURCES -> sourcesValue
+                                                SettingsCategory.EXTENSIONS -> null
                                                 SettingsCategory.DOWNLOADS -> formatStorageBytes(downloadStorageStats.downloadedBytes)
                                                 SettingsCategory.INTEGRATIONS -> integrationsValue
                                                 SettingsCategory.DATA_UPDATES ->
@@ -1193,6 +1200,18 @@ fun SonataSettingsScreen(
                                             onToggleLocalMusicFolder = onToggleLocalMusicFolder,
                                             onAddLocalMusicFolder = onAddLocalMusicFolder,
                                             onClearLocalMusicFolders = onClearLocalMusicFolders,
+                                        )
+                                    }
+
+                                    SettingsCategory.EXTENSIONS -> {
+                                        ExtensionsCategoryContent(
+                                            gateway = extensionGateway,
+                                            onVerificationRequested = onExtensionVerificationRequested,
+                                            appLanguage = settings.appLanguage,
+                                            cardBg = cardBg,
+                                            dividerColor = dividerColor,
+                                            primaryText = primaryText,
+                                            secondaryText = secondaryText,
                                         )
                                     }
 

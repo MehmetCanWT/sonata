@@ -60,10 +60,11 @@ pub enum SettingsRow {
     ConnectName = 37,
     BrowserSession = 38,
     VersionUpdates = 39,
+    Extensions = 40,
 }
 
 impl SettingsRow {
-    pub const COUNT: usize = 40;
+    pub const COUNT: usize = 41;
 
     pub const fn from_index(idx: usize) -> Option<Self> {
         match idx {
@@ -107,6 +108,7 @@ impl SettingsRow {
             37 => Some(Self::ConnectName),
             38 => Some(Self::BrowserSession),
             39 => Some(Self::VersionUpdates),
+            40 => Some(Self::Extensions),
             _ => None,
         }
     }
@@ -608,6 +610,18 @@ pub(crate) fn build_settings_entries(app: &App) -> Vec<SettingEntry> {
             label: s.tui_version_updates,
             description: s.tui_version_updates_desc,
             value: SettingValueKind::UpdateBadge(update_label, has_update),
+            adjustable: true,
+        },
+        SettingEntry {
+            section: None,
+            label: "Extensions",
+            description: "Manage installed extensions (Metadata, Stream, Lyrics roles)",
+            value: SettingValueKind::Text(format!(
+                "{} installed",
+                app.resolver
+                    .extension_manager()
+                    .map_or(0, |m| m.snapshot().installed.len())
+            )),
             adjustable: true,
         },
     ]

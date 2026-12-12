@@ -3113,3 +3113,163 @@ async fn non_finite_mpv_metrics_and_seeks_do_not_poison_playback() {
 
     session.handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn restore_queue_remains_paused_and_resumes_at_saved_position_on_play() {
+    let driver = Arc::new(RecordingDriver::default());
+    let source = Arc::new(StaticSource {
+        stream: ResolvedStream {
+            url: "https://audio.example/restored.opus".to_string(),
+            badge: "OPUS 160".to_string(),
+            headers: Vec::new(),
+        },
+    });
+    let (mpv_tx, mpv_rx) = mpsc::channel(16);
+    let mut cfg = fast_test_config();
+    cfg.initial_shuffle = true;
+    cfg.initial_repeat = RepeatMode::All;
+    let mut session = PlaybackSession::spawn(
+        cfg,
+        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
+        source,
+        mpv_rx,
+    );
+
+    let tracks = vec![
+        make_track("rest-1", 180),
+        make_track("rest-2", 240),
+        make_track("rest-3", 210),
+    ];
+    session
+        .handle
+        .send(SessionCommand::RestoreQueue {
+            tracks: tracks.clone(),
+            current_index: Some(1),
+            history: vec![0],
+            position_secs: 74.5,
+            stream_badge: "OPUS 160".to_string(),
+        })
+        .await
+        .unwrap();
+
+    recv_event_matching(&mut session.events, |e| {
+        matches!(
+            e,
+            SessionEvent::SessionRestored {
+                current_index: Some(1),
+                ..
+            }
+        )
+    })
+    .await;
+
+    // Restoring a cold session must not resolve or start playing automatically.
+    assert!(!driver
+        .calls()
+        .iter()
+        .any(|c| matches!(c, TestDriverCall::Load(_) | TestDriverCall::LoadAt(_, _))));
+    let progress = session.handle.progress();
+    assert!(progress.paused);
+    assert!((progress.position_secs - 74.5).abs() < 1e-6);
+
+    // Seeking while cold-restored updates the pending resume position.
+    session
+        .handle
+        .send(SessionCommand::SeekAbsolute(95.0))
+        .await
+        .unwrap();
+    recv_event_matching(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::Seeked { position_secs, .. } if (*position_secs - 95.0).abs() < 1e-6),
+    )
+    .await;
+
+    let snap = session
+        .handle
+        .snapshot_persistence()
+        .await
+        .expect("restored session should snapshot cleanly");
+    assert_eq!(snap.current_index, Some(1));
+    assert_eq!(snap.history, vec![0]);
+    assert!((snap.position_secs - 95.0).abs() < 1e-6);
+
+    // Pressing play starts track 1 at 95.0s and advances cleanly to track 2 (rest-3).
+    session
+        .handle
+        .send(SessionCommand::SetPaused(false))
+        .await
+        .unwrap();
+    recv_event_matching(&mut session.events, |e| {
+        matches!(
+            e,
+            SessionEvent::StreamLoaded { track_id, resume_at, .. }
+                if track_id == "rest-2" && (*resume_at - 95.0).abs() < 1e-6
+        )
+    })
+    .await;
+    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(driver
+        .calls()
+        .iter()
+        .any(|c| matches!(c, TestDriverCall::LoadAt(u, pos) if u.contains("restored.opus") && (*pos - 95.0).abs() < 1e-6)));
+
+    driver.clear_calls();
+    session.handle.send(SessionCommand::Next).await.unwrap();
+    recv_event_matching(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::StreamLoaded { track_id, resume_at, .. } if track_id == "rest-3" && *resume_at < 0.05),
+    )
+    .await;
+    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let snap_next = session.handle.snapshot_persistence().await.unwrap();
+    assert_eq!(snap_next.current_index, Some(2));
+    assert_eq!(snap_next.history, vec![0, 1]);
+
+    session.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn restore_position_is_cleared_if_user_skips_before_resuming() {
+    let driver = Arc::new(RecordingDriver::default());
+    let source = Arc::new(StaticSource {
+        stream: ResolvedStream {
+            url: "https://audio.example/skip.opus".to_string(),
+            badge: "OPUS".to_string(),
+            headers: Vec::new(),
+        },
+    });
+    let (_mpv_tx, mpv_rx) = mpsc::channel(16);
+    let mut session = PlaybackSession::spawn(
+        fast_test_config(),
+        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
+        source,
+        mpv_rx,
+    );
+
+    session
+        .handle
+        .send(SessionCommand::RestoreQueue {
+            tracks: vec![make_track("skip-1", 180), make_track("skip-2", 200)],
+            current_index: Some(0),
+            history: Vec::new(),
+            position_secs: 60.0,
+            stream_badge: "OPUS".to_string(),
+        })
+        .await
+        .unwrap();
+    recv_event_matching(&mut session.events, |e| {
+        matches!(e, SessionEvent::SessionRestored { .. })
+    })
+    .await;
+
+    session.handle.send(SessionCommand::Next).await.unwrap();
+    recv_event_matching(
+        &mut session.events,
+        |e| matches!(e, SessionEvent::StreamLoaded { track_id, resume_at, .. } if track_id == "skip-2" && *resume_at < 0.05),
+    )
+    .await;
+
+    session.handle.shutdown().await;
+}

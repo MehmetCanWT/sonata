@@ -31,6 +31,16 @@ fun isPersonalTrackId(id: String): Boolean {
     return PERSONAL_TRACK_ID_PREFIXES.any { normalized.startsWith(it) }
 }
 
+/** Returns `true` when [id] originates from a user-installed extension (`ext:*`). */
+fun isExtensionTrackId(id: String?): Boolean {
+    val normalized = id?.trim()?.lowercase(Locale.ROOT) ?: return false
+    return normalized.startsWith("ext:")
+}
+
+/** Returns `true` when [id] is allowed in Personal / Local Only Mode (personal sources or user extensions). */
+fun isAllowedInPersonalMode(id: String?): Boolean =
+    id != null && (isPersonalTrackId(id) || isExtensionTrackId(id))
+
 /**
  * Returns `true` when [id] identifies a local MediaStore track or album (`local:*`).
  */

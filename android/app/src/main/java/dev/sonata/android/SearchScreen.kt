@@ -192,8 +192,11 @@ internal fun SearchTabContent(
             listOf(primarySegmentLabel, strings.libraryHeading, strings.playlists)
         }
     }
-    val activeSegmentKey = remember(selectedSegment, hasEnabledServers) {
-        if (hasEnabledServers) {
+    val isExtensionSearchActive = !searchState.selectedExtensionProviderId.isNullOrBlank()
+    val activeSegmentKey = remember(selectedSegment, hasEnabledServers, isExtensionSearchActive) {
+        if (isExtensionSearchActive) {
+            "YOUTUBE"
+        } else if (hasEnabledServers) {
             when (selectedSegment) {
                 0 -> "YOUTUBE"
                 1 -> "SERVERS"
@@ -450,18 +453,20 @@ internal fun SearchTabContent(
             }
         } else {
             // Active Query Results Mode
-            item(key = "search_segmented_control") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = PAGE_GUTTER, vertical = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    PillSegmentedControl(
-                        options = segments,
-                        selectedIndex = selectedSegment,
-                        onSelect = { selectedSegment = it },
-                    )
+            if (!isExtensionSearchActive) {
+                item(key = "search_segmented_control") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = PAGE_GUTTER, vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PillSegmentedControl(
+                            options = segments,
+                            selectedIndex = selectedSegment,
+                            onSelect = { selectedSegment = it },
+                        )
+                    }
                 }
             }
 
@@ -501,6 +506,16 @@ internal fun SearchTabContent(
                                     onLongClick = { bounds -> onTrackLongClick(track, bounds) },
                                 )
                             }
+                        }
+                    } else if (isExtensionSearchActive && !searchState.loading) {
+                        item(key = "ext_search_empty") {
+                            Text(
+                                text = searchState.extensionSearchError?.takeIf { it.isNotBlank() }
+                                    ?: strings.songsFoundCount(0),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 20.dp),
+                            )
                         }
                     }
                 }

@@ -38,6 +38,7 @@ import dev.sonata.android.data.CanvasResolver
 import dev.sonata.android.data.DownloadedTrackRecord
 import dev.sonata.android.data.NormalizationMode
 import dev.sonata.android.data.SmbClient
+import dev.sonata.android.data.isAllowedInPersonalMode
 import dev.sonata.android.data.SmbProfileRegistry
 import dev.sonata.android.data.SonataDownloadManager
 import dev.sonata.android.data.SonataEngineGateway
@@ -56,7 +57,9 @@ import dev.sonata.android.playback.LiveAutoDataProvider
 import dev.sonata.android.playback.PlaybackEligibility
 import dev.sonata.android.playback.PlaybackGenerationCounter
 import dev.sonata.android.playback.PlaybackQueueShuffler
+import dev.sonata.android.playback.PlaybackSessionStore
 import dev.sonata.android.playback.RecoveryBudget
+import dev.sonata.android.playback.RestoredPlaybackSession
 import dev.sonata.android.playback.ScrobbleAndStatsTracker
 import dev.sonata.android.playback.StreamSwapPlayer
 import dev.sonata.android.playback.performAtomicStreamSwap
@@ -69,6 +72,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -145,6 +149,8 @@ internal class PlaybackQueueController(
     private val onProbeMusicVideoForTrack: (AndroidTrack, Long) -> Unit,
     private val onStartDirectVideoMode: (AndroidTrack, Long, () -> Unit) -> Unit = { _, _, onFallback -> onFallback() },
     private val onToggleLikeTrack: (String) -> Unit = {},
+    private val onExtensionVerificationRequired: (String, String, AndroidTrack) -> Unit = { _, _, _ -> },
+    private val onAutoDownloadFlacTrack: (AndroidTrack) -> Unit = {},
 ) {
     internal val _playbackState = MutableStateFlow(PlaybackUiState())
     val playbackState: StateFlow<PlaybackUiState> = _playbackState.asStateFlow()
@@ -207,6 +213,12 @@ internal class PlaybackQueueController(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val prefetchDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val sessionPersistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    @Volatile private var pendingRestoredResumePosition: Pair<String, Long>? = null
+    @Volatile private var lastPersistedSessionTrackId: String? = null
+    @Volatile private var lastPersistedSessionAtElapsedMs: Long = 0L
 
     fun initInitialPlaybackFlags(settings: SonataSettingsState) {
         _playbackState.update {
@@ -273,22 +285,90 @@ internal class PlaybackQueueController(
         lyricsFetchedForTrackId = null
     }
 
-    fun restoreSavedTrackIfQueueEmpty(restoredTrack: AndroidTrack?, savedBadge: String, personalOnly: Boolean) {
+    suspend fun loadSavedPlaybackSession(personalOnly: Boolean): RestoredPlaybackSession? =
+        withContext(ioDispatcher) {
+            PlaybackSessionStore.load(PlaybackSessionStore.sessionFile(application.filesDir), personalOnly)
+        }
+
+    fun restoreSavedSessionIfQueueEmpty(
+        session: RestoredPlaybackSession?,
+        fallbackTrack: AndroidTrack?,
+        savedBadge: String,
+        personalOnly: Boolean,
+    ) {
+        val sessionQueue = session?.queue?.filter { !personalOnly || isPersonalTrackId(it.id) }.orEmpty()
+        val restoredTrack = sessionQueue.getOrNull(session?.queueIndex ?: -1)
+            ?: sessionQueue.firstOrNull()
+            ?: fallbackTrack?.takeIf { !personalOnly || isPersonalTrackId(it.id) }
+        val restoredQueue = if (sessionQueue.isNotEmpty()) sessionQueue else listOfNotNull(restoredTrack)
+        val restoredOriginal = session?.originalQueue
+            ?.filter { !personalOnly || isPersonalTrackId(it.id) }
+            ?.takeIf { it.isNotEmpty() }
+            ?: restoredQueue
+        val restoredIndex = if (restoredTrack != null) {
+            session?.queueIndex?.takeIf { it in restoredQueue.indices && restoredQueue[it].id == restoredTrack.id }
+                ?: restoredQueue.indexOfFirst { it.id == restoredTrack.id }.coerceAtLeast(0)
+        } else {
+            -1
+        }
+        val restoredDurationMs = (restoredTrack?.durationSecs?.toLong() ?: 0L) * 1_000L
+        val restoredPositionMs = if (session != null && restoredTrack?.id == session.queue.getOrNull(session.queueIndex)?.id) {
+            PlaybackSessionStore.sanitizeResumePositionMs(session.positionMs, restoredDurationMs)
+        } else {
+            0L
+        }
+        val effectiveBadge = session?.streamBadge?.ifBlank { savedBadge } ?: savedBadge
+
+        var applied = false
+        _playbackState.update {
+            if (it.queue.isNotEmpty() || it.activeTrack != null) {
+                it
+            } else {
+                applied = true
+                it.copy(
+                    queue = restoredQueue,
+                    originalQueue = restoredOriginal,
+                    queueIndex = restoredIndex,
+                    activeTrack = restoredTrack,
+                    streamBadge = if (it.streamBadge.isEmpty()) effectiveBadge else it.streamBadge,
+                    shuffleEnabled = session?.shuffleEnabled ?: it.shuffleEnabled,
+                )
+            }
+        }
+        if (!applied) return
+
+        if (session != null) {
+            activeQueuePlaylistId = session.activeQueuePlaylistId
+            playedTrackIdsInCurrentQueue.clear()
+            playedTrackIdsInCurrentQueue.addAll(session.playedTrackIds)
+            if (preferences.state.value.shuffleEnabled != session.shuffleEnabled) {
+                preferences.update { it.copy(shuffleEnabled = session.shuffleEnabled) }
+            }
+            lastPersistedSessionTrackId = restoredTrack?.id
+            lastPersistedSessionAtElapsedMs = SystemClock.elapsedRealtime()
+        }
         if (restoredTrack != null) {
-            playbackClock.resetForTrack((restoredTrack.durationSecs?.toLong() ?: 0L) * 1000L)
+            playbackClock.resetForTrack(restoredDurationMs)
+            if (restoredPositionMs > 0L) {
+                playbackClock.sync(positionMs = restoredPositionMs, durationMs = restoredDurationMs)
+                pendingRestoredResumePosition = restoredTrack.id to restoredPositionMs
+            } else {
+                pendingRestoredResumePosition = null
+            }
             if (!personalOnly) {
                 resolveCanvasForTrack(restoredTrack)
                 onProbeMusicVideoForTrack(restoredTrack, playbackGeneration.current)
             }
         }
-        _playbackState.update {
-            it.copy(
-                queue = if (it.queue.isEmpty()) listOfNotNull(restoredTrack) else it.queue,
-                queueIndex = if (it.queueIndex < 0 && restoredTrack != null) 0 else it.queueIndex,
-                activeTrack = it.activeTrack ?: restoredTrack,
-                streamBadge = if (it.streamBadge.isEmpty()) savedBadge else it.streamBadge,
-            )
-        }
+    }
+
+    fun restoreSavedTrackIfQueueEmpty(restoredTrack: AndroidTrack?, savedBadge: String, personalOnly: Boolean) {
+        restoreSavedSessionIfQueueEmpty(
+            session = null,
+            fallbackTrack = restoredTrack,
+            savedBadge = savedBadge,
+            personalOnly = personalOnly,
+        )
     }
 
     fun fetchLyricsIfRestored(restoredTrack: AndroidTrack?) {
@@ -505,6 +585,7 @@ internal class PlaybackQueueController(
                 isUpgradingQuality = false,
             )
         }
+        schedulePersistPlaybackSession()
     }
 
     fun updateShuffleAndQueueFromLibrary(
@@ -523,6 +604,7 @@ internal class PlaybackQueueController(
                 shuffledPlaylistIds = shuffledPlaylistIds ?: state.shuffledPlaylistIds,
             )
         }
+        schedulePersistPlaybackSession()
     }
 
     fun onPersonalOnlyModeActivated() {
@@ -563,9 +645,15 @@ internal class PlaybackQueueController(
             -1
         }
         _playbackState.update {
+            val filteredOriginal = if (keepActiveTrack) {
+                it.originalQueue.filter { t -> isPersonalTrackId(t.id) }.ifEmpty { personalQueue }
+            } else {
+                emptyList()
+            }
             it.copy(
                 activeTrack = if (keepActiveTrack) activeTrack else null,
                 queue = if (keepActiveTrack) personalQueue else emptyList(),
+                originalQueue = filteredOriginal,
                 queueIndex = resolvedIndex,
                 isPlaying = if (keepActiveTrack) it.isPlaying else false,
                 isBuffering = if (keepActiveTrack) it.isBuffering else false,
@@ -579,6 +667,8 @@ internal class PlaybackQueueController(
             onClearVideoCandidateOnPersonalOnly()
         }
         stageCrossfadeNextIfEligible()
+        pendingRestoredResumePosition = null
+        schedulePersistPlaybackSession()
     }
 
     fun handleAuthChangeDropGuestPlayback(isSignOut: Boolean) {
@@ -610,12 +700,15 @@ internal class PlaybackQueueController(
                     it.copy(
                         activeTrack = null,
                         queue = emptyList(),
+                        originalQueue = emptyList(),
                         queueIndex = -1,
                         isPlaying = false,
                         isBuffering = false,
                         streamBadge = "",
                     )
                 }
+                pendingRestoredResumePosition = null
+                schedulePersistPlaybackSession()
             }
         }
     }
@@ -636,7 +729,7 @@ internal class PlaybackQueueController(
     fun resolveDisplayBadgeForTrack(trackId: String, initialBadge: String): String {
         val cleanInitial = stripServerLabelsFromBadge(initialBadge)
         val pipeline = AudioPipelineBus.info.value
-        if (pipeline.mediaId != trackId) return cleanInitial
+        if (pipeline.mediaId != trackId) return dev.sonata.android.data.formatCompactQualityBadge(cleanInitial)
         val measured = pipeline.measuredBadge.ifBlank {
             formatMeasuredAudioBadge(
                 codec = pipeline.codec,
@@ -645,13 +738,14 @@ internal class PlaybackQueueController(
                 bitDepthBits = pipeline.bitDepthBits,
             )
         }
-        if (measured.isBlank()) return cleanInitial
-        return mergeStreamBadgeWithMeasurement(
+        if (measured.isBlank()) return dev.sonata.android.data.formatCompactQualityBadge(cleanInitial)
+        val merged = mergeStreamBadgeWithMeasurement(
             initialBadge = cleanInitial,
             measuredBadge = measured,
             sourceLabel = pipeline.sourceLabel,
             measuredBitrateKbps = pipeline.bitrateKbps,
         )
+        return dev.sonata.android.data.formatCompactQualityBadge(merged, cleanInitial)
     }
 
     private fun observeAudioPipelineTelemetry() {
@@ -671,11 +765,14 @@ internal class PlaybackQueueController(
                 }
                 if (measured.isBlank()) return@collect
                 val baseBadge = baseStreamBadges[activeTrack.id] ?: currentState.streamBadge
-                val merged = mergeStreamBadgeWithMeasurement(
-                    initialBadge = baseBadge,
-                    measuredBadge = measured,
-                    sourceLabel = pipeline.sourceLabel,
-                    measuredBitrateKbps = pipeline.bitrateKbps,
+                val merged = dev.sonata.android.data.formatCompactQualityBadge(
+                    mergeStreamBadgeWithMeasurement(
+                        initialBadge = baseBadge,
+                        measuredBadge = measured,
+                        sourceLabel = pipeline.sourceLabel,
+                        measuredBitrateKbps = pipeline.bitrateKbps,
+                    ),
+                    baseBadge,
                 )
                 if (merged.isNotBlank() && merged != currentState.streamBadge) {
                     var updated = false
@@ -692,6 +789,54 @@ internal class PlaybackQueueController(
                     }
                 }
             }
+        }
+    }
+
+    private fun schedulePersistPlaybackSession(overridePositionMs: Long? = null) {
+        val state = _playbackState.value
+        val activeTrack = state.activeTrack
+        val queueSnapshot = state.queue.toList()
+        val originalQueueSnapshot = state.originalQueue.toList()
+        val queueIndexSnapshot = state.queueIndex
+        val playlistIdSnapshot = activeQueuePlaylistId
+        val playedIdsSnapshot = playedTrackIdsInCurrentQueue.toSet()
+        val badgeSnapshot = state.streamBadge
+        val shuffleSnapshot = state.shuffleEnabled
+        val rawPositionMs = overridePositionMs
+            ?: pendingRestoredResumePosition?.takeIf { it.first == activeTrack?.id }?.second
+            ?: playbackClock.positionMs
+        val sessionFile = PlaybackSessionStore.sessionFile(application.filesDir)
+        lastPersistedSessionAtElapsedMs = SystemClock.elapsedRealtime()
+        lastPersistedSessionTrackId = if (queueSnapshot.isEmpty()) null else activeTrack?.id
+        sessionPersistScope.launch {
+            if (queueSnapshot.isEmpty()) {
+                PlaybackSessionStore.clear(sessionFile)
+            } else {
+                PlaybackSessionStore.save(
+                    file = sessionFile,
+                    queue = queueSnapshot,
+                    originalQueue = originalQueueSnapshot,
+                    queueIndex = queueIndexSnapshot,
+                    positionMs = rawPositionMs,
+                    activeQueuePlaylistId = playlistIdSnapshot,
+                    playedTrackIds = playedIdsSnapshot,
+                    streamBadge = badgeSnapshot,
+                    shuffleEnabled = shuffleSnapshot,
+                )
+            }
+        }
+    }
+
+    private fun maybePersistPositionTick(activeId: String, positionMs: Long, nowElapsedMs: Long) {
+        if (nowElapsedMs - lastPersistedSessionAtElapsedMs < 5_000L) return
+        if (lastPersistedSessionTrackId != activeId) {
+            schedulePersistPlaybackSession(overridePositionMs = positionMs)
+            return
+        }
+        lastPersistedSessionAtElapsedMs = nowElapsedMs
+        val sessionFile = PlaybackSessionStore.sessionFile(application.filesDir)
+        sessionPersistScope.launch {
+            PlaybackSessionStore.updateSavedPosition(sessionFile, activeId, positionMs)
         }
     }
 
@@ -812,6 +957,8 @@ internal class PlaybackQueueController(
                         lyricsUnavailable = fetched.isEmpty(),
                     )
                 }
+                pendingRestoredResumePosition = null
+                schedulePersistPlaybackSession()
             }
         }
     }
@@ -912,6 +1059,18 @@ internal class PlaybackQueueController(
                 onNotifyDiscordSeek()
             }
         }
+        PlaybackQueueBridge.onFlushPlaybackSession = { trackId, positionMs ->
+            val activeId = _playbackState.value.activeTrack?.id
+            if (activeId == trackId) {
+                playbackClock.sync(positionMs = positionMs, durationMs = playbackClock.durationMs)
+                schedulePersistPlaybackSession(overridePositionMs = positionMs)
+            } else {
+                val file = PlaybackSessionStore.sessionFile(application.filesDir)
+                sessionPersistScope.launch {
+                    PlaybackSessionStore.updateSavedPosition(file, trackId, positionMs)
+                }
+            }
+        }
         PlaybackQueueBridge.onWidgetTrackAction = { action, trackId ->
             scope.launch(mainDispatcher) {
                 if (_playbackState.value.activeTrack?.id != trackId) return@launch
@@ -969,7 +1128,7 @@ internal class PlaybackQueueController(
                 ctrl.repeatMode = _playbackState.value.repeatMode
                 val currentItem = ctrl.currentMediaItem
                 if (currentItem != null && currentItem.mediaId.isNotBlank()) {
-                    if (preferences.state.value.personalOnlyMode && !isPersonalTrackId(currentItem.mediaId)) {
+                    if (preferences.state.value.personalOnlyMode && !isAllowedInPersonalMode(currentItem.mediaId)) {
                         runCatching {
                             ctrl.stop()
                             ctrl.clearMediaItems()
@@ -990,13 +1149,19 @@ internal class PlaybackQueueController(
                             positionMs = ctrl.currentPosition.coerceAtLeast(0L),
                             durationMs = ctrl.duration.coerceAtLeast(0L),
                         )
+                        pendingRestoredResumePosition = null
                         _playbackState.update {
+                            val matchedIndex = it.queue.indexOfFirst { t -> t.id == liveTrack.id }
+                                .takeIf { idx -> idx >= 0 }
+                                ?: it.queueIndex
                             it.copy(
                                 activeTrack = liveTrack,
+                                queueIndex = matchedIndex,
                                 isPlaying = ctrl.isPlaying,
                                 isBuffering = ctrl.playbackState == Player.STATE_BUFFERING,
                             )
                         }
+                        schedulePersistPlaybackSession(overridePositionMs = ctrl.currentPosition.coerceAtLeast(0L))
                         if (_lyricsState.value.lyrics.isEmpty()) {
                             fetchLyricsInBackground(liveTrack)
                         }
@@ -1028,8 +1193,12 @@ internal class PlaybackQueueController(
                 if (state.isPlaying != isPlaying || state.isBuffering != buffering) {
                     _playbackState.update { it.copy(isPlaying = isPlaying, isBuffering = buffering) }
                 }
+                if (!isPlaying && !buffering) {
+                    schedulePersistPlaybackSession(overridePositionMs = ctrl.currentPosition.coerceAtLeast(0L))
+                }
             } else if (!isPlaying && state.isPlaying) {
                 _playbackState.update { it.copy(isPlaying = false) }
+                schedulePersistPlaybackSession()
             }
         }
 
@@ -1075,6 +1244,7 @@ internal class PlaybackQueueController(
                     if (trackWithDuration !== activeTrack) {
                         val badgeSnapshot = _playbackState.value.streamBadge
                         scope.launch(ioDispatcher) { saveActiveTrackToPrefs(trackWithDuration, badgeSnapshot) }
+                        schedulePersistPlaybackSession()
                     }
                     if (lyricsFetchedForTrackId != activeId || durationShifted) {
                         fetchLyricsInBackground(trackWithDuration)
@@ -1111,8 +1281,10 @@ internal class PlaybackQueueController(
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                 val activeId = _playbackState.value.activeTrack?.id
                 if (activeId != null && ctrl.currentMediaItem?.mediaId == activeId) {
-                    playbackClock.onSeek(newPosition.positionMs.coerceAtLeast(0L))
+                    val seekPos = newPosition.positionMs.coerceAtLeast(0L)
+                    playbackClock.onSeek(seekPos)
                     onNotifyDiscordSeek()
+                    schedulePersistPlaybackSession(overridePositionMs = seekPos)
                 }
             }
         }
@@ -1274,6 +1446,7 @@ internal class PlaybackQueueController(
                                     scrobbleTs?.toULong(),
                                 )
                             }
+                            maybePersistPositionTick(activeId, ctrl.currentPosition.coerceAtLeast(0L), nowMs)
                         }
                         delay(200L)
                     }
@@ -1321,7 +1494,21 @@ internal class PlaybackQueueController(
                     AndroidResolvedStream(url = js.url, badge = js.badge, headers = emptyList())
                 }.getOrNull()
             } else {
-                runSuspendCatching { engine.resolveStream(track) }.getOrNull()
+                val res = runSuspendCatching { engine.resolveStream(track) }
+                res.onFailure { err ->
+                    Log.w("SonataExtPlay", "resolveStream failed id=${track.id}: ${err.message}", err)
+                    val msg = err.message.orEmpty().lowercase()
+                    if (msg.contains("verify_required") || msg.contains("verification_required") || msg.contains("verification required")) {
+                        val pendingRaw = runSuspendCatching { engine.extensionsPendingVerificationJson(null) }.getOrNull()
+                        val pendingObj = pendingRaw?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+                        val extId = pendingObj?.optString("extensionId").orEmpty()
+                        val authUrl = pendingObj?.optString("authUrl").orEmpty()
+                        if (extId.isNotBlank() && authUrl.isNotBlank()) {
+                            onExtensionVerificationRequired(extId, authUrl, track)
+                        }
+                    }
+                }
+                res.getOrNull()
             }
             if (resolved != null) {
                 putCachedStream(track.id, resolved)
@@ -1381,7 +1568,14 @@ internal class PlaybackQueueController(
             lowerBadge.contains("alac")
         if (initialIsLossless) return null
 
-        val isOfflinePlayback = lowerBadge.startsWith("offline")
+        if (dev.sonata.android.data.isExtensionTrackId(track.id)) {
+            if (qualityTier != AudioQualityTier.LOSSLESS) return null
+            return runSuspendCatching { engine.resolveHifiUpgrade(track, currentStream) }
+                .getOrNull()?.takeIf { isLosslessBadge(it.badge) }
+        }
+
+        val isOfflinePlayback = currentStream.url.startsWith("file:") || currentStream.url.startsWith("content:") ||
+            lowerBadge.startsWith("offline")
         val rawKbps = SonataViewModel.parseBitrateKbps(currentStream.badge)
         val baselineKbps = if (rawKbps > 0) rawKbps else if (isOfflinePlayback) 160 else 0
         val ceilingKbps = when (qualityTier) {
@@ -1397,7 +1591,7 @@ internal class PlaybackQueueController(
             AudioQualityTier.LOW -> false
             AudioQualityTier.MEDIUM -> baselineKbps in 1..135
             AudioQualityTier.HIGH -> baselineKbps < 240 || (!isOfflinePlayback && SonataViewModel.shouldUpgradeStreamBadge(currentStream.badge, signedIn))
-            AudioQualityTier.LOSSLESS -> baselineKbps < 256 || (!isOfflinePlayback && SonataViewModel.shouldUpgradeStreamBadge(currentStream.badge, signedIn))
+            AudioQualityTier.LOSSLESS -> true
         }
         val allowJioSaavnUpgrade = settings.effectiveJioSaavnEnabled() &&
             !track.id.startsWith("jiosaavn:") &&
@@ -1415,8 +1609,7 @@ internal class PlaybackQueueController(
                 .getOrNull()
                 ?.takeIf { cand ->
                     val candKbps = SonataViewModel.parseBitrateKbps(cand.badge)
-                    val candLossless = cand.badge.contains("FLAC", ignoreCase = true) ||
-                        cand.badge.contains("Lossless", ignoreCase = true)
+                    val candLossless = isLosslessBadge(cand.badge)
                     val fitsTier = qualityTier == AudioQualityTier.LOSSLESS || (!candLossless && (candKbps == 0 || candKbps <= ceilingKbps))
                     val improves = (candLossless && qualityTier == AudioQualityTier.LOSSLESS) || candKbps > baselineKbps
                     fitsTier && improves
@@ -1485,8 +1678,8 @@ internal class PlaybackQueueController(
                 kotlin.coroutines.coroutineContext.ensureActive()
                 if (expectedGeneration != null && !playbackGeneration.isCurrent(expectedGeneration)) return
                 val upgraded = resolveQualityUpgradeForTrack(engine, track, baseStream, currentSettings)
-                upgradedStreamQualityByTrackId[track.id] = qualitySig
                 if (upgraded != null) {
+                    upgradedStreamQualityByTrackId[track.id] = qualitySig
                     putCachedStream(track.id, upgraded)
                     Log.i(
                         "SonataStream",
@@ -1495,7 +1688,36 @@ internal class PlaybackQueueController(
                     stageCrossfadeNextIfEligible()
                 }
             }
+            val bestStream = getCachedStream(track.id) ?: baseStream
+            if (bestStream != null && bestStream.url.startsWith("http", ignoreCase = true)) {
+                val headersMap = bestStream.headers.associate { it.name to it.value }
+                val cacheKey = "${track.id}:${bestStream.badge}"
+                dev.sonata.android.playback.MediaPipelineStore.prewarmStreamCache(
+                    context = application,
+                    url = bestStream.url,
+                    cacheKey = cacheKey,
+                    headers = headersMap,
+                )
+            }
         }
+    }
+
+    private fun isLosslessBadge(badge: String): Boolean {
+        val lower = badge.lowercase()
+        return lower.contains("flac") ||
+            lower.contains("lossless") ||
+            lower.contains("hi-res") ||
+            lower.contains("hires") ||
+            lower.contains("24-bit") ||
+            lower.contains("alac")
+    }
+
+    private fun maybeAutoDownloadPlayedFlac(track: AndroidTrack, badge: String) {
+        if (!preferences.state.value.autoDownloadPlayedFlac) return
+        if (dev.sonata.android.data.isLocalTrackId(track.id) || track.id.isBlank()) return
+        if (!isLosslessBadge(badge)) return
+        if (downloadManager.isDownloaded(track.id)) return
+        onAutoDownloadFlacTrack(track)
     }
 
     fun jumpToQueueIndex(index: Int) {
@@ -1576,11 +1798,13 @@ internal class PlaybackQueueController(
         explicitQueueIndex: Int? = null,
         originalQueueOverride: List<AndroidTrack>? = null,
         startInVideoMode: Boolean = false,
+        initialPositionMs: Long = 0L,
     ) {
         val personalOnly = preferences.state.value.personalOnlyMode
-        if (personalOnly && !isPersonalTrackId(track.id)) return
+        if (personalOnly && !isAllowedInPersonalMode(track.id)) return
+        pendingRestoredResumePosition = null
         val scopedQueueList = if (personalOnly) {
-            queueList?.filter { isPersonalTrackId(it.id) }
+            queueList?.filter { isAllowedInPersonalMode(it.id) }
         } else {
             queueList
         }
@@ -1669,7 +1893,10 @@ internal class PlaybackQueueController(
                 )
             }
             _lyricsState.update { it.copy(lyrics = emptyList(), lyricsLoading = true, lyricsUnavailable = false) }
-            playbackClock.resetForTrack((track.durationSecs?.toLong() ?: 0L) * 1000L)
+            val remoteDurMs = (track.durationSecs?.toLong() ?: 0L) * 1000L
+            playbackClock.resetForTrack(remoteDurMs)
+            if (initialPositionMs > 0L) playbackClock.sync(positionMs = initialPositionMs, durationMs = remoteDurMs)
+            schedulePersistPlaybackSession(overridePositionMs = initialPositionMs)
             fetchLyricsInBackground(track, generation)
             scope.launch(ioDispatcher) {
                 onRecordLastPlayed(track)
@@ -1690,7 +1917,11 @@ internal class PlaybackQueueController(
             )
         }
         _lyricsState.update { it.copy(lyrics = emptyList(), lyricsLoading = true, lyricsUnavailable = false) }
-        playbackClock.resetForTrack((track.durationSecs?.toLong() ?: 0L) * 1000L)
+        val localDurMs = (track.durationSecs?.toLong() ?: 0L) * 1000L
+        playbackClock.resetForTrack(localDurMs)
+        val clampedInitialPos = initialPositionMs.coerceAtLeast(0L)
+        if (clampedInitialPos > 0L) playbackClock.sync(positionMs = clampedInitialPos, durationMs = localDurMs)
+        schedulePersistPlaybackSession(overridePositionMs = clampedInitialPos)
         if (startInVideoMode && !personalOnly) {
             lyricsFetchedForTrackId = null
             if ((track.durationSecs ?: 0uL) > 0uL || track.id.startsWith("smb:") || track.id.startsWith("local:")) {
@@ -1713,6 +1944,7 @@ internal class PlaybackQueueController(
                         updatedIndex = updatedIndex,
                         scopedQueueList = scopedQueueList,
                         isNewExplicitQueue = isNewExplicitQueue,
+                        initialPositionMs = clampedInitialPos,
                     )
                 }
             }
@@ -1730,6 +1962,7 @@ internal class PlaybackQueueController(
             updatedIndex = updatedIndex,
             scopedQueueList = scopedQueueList,
             isNewExplicitQueue = isNewExplicitQueue,
+            initialPositionMs = clampedInitialPos,
         )
     }
 
@@ -1741,6 +1974,7 @@ internal class PlaybackQueueController(
         updatedIndex: Int,
         scopedQueueList: List<AndroidTrack>?,
         isNewExplicitQueue: Boolean,
+        initialPositionMs: Long = 0L,
     ) {
         val personalOnly = preferences.state.value.personalOnlyMode
         playJob = scope.launch(ioDispatcher) {
@@ -1762,7 +1996,9 @@ internal class PlaybackQueueController(
                     resolveLocalInitialBadge(track.id)
                 } else {
                     val offlineLabel = stringsProvider().offlineLabel
-                    offlineRecord?.codec?.takeIf { it.isNotBlank() }?.let { "$offlineLabel · $it" } ?: offlineLabel
+                    val legacy = offlineRecord != null && downloadManager.isLegacyAmazonAudio(offlineRecord, Uri.parse(offlineUri))
+                    if (legacy) offlineLabel else offlineRecord?.codec?.takeIf { it.isNotBlank() }
+                        ?.let { "$offlineLabel · $it" } ?: offlineLabel
                 }
                 setBaseStreamBadge(track.id, offlineBadge)
                 saveActiveTrackToPrefs(track, offlineBadge)
@@ -1791,7 +2027,7 @@ internal class PlaybackQueueController(
                 withContext(mainDispatcher) {
                     if (!isActive || !isGenerationActive(generation, track.id)) return@withContext
                     controller?.apply {
-                        setMediaItem(offlineItem)
+                        setMediaItem(offlineItem, initialPositionMs.coerceAtLeast(0L))
                         prepare()
                         play()
                     }
@@ -1875,7 +2111,7 @@ internal class PlaybackQueueController(
                                 player = controllerSwapAdapter(controller),
                                 track = effectiveTrack,
                                 stream = stream,
-                                overridePositionMs = 0L,
+                                overridePositionMs = initialPositionMs.coerceAtLeast(0L),
                                 overridePlayIntent = true,
                                 isStillCurrent = { isActive && isGenerationActive(generation, effectiveTrack.id) },
                                 onCommitted = { _, _ ->
@@ -1897,6 +2133,7 @@ internal class PlaybackQueueController(
                     val committedBadge = _playbackState.value.takeIf { it.activeTrack?.id == effectiveTrack.id }?.streamBadge
                         ?: stream.badge
                     saveActiveTrackToPrefs(effectiveTrack, committedBadge)
+                    schedulePersistPlaybackSession(overridePositionMs = initialPositionMs.coerceAtLeast(0L))
                     reportTrackPlaybackToYtm(effectiveTrack, playbackPlaylistId)
                     stageCrossfadeNextIfEligible()
 
@@ -1917,6 +2154,7 @@ internal class PlaybackQueueController(
                     if (!isPersonalTrackId(effectiveTrack.id)) {
                         launchBackgroundQualityUpgrade(generation, engine, effectiveTrack, stream)
                     }
+                    maybeAutoDownloadPlayedFlac(effectiveTrack, committedBadge)
                 }
                 .onFailure { err ->
                     if (!isActive || !isGenerationActive(generation, effectiveTrack.id)) return@onFailure
@@ -1979,10 +2217,30 @@ internal class PlaybackQueueController(
                 if (cachedStream != null) {
                     Result.success(cachedStream)
                 } else {
-                    runSuspendCatching { engine.resolveStream(track) }.onSuccess { putCachedStream(track.id, it) }
+                    val res = runSuspendCatching { engine.resolveStream(track) }
+                    res.onSuccess { putCachedStream(track.id, it) }
+                    res.onFailure { err ->
+                        Log.w("SonataExtPlay", "playTrack resolveStream failed id=${track.id}: ${err.message}", err)
+                        val msg = err.message.orEmpty().lowercase()
+                        if (msg.contains("verify_required") || msg.contains("verification_required") || msg.contains("verification required")) {
+                            val extIdHint = if (track.id.startsWith("ext:")) {
+                                track.id.removePrefix("ext:").substringBefore(':').takeIf { it.isNotBlank() }
+                            } else {
+                                null
+                            }
+                            val pendingRaw = runSuspendCatching { engine.extensionsPendingVerificationJson(extIdHint) }.getOrNull()
+                            val pendingObj = pendingRaw?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+                            val extId = pendingObj?.optString("extensionId").orEmpty().ifBlank { extIdHint.orEmpty() }
+                            val authUrl = pendingObj?.optString("authUrl").orEmpty()
+                            if (extId.isNotBlank() && authUrl.isNotBlank()) {
+                                onExtensionVerificationRequired(extId, authUrl, track)
+                            }
+                        }
+                    }
+                    res
                 }
             }
-            val explicitCounterpartDeferred = if (!track.isExplicit && track.title.isNotBlank()) {
+            val explicitCounterpartDeferred = if (!track.isExplicit && !track.id.startsWith("ext:") && track.title.isNotBlank()) {
                 async {
                     withTimeoutOrNull(1_200L) {
                         runSuspendCatching { engine.resolveExplicitCounterpart(track) }.getOrNull()
@@ -2012,6 +2270,7 @@ internal class PlaybackQueueController(
                         state.copy(activeTrack = explicitMatch, queue = upgradedQueue)
                     } else state
                 }
+                schedulePersistPlaybackSession()
                 val explicitCached = getCachedStream(explicitMatch.id)
                 val explicitStream = if (explicitCached != null) {
                     Result.success(explicitCached)
@@ -2111,7 +2370,7 @@ internal class PlaybackQueueController(
     }
 
     @OptIn(UnstableApi::class)
-    fun buildMediaItem(track: AndroidTrack, stream: AndroidResolvedStream): MediaItem {
+    fun buildMediaItem(track: AndroidTrack, stream: AndroidResolvedStream, publishCacheKey: Boolean = true): MediaItem {
         if (stream.headers.isNotEmpty()) {
             PlaybackAudioBridge.registerStreamHeaders(
                 url = stream.url,
@@ -2121,7 +2380,7 @@ internal class PlaybackQueueController(
         val isSmbStream = stream.url.startsWith("${SmbClient.STREAM_SCHEME}://", ignoreCase = true)
         val uri = if (stream.url.contains("://")) Uri.parse(stream.url) else Uri.fromFile(File(stream.url))
         val cacheKey = "${track.id}:${stream.badge}"
-        if (!isSmbStream) {
+        if (!isSmbStream && publishCacheKey) {
             putBounded(activeCacheKeysByTrackId, track.id, cacheKey, MAX_ACTIVE_CACHE_KEY_ENTRIES)
         }
         return MediaItem.Builder()
@@ -2144,6 +2403,18 @@ internal class PlaybackQueueController(
             .build()
     }
 
+    fun retryLosslessPlayback(engine: SonataEngineGateway) {
+        if (preferences.state.value.audioQuality != AudioQualityTier.LOSSLESS) return
+        val state = _playbackState.value
+        val track = state.activeTrack ?: return
+        if (!state.isPlaying || videoModeEnabledProvider()) return
+        val stream = currentOutgoingResolvedStream?.takeIf { it.first == track.id }?.second
+            ?: downloadsProvider().firstOrNull { it.videoId == track.id }?.let {
+                AndroidResolvedStream(it.localUri, it.codec.orEmpty(), emptyList())
+            } ?: return
+        launchBackgroundQualityUpgrade(playbackGeneration.current, engine, track, stream)
+    }
+
     fun launchBackgroundQualityUpgrade(
         generation: Long,
         engine: SonataEngineGateway,
@@ -2153,13 +2424,12 @@ internal class PlaybackQueueController(
         if (videoModeEnabledProvider()) return
         val settings = preferences.state.value
         val qualitySig = qualityUpgradeSignature(settings)
-        if (upgradedStreamQualityByTrackId[effectiveTrack.id] == qualitySig) return
         if (settings.personalOnlyMode || isPersonalTrackId(effectiveTrack.id)) return
         val qualityTier = settings.audioQuality
         if (!_playbackState.value.preferHighQuality || qualityTier == AudioQualityTier.LOW) return
 
         val lowerBadge = currentStream.badge.lowercase()
-        if (lowerBadge.contains("flac") || lowerBadge.contains("lossless") || lowerBadge.contains("alac")) {
+        if (isLosslessBadge(lowerBadge)) {
             upgradedStreamQualityByTrackId[effectiveTrack.id] = qualitySig
             return
         }
@@ -2170,32 +2440,44 @@ internal class PlaybackQueueController(
         }
         upgradeJob = scope.launch(ioDispatcher) {
             try {
-                val targetUpgrade = resolveQualityUpgradeForTrack(engine, effectiveTrack, currentStream, settings)
-                upgradedStreamQualityByTrackId[effectiveTrack.id] = qualitySig
+                val cachedLossless = getCachedStream(effectiveTrack.id)?.takeIf {
+                    qualityTier == AudioQualityTier.LOSSLESS && it.url != currentStream.url &&
+                        isLosslessBadge(it.badge)
+                }
+                val targetUpgrade = cachedLossless
+                    ?: resolveQualityUpgradeForTrack(engine, effectiveTrack, currentStream, settings)
+                Log.i(
+                    "SonataStream",
+                    "Hi-Fi upgrade check track=${effectiveTrack.id} title=\"${effectiveTrack.title}\" tier=$qualityTier from=\"${currentStream.badge}\" to=\"${targetUpgrade?.badge}\"",
+                )
                 if (targetUpgrade != null && isActive && isGenerationActive(generation, effectiveTrack.id)) {
-                    val swap = withContext(mainDispatcher) {
-                        runCatching {
-                            performAtomicStreamSwap(
-                                player = controllerSwapAdapter(controller),
-                                track = effectiveTrack,
-                                stream = targetUpgrade,
-                                isStillCurrent = { isActive && isGenerationActive(generation, effectiveTrack.id) },
-                                onCommitted = { _, _ ->
-                                    currentOutgoingResolvedStream = effectiveTrack.id to targetUpgrade
-                                    putCachedStream(effectiveTrack.id, targetUpgrade)
-                                    setBaseStreamBadge(effectiveTrack.id, targetUpgrade.badge)
-                                    val displayBadge = resolveDisplayBadgeForTrack(effectiveTrack.id, targetUpgrade.badge)
-                                    _playbackState.update { it.copy(streamBadge = displayBadge) }
-                                },
-                            )
-                        }.onFailure { err ->
-                            Log.w("SonataStream", "Hi-Fi swap failed: ${err.message}")
-                        }.getOrNull()
+                    val applied = withContext(mainDispatcher) {
+                        if (!isActive || !isGenerationActive(generation, effectiveTrack.id)) return@withContext false
+                        val service = PlaybackAudioBridge.activeService ?: return@withContext false
+                        val position = runSuspendCatching {
+                            val item = buildMediaItem(effectiveTrack, targetUpgrade, publishCacheKey = false)
+                            service.upgradePlayingItem(item) {
+                                isActive && isGenerationActive(generation, effectiveTrack.id) &&
+                                    qualityUpgradeSignature(preferences.state.value) == qualitySig
+                            }
+                        }.onFailure { Log.w("SonataStream", "Audio upgrade unavailable", it) }
+                            .getOrNull() ?: return@withContext false
+                        currentOutgoingResolvedStream = effectiveTrack.id to targetUpgrade
+                        putCachedStream(effectiveTrack.id, targetUpgrade)
+                        putBounded(activeCacheKeysByTrackId, effectiveTrack.id, "${effectiveTrack.id}:${targetUpgrade.badge}", MAX_ACTIVE_CACHE_KEY_ENTRIES)
+                        upgradedStreamQualityByTrackId[effectiveTrack.id] = qualitySig
+                        setBaseStreamBadge(effectiveTrack.id, targetUpgrade.badge)
+                        playbackClock.onSeek(position)
+                        schedulePersistPlaybackSession(overridePositionMs = position)
+                        val badge = resolveDisplayBadgeForTrack(effectiveTrack.id, targetUpgrade.badge)
+                        _playbackState.update { it.copy(streamBadge = badge) }
+                        true
                     }
-                    if (swap?.applied == true) {
+                    if (applied && isActive && isGenerationActive(generation, effectiveTrack.id)) {
                         val finalBadge = _playbackState.value.takeIf { it.activeTrack?.id == effectiveTrack.id }?.streamBadge
                             ?: targetUpgrade.badge
                         saveActiveTrackToPrefs(effectiveTrack, finalBadge)
+                        maybeAutoDownloadPlayedFlac(effectiveTrack, finalBadge)
                     }
                 }
             } finally {
@@ -2495,7 +2777,7 @@ internal class PlaybackQueueController(
         } else {
             state.queueIndex
         }
-        val currentPos = controller?.currentPosition ?: playbackClock.positionMs
+        val currentPos = controller?.takeIf { it.currentMediaItem != null }?.currentPosition ?: playbackClock.positionMs
         val prevIndex = PlaybackEligibility.resolvePreviousIndex(
             queueSize = activeQueue.size,
             queueIndex = activeIdx,
@@ -3018,6 +3300,7 @@ internal class PlaybackQueueController(
 
             val playbackPlaylistId = resolvePlaybackPlaylistId(committedTrack, null)
             saveActiveTrackToPrefs(committedTrack, displayBadge)
+            schedulePersistPlaybackSession()
             scope.launch(ioDispatcher) {
                 onRecordLastPlayed(committedTrack)
                 if (!personalOnly) maybePrefetchEndlessAutoplay(committedQueue, committedIndex, generation)
@@ -3093,6 +3376,7 @@ internal class PlaybackQueueController(
         }
         preferences.update { it.copy(shuffleEnabled = next) }
         clearPendingRepeatReshuffle()
+        schedulePersistPlaybackSession()
         stageCrossfadeNextIfEligible()
         if (mutated.queue.isNotEmpty() && mutated.queueIndex in mutated.queue.indices) {
             onSyncRemoteQueueIfConnected(mutated.queue, mutated.queueIndex, current.isPlaying)
@@ -3114,10 +3398,21 @@ internal class PlaybackQueueController(
             return
         }
         val ctrl = controller
-        val active = _playbackState.value.activeTrack
+        val state = _playbackState.value
+        val active = state.activeTrack
         val hasItem = runCatching { ctrl?.currentMediaItem != null }.getOrDefault(false)
         if (ctrl == null || !hasItem) {
-            if (active != null) playTrack(active, _playbackState.value.queue)
+            if (active != null) {
+                val resumePos = pendingRestoredResumePosition?.takeIf { it.first == active.id }?.second ?: 0L
+                playTrack(
+                    track = active,
+                    queueList = state.queue,
+                    preserveOrder = true,
+                    explicitQueueIndex = state.queueIndex.takeIf { it in state.queue.indices },
+                    originalQueueOverride = state.originalQueue.takeIf { it.isNotEmpty() },
+                    initialPositionMs = resumePos,
+                )
+            }
             return
         }
         runCatching {
@@ -3140,6 +3435,14 @@ internal class PlaybackQueueController(
         runCatching { controller?.seekTo(clamped) }
         playbackClock.onSeek(clamped)
         onNotifyDiscordSeek()
+        val ctrl = controller
+        val activeId = _playbackState.value.activeTrack?.id
+        if (activeId != null && (ctrl == null || ctrl.currentMediaItem == null)) {
+            pendingRestoredResumePosition = activeId to clamped
+            schedulePersistPlaybackSession(overridePositionMs = clamped)
+        } else {
+            schedulePersistPlaybackSession(overridePositionMs = clamped)
+        }
     }
 
     fun seekToFraction(fraction: Float) {
@@ -3232,6 +3535,14 @@ internal class PlaybackQueueController(
     }
 
     fun onCleared() {
+        val activeCtrl = controller
+        val activeId = _playbackState.value.activeTrack?.id
+        val finalPos = if (activeCtrl != null && activeId != null && activeCtrl.currentMediaItem?.mediaId == activeId) {
+            activeCtrl.currentPosition.coerceAtLeast(0L)
+        } else {
+            null
+        }
+        schedulePersistPlaybackSession(overridePositionMs = finalPos)
         isCleared = true
         crossfadeStageJob?.cancel()
         crossfadeStageJob = null

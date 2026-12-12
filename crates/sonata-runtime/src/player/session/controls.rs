@@ -1096,6 +1096,14 @@ impl SessionActor {
             return;
         }
         self.preserve_paused_on_restart = false;
+        if !paused && self.playback.active_stream.is_none() && !self.playback.loading_track {
+            if let Some(idx) = self.playback.current_index {
+                if idx < self.playback.queue.len() {
+                    self.play_index_with_stream(idx, false, None).await;
+                    return;
+                }
+            }
+        }
         if paused {
             self.playback.position_secs = self.interpolated_position();
             self.pos_anchor = None;
@@ -1135,6 +1143,12 @@ impl SessionActor {
         else {
             return;
         };
+        if self.playback.active_stream.is_none() && !self.playback.loading_track {
+            self.pending_restore_position_secs = self
+                .playback
+                .current_track()
+                .and_then(|track| (clamped >= 0.05).then(|| (track.id.clone(), clamped)));
+        }
         if !self.playback.paused && !self.playback.loading_track {
             self.pos_anchor = Some((clamped, Instant::now()));
         } else {

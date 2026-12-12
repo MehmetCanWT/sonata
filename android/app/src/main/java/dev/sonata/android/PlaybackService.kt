@@ -13,6 +13,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Metadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
@@ -30,6 +31,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
@@ -56,6 +58,7 @@ import dev.sonata.android.playback.MediaPipelineStore
 import dev.sonata.android.playback.migrateOrSanitizeBands
 import dev.sonata.android.playback.MediaPipelineTelemetry
 import dev.sonata.android.playback.ParsedReplayGainTags
+import dev.sonata.android.playback.PlaybackSessionStore
 import dev.sonata.android.playback.QueueAwarePlayer
 import dev.sonata.android.playback.SonataAutoBrowser
 import dev.sonata.android.playback.SonataDspAudioProcessor
@@ -72,6 +75,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -194,6 +198,9 @@ internal object PlaybackQueueBridge {
     @Volatile
     var onWidgetTrackAction: ((WidgetControl, String) -> Unit)? = null
 
+    @Volatile
+    var onFlushPlaybackSession: ((String, Long) -> Unit)? = null
+
     fun reset() {
         canSkipNext = defaultFalse
         canSkipPrevious = defaultFalse
@@ -211,6 +218,7 @@ internal object PlaybackQueueBridge {
         onExternalSeek = defaultLongUnit
         onSetCurrentTrackLiked = defaultBooleanUnit
         onWidgetTrackAction = null
+        onFlushPlaybackSession = null
     }
 
     fun hasActiveCallbacks(): Boolean {
@@ -805,7 +813,7 @@ class PlaybackService : MediaLibraryService() {
         )
 
         crossfadeController = DualDeckCrossfadeController(
-            host = createCrossfadeHost(),
+            host = deckHost,
             findSelectedAudioFormat = { tracks ->
                 pipelineTelemetry?.findSelectedAudioFormat(tracks)
             },
@@ -850,6 +858,118 @@ class PlaybackService : MediaLibraryService() {
         mediaSession = MediaLibrarySession.Builder(this, sessionPlayer, sessionController.createCallback())
             .setSessionActivity(sessionActivityIntent)
             .build()
+    }
+
+    @OptIn(UnstableApi::class)
+    private val deckHost by lazy { createCrossfadeHost() }
+
+    /** Prepare off the active deck so a slow or unseekable source cannot rewind playback. */
+    @OptIn(UnstableApi::class)
+    internal suspend fun upgradePlayingItem(item: MediaItem, stillCurrent: () -> Boolean): Long? {
+        val old = exoPlayerInstance ?: return null
+        val original = old.currentMediaItem ?: return null
+        fun eligible() = !isServiceDestroyed && !videoModePlaybackActive &&
+            old === exoPlayerInstance && old.currentMediaItem == original &&
+            original.mediaId == item.mediaId && old.playbackState != Player.STATE_ENDED &&
+            !PlaybackAudioBridge.mixingState.value.active && stillCurrent()
+        if (!eligible()) return null
+
+        val (next, processor) = buildDeckPlayer(handleAudioFocus = false)
+        val prepared = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) prepared.complete(true)
+                if (playbackState == Player.STATE_ENDED) prepared.complete(false)
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                prepared.complete(false)
+            }
+        }
+        next.addListener(listener)
+        try {
+            val initialPos = old.currentPosition.coerceAtLeast(0L)
+            next.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
+            next.setMediaItem(item, initialPos)
+            next.prepare()
+            if (kotlinx.coroutines.withTimeoutOrNull(15_000L) { prepared.await() } != true ||
+                !eligible() || next.playerError != null || !next.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO)
+            ) return null
+            val position = old.currentPosition.coerceAtLeast(0L)
+            if (position > 0 && !next.isCurrentMediaItemSeekable) return null
+            if (next.duration != C.TIME_UNSET && position >= next.duration) return null
+
+            // Sample again after buffering, including any user seek or pause during preparation,
+            // and wait for the seek to land before promoting so FLAC never starts from 0:00.
+            if (position > 0L && kotlin.math.abs(next.currentPosition - position) > 350L) {
+                val seekReady = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                val seekListener = object : Player.Listener {
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_READY) seekReady.complete(true)
+                        if (playbackState == Player.STATE_ENDED) seekReady.complete(false)
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        seekReady.complete(false)
+                    }
+                }
+                next.addListener(seekListener)
+                try {
+                    next.seekTo(position)
+                    val settled = if (next.playbackState == Player.STATE_READY &&
+                        kotlin.math.abs(next.currentPosition - position) <= 500L
+                    ) {
+                        true
+                    } else {
+                        kotlinx.coroutines.withTimeoutOrNull(8_000L) { seekReady.await() } == true
+                    }
+                    if (!settled || !eligible() || next.playerError != null) return null
+                } finally {
+                    next.removeListener(seekListener)
+                }
+            }
+
+            val finalTarget = old.currentPosition.coerceAtLeast(0L)
+            val landedPos = next.currentPosition.coerceAtLeast(0L)
+            if (finalTarget > 2_500L && landedPos < finalTarget - 3_500L) {
+                Log.w(
+                    TAG,
+                    "Skipping quality upgrade promotion to prevent rewind (target=${finalTarget}ms landed=${landedPos}ms seekable=${next.isCurrentMediaItemSeekable})",
+                )
+                return null
+            }
+            val committedPosition = if (finalTarget > 0L &&
+                kotlin.math.abs(landedPos - finalTarget) in 1_201L..3_500L &&
+                next.isCurrentMediaItemSeekable &&
+                (next.duration == C.TIME_UNSET || finalTarget < next.duration)
+            ) {
+                next.seekTo(finalTarget)
+                finalTarget
+            } else {
+                landedPos
+            }
+
+            val play = old.playWhenReady
+            crossfadeController?.cancelActiveOverlap()
+            val host = deckHost
+            old.setAudioAttributes(musicAudioAttributes, false)
+            next.setAudioAttributes(musicAudioAttributes, true)
+            host.promoteActiveDeck(next, processor)
+            try {
+                old.pause()
+                endedTransitionGuard.clear()
+                crossfadeController?.onActiveMediaItemTransition(item)
+                host.onPromotedMediaItem(next, item, false, null)
+                next.playWhenReady = play
+                crossfadeController?.onAfterPipelineTransition()
+            } finally {
+                old.release()
+            }
+            return committedPosition
+        } finally {
+            next.removeListener(listener)
+            if (exoPlayerInstance !== next) next.release()
+        }
     }
 
     @OptIn(UnstableApi::class)
@@ -979,12 +1099,33 @@ class PlaybackService : MediaLibraryService() {
                     .setAudioProcessors(arrayOf(processor))
                     .build()
             }
+        }.setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+            val codecs = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                mimeType,
+                requiresSecureDecoder,
+                requiresTunnelingDecoder,
+            )
+            if (mimeType.equals(MimeTypes.AUDIO_FLAC, ignoreCase = true) && codecs.size > 1) {
+                codecs.sortedBy { info ->
+                    when {
+                        info.name.equals("c2.android.flac.decoder", ignoreCase = true) -> 0
+                        info.name.startsWith("c2.android.", ignoreCase = true) -> 1
+                        info.name.startsWith("OMX.google.", ignoreCase = true) -> 2
+                        else -> 3
+                    }
+                }
+            } else {
+                codecs
+            }
         }
         val simpleCache = cachedSimpleCache ?: getOrCreateCache(this).also { cachedSimpleCache = it }
         val dataSourceFactory = requireNotNull(sharedMediaDataSourceFactory)
+        val extractorsFactory = androidx.media3.extractor.DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+            .setConstantBitrateSeekingAlwaysEnabled(true)
         val loadControl = createDeckLoadControl()
         val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
             .setLoadControl(loadControl)
             .setAudioAttributes(musicAudioAttributes, handleAudioFocus)
             .setHandleAudioBecomingNoisy(true)
@@ -1489,6 +1630,23 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
+        val activeMediaId = player?.currentMediaItem?.mediaId.orEmpty()
+        val positionMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        if (activeMediaId.isNotBlank()) {
+            val flush = PlaybackQueueBridge.onFlushPlaybackSession
+            if (flush != null) {
+                flush(activeMediaId, positionMs)
+            } else {
+                val appFilesDir = applicationContext.filesDir
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    PlaybackSessionStore.updateSavedPosition(
+                        PlaybackSessionStore.sessionFile(appFilesDir),
+                        activeMediaId,
+                        positionMs,
+                    )
+                }
+            }
+        }
         if (PlaybackAudioBridge.stopMusicOnClose) {
             runCatching {
                 player?.pause()

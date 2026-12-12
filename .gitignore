@@ -56,3 +56,4 @@
 # Local scratch & audit artifacts
 /tmp/
 /docs/security-audit-*.md
+AGENTS.md

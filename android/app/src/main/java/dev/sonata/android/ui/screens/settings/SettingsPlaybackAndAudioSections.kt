@@ -98,6 +98,30 @@ internal fun DownloadsCategoryContent(
                 onClick = { onOpenChoice(SettingsChoiceKind.DOWNLOAD_QUALITY) },
             )
         }
+        if (search.matches("Include Extensions", "Eklenti", "Extension", "FLAC", "Lossless", "Расширен")) {
+            SettingsSwitchRow(
+                title = strings.includeExtensionsDownloads,
+                subtitle = strings.includeExtensionsDownloadsDesc,
+                checked = settings.downloadIncludeExtensions,
+                primaryText = primaryText,
+                secondaryText = secondaryText,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings { it.copy(downloadIncludeExtensions = enabled) }
+                },
+            )
+        }
+        if (search.matches("Auto-Download", "FLAC", "Lossless", "Otomatik", "İndir", "Автозагруз")) {
+            SettingsSwitchRow(
+                title = strings.autoDownloadPlayedFlac,
+                subtitle = strings.autoDownloadPlayedFlacDesc,
+                checked = settings.autoDownloadPlayedFlac,
+                primaryText = primaryText,
+                secondaryText = secondaryText,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings { it.copy(autoDownloadPlayedFlac = enabled) }
+                },
+            )
+        }
         if (search.matches("Include JioSaavn", "JioSaavn", "320 kbps", "Highest")) {
             SettingsSwitchRow(
                 title = strings.includeJioSaavnDownloads,

@@ -611,7 +611,10 @@ internal fun Material3SearchScreen(
             listOf(primarySegmentLabel, strings.libraryHeading, strings.playlists)
         }
     }
-    val activeKey = if (hasEnabledServers) {
+    val isExtensionSearchActive = !searchState.selectedExtensionProviderId.isNullOrBlank()
+    val activeKey = if (isExtensionSearchActive) {
+        "YOUTUBE"
+    } else if (hasEnabledServers) {
         when (selectedSegment) {
             0 -> "YOUTUBE"
             1 -> "SERVERS"
@@ -734,18 +737,20 @@ internal fun Material3SearchScreen(
                 }
             }
         } else {
-            item(key = "m3_search_scope") {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = PAGE_GUTTER, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    itemsIndexed(segments) { idx, label ->
-                        FilterChip(
-                            selected = idx == selectedSegment,
-                            onClick = { selectedSegment = idx },
-                            label = { Text(label) },
-                            shape = RoundedCornerShape(12.dp),
-                        )
+            if (!isExtensionSearchActive) {
+                item(key = "m3_search_scope") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = PAGE_GUTTER, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(segments) { idx, label ->
+                            FilterChip(
+                                selected = idx == selectedSegment,
+                                onClick = { selectedSegment = idx },
+                                label = { Text(label) },
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -765,6 +770,19 @@ internal fun Material3SearchScreen(
 
             when (activeKey) {
                 "YOUTUBE" -> {
+                    if (isExtensionSearchActive && !searchState.loading && searchState.tracks.isEmpty()) {
+                        item(key = "m3_ext_empty") {
+                            Text(
+                                text = searchState.extensionSearchError?.takeIf { it.isNotBlank() }
+                                    ?: strings.songsFoundCount(0),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = scheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = PAGE_GUTTER, vertical = 20.dp),
+                            )
+                        }
+                    }
                     if (searchState.tracks.isNotEmpty()) {
                         item(key = "m3_yt_group") {
                             Surface(

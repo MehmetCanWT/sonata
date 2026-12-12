@@ -144,6 +144,7 @@ class SonataDownloadManager(private val context: Context) {
     private val _activeDownloads = MutableStateFlow<Map<String, ActiveDownload>>(emptyMap())
     val activeDownloads: StateFlow<Map<String, ActiveDownload>> = _activeDownloads.asStateFlow()
 
+    private val losslessChecks = ConcurrentHashMap<Pair<String, Long>, Boolean>()
     private val _totalBytes = MutableStateFlow(0L)
     val totalBytes: StateFlow<Long> = _totalBytes.asStateFlow()
 
@@ -201,6 +202,24 @@ class SonataDownloadManager(private val context: Context) {
     }
 
     fun isDownloaded(videoId: String): Boolean = localUriFor(videoId) != null
+
+    /** Called by download workers on an I/O dispatcher. */
+    internal fun needsAudioDownload(videoId: String, quality: DownloadQualityTier): Boolean {
+        if (!isDownloaded(videoId)) return true
+        if (quality != DownloadQualityTier.LOSSLESS_FLAC) return false
+        val record = _downloads.value.firstOrNull { it.videoId == videoId } ?: return true
+        val key = record.localUri to record.downloadedAtMs
+        val lossless = losslessChecks[key] ?: runCatching {
+            val uri = Uri.parse(record.localUri)
+            verifyLosslessAudio(uri)
+            !isLegacyAmazonAudio(record, uri)
+        }.getOrDefault(false).also { losslessChecks[key] = it }
+        return !lossless
+    }
+
+    internal fun isLegacyAmazonAudio(record: DownloadedTrackRecord, uri: Uri): Boolean =
+        record.codec?.contains("Amazon", ignoreCase = true) == true &&
+            runCatching { detectAudioContainer(uri) == "audio/mp4" }.getOrDefault(false)
 
     fun localUriFor(videoId: String): String? {
         ensureLoaded()
@@ -478,6 +497,7 @@ class SonataDownloadManager(private val context: Context) {
         collectionId: String? = null,
         wifiOnly: Boolean = false,
         headers: Map<String, String> = emptyMap(),
+        requireLossless: Boolean = false,
     ): Result<DownloadedTrackRecord> = withContext(Dispatchers.IO) {
         ensureLoaded()
         val isSmbStream = streamUrl.startsWith("${SmbClient.STREAM_SCHEME}://", ignoreCase = true)
@@ -552,6 +572,7 @@ class SonataDownloadManager(private val context: Context) {
                     headers = headers,
                     cancelFlag = cancelFlag,
                     onProgress = ::publishProgress,
+                    requireLossless = requireLossless,
                 )
             } else {
                 downloadToPrivateStorage(
@@ -565,6 +586,7 @@ class SonataDownloadManager(private val context: Context) {
                     headers = headers,
                     cancelFlag = cancelFlag,
                     onProgress = ::publishProgress,
+                    requireLossless = requireLossless,
                 )
             }
 
@@ -576,7 +598,7 @@ class SonataDownloadManager(private val context: Context) {
                 }
                 val merged = mergeDownloadedTrackRecord(existing, resultRecord)
                 val updated = listOf(merged) + _downloads.value.filterNot { it.videoId == effectiveTrack.videoId }
-                persistAndPublishLocked(updated)
+                persistAndPublishLocked(updated, durable = true)
                 merged
             }
             supersededAudioUri?.let(::deleteBackedMedia)
@@ -788,11 +810,15 @@ class SonataDownloadManager(private val context: Context) {
         headers: Map<String, String> = emptyMap(),
         cancelFlag: AtomicBoolean,
         onProgress: (Float, String) -> Unit,
+        requireLossless: Boolean = false,
     ): DownloadedTrackRecord {
         val dir = privateDownloadsDir()
         val safeId = sanitizeId(track.videoId)
-        val finalFile = File(dir, "$safeId.$extension")
-        val partFile = File(dir, "$safeId.$extension.part")
+        val stem = if (_downloads.value.any { it.videoId == track.videoId }) {
+            "$safeId-${java.util.UUID.randomUUID()}"
+        } else safeId
+        var finalFile = File(dir, "$stem.$extension")
+        val partFile = File(dir, "$stem.$extension.part")
         if (partFile.exists()) partFile.delete()
 
         try {
@@ -809,6 +835,10 @@ class SonataDownloadManager(private val context: Context) {
                 )
             }
             if (written <= 0L) throw IOException("Downloaded file is empty")
+            FileOutputStream(partFile, true).use { it.fd.sync() }
+            if (requireLossless) verifyLosslessAudio(Uri.fromFile(partFile))
+            val detectedMime = detectAudioContainer(Uri.fromFile(partFile))
+            if (detectedMime != null) finalFile = File(dir, "$stem.${extensionForMime(detectedMime)}")
             if (finalFile.exists()) finalFile.delete()
             if (!partFile.renameTo(finalFile)) {
                 partFile.copyTo(finalFile, overwrite = true)
@@ -848,6 +878,7 @@ class SonataDownloadManager(private val context: Context) {
         headers: Map<String, String> = emptyMap(),
         cancelFlag: AtomicBoolean,
         onProgress: (Float, String) -> Unit,
+        requireLossless: Boolean = false,
     ): DownloadedTrackRecord {
         val resolver = appContext.contentResolver
         val displayName = buildDisplayName(track.artist, track.title, track.videoId, extension)
@@ -885,10 +916,16 @@ class SonataDownloadManager(private val context: Context) {
             } ?: throw IOException("Could not open MediaStore output stream")
 
             if (written <= 0L) throw IOException("Downloaded audio is empty")
+            if (requireLossless) verifyLosslessAudio(itemUri)
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val finalizeValues = ContentValues().apply {
                     put(MediaStore.Audio.Media.IS_PENDING, 0)
+                    detectAudioContainer(itemUri)?.let { detected ->
+                        put(MediaStore.Audio.Media.MIME_TYPE, detected)
+                        put(MediaStore.Audio.Media.DISPLAY_NAME,
+                            buildDisplayName(track.artist, track.title, track.videoId, extensionForMime(detected)))
+                    }
                 }
                 resolver.update(itemUri, finalizeValues, null, null)
             }
@@ -1398,7 +1435,7 @@ class SonataDownloadManager(private val context: Context) {
         return candidate.canonicalFile
     }
 
-    private fun persistAndPublishLocked(records: List<DownloadedTrackRecord>) {
+    private fun persistAndPublishLocked(records: List<DownloadedTrackRecord>, durable: Boolean = false) {
         val array = JSONArray()
         records.forEach { rec ->
             array.put(
@@ -1442,7 +1479,10 @@ class SonataDownloadManager(private val context: Context) {
                 }
             )
         }
-        prefs.edit().putString(KEY_RECORDS_JSON, array.toString()).apply()
+        val edit = prefs.edit().putString(KEY_RECORDS_JSON, array.toString())
+        if (durable) {
+            if (!edit.commit()) throw IOException("DOWNLOAD_INDEX_WRITE_FAILED")
+        } else edit.apply()
         _downloads.value = records
         _totalBytes.value = records.sumOf { it.totalSizeBytes }
     }
@@ -1555,9 +1595,45 @@ class SonataDownloadManager(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
+    private fun detectAudioContainer(uri: Uri): String? {
+        val prefix = appContext.contentResolver.openInputStream(uri)?.use { input ->
+            val bytes = ByteArray(12)
+            var count = 0
+            while (count < bytes.size) {
+                val read = input.read(bytes, count, bytes.size - count)
+                if (read < 0) break
+                count += read
+            }
+            bytes.copyOf(count)
+        } ?: return null
+        return when {
+            prefix.size >= 4 && String(prefix, 0, 4, Charsets.US_ASCII) == "fLaC" -> "audio/flac"
+            prefix.size >= 8 && String(prefix, 4, 4, Charsets.US_ASCII) == "ftyp" -> "audio/mp4"
+            prefix.size >= 4 && String(prefix, 0, 4, Charsets.US_ASCII) == "OggS" -> "audio/ogg"
+            prefix.size >= 4 && prefix.take(4) == listOf(0x1a.toByte(), 0x45.toByte(), 0xdf.toByte(), 0xa3.toByte()) -> "audio/webm"
+            else -> null
+        }
+    }
+
+    private fun verifyLosslessAudio(uri: Uri) {
+        val extractor = android.media.MediaExtractor()
+        try {
+            extractor.setDataSource(appContext, uri, null)
+            val lossless = (0 until extractor.trackCount).any { index ->
+                val mime = extractor.getTrackFormat(index).getString(android.media.MediaFormat.KEY_MIME)
+                mime == "audio/flac" || mime == "audio/alac"
+            }
+            if (!lossless) throw IOException("LOSSLESS_REQUIRED")
+        } finally {
+            extractor.release()
+        }
+    }
+
     private fun inferMimeType(uri: Uri, codecHint: String?): String {
         val mimeParam = uri.getQueryParameter("mime")?.lowercase(Locale.ROOT).orEmpty()
         if (mimeParam.startsWith("audio/")) return mimeParam
+        val path = uri.path.orEmpty().lowercase(Locale.ROOT)
+        if (path.endsWith(".m4a") || path.endsWith(".mp4")) return "audio/mp4"
         val hint = codecHint?.lowercase(Locale.ROOT).orEmpty()
         return when {
             "flac" in hint -> "audio/flac"
@@ -1721,8 +1797,8 @@ class SonataDownloadManager(private val context: Context) {
             }
         }
         private const val IO_BUFFER_BYTES = 64 * 1024
-        private const val CONNECT_TIMEOUT_MS = 8_000
-        private const val READ_TIMEOUT_MS = 15_000
+        private const val CONNECT_TIMEOUT_MS = 30_000
+        private const val READ_TIMEOUT_MS = 180_000
 
         private const val VISIONOS_UA =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 " +

@@ -87,6 +87,7 @@ pub struct StreamResolver {
     player_cipher: Arc<RwLock<Option<PreparedPlayerJs>>>,
     player_cipher_init: Arc<Mutex<()>>,
     js_cipher_bridge: Arc<std::sync::RwLock<Option<Arc<dyn JsCipherBridge>>>>,
+    extension_manager: Arc<std::sync::RwLock<Option<Arc<crate::extensions::ExtensionManager>>>>,
     paths: CorePaths,
     profile: Arc<std::sync::RwLock<ResolverProfile>>,
 }
@@ -113,6 +114,7 @@ impl StreamResolver {
             player_cipher: Arc::new(RwLock::new(None)),
             player_cipher_init: Arc::new(Mutex::new(())),
             js_cipher_bridge: Arc::new(std::sync::RwLock::new(None)),
+            extension_manager: Arc::new(std::sync::RwLock::new(None)),
             paths,
             profile: Arc::new(std::sync::RwLock::new(profile)),
         }
@@ -138,6 +140,23 @@ impl StreamResolver {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         update(&mut guard);
+    }
+
+    /// Attaches a user-installed extension manager for `.sflx` stream resolution.
+    pub fn set_extension_manager(&self, mgr: Arc<crate::extensions::ExtensionManager>) {
+        let mut guard = self
+            .extension_manager
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(mgr);
+    }
+
+    /// Returns the attached extension manager, if configured.
+    pub fn extension_manager(&self) -> Option<Arc<crate::extensions::ExtensionManager>> {
+        self.extension_manager
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// Typed counterpart to [`Self::resolve_fast`] returning redacted [`CoreError`] categories.
@@ -221,6 +240,17 @@ impl StreamResolver {
     #[tracing::instrument(level = "debug", skip(self, track), fields(track_id = %track.id, provider = ?track.source))]
     pub async fn resolve_recovery(&self, track: &Track) -> Result<ResolvedStream> {
         self.invalidate_stream(&track.id).await;
+        if track.is_extension() {
+            let mgr = self.extension_manager().ok_or_else(|| {
+                anyhow::anyhow!("Extension manager not configured for \"{}\"", track.title)
+            })?;
+            let stream = mgr.resolve_stream_for_track(track).await?.ok_or_else(|| {
+                anyhow::anyhow!("Failed to recover extension stream for \"{}\"", track.title)
+            })?;
+            self.put_cached(format!("ext:{}", track.id), stream.clone())
+                .await;
+            return Ok(stream);
+        }
         if track.is_jiosaavn() {
             let js = crate::providers::jiosaavn::resolve_by_id(&self.http, &track.id)
                 .await
@@ -288,6 +318,22 @@ impl StreamResolver {
                 return Ok(local);
             }
         }
+        if track.is_extension() {
+            let ext_key = format!("ext:{}", track.id);
+            if let Some(stream) = self.get_cached_fresh(&ext_key).await {
+                self.cache_average_bitrate(&track.id, &stream.badge).await;
+                return Ok(stream);
+            }
+            let mgr = self.extension_manager().ok_or_else(|| {
+                anyhow::anyhow!("Extension manager not configured for \"{}\"", track.title)
+            })?;
+            let stream = mgr.resolve_stream_for_track(track).await?.ok_or_else(|| {
+                anyhow::anyhow!("Failed to resolve extension stream for \"{}\"", track.title)
+            })?;
+            self.cache_average_bitrate(&track.id, &stream.badge).await;
+            self.put_cached(ext_key, stream.clone()).await;
+            return Ok(stream);
+        }
         if track.is_jiosaavn() {
             let jio_key = format!("jio:{}", track.id);
             if let Some(stream) = self.get_cached_fresh(&jio_key).await {
@@ -333,6 +379,26 @@ impl StreamResolver {
         current: &ResolvedStream,
         allow_hifi: bool,
     ) -> Option<ResolvedStream> {
+        let lower_cur = current.badge.to_ascii_lowercase();
+        if track.is_extension()
+            || lower_cur.starts_with("ext")
+            || lower_cur.contains("flac")
+            || lower_cur.contains("lossless")
+            || lower_cur.contains("alac")
+        {
+            return None;
+        }
+        if allow_hifi {
+            if let Some(mgr) = self.extension_manager() {
+                if let Ok(Some(ext_stream)) = mgr.resolve_lossless_stream_for_track(track).await {
+                    if ext_stream.url != current.url {
+                        self.cache_average_bitrate(&track.id, &ext_stream.badge)
+                            .await;
+                        return Some(ext_stream);
+                    }
+                }
+            }
+        }
         let profile = self.profile();
         if !profile.cache_enabled() {
             return None;

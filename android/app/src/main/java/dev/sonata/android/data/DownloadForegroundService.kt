@@ -305,7 +305,7 @@ class DownloadResumeJobService : JobService() {
                     continue
                 }
 
-                if (downloadManager.isDownloaded(track.id)) {
+                if (!downloadManager.needsAudioDownload(track.id, liveSettings.downloadQuality)) {
                     applyHeadlessOwnership(downloadManager, track.id, activeOwners)
                     pendingItems.removeFirst()
                     DownloadRuntimeBridge.writePersistedPendingQueue(appContext, pendingItems.toList())
@@ -315,6 +315,9 @@ class DownloadResumeJobService : JobService() {
 
                 val stream = resolveHeadlessStream(engine, track, liveSettings, signedIn)
                 if (stream == null) {
+                    val pending = runSuspendCatching { engine.extensionsPendingVerificationJson(null) }.getOrNull()
+                    // Keep the persisted item until the app can complete an interactive challenge.
+                    if (!pending.isNullOrBlank() && pending != "null") return true
                     val afterNet = downloadManager.evaluateNetworkState(liveSettings.wifiOnlyDownloads)
                     if (afterNet != DownloadNetworkState.AVAILABLE) {
                         notifications.onPausedForNetwork(afterNet)
@@ -349,6 +352,7 @@ class DownloadResumeJobService : JobService() {
                     collectionId = initialCollectionId,
                     wifiOnly = liveSettings.wifiOnlyDownloads,
                     headers = stream.headers.associate { it.name to it.value },
+                            requireLossless = liveSettings.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC,
                 )
                 if (result.exceptionOrNull() is SonataDownloadManager.WifiOnlyNetworkException) {
                     notifications.onPausedForNetwork(DownloadNetworkState.WAITING_FOR_WIFI)
@@ -361,7 +365,7 @@ class DownloadResumeJobService : JobService() {
                     !isSelfHostedId(track.id)
                 ) {
                     val recovered = runSuspendCatching { engine.resolveRecovery(track) }.getOrNull()
-                    if (recovered != null) {
+                    if (recovered != null && DownloadQualityPolicy.accepts(liveSettings.downloadQuality, recovered.badge)) {
                         result = downloadManager.downloadTrack(
                             track = input.copy(codec = recovered.badge.ifBlank { input.codec }),
                             streamUrl = SonataViewModel.stripRangeQueryParam(recovered.url),
@@ -369,6 +373,7 @@ class DownloadResumeJobService : JobService() {
                             collectionId = initialCollectionId,
                             wifiOnly = liveSettings.wifiOnlyDownloads,
                             headers = recovered.headers.associate { it.name to it.value },
+                            requireLossless = liveSettings.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC,
                         )
                     }
                 }
@@ -420,54 +425,5 @@ class DownloadResumeJobService : JobService() {
         track: AndroidTrack,
         settings: SonataSettingsState,
         signedIn: Boolean,
-    ): AndroidResolvedStream? {
-        val quality = settings.downloadQuality
-        val wantsHighOrHighest =
-            quality == DownloadQualityTier.HIGHEST || quality == DownloadQualityTier.HIGH
-        var stream = when {
-            track.id.startsWith("jiosaavn:") -> {
-                runSuspendCatching { engine.resolveJiosaavnById(track.id) }.getOrNull()?.let { js ->
-                    AndroidResolvedStream(url = js.url, badge = js.badge, headers = emptyList())
-                } ?: return null
-            }
-            track.id.startsWith("smb:") -> {
-                val (srvId, relPath) = SmbClient.parseTrackId(track.id) ?: return null
-                AndroidResolvedStream(
-                    url = SmbClient.buildStreamUri(srvId, relPath),
-                    badge = SmbClient.initialBadgeForTrack(srvId, relPath),
-                    headers = emptyList(),
-                )
-            }
-            else -> runSuspendCatching { engine.resolveStream(track) }.getOrNull() ?: return null
-        }
-        if (!settings.personalOnlyMode &&
-            !track.id.startsWith("jiosaavn:") &&
-            !track.id.startsWith("smb:") &&
-            !isSelfHostedId(track.id) &&
-            wantsHighOrHighest
-        ) {
-            if (SonataViewModel.shouldUpgradeStreamBadge(stream.badge, signedIn)) {
-                runSuspendCatching { engine.resolveHifiUpgrade(track, stream) }
-                    .getOrNull()
-                    ?.let { upgraded -> stream = upgraded }
-            }
-            if (settings.downloadIncludeJioSaavn) {
-                val curKbps = SonataViewModel.parseBitrateKbps(stream.badge).coerceAtLeast(0)
-                if (quality == DownloadQualityTier.HIGHEST || curKbps < 256) {
-                    runSuspendCatching { engine.findJiosaavnUpgrade(track, curKbps.toUInt()) }
-                        .getOrNull()
-                        ?.let { js ->
-                            if (js.bitrateKbps.toInt() > curKbps) {
-                                stream = AndroidResolvedStream(
-                                    url = js.url,
-                                    badge = js.badge,
-                                    headers = emptyList(),
-                                )
-                            }
-                        }
-                }
-            }
-        }
-        return stream
-    }
+    ): AndroidResolvedStream? = resolveDownloadStream(engine, track, settings, signedIn)
 }

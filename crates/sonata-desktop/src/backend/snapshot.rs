@@ -427,6 +427,22 @@ impl BackendEngine {
         }
         media::clear_now_playing();
         let hyprland_addr = self.hyprland_window.clone();
+        #[cfg(test)]
+        let persist_session_on_shutdown = !self.suppress_config_save;
+        #[cfg(not(test))]
+        let persist_session_on_shutdown = true;
+        let final_session = if persist_session_on_shutdown {
+            self.session.snapshot_persistence().await.map(|mut s| {
+                s.active_queue_playlist_id = self
+                    .active_queue_playlist_id
+                    .clone()
+                    .filter(|id| !id.trim().is_empty());
+                s
+            })
+        } else {
+            None
+        };
+        let session_path = self.paths.playback_session_path();
         let final_cfg = self.config.clone();
         let tray = self.tray_handle.take();
         let (report, media_joined, _, _, save_res, _) = tokio::join!(
@@ -442,7 +458,19 @@ impl BackendEngine {
                     .await;
                 }
             },
-            tokio::task::spawn_blocking(move || final_cfg.save()),
+            tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+                #[cfg(not(test))]
+                final_cfg.save()?;
+                #[cfg(test)]
+                let _ = final_cfg;
+                if persist_session_on_shutdown {
+                    sonata_runtime::player::save_playback_session(
+                        &session_path,
+                        final_session.as_ref(),
+                    )?;
+                }
+                Ok(())
+            }),
             async {
                 if let Some(tray) = tray {
                     tray.shutdown().await;

@@ -40,6 +40,8 @@ import uniffi.sonata_android.AndroidServerSearchResult
 import uniffi.sonata_android.AndroidTrack
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
+import org.json.JSONArray
+import org.json.JSONObject
 
 internal class SearchAndExploreController(
     private val scope: CoroutineScope,
@@ -74,6 +76,7 @@ internal class SearchAndExploreController(
     private val signedInHintProvider: () -> Boolean = { false },
     private val signedInHintRecorder: (Boolean) -> Unit = {},
     private val languageCodeProvider: () -> String = { "en" },
+    private val onExtensionVerificationRequired: (String, String) -> Unit = { _, _ -> },
 ) {
     internal val _searchState = MutableStateFlow(SearchUiState())
     val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
@@ -134,6 +137,49 @@ internal class SearchAndExploreController(
         _searchState.update { it.copy(recentSearches = emptyList()) }
     }
 
+    fun refreshAvailableExtensionProviders() {
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: return@launch
+            val raw = runSuspendCatching { engine.extensionsSnapshotJson() }.getOrNull() ?: return@launch
+            val root = runCatching { JSONObject(raw) }.getOrNull() ?: return@launch
+            val installed = root.optJSONArray("installed") ?: return@launch
+            val providers = buildList {
+                for (i in 0 until installed.length()) {
+                    val obj = installed.optJSONObject(i) ?: continue
+                    val enabled = obj.optBoolean("enabled", false)
+                    val roles = obj.optJSONObject("roles")
+                    if (enabled && roles?.optBoolean("metadata", false) == true) {
+                        val id = obj.optString("id").trim()
+                        val manifest = obj.optJSONObject("manifest")
+                        val displayName = manifest?.optString("displayName").orEmpty().ifBlank { id }
+                        if (id.isNotBlank()) {
+                            add(SearchExtensionProvider(id = id, displayName = displayName))
+                        }
+                    }
+                }
+            }
+            _searchState.update { state ->
+                val validSelected = state.selectedExtensionProviderId?.takeIf { sel ->
+                    providers.any { it.id == sel }
+                }
+                state.copy(
+                    availableExtensionProviders = providers,
+                    selectedExtensionProviderId = validSelected,
+                )
+            }
+        }
+    }
+
+    fun selectExtensionProvider(extId: String?) {
+        val current = _searchState.value
+        val normalized = extId?.takeIf { id -> current.availableExtensionProviders.any { it.id == id } }
+        if (current.selectedExtensionProviderId == normalized) return
+        _searchState.update { it.copy(selectedExtensionProviderId = normalized) }
+        if (current.query.trim().length >= 2) {
+            search(overrideQuery = current.query)
+        }
+    }
+
     fun search(overrideQuery: String? = null) {
         val q = (overrideQuery ?: _searchState.value.query).trim()
         if (q.isEmpty()) return
@@ -152,14 +198,16 @@ internal class SearchAndExploreController(
             val includeJioSaavn = currentSettings.effectiveJioSaavnEnabled()
             val hasEnabledServers = serversProvider().any { it.enabled }
             onPrepareSearchNavigation()
+            val selectedExtAtStart = _searchState.value.selectedExtensionProviderId
             _searchState.update { state ->
                 val updatedHistory = (listOf(q) + state.recentSearches.filterNot { it.equals(q, ignoreCase = true) }).take(12)
                 state.copy(
                     query = if (overrideQuery != null) q else state.query,
                     recentSearches = updatedHistory,
-                    loading = !personalOnly,
-                    serverSearchLoading = hasEnabledServers,
+                    loading = !personalOnly || !selectedExtAtStart.isNullOrBlank(),
+                    serverSearchLoading = hasEnabledServers && selectedExtAtStart.isNullOrBlank(),
                     serverSearchResult = if (hasEnabledServers) state.serverSearchResult else null,
+                    extensionSearchError = null,
                 )
             }
             statusEmitter(s.searchingQueryStatus(q))
@@ -185,6 +233,92 @@ internal class SearchAndExploreController(
                 }
             }
             val offlinePool = (localMatches + downloadMatches).distinctBy { it.id }
+
+            val selectedExtId = _searchState.value.selectedExtensionProviderId
+            if (!selectedExtId.isNullOrBlank()) {
+                val providerLabel = _searchState.value.availableExtensionProviders
+                    .firstOrNull { it.id == selectedExtId }
+                    ?.displayName
+                    ?: selectedExtId
+                var extError: Throwable? = null
+                val extTracks = withTimeoutOrNull(45_000L) {
+                    runSuspendCatching { engine.extensionsSearch(selectedExtId, q, "track", 30u) }
+                        .onFailure {
+                            extError = it
+                            Log.w("SonataExtSearch", "ext=$selectedExtId query=$q failed: ${it.message}", it)
+                        }
+                        .getOrNull()
+                }.orEmpty()
+                if (!isActive) return@launch
+                Log.i("SonataExtSearch", "ext=$selectedExtId query=$q returned ${extTracks.size} tracks (err=${extError?.message})")
+                val errMsg = extError?.message.orEmpty().lowercase()
+                val needsVerifyCheck = errMsg.contains("verify_required") ||
+                    errMsg.contains("verification_required") ||
+                    errMsg.contains("verification required") ||
+                    extTracks.isEmpty()
+                if (needsVerifyCheck) {
+                    val pendingRaw = runSuspendCatching { engine.extensionsPendingVerificationJson(selectedExtId) }.getOrNull()
+                    val pendingObj = pendingRaw?.let { runCatching { JSONObject(it) }.getOrNull() }
+                    val authUrl = pendingObj?.optString("authUrl").orEmpty()
+                    if (authUrl.isNotBlank()) {
+                        onExtensionVerificationRequired(selectedExtId, authUrl)
+                    }
+                }
+                _searchState.update { state ->
+                    if (state.query.trim() == q && state.selectedExtensionProviderId == selectedExtId) {
+                        state.copy(
+                            loading = false,
+                            serverSearchLoading = false,
+                            tracks = extTracks,
+                            listTitle = "$providerLabel: $q",
+                            extensionSearchError = extError?.message,
+                        )
+                    } else {
+                        state
+                    }
+                }
+                if (_searchState.value.query.trim() == q) {
+                    statusEmitter(
+                        if (extError != null && extTracks.isEmpty()) {
+                            extError?.message ?: s.songsFoundCount(0)
+                        } else {
+                            s.songsFoundCount(extTracks.size)
+                        },
+                    )
+                }
+                return@launch
+            }
+
+            if (q.startsWith("ext:", ignoreCase = true)) {
+                val rest = q.substring(4)
+                val spaceIdx = rest.indexOf(' ')
+                if (spaceIdx > 0) {
+                    val targetExtId = rest.substring(0, spaceIdx).trim()
+                    val extQuery = rest.substring(spaceIdx + 1).trim()
+                    if (targetExtId.isNotEmpty() && extQuery.isNotEmpty()) {
+                        val extTracks = withTimeoutOrNull(8_000L) {
+                            runSuspendCatching { engine.extensionsSearch(targetExtId, extQuery, null, 25u) }.getOrNull()
+                        }.orEmpty()
+                        if (!isActive) return@launch
+                        _searchState.update { state ->
+                            if (state.query.trim() == q) {
+                                state.copy(
+                                    loading = false,
+                                    serverSearchLoading = false,
+                                    tracks = extTracks,
+                                    listTitle = "$targetExtId: $extQuery",
+                                )
+                            } else {
+                                state
+                            }
+                        }
+                        if (_searchState.value.query.trim() == q) {
+                            statusEmitter(s.songsFoundCount(extTracks.size))
+                        }
+                        return@launch
+                    }
+                }
+            }
 
             if (personalOnly) {
                 val srvResult = queryAllServers(engine, q, hasEnabledServers)
@@ -224,7 +358,7 @@ internal class SearchAndExploreController(
             } else {
                 null
             }
-            val (ytResult, jioTracks) = coroutineScope {
+            val (ytResult, jioTracks, extTracks) = coroutineScope {
                 val ytDeferred = async { runSuspendCatching { engine.searchSongs(q) } }
                 val jioDeferred = if (includeJioSaavn) {
                     async {
@@ -235,7 +369,16 @@ internal class SearchAndExploreController(
                 } else {
                     null
                 }
-                ytDeferred.await() to (jioDeferred?.await().orEmpty())
+                val extDeferred = async {
+                    withTimeoutOrNull(5_000L) {
+                        queryEnabledMetadataExtensions(engine, q)
+                    }.orEmpty()
+                }
+                Triple(
+                    ytDeferred.await(),
+                    jioDeferred?.await().orEmpty(),
+                    extDeferred.await(),
+                )
             }
             if (!isActive) {
                 serverJob?.cancel()
@@ -243,16 +386,19 @@ internal class SearchAndExploreController(
             }
             ytResult
                 .onSuccess { ytTracks ->
-                    val merged = if (jioTracks.isEmpty()) {
+                    val merged = if (jioTracks.isEmpty() && extTracks.isEmpty()) {
                         (ytTracks + offlinePool).distinctBy { it.id }
                     } else {
                         val seenKeys = ytTracks.mapTo(HashSet()) {
                             "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}"
                         }
+                        val extraExt = extTracks.filter { ext ->
+                            seenKeys.add("${ext.title.trim().lowercase()}|${ext.artist.trim().lowercase()}")
+                        }
                         val extraJio = jioTracks.filter { js ->
                             seenKeys.add("${js.title.trim().lowercase()}|${js.artist.trim().lowercase()}")
                         }
-                        (ytTracks + extraJio + offlinePool).distinctBy { it.id }
+                        (extraExt + ytTracks + extraJio + offlinePool).distinctBy { it.id }
                     }
                     _searchState.update { state ->
                         if (state.query.trim() != q) return@update state
@@ -882,6 +1028,36 @@ internal class SearchAndExploreController(
                 serverSearchResult = null,
                 serverSearchLoading = false,
             )
+        }
+    }
+
+    private suspend fun queryEnabledMetadataExtensions(
+        engine: SonataEngineGateway,
+        query: String,
+    ): List<AndroidTrack> {
+        val raw = runSuspendCatching { engine.extensionsSnapshotJson() }.getOrNull() ?: return emptyList()
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyList()
+        val installed = root.optJSONArray("installed") ?: return emptyList()
+        val enabledIds = buildList {
+            for (i in 0 until installed.length()) {
+                val obj = installed.optJSONObject(i) ?: continue
+                val enabled = obj.optBoolean("enabled", false)
+                val roles = obj.optJSONObject("roles")
+                if (enabled && roles?.optBoolean("metadata", false) == true) {
+                    val id = obj.optString("id")
+                    if (id.isNotBlank()) add(id)
+                }
+            }
+        }
+        if (enabledIds.isEmpty()) return emptyList()
+        return coroutineScope {
+            enabledIds.take(4).map { extId ->
+                async {
+                    runSuspendCatching { engine.extensionsSearch(extId, query, null, 10u) }
+                        .getOrNull()
+                        .orEmpty()
+                }
+            }.flatMap { it.await() }
         }
     }
 

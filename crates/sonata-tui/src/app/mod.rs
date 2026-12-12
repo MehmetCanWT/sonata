@@ -234,6 +234,7 @@ pub struct App {
     pub automix_downloading: bool,
     pub automix_error: Option<String>,
     pub mixing_state: Option<MixingState>,
+    pub last_session_persist_at: Option<std::time::Instant>,
     #[cfg(test)]
     pub(crate) suppress_config_save: bool,
     #[cfg(test)]
@@ -636,6 +637,7 @@ impl App {
             automix_downloading: false,
             automix_error: None,
             mixing_state: None,
+            last_session_persist_at: None,
             #[cfg(test)]
             suppress_config_save: false,
             #[cfg(test)]
@@ -661,6 +663,19 @@ impl App {
         }
         if enable_integrations && hyprland::is_hyprland() {
             let _ = app.ensure_hyprland_window();
+        }
+        if let Some(mut saved) =
+            sonata_runtime::player::load_playback_session(&app.paths.playback_session_path())
+        {
+            if !app.config.personal_only_mode || saved.retain_personal_only() {
+                app.enqueue_session_cmd(SessionCommand::RestoreQueue {
+                    tracks: saved.queue,
+                    current_index: saved.current_index,
+                    history: saved.history,
+                    position_secs: saved.position_secs,
+                    stream_badge: saved.stream_badge,
+                });
+            }
         }
         (app, session_rx)
     }
@@ -794,6 +809,7 @@ impl App {
                     self.cookies.spotify_sp_dc.clone(),
                     self.paths.clone(),
                 );
+                let prev_ext = self.resolver.extension_manager();
                 let resolver = LinuxStreamResolver::with_profile(
                     self.http.clone(),
                     self.ytm.clone(),
@@ -802,6 +818,9 @@ impl App {
                     self.paths.clone(),
                     linux_resolver_profile(&self.config),
                 );
+                if let Some(ext) = prev_ext {
+                    resolver.set_extension_manager(ext);
+                }
                 if let Some(ref store) = self.download_store {
                     resolver.set_downloads_store(Some(store.clone()));
                 }
@@ -1726,6 +1745,37 @@ impl App {
         }
     }
 
+    pub fn persist_playback_session_async(&mut self) {
+        #[cfg(test)]
+        if self.suppress_config_save {
+            return;
+        }
+        let pos = self.interpolated_position();
+        let snapshot = sonata_runtime::player::PersistedPlaybackSession::from_playback(
+            &self.playback.queue,
+            self.playback.current_index,
+            &self.playback.history,
+            pos,
+            None,
+            self.playback.stream_badge.clone(),
+        );
+        let path = self.paths.playback_session_path();
+        self.last_session_persist_at = Some(std::time::Instant::now());
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(move || {
+                if let Err(err) =
+                    sonata_runtime::player::save_playback_session(&path, snapshot.as_ref())
+                {
+                    tracing::warn!(client = "tui", ?err, "failed to persist playback session");
+                }
+            });
+        } else if let Err(err) =
+            sonata_runtime::player::save_playback_session(&path, snapshot.as_ref())
+        {
+            tracing::warn!(client = "tui", ?err, "failed to persist playback session");
+        }
+    }
+
     pub fn check_for_updates(&mut self) {
         if self
             .update_info
@@ -1838,6 +1888,12 @@ impl App {
             return false;
         }
         self.playback.position_secs = self.interpolated_position();
+        if self
+            .last_session_persist_at
+            .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(5))
+        {
+            self.persist_playback_session_async();
+        }
         self.advance_listen_tracking();
         if self.last_connect_publish.elapsed() >= Duration::from_secs(1) {
             self.publish_connect_snapshot();
@@ -1867,6 +1923,27 @@ impl App {
             .await
         {
             tracing::warn!("tui media tasks exceeded shutdown timeout and were aborted");
+        }
+        #[cfg(test)]
+        let persist_session_on_shutdown = !self.suppress_config_save;
+        #[cfg(not(test))]
+        let persist_session_on_shutdown = true;
+        if persist_session_on_shutdown {
+            let final_session = self.session.snapshot_persistence().await;
+            let session_path = self.paths.playback_session_path();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(err) = sonata_runtime::player::save_playback_session(
+                    &session_path,
+                    final_session.as_ref(),
+                ) {
+                    tracing::warn!(
+                        client = "tui",
+                        ?err,
+                        "failed to persist playback session on shutdown"
+                    );
+                }
+            })
+            .await;
         }
         let report = self.session.shutdown().await;
         if !report.tasks_joined_cleanly {

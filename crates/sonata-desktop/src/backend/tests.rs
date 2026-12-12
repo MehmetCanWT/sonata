@@ -228,6 +228,13 @@ fn shutdown_sync_receives_ack_without_polling() {
         snap_rx,
         progress_rx,
         shutdown_completed: Arc::new(AtomicBool::new(false)),
+        extensions: Arc::new(sonata_core::extensions::ExtensionManager::new(
+            sonata_core::paths::CorePaths::for_app_roots(
+                std::env::temp_dir().join("sonata_desktop_test_cfg"),
+                std::env::temp_dir().join("sonata_desktop_test_cache"),
+            ),
+            sonata_core::providers::build_http_client(),
+        )),
     };
     let responder = std::thread::spawn(move || {
         if let Some(BackendCmd::Shutdown(done)) = cmd_rx.blocking_recv() {
@@ -252,6 +259,13 @@ fn shutdown_sync_marks_completed_when_backend_disconnects() {
         snap_rx,
         progress_rx,
         shutdown_completed: Arc::new(AtomicBool::new(false)),
+        extensions: Arc::new(sonata_core::extensions::ExtensionManager::new(
+            sonata_core::paths::CorePaths::for_app_roots(
+                std::env::temp_dir().join("sonata_desktop_test_cfg"),
+                std::env::temp_dir().join("sonata_desktop_test_cache"),
+            ),
+            sonata_core::providers::build_http_client(),
+        )),
     };
     let responder = std::thread::spawn(move || {
         let mut cmd_rx = cmd_rx;
@@ -1112,6 +1126,7 @@ fn build_test_engine(
         automix_service,
         automix_downloading: false,
         automix_error: None,
+        last_session_persist_at: None,
         suppress_config_save: true,
     };
     (engine, calls, root)
@@ -2148,4 +2163,98 @@ fn build_connect_audio_pipeline_marks_eq_preamp_and_standalone_automix_non_trans
     let automix_pipe =
         super::types::build_connect_audio_pipeline(&cfg, &telemetry, false, 1.0, false);
     assert!(!automix_pipe.bit_transparent_dsp);
+}
+
+#[test]
+fn session_restored_hydrates_paused_state_and_shutdown_persists_session() {
+    use sonata_core::providers::ProviderSource;
+    use sonata_runtime::player::{load_playback_session, SessionCommand, SessionEvent};
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let cfg = AppConfig {
+            personal_only_mode: true,
+            ..Default::default()
+        };
+        let (mut engine, _calls, root) = build_test_engine(cfg);
+        engine.suppress_config_save = false;
+        engine.active_queue_playlist_id = Some("PL_RESTORE".to_string());
+
+        let mk_track = |id: &str| Track {
+            id: id.to_string(),
+            title: format!("Title {id}"),
+            artist: format!("Artist {id}"),
+            album: String::new(),
+            duration_secs: Some(210),
+            thumbnail_url: None,
+            source: ProviderSource::YouTubeMusic,
+            audio_badge: None,
+            set_video_id: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        };
+        let tracks = vec![
+            mk_track("local:a.flac"),
+            mk_track("local:b.flac"),
+            mk_track("local:c.flac"),
+        ];
+
+        engine
+            .session
+            .send(SessionCommand::RestoreQueue {
+                tracks: tracks.clone(),
+                current_index: Some(1),
+                history: vec![0],
+                position_secs: 67.5,
+                stream_badge: "FLAC".to_string(),
+            })
+            .await
+            .unwrap();
+        engine
+            .handle_session_event(SessionEvent::SessionRestored {
+                queue: tracks,
+                current_index: Some(1),
+                history: vec![0],
+                position_secs: 67.5,
+                stream_badge: "FLAC".to_string(),
+            })
+            .await;
+
+        assert!(engine.playback.paused);
+        assert!(!engine.playback.loading_track);
+        assert!(engine.playback.active_stream.is_none());
+        assert_eq!(engine.playback.queue.len(), 3);
+        assert_eq!(engine.playback.current_index, Some(1));
+        assert_eq!(engine.playback.history, vec![0]);
+        assert!((engine.playback.position_secs - 67.5).abs() < 1e-6);
+        assert_eq!(engine.playback.stream_badge, "FLAC");
+
+        let session_path = engine.paths.playback_session_path();
+        engine.shutdown().await;
+
+        let persisted =
+            load_playback_session(&session_path).expect("shutdown should persist session");
+        assert_eq!(
+            persisted
+                .queue
+                .iter()
+                .map(|t| t.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["local:a.flac", "local:b.flac", "local:c.flac"]
+        );
+        assert_eq!(persisted.current_index, Some(1));
+        assert_eq!(persisted.history, vec![0]);
+        assert!((persisted.position_secs - 67.5).abs() < 1e-6);
+        assert_eq!(
+            persisted.active_queue_playlist_id.as_deref(),
+            Some("PL_RESTORE")
+        );
+        assert_eq!(persisted.stream_badge, "FLAC");
+
+        let _ = std::fs::remove_dir_all(&root);
+    });
 }

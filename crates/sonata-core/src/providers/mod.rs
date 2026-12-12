@@ -80,12 +80,24 @@ impl Track {
         servers::parse_server_item_id(&self.id).is_some()
     }
 
-    /// Returns the short 3-letter source badge displayed in track lists (`YTM`, `SPF`, `JIO`, `LOC`, `JFN`, `SUB`, `DAV`, `SMB`).
+    /// Returns true when this track originates from a user-installed `.sflx` extension.
+    pub fn is_extension(&self) -> bool {
+        crate::extensions::adapter::parse_extension_track_id(&self.id).is_some()
+    }
+
+    /// Returns `(extension_id, native_track_id)` when this track originates from an extension.
+    pub fn extension_parts(&self) -> Option<(&str, &str)> {
+        crate::extensions::adapter::parse_extension_track_id(&self.id)
+    }
+
+    /// Returns the short 3-letter source badge displayed in track lists (`YTM`, `SPF`, `JIO`, `LOC`, `EXT`, `JFN`, `SUB`, `DAV`, `SMB`).
     pub fn source_tag(&self) -> &'static str {
         if self.is_jiosaavn() {
             "JIO"
         } else if self.is_local() {
             "LOC"
+        } else if self.is_extension() {
+            "EXT"
         } else if let Some(item) = servers::parse_server_item_id(&self.id) {
             item.kind.short_tag()
         } else {

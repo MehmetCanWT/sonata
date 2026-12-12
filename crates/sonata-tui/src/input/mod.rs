@@ -78,6 +78,10 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             ecosystem::handle_server_manager_key(app, key);
             return;
         }
+        ActiveModal::ExtensionManager(_) => {
+            handle_extension_manager_key(app, key);
+            return;
+        }
         ActiveModal::AddServer(_) => {
             ecosystem::handle_add_server_key(app, key);
             return;
@@ -127,4 +131,107 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     }
 
     navigation::handle_global_key(app, key);
+}
+
+fn handle_extension_manager_key(app: &mut App, key: crossterm::event::KeyEvent) {
+    use crate::ui::modals::SettingsRow;
+    use crossterm::event::KeyCode;
+
+    let ActiveModal::ExtensionManager(ref mut sel) = app.modal else {
+        return;
+    };
+    let Some(mgr) = app.resolver.extension_manager() else {
+        app.modal = ActiveModal::Settings(SettingsRow::Extensions as usize);
+        return;
+    };
+    let snap = mgr.snapshot();
+    let count = snap.installed.len();
+    let cur = (*sel).min(count.saturating_sub(1));
+
+    match key.code {
+        KeyCode::Esc => {
+            app.modal = ActiveModal::Settings(SettingsRow::Extensions as usize);
+        }
+        KeyCode::Down | KeyCode::Char('j') if count > 0 => {
+            *sel = (cur + 1) % count;
+        }
+        KeyCode::Up | KeyCode::Char('k') if count > 0 => {
+            *sel = (cur + count - 1) % count;
+        }
+        KeyCode::Char('n') => {
+            let _ = mgr.set_allow_local_network(!snap.allow_local_network);
+        }
+        KeyCode::Enter | KeyCode::Char(' ') if count > 0 => {
+            let ext = &snap.installed[cur];
+            let _ = mgr.update_config(
+                &ext.id,
+                !ext.enabled,
+                ext.roles.clone(),
+                ext.selected_quality.clone(),
+                std::collections::HashMap::new(),
+            );
+        }
+        KeyCode::Char('m') if count > 0 => {
+            let ext = &snap.installed[cur];
+            let mut roles = ext.roles.clone();
+            roles.metadata = !roles.metadata;
+            let _ = mgr.update_config(
+                &ext.id,
+                ext.enabled,
+                roles,
+                ext.selected_quality.clone(),
+                std::collections::HashMap::new(),
+            );
+        }
+        KeyCode::Char('s') if count > 0 => {
+            let ext = &snap.installed[cur];
+            let mut roles = ext.roles.clone();
+            roles.download = !roles.download;
+            let _ = mgr.update_config(
+                &ext.id,
+                ext.enabled,
+                roles,
+                ext.selected_quality.clone(),
+                std::collections::HashMap::new(),
+            );
+        }
+        KeyCode::Char('l') if count > 0 => {
+            let ext = &snap.installed[cur];
+            let mut roles = ext.roles.clone();
+            roles.lyrics = !roles.lyrics;
+            let _ = mgr.update_config(
+                &ext.id,
+                ext.enabled,
+                roles,
+                ext.selected_quality.clone(),
+                std::collections::HashMap::new(),
+            );
+        }
+        KeyCode::Char('q') if count > 0 => {
+            let ext = &snap.installed[cur];
+            if ext.manifest.quality_options.len() > 1 {
+                let idx = ext
+                    .manifest
+                    .quality_options
+                    .iter()
+                    .position(|q| Some(&q.id) == ext.selected_quality.as_ref())
+                    .unwrap_or(0);
+                let next =
+                    &ext.manifest.quality_options[(idx + 1) % ext.manifest.quality_options.len()];
+                let _ = mgr.update_config(
+                    &ext.id,
+                    ext.enabled,
+                    ext.roles.clone(),
+                    Some(next.id.clone()),
+                    std::collections::HashMap::new(),
+                );
+            }
+        }
+        KeyCode::Char('x') | KeyCode::Delete if count > 0 => {
+            let ext = &snap.installed[cur];
+            let _ = mgr.uninstall(&ext.id);
+            *sel = cur.min(count.saturating_sub(2));
+        }
+        _ => {}
+    }
 }

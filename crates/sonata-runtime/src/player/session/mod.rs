@@ -478,6 +478,18 @@ impl PlaybackStreamSource for LinuxStreamResolver {
 
 /// Typed commands accepted by [`PlaybackSessionHandle`] over a bounded channel.
 pub enum SessionCommand {
+    /// Restores a previously persisted queue and paused resume position on cold start.
+    RestoreQueue {
+        tracks: Vec<Track>,
+        current_index: Option<usize>,
+        history: Vec<usize>,
+        position_secs: f64,
+        stream_badge: String,
+    },
+    /// Exports a bounded, credential-free persistence snapshot of live session state.
+    SnapshotPersistence(
+        oneshot::Sender<Option<crate::player::persistence::PersistedPlaybackSession>>,
+    ),
     /// Replaces the active queue and starts playback at `start_index`.
     PlayQueue {
         tracks: Vec<Track>,
@@ -607,6 +619,13 @@ pub enum PlaybackErrorBadge {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum SessionEvent {
+    SessionRestored {
+        queue: Vec<Track>,
+        current_index: Option<usize>,
+        history: Vec<usize>,
+        position_secs: f64,
+        stream_badge: String,
+    },
     QueueChanged {
         queue: Vec<Track>,
         current_index: Option<usize>,
@@ -750,6 +769,22 @@ impl PlaybackSessionHandle {
     /// Returns the latest coalesced playback progress snapshot.
     pub fn progress(&self) -> PlaybackProgress {
         *self.progress_rx.borrow()
+    }
+
+    /// Snapshots the live playback queue, history, and interpolated position for persistence.
+    pub async fn snapshot_persistence(
+        &self,
+    ) -> Option<crate::player::persistence::PersistedPlaybackSession> {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(SessionCommand::SnapshotPersistence(tx))
+            .await
+            .is_err()
+        {
+            return None;
+        }
+        rx.await.ok().flatten()
     }
 
     /// Requests bounded graceful shutdown and awaits completion of the session actor.
@@ -929,6 +964,7 @@ struct SessionActor {
     next_prefetch_task: Option<(PrecacheKey, PlaybackTask<Option<ResolvedStream>>)>,
     adopted_prefetch_task: Option<(String, PlaybackTask<Option<ResolvedStream>>)>,
     pending_auto_advance: Option<(PlaybackGeneration, String)>,
+    pending_restore_position_secs: Option<(String, f64)>,
 }
 
 impl SessionActor {
@@ -1018,6 +1054,7 @@ impl SessionActor {
             next_prefetch_task: None,
             adopted_prefetch_task: None,
             pending_auto_advance: None,
+            pending_restore_position_secs: None,
         }
     }
 
@@ -1145,6 +1182,74 @@ impl SessionActor {
 
     async fn handle_command(&mut self, cmd: SessionCommand) {
         match cmd {
+            SessionCommand::RestoreQueue {
+                tracks,
+                current_index,
+                history,
+                position_secs,
+                stream_badge,
+            } => {
+                if !self.playback.queue.is_empty()
+                    || self.playback.current_index.is_some()
+                    || tracks.is_empty()
+                {
+                    return;
+                }
+                let idx = current_index.map(|i| i.min(tracks.len() - 1)).or(Some(0));
+                self.playback.queue = tracks;
+                self.playback.current_index = idx;
+                let mut valid_history: Vec<usize> = history
+                    .into_iter()
+                    .filter(|&i| i < self.playback.queue.len())
+                    .collect();
+                if valid_history.len() > crate::player::persistence::MAX_PERSISTED_HISTORY_INDICES {
+                    let excess = valid_history.len()
+                        - crate::player::persistence::MAX_PERSISTED_HISTORY_INDICES;
+                    valid_history.drain(..excess);
+                }
+                self.playback.history = valid_history;
+                self.playback.clear_upcoming();
+                self.playback.active_stream = None;
+                self.playback.base_stream = None;
+                self.playback.paused = true;
+                self.playback.loading_track = false;
+                self.awaiting_playback_start = false;
+
+                let active_track = idx.and_then(|i| self.playback.queue.get(i));
+                let duration_opt = active_track.and_then(|t| t.duration_secs);
+                let sanitized_pos = crate::player::persistence::sanitize_resume_position_secs(
+                    position_secs,
+                    duration_opt,
+                );
+                self.playback.duration_secs = duration_opt.unwrap_or(0) as f64;
+                self.playback.position_secs = sanitized_pos;
+                self.playback.stream_badge = stream_badge.clone();
+                self.pos_anchor = None;
+                self.pending_restore_position_secs = active_track
+                    .filter(|_| sanitized_pos >= 0.05)
+                    .map(|t| (t.id.clone(), sanitized_pos));
+
+                self.publish_progress();
+                self.emit(SessionEvent::SessionRestored {
+                    queue: self.playback.queue.clone(),
+                    current_index: self.playback.current_index,
+                    history: self.playback.history.clone(),
+                    position_secs: self.playback.position_secs,
+                    stream_badge,
+                })
+                .await;
+            }
+            SessionCommand::SnapshotPersistence(reply) => {
+                let snapshot = crate::player::persistence::PersistedPlaybackSession::from_playback(
+                    &self.playback.queue,
+                    self.playback.current_index,
+                    &self.playback.history,
+                    self.interpolated_position(),
+                    None,
+                    self.playback.stream_badge.clone(),
+                );
+                let _ = reply.send(snapshot);
+            }
             SessionCommand::PlayQueue {
                 tracks,
                 start_index,
@@ -1153,6 +1258,7 @@ impl SessionActor {
                 if tracks.is_empty() {
                     return;
                 }
+                self.pending_restore_position_secs = None;
                 PlaybackCoordinator::apply(
                     &mut self.playback,
                     PlaybackCommand::QueueChanged(tracks),
@@ -1171,12 +1277,14 @@ impl SessionActor {
                 push_history,
             } => {
                 if index < self.playback.queue.len() {
+                    self.pending_restore_position_secs = None;
                     self.play_index_with_stream(index, push_history, None).await;
                 }
             }
             SessionCommand::PlayTrackNext(track) => {
                 let title = track.title.clone();
                 if self.playback.queue.is_empty() {
+                    self.pending_restore_position_secs = None;
                     self.playback.queue.push(track);
                     self.emit(SessionEvent::QueueChanged {
                         queue: self.playback.queue.clone(),
@@ -1272,6 +1380,7 @@ impl SessionActor {
                 }
             }
             SessionCommand::ClearQueue => {
+                self.pending_restore_position_secs = None;
                 if let Some(cur_idx) = self.playback.current_index {
                     if let Some(cur) = self.playback.queue.get(cur_idx).cloned() {
                         self.playback.queue = vec![cur];
@@ -1349,6 +1458,7 @@ impl SessionActor {
                 self.stop_playback().await;
             }
             SessionCommand::Next => {
+                self.pending_restore_position_secs = None;
                 if let Some(transition) =
                     PlaybackCoordinator::apply(&mut self.playback, PlaybackCommand::Next)
                 {
@@ -1371,6 +1481,7 @@ impl SessionActor {
             SessionCommand::Previous {
                 restart_if_after_secs,
             } => {
+                self.pending_restore_position_secs = None;
                 if let Some(threshold) = restart_if_after_secs {
                     if self.interpolated_position() > threshold {
                         self.seek_absolute(0.0).await;
@@ -1549,6 +1660,7 @@ impl SessionActor {
         }
         self.next_precache.take();
         self.pending_auto_advance = None;
+        self.pending_restore_position_secs = None;
         self.awaiting_playback_start = false;
         self.preserve_paused_on_restart = false;
         self.pre_video_audio_stream = None;
@@ -1576,6 +1688,11 @@ impl SessionActor {
         push_history: bool,
         prepared_stream: Option<ResolvedStream>,
     ) {
+        let resume_pos = self.playback.queue.get(index).and_then(|track| {
+            self.pending_restore_position_secs
+                .as_ref()
+                .and_then(|(id, secs)| (id == &track.id && *secs >= 0.05).then_some(*secs))
+        });
         let Some(transition) = PlaybackCoordinator::apply(
             &mut self.playback,
             PlaybackCommand::Play {
@@ -1585,6 +1702,9 @@ impl SessionActor {
         ) else {
             return;
         };
+        if let Some(secs) = resume_pos {
+            self.playback.position_secs = secs;
+        }
         if prepared_stream.is_none() {
             self.crossfade_pending_entry = false;
         }
@@ -1734,10 +1854,14 @@ impl SessionActor {
         self.playback.paused = true;
         self.awaiting_playback_start = true;
         self.preserve_paused_on_restart = false;
+        let restore_pos = self
+            .pending_restore_position_secs
+            .take()
+            .and_then(|(id, secs)| (id == track_id && secs >= 0.05).then_some(secs));
         let resume_at = if is_retry {
             self.playback.position_secs
         } else {
-            0.0
+            restore_pos.unwrap_or(0.0)
         };
         self.playback.position_secs = resume_at;
         self.playback.stream_badge = stream.badge.clone();

@@ -21,6 +21,7 @@ pub mod automix;
 pub mod cache;
 pub mod connect;
 pub mod error;
+pub mod extensions;
 pub mod lyrics;
 pub mod media;
 pub mod motion;

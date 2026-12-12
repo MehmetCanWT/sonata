@@ -164,6 +164,12 @@ enum class DownloadQualityTier(
     val approxMbPerSong: String,
     val maxBitrateKbps: Int,
 ) {
+    LOSSLESS_FLAC(
+        title = "Lossless FLAC (with extension support)",
+        detail = "Lossless FLAC via enabled stream extensions, with fallback to highest built-in quality",
+        approxMbPerSong = "~25–45 MB / song",
+        maxBitrateKbps = 1411,
+    ),
     HIGHEST(
         title = "Highest (320 kbps / Extreme)",
         detail = "Best available AAC 320 kbps or Extreme Opus",
@@ -300,6 +306,8 @@ data class SonataSettingsState(
     // Downloads
     val downloadQuality: DownloadQualityTier = DownloadQualityTier.HIGH,
     val downloadIncludeJioSaavn: Boolean = true,
+    val downloadIncludeExtensions: Boolean = true,
+    val autoDownloadPlayedFlac: Boolean = false,
     val downloadStorageLocation: DownloadStorageLocation = DownloadStorageLocation.INTERNAL,
     val wifiOnlyDownloads: Boolean = true,
     val exportDownloads: Boolean = false,
@@ -833,6 +841,14 @@ class SonataPreferences(
                     KEY_DOWNLOAD_INCLUDE_JIOSAAVN,
                     defaults.downloadIncludeJioSaavn,
                 ),
+                downloadIncludeExtensions = prefs.getBoolean(
+                    KEY_DOWNLOAD_INCLUDE_EXTENSIONS,
+                    defaults.downloadIncludeExtensions,
+                ),
+                autoDownloadPlayedFlac = prefs.getBoolean(
+                    KEY_AUTO_DOWNLOAD_PLAYED_FLAC,
+                    defaults.autoDownloadPlayedFlac,
+                ),
                 downloadStorageLocation = parseEnum(
                     prefs.getString(KEY_DOWNLOAD_STORAGE_LOCATION, null),
                     if (prefs.getBoolean(KEY_EXPORT_DOWNLOADS, defaults.exportDownloads)) {
@@ -987,6 +1003,8 @@ class SonataPreferences(
             .putString(KEY_LYRIC_FONT_ID, state.lyricFontId)
             .putString(KEY_DOWNLOAD_QUALITY, state.downloadQuality.name)
             .putBoolean(KEY_DOWNLOAD_INCLUDE_JIOSAAVN, state.downloadIncludeJioSaavn)
+            .putBoolean(KEY_DOWNLOAD_INCLUDE_EXTENSIONS, state.downloadIncludeExtensions)
+            .putBoolean(KEY_AUTO_DOWNLOAD_PLAYED_FLAC, state.autoDownloadPlayedFlac)
             .putString(KEY_DOWNLOAD_STORAGE_LOCATION, state.downloadStorageLocation.name)
             .putBoolean(KEY_WIFI_ONLY_DOWNLOADS, state.wifiOnlyDownloads)
             .putBoolean(KEY_EXPORT_DOWNLOADS, state.exportDownloads)
@@ -1226,6 +1244,14 @@ class SonataPreferences(
                         downloadIncludeJioSaavn = settingsObj.optBoolean(
                             KEY_DOWNLOAD_INCLUDE_JIOSAAVN,
                             defaults.downloadIncludeJioSaavn,
+                        ),
+                        downloadIncludeExtensions = settingsObj.optBoolean(
+                            KEY_DOWNLOAD_INCLUDE_EXTENSIONS,
+                            defaults.downloadIncludeExtensions,
+                        ),
+                        autoDownloadPlayedFlac = settingsObj.optBoolean(
+                            KEY_AUTO_DOWNLOAD_PLAYED_FLAC,
+                            defaults.autoDownloadPlayedFlac,
                         ),
                         downloadStorageLocation = parseEnum(
                             settingsObj.optString(KEY_DOWNLOAD_STORAGE_LOCATION),
@@ -1841,6 +1867,8 @@ class SonataPreferences(
 
         private const val KEY_DOWNLOAD_QUALITY = "download_quality"
         private const val KEY_DOWNLOAD_INCLUDE_JIOSAAVN = "download_include_jiosaavn"
+        private const val KEY_DOWNLOAD_INCLUDE_EXTENSIONS = "download_include_extensions"
+        private const val KEY_AUTO_DOWNLOAD_PLAYED_FLAC = "auto_download_played_flac"
         private const val KEY_DOWNLOAD_STORAGE_LOCATION = "download_storage_location"
         private const val KEY_WIFI_ONLY_DOWNLOADS = "wifi_only_downloads"
         private const val KEY_EXPORT_DOWNLOADS = "export_downloads"
@@ -1947,6 +1975,8 @@ class SonataPreferences(
 
                 put(KEY_DOWNLOAD_QUALITY, current.downloadQuality.name)
                 put(KEY_DOWNLOAD_INCLUDE_JIOSAAVN, current.downloadIncludeJioSaavn)
+                put(KEY_DOWNLOAD_INCLUDE_EXTENSIONS, current.downloadIncludeExtensions)
+                put(KEY_AUTO_DOWNLOAD_PLAYED_FLAC, current.autoDownloadPlayedFlac)
                 put(KEY_DOWNLOAD_STORAGE_LOCATION, current.downloadStorageLocation.name)
                 put(KEY_WIFI_ONLY_DOWNLOADS, current.wifiOnlyDownloads)
                 put(KEY_EXPORT_DOWNLOADS, current.exportDownloads)

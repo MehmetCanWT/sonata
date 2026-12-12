@@ -69,6 +69,7 @@ fn should_query_ytm_native_lyrics(track: &Track) -> bool {
         && !track.is_jiosaavn()
         && !track.is_local()
         && !track.is_self_hosted()
+        && !track.is_extension()
 }
 
 fn has_rich_timing(lines: &[LyricLine]) -> bool {
@@ -116,6 +117,36 @@ pub async fn fetch_lyrics(
     paths: &CorePaths,
     cache_limit_bytes: u64,
 ) -> LyricsState {
+    fetch_lyrics_with_extensions(http, ytm, track, cache_db, paths, cache_limit_bytes, None).await
+}
+
+pub async fn fetch_lyrics_with_extensions(
+    http: &Client,
+    ytm: &YtMusicClient,
+    track: &Track,
+    cache_db: Option<&CacheDb>,
+    paths: &CorePaths,
+    cache_limit_bytes: u64,
+    extensions: Option<&crate::extensions::ExtensionManager>,
+) -> LyricsState {
+    if let Some(mgr) = extensions {
+        let native_id = track
+            .extension_parts()
+            .map(|(_, id)| id)
+            .or(Some(track.id.as_str()));
+        if let Some(ext_lyrics @ LyricsState::Synced(_)) = mgr
+            .fetch_lyrics(
+                &track.title,
+                &track.artist,
+                &track.album,
+                track.duration_secs,
+                native_id,
+            )
+            .await
+        {
+            return ext_lyrics;
+        }
+    }
     let clean_title = sanitize_title(&track.title);
     let clean_artist = sanitize_artist(&track.artist);
     let artist = clean_artist.as_str();

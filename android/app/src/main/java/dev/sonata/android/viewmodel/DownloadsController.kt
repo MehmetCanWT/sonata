@@ -48,6 +48,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -85,6 +87,7 @@ internal class DownloadsController(
     private val resolveOrFetchMusicVideo: suspend (String) -> AndroidResolvedMusicVideo?,
     private val onRefreshOpenDownloadsDetail: () -> Unit,
     private val onPlayTracks: (target: AndroidTrack, queue: List<AndroidTrack>) -> Unit,
+    private val onExtensionVerificationRequired: (String, String) -> Unit = { _, _ -> },
 ) {
     val downloadManager = SonataDownloadManager(application)
     internal val downloadNotifications = DownloadNotificationController(application) { stringsProvider() }
@@ -101,6 +104,7 @@ internal class DownloadsController(
             DownloadRuntimeBridge.writePersistedPendingQueue(application, items)
         },
     )
+    private val repairRequests = MutableStateFlow(0L)
     private val workerLock = Any()
     private var workerJob: Job? = null
     private val networkStateSignal = MutableStateFlow(DownloadNetworkState.AVAILABLE)
@@ -126,7 +130,7 @@ internal class DownloadsController(
                         owner == MANUAL_DOWNLOAD_OWNER || downloadManager.isCollectionSynced(owner)
                     }
                     if (validOwners.isEmpty()) continue
-                    val hasAudio = downloadManager.isDownloaded(item.track.id)
+                    val hasAudio = !downloadManager.needsAudioDownload(item.track.id, preferences.state.value.downloadQuality)
                     if (hasAudio) {
                         if (MANUAL_DOWNLOAD_OWNER in validOwners) {
                             downloadManager.markManualDownload(item.track.id)
@@ -156,6 +160,57 @@ internal class DownloadsController(
                     DownloadRuntimeBridge.writePersistedPendingQueue(application, emptyList())
                 }
             }
+            startLosslessRepairMonitor()
+        }
+    }
+
+    fun retryLosslessRepairs() {
+        repairRequests.update { it + 1 }
+    }
+
+    private fun startLosslessRepairMonitor() {
+        scope.launch(ioDispatcher) {
+            var lastEpoch: Pair<DownloadQualityTier, Long>? = null
+            val attempted = HashSet<String>()
+            combine(
+                preferences.state.map { it.downloadQuality }.distinctUntilChanged(),
+                downloadManager.downloads,
+                repairRequests,
+            ) { quality, records, revision -> Triple(quality, records, revision) }
+                .collect { (quality, records, revision) ->
+                    val epoch = quality to revision
+                    if (epoch != lastEpoch) { attempted.clear(); lastEpoch = epoch }
+                    if (quality != DownloadQualityTier.LOSSLESS_FLAC) return@collect
+                    val byOwner = mutableMapOf<String, MutableList<AndroidTrack>>()
+                    for (record in records) {
+                        if (!isActive || preferences.state.value.downloadQuality != quality) return@collect
+                        if (record.videoId in attempted || isLocalTrackId(record.videoId)) continue
+                        if (!downloadManager.needsAudioDownload(record.videoId, quality)) continue
+                        attempted.add(record.videoId)
+                        val owners = buildSet {
+                            if (record.manualDownload) add(MANUAL_DOWNLOAD_OWNER)
+                            addAll(record.syncedCollectionIds.filter(downloadManager::isCollectionSynced))
+                            record.collectionId?.takeIf(downloadManager::isCollectionSynced)?.let(::add)
+                        }
+                        val track = downloadedRecordToAndroidTrack(record)
+                        for (owner in owners) byOwner.getOrPut(owner) { mutableListOf() }.add(track)
+                    }
+                    val added = byOwner.entries.sumOf { (owner, tracks) ->
+                        queueCoordinator.enqueueTracks(
+                            tracks, owner,
+                            needsAudioPredicate = { downloadManager.isDownloaded(it) &&
+                                downloadManager.needsAudioDownload(it, quality) },
+                            needsVideoPredicate = { false },
+                        ).newlyQueuedCount
+                    }
+                    if (added > 0) { downloadNotifications.onBatchEnqueued(added); ensureWorkerRunning() }
+                }
+        }
+        scope.launch(ioDispatcher) {
+            while (isActive) {
+                delay(15L * 60L * 1_000L)
+                retryLosslessRepairs()
+            }
         }
     }
 
@@ -179,62 +234,48 @@ internal class DownloadsController(
     suspend fun resolveBestDownloadStream(
         engine: SonataEngineGateway,
         track: AndroidTrack,
+        allowVerificationRecovery: Boolean = true,
     ): AndroidResolvedStream? {
-        val currentSettings = preferences.state.value
-        val quality = currentSettings.downloadQuality
-        val wantsHighOrHighest =
-            quality == DownloadQualityTier.HIGHEST || quality == DownloadQualityTier.HIGH
-
-        var stream = if (track.id.startsWith("jiosaavn:")) {
-            runSuspendCatching { engine.resolveJiosaavnById(track.id) }.getOrNull()?.let { js ->
-                AndroidResolvedStream(
-                    url = js.url,
-                    badge = js.badge,
-                    headers = emptyList(),
-                )
-            } ?: return null
-        } else if (track.id.startsWith("smb:")) {
-            val (srvId, relPath) = SmbClient.parseTrackId(track.id) ?: return null
-            serversProvider().firstOrNull { it.id == srvId }?.let { SmbProfileRegistry.put(it) }
-            AndroidResolvedStream(
-                url = SmbClient.buildStreamUri(srvId, relPath),
-                badge = SmbClient.initialBadgeForTrack(srvId, relPath),
-                headers = emptyList(),
-            )
-        } else {
-            getCachedStream(track.id) ?: runSuspendCatching { engine.resolveStream(track) }
-                .onSuccess { putCachedStream(track.id, it) }
-                .getOrNull() ?: return null
-        }
-
-        if (!track.id.startsWith("jiosaavn:") && !isSelfHostedId(track.id) && wantsHighOrHighest) {
-            if (SonataViewModel.shouldUpgradeStreamBadge(stream.badge, signedInProvider())) {
-                runSuspendCatching { engine.resolveHifiUpgrade(track, stream) }
-                    .getOrNull()
-                    ?.let { upgraded ->
-                        stream = upgraded
-                        putCachedStream(track.id, upgraded)
-                    }
-            }
-            if (currentSettings.downloadIncludeJioSaavn) {
-                val curKbps = SonataViewModel.parseBitrateKbps(stream.badge).coerceAtLeast(0)
-                if (quality == DownloadQualityTier.HIGHEST || curKbps < 256) {
-                    runSuspendCatching {
-                        engine.findJiosaavnUpgrade(track, curKbps.toUInt())
-                    }.getOrNull()?.let { js ->
-                        val jsKbps = js.bitrateKbps.toInt()
-                        if (jsKbps > curKbps) {
-                            stream = AndroidResolvedStream(
-                                url = js.url,
-                                badge = js.badge,
-                                headers = emptyList(),
-                            )
-                        }
-                    }
-                }
+        if (track.id.startsWith("smb:")) {
+            SmbClient.parseTrackId(track.id)?.first?.let { serverId ->
+                serversProvider().firstOrNull { it.id == serverId }?.let { SmbProfileRegistry.put(it) }
             }
         }
+        val stream = dev.sonata.android.data.resolveDownloadStream(
+            engine, track, preferences.state.value, signedInProvider(), getCachedStream(track.id),
+        ) ?: return recoverDownloadAfterVerification(engine, track, allowVerificationRecovery)
+        putCachedStream(track.id, stream)
         return stream
+    }
+
+    private suspend fun recoverDownloadAfterVerification(
+        engine: SonataEngineGateway,
+        track: AndroidTrack,
+        allowed: Boolean,
+    ): AndroidResolvedStream? {
+        if (!allowed) return null
+        val raw = runSuspendCatching { engine.extensionsPendingVerificationJson(null) }.getOrNull() ?: return null
+        val pending = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return null
+        val id = pending.optString("extensionId")
+        val url = pending.optString("authUrl")
+        if (id.isBlank() || url.isBlank()) return null
+        onExtensionVerificationRequired(id, url)
+        // Keep the active queue item and its owners while a session is recovered.
+        val authenticated = kotlinx.coroutines.withTimeoutOrNull(180_000L) {
+            while (true) {
+                delay(1_000L)
+                val snapshot = runSuspendCatching { engine.extensionsSnapshotJson() }.getOrNull() ?: continue
+                val installed = runCatching { org.json.JSONObject(snapshot).optJSONArray("installed") }.getOrNull() ?: continue
+                if ((0 until installed.length()).any { i ->
+                        installed.optJSONObject(i)?.let { it.optString("id") == id && it.optBoolean("sessionAuthenticated") } == true
+                    }) return@withTimeoutOrNull true
+            }
+            @Suppress("UNREACHABLE_CODE")
+            false
+        } ?: false
+        if (!authenticated) return null
+        removeCachedStream(track.id)
+        return resolveBestDownloadStream(engine, track, allowVerificationRecovery = false)
     }
 
     private fun needsCompanionVideo(track: AndroidTrack): Boolean =
@@ -253,7 +294,7 @@ internal class DownloadsController(
                 ?.let(SonataDownloadManager::normalizeCollectionOwnershipId)
                 ?.takeIf { it.isNotEmpty() }
                 ?: MANUAL_DOWNLOAD_OWNER
-            val alreadyHasAudio = downloadManager.isDownloaded(track.id)
+            val alreadyHasAudio = !downloadManager.needsAudioDownload(track.id, preferences.state.value.downloadQuality)
             val wantsCompanionVideo = needsCompanionVideo(track)
             if (alreadyHasAudio) {
                 if (ownerKey == MANUAL_DOWNLOAD_OWNER) {
@@ -269,7 +310,7 @@ internal class DownloadsController(
             val res = queueCoordinator.enqueueTracks(
                 tracks = listOf(track),
                 owner = ownerKey,
-                needsAudioPredicate = { !downloadManager.isDownloaded(it) },
+                needsAudioPredicate = { downloadManager.needsAudioDownload(it, preferences.state.value.downloadQuality) },
                 needsVideoPredicate = ::needsCompanionVideo,
             )
             if (res.newlyQueuedCount > 0) {
@@ -495,7 +536,7 @@ internal class DownloadsController(
             downloadManager.attachCollectionMembership(existing.id, normId)
         }
 
-        val hasMissing = unique.any { !downloadManager.isDownloaded(it.id) || needsCompanionVideo(it) }
+        val hasMissing = unique.any { downloadManager.needsAudioDownload(it.id, preferences.state.value.downloadQuality) || needsCompanionVideo(it) }
         if (!hasMissing) {
             if (emitIfAlreadyDownloaded) {
                 emitDownloadStatus(s.allTracksAlreadyDownloaded(unique.size), s.allTracksAlreadyDownloadedShort)
@@ -507,7 +548,7 @@ internal class DownloadsController(
         val res = queueCoordinator.enqueueTracks(
             tracks = unique,
             owner = normId,
-            needsAudioPredicate = { !downloadManager.isDownloaded(it) },
+            needsAudioPredicate = { downloadManager.needsAudioDownload(it, preferences.state.value.downloadQuality) },
             needsVideoPredicate = ::needsCompanionVideo,
         )
         if (res.newlyQueuedCount == 0 && res.mergedIntoExistingCount == 0) {
@@ -646,13 +687,14 @@ internal class DownloadsController(
                 val initialCollectionId = item.owners.firstOrNull {
                     it != MANUAL_DOWNLOAD_OWNER && downloadManager.isCollectionSynced(it)
                 }
+                val needsAudio = downloadManager.needsAudioDownload(track.id, preferences.state.value.downloadQuality)
                 var audioReady = alreadyHasAudio
                 var trackCompleted = false
                 var blockedByWifi = false
                 var requeuedForRetryOrNetwork = false
 
                 try {
-                    if (!alreadyHasAudio) {
+                    if (needsAudio) {
                         val stream = resolveBestDownloadStream(engine, track)
                         if (stream != null) {
                             val input = DownloadedTrackInput(
@@ -671,6 +713,7 @@ internal class DownloadsController(
                                 collectionId = initialCollectionId,
                                 wifiOnly = wifiOnly,
                                 headers = stream.headers.associate { it.name to it.value },
+                                requireLossless = preferences.state.value.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC,
                             )
                             val firstErr = res.exceptionOrNull()
                             if (firstErr is SonataDownloadManager.WifiOnlyNetworkException) {
@@ -680,8 +723,14 @@ internal class DownloadsController(
                                 !track.id.startsWith("jiosaavn:") &&
                                 !isSelfHostedId(track.id)
                             ) {
-                                val recovered = runSuspendCatching { engine.resolveRecovery(track) }.getOrNull()
-                                if (recovered != null) {
+                                val recovered = runSuspendCatching { engine.resolveRecovery(track) }.getOrNull()?.let { candidate ->
+                                    dev.sonata.android.data.resolveDownloadStream(
+                                        engine, track, preferences.state.value, signedInProvider(), candidate,
+                                    )
+                                }
+                                if (recovered != null && dev.sonata.android.data.DownloadQualityPolicy.accepts(
+                                        preferences.state.value.downloadQuality, recovered.badge,
+                                    )) {
                                     putCachedStream(track.id, recovered)
                                     res = downloadManager.downloadTrack(
                                         track = input.copy(codec = recovered.badge.ifBlank { input.codec }),
@@ -690,6 +739,7 @@ internal class DownloadsController(
                                         collectionId = initialCollectionId,
                                         wifiOnly = wifiOnly,
                                         headers = recovered.headers.associate { it.name to it.value },
+                                        requireLossless = preferences.state.value.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC,
                                     )
                                 }
                                 if (res.exceptionOrNull() is SonataDownloadManager.WifiOnlyNetworkException) {
@@ -758,7 +808,7 @@ internal class DownloadsController(
                         needsCompanionVideo(track)
                     ) {
                         val videoOk = downloadCompanionMusicVideoIfEnabled(engine, track, wifiOnly)
-                        if (alreadyHasAudio && videoOk) {
+                        if (!needsAudio && alreadyHasAudio && videoOk) {
                             trackCompleted = true
                         }
                     }
@@ -800,7 +850,7 @@ internal class DownloadsController(
                                 downloadNotifications.onTrackCompleted()
                             } else if (validFinalOwners.isEmpty()) {
                                 downloadNotifications.onRemainingCancelled(1)
-                            } else if (!alreadyHasAudio) {
+                            } else if (needsAudio) {
                                 downloadNotifications.onTrackFailed()
                             } else {
                                 downloadNotifications.onTrackCompleted()

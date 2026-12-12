@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.6] - 2026-12-12
+
+### Fixed
+- Android prepares audio upgrades while the current track plays. It transfers the latest position and pause state once the replacement is ready. Unsupported sources leave the current player active.
+- Android validates FLAC frames from supported single-track MP4 files and saves them as seekable FLAC audio. Browser verification can resume a matching pending request after an app restart.
+- Android isolates verification cookies by extension on supported WebView versions. Session checks resume when internet access returns, and verification pages interrupted by a network error can reload automatically.
+- Android preserves required extension request headers during playback and downloads. Sessions refresh on the server schedule while the app is running. Verification opens in Sonata and keeps the system browser available as an option.
+- Android can apply a cached lossless stream while playing an older offline copy. With Lossless FLAC selected for downloads, Sonata queues existing lossy files for replacement and keeps the original until the new audio passes the codec check and the download index is saved.
+- Cold-start playback restoration across Android, Desktop, and TUI now persists and restores the full playback queue, shuffle order/history, playlist context, and paused resume position instead of resetting to a single-track queue at `0:00`, so Repeat All continues cycling the restored playlist and Repeat Off with Endless mode transitions into endless radio when the queue ends.
+
 ## [1.1.5] - 2026-12-11
 
 ### Added
@@ -442,7 +452,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- **Optional JioSaavn 320kbps AAC Module (`sonata-core`, `sonata-tui`, `sonata-desktop`)**: Added pure-Rust DES-ECB JioSaavn stream decryption, catalog search integration, and automatic background quality upgrades (`<300kbps -> 320kbps AAC`), toggleable from Settings in both TUI and Desktop.
+- **Optional JioSaavn 320kbps AAC Module (`sonata-core`, `sonata-tui`, `sonata-desktop`)**: Added JioSaavn playback, catalog search, and automatic background quality upgrades (`<300kbps -> 320kbps AAC`), toggleable from Settings in both TUI and Desktop.
 - **Multi-Provider Animated Album Artwork (`sonata-core`)**: Expanded motion cover resolution to query Apple Music AMP catalog `editorialVideo` (via anonymous web-player JWT), Apple Music HTML fallback, Tidal `album.videoCover` (`1280x1280.mp4`), and Community Canvas JSON manifest, with HLS `ffmpeg` fallback alongside byte-range fMP4 segment downloads.
 - **Android-Style Now Playing Quality Tag (`sonata-desktop`)**: Added the frosted lossless-wave quality pill (`Upgrading Quality` while upgrading, then active stream codec/bitrate) centered beneath the progress bar between elapsed and remaining time in Fullscreen Now Playing, as well as the player bar, lyrics stage, and mini player.
 - **Categorized TUI Settings & Toggleable Motion Artwork**: Redesigned the TUI Settings modal into categorized sections (`AUDIO & SOURCES`, `APPEARANCE & COMPOSITOR`, `STORAGE & SYSTEM`) with color swatches, visual opacity slider bar, contextual setting descriptions, full mouse scroll support, and an **Animated Album Artwork** toggle in both TUI and Desktop Settings.

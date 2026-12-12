@@ -183,9 +183,11 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
     override fun onConfigure(
         inputAudioFormat: AudioProcessor.AudioFormat,
     ): AudioProcessor.AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
-            inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT
-        ) {
+        val supported = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
+            inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT ||
+            inputAudioFormat.encoding == C.ENCODING_PCM_24BIT ||
+            inputAudioFormat.encoding == C.ENCODING_PCM_32BIT
+        if (!supported) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
         if (inputAudioFormat.sampleRate <= 0 || inputAudioFormat.channelCount <= 0) {
@@ -200,7 +202,17 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
         synchronized(paramLock) {
             coefficientsDirty = true
         }
-        return inputAudioFormat
+        return if (inputAudioFormat.encoding == C.ENCODING_PCM_24BIT ||
+            inputAudioFormat.encoding == C.ENCODING_PCM_32BIT
+        ) {
+            AudioProcessor.AudioFormat(
+                inputAudioFormat.sampleRate,
+                inputAudioFormat.channelCount,
+                C.ENCODING_PCM_FLOAT,
+            )
+        } else {
+            inputAudioFormat
+        }
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -210,10 +222,11 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
         val activeEncoding = encoding
         val channels = channelCount
         val rate = sampleRate
-        if ((activeEncoding != C.ENCODING_PCM_16BIT && activeEncoding != C.ENCODING_PCM_FLOAT) ||
-            channels <= 0 ||
-            rate <= 0
-        ) {
+        val supportedEncoding = activeEncoding == C.ENCODING_PCM_16BIT ||
+            activeEncoding == C.ENCODING_PCM_FLOAT ||
+            activeEncoding == C.ENCODING_PCM_24BIT ||
+            activeEncoding == C.ENCODING_PCM_32BIT
+        if (!supportedEncoding || channels <= 0 || rate <= 0) {
             val output = replaceOutputBuffer(remaining)
             copyBuffer(inputBuffer, output, remaining)
             return
@@ -260,20 +273,26 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
             .coerceIn(0f, 1f)
             .toDouble()
 
-        if (!eqProcessingNeeded &&
+        val passthroughEligible = (activeEncoding == C.ENCODING_PCM_16BIT || activeEncoding == C.ENCODING_PCM_FLOAT) &&
+            !eqProcessingNeeded &&
             activeNormMode == NormalizationMode.OFF &&
             targetGain >= 1.0 &&
             currentGain >= 1.0 &&
             currentNormGain == 1.0 &&
             !spectrumOn
-        ) {
+
+        if (passthroughEligible) {
             currentAppliedGainDb = null
             val output = replaceOutputBuffer(remaining)
             copyBuffer(inputBuffer, output, remaining)
             return
         }
 
-        val output = replaceOutputBuffer(remaining)
+        val outputBytes = when (activeEncoding) {
+            C.ENCODING_PCM_24BIT -> (remaining / 3) * 4
+            else -> remaining
+        }
+        val output = replaceOutputBuffer(outputBytes)
         inputBuffer.order(ByteOrder.nativeOrder())
         output.order(ByteOrder.nativeOrder())
 
@@ -407,6 +426,121 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
                     }
                 }
             }
+            C.ENCODING_PCM_24BIT -> {
+                val bytesPerFrame = channels * 3
+                val littleEndian = inputBuffer.order() == ByteOrder.LITTLE_ENDIAN
+                while (inputBuffer.remaining() >= bytesPerFrame) {
+                    val fadeG = stepGain(targetGain, slewStep)
+                    var sumSq = 0.0
+                    for (ch in 0 until channels) {
+                        val b0 = inputBuffer.get().toInt() and 0xFF
+                        val b1 = inputBuffer.get().toInt() and 0xFF
+                        val b2 = inputBuffer.get().toInt() and 0xFF
+                        val raw24 = if (littleEndian) {
+                            (b0 or (b1 shl 8) or (b2 shl 16)).let { if ((it and 0x800000) != 0) it or -0x1000000 else it }
+                        } else {
+                            ((b0 shl 16) or (b1 shl 8) or b2).let { if ((it and 0x800000) != 0) it or -0x1000000 else it }
+                        }
+                        var sample = raw24.toDouble() / 8388608.0
+                        if (!sample.isFinite()) sample = 0.0
+                        if (eqProcessingNeeded) {
+                            sample = processChannelBiquads(ch, channels, sample)
+                        }
+                        sample *= trim
+                        if (!sample.isFinite()) sample = 0.0
+                        frameScratch[ch] = sample
+                    }
+                    if (stereoSpatialActive) {
+                        applyStereoStage(stereoWidthD, crossfeedD, balanceD)
+                    }
+                    var monoMix = 0.0
+                    for (ch in 0 until channels) {
+                        val s = frameScratch[ch]
+                        sumSq += s * s
+                        monoMix += s
+                    }
+                    monoMix /= channels.toDouble()
+                    val normG = stepNormalizationGain(
+                        mode = activeNormMode,
+                        replayGainLinear = activeReplayGain,
+                        frameEnergy = sumSq / channels,
+                        slewStep = slewStep,
+                        rmsAttackAlpha = rmsAttackAlpha,
+                        rmsReleaseAlpha = rmsReleaseAlpha,
+                        gateReleaseAlpha = gateReleaseAlpha,
+                        gainAttackAlpha = gainAttackAlpha,
+                        gainReleaseAlpha = gainReleaseAlpha,
+                        warmupLimit = warmupLimit,
+                    )
+                    val totalGain = fadeG * normG
+                    if (spectrumOn) {
+                        pushSpectrumSample((monoMix * totalGain).toFloat(), rate)
+                    }
+                    for (ch in 0 until channels) {
+                        var outSample = frameScratch[ch] * totalGain
+                        if (applyLimiter) {
+                            outSample = softLimit(outSample)
+                        }
+                        val outVal = outSample.toFloat().let { scaled ->
+                            if (scaled.isFinite()) scaled.coerceIn(-1.0f, 1.0f) else 0f
+                        }
+                        output.putFloat(outVal)
+                    }
+                }
+            }
+            C.ENCODING_PCM_32BIT -> {
+                val bytesPerFrame = channels * 4
+                while (inputBuffer.remaining() >= bytesPerFrame) {
+                    val fadeG = stepGain(targetGain, slewStep)
+                    var sumSq = 0.0
+                    for (ch in 0 until channels) {
+                        var sample = inputBuffer.int.toDouble() / 2147483648.0
+                        if (!sample.isFinite()) sample = 0.0
+                        if (eqProcessingNeeded) {
+                            sample = processChannelBiquads(ch, channels, sample)
+                        }
+                        sample *= trim
+                        if (!sample.isFinite()) sample = 0.0
+                        frameScratch[ch] = sample
+                    }
+                    if (stereoSpatialActive) {
+                        applyStereoStage(stereoWidthD, crossfeedD, balanceD)
+                    }
+                    var monoMix = 0.0
+                    for (ch in 0 until channels) {
+                        val s = frameScratch[ch]
+                        sumSq += s * s
+                        monoMix += s
+                    }
+                    monoMix /= channels.toDouble()
+                    val normG = stepNormalizationGain(
+                        mode = activeNormMode,
+                        replayGainLinear = activeReplayGain,
+                        frameEnergy = sumSq / channels,
+                        slewStep = slewStep,
+                        rmsAttackAlpha = rmsAttackAlpha,
+                        rmsReleaseAlpha = rmsReleaseAlpha,
+                        gateReleaseAlpha = gateReleaseAlpha,
+                        gainAttackAlpha = gainAttackAlpha,
+                        gainReleaseAlpha = gainReleaseAlpha,
+                        warmupLimit = warmupLimit,
+                    )
+                    val totalGain = fadeG * normG
+                    if (spectrumOn) {
+                        pushSpectrumSample((monoMix * totalGain).toFloat(), rate)
+                    }
+                    for (ch in 0 until channels) {
+                        var outSample = frameScratch[ch] * totalGain
+                        if (applyLimiter) {
+                            outSample = softLimit(outSample)
+                        }
+                        val outVal = outSample.toFloat().let { scaled ->
+                            if (scaled.isFinite()) scaled.coerceIn(-1.0f, 1.0f) else 0f
+                        }
+                        output.putFloat(outVal)
+                    }
+                }
+            }
         }
 
         currentAppliedGainDb = if (activeNormMode == NormalizationMode.OFF) {
@@ -416,8 +550,12 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
             if (db.isFinite()) db else null
         }
 
-        while (inputBuffer.hasRemaining()) {
-            output.put(inputBuffer.get())
+        if (activeEncoding == C.ENCODING_PCM_16BIT || activeEncoding == C.ENCODING_PCM_FLOAT) {
+            while (inputBuffer.hasRemaining()) {
+                output.put(inputBuffer.get())
+            }
+        } else {
+            inputBuffer.position(inputBuffer.limit())
         }
         output.flip()
     }

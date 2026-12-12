@@ -6,6 +6,7 @@
 //!    `ProgressTickDto` events and unchanged collections are omitted on `SnapshotDelta` ticks.
 //! 3. **Command Dispatch**: Translates `BackendCmdDto` requests and re-exports Tauri IPC commands.
 
+pub mod extensions;
 pub mod library;
 pub mod playback;
 pub mod servers;
@@ -14,6 +15,15 @@ pub mod system;
 #[cfg(test)]
 mod tests;
 
+pub use extensions::{
+    extensions_add_registry, extensions_check_health, extensions_clear_session,
+    extensions_complete_grant, extensions_fetch_registry, extensions_get_album,
+    extensions_get_artist, extensions_get_playlist, extensions_get_snapshot, extensions_handle_url,
+    extensions_install_from_file, extensions_install_from_registry,
+    extensions_pending_verification, extensions_remove_registry, extensions_run_action,
+    extensions_search, extensions_set_allow_local_network, extensions_set_priority,
+    extensions_start_verification, extensions_uninstall, extensions_update_config,
+};
 pub use library::{
     format_playlist_export, NavTargetDto, UiAlbumDetailDto, UiArtistPageDto, UiDetailSliceDto,
     UiDownloadsSliceDto, UiExploreSliceDto, UiHistorySliceDto, UiHomeShelfDto, UiHomeSliceDto,

@@ -18,6 +18,7 @@ pub mod config;
 pub mod connect;
 pub mod discord;
 pub mod downloads;
+pub mod extensions;
 pub mod hyprland;
 pub mod i18n;
 pub mod media;

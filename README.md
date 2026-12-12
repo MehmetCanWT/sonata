@@ -197,8 +197,8 @@ cd android && ./gradlew testFossDebugUnitTest testGmsDebugUnitTest --console=pla
 
 Sonata is an independent, community-driven third-party audio player and client. It is **not** associated with Google LLC, YouTube Music, Spotify AB, JioSaavn, or any of their parent companies.
 
-- **No Media Hosting:** Sonata does not host, upload, or distribute copyrighted music files. It operates strictly as a client interface for local playback or streaming from public and user-authenticated APIs.
-- **Fair Use &amp; Responsibility:** This software is provided for personal, educational, and fair-use purposes. Users are solely responsible for complying with local copyright laws and third-party platform Terms of Service.
+- **Extensions.** Sonata does not host media. Users choose which third-party extensions to install. The project does not control or endorse their services or content.
+- **Responsibility.** Use only content and services you have permission to access. You are responsible for your use of extensions and for following applicable laws and service terms. See the [MIT License](LICENSE) for warranty and liability limits.
 - **Privacy:** All session cookies and caches are stored locally on your device with restricted permissions (`0o600`/`0o700`) and are never transmitted to any third-party telemetry server. See [PRIVACY.md](PRIVACY.md).
 
 </div>

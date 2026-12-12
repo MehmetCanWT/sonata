@@ -113,6 +113,11 @@ internal fun SettingsCategory.localizedTitle(
     SettingsCategory.APPEARANCE -> strings.settingsV2.catAppearancePerf
     SettingsCategory.PLAYBACK -> strings.settingsV2.catPlaybackContent
     SettingsCategory.SOURCES -> sources.sourcesTitle
+    SettingsCategory.EXTENSIONS -> when (strings.settingsTitle) {
+        "Ayarlar" -> "Eklentiler"
+        "Настройки" -> "Расширения"
+        else -> "Extensions"
+    }
     SettingsCategory.DOWNLOADS -> strings.settingsV2.catDownloadsStorage
     SettingsCategory.INTEGRATIONS -> strings.settingsV2.catIntegrations
     SettingsCategory.DATA_UPDATES -> strings.settingsV2.catDataUpdates
@@ -672,6 +677,7 @@ internal fun audioQualityDetail(tier: AudioQualityTier, strings: SonataStrings):
 }
 
 internal fun downloadQualityShortLabel(tier: DownloadQualityTier, strings: SonataStrings): String = when (tier) {
+    DownloadQualityTier.LOSSLESS_FLAC -> "Lossless FLAC"
     DownloadQualityTier.HIGHEST -> strings.dlHighest
     DownloadQualityTier.HIGH -> strings.dlHigh
     DownloadQualityTier.STANDARD -> strings.dlStandard

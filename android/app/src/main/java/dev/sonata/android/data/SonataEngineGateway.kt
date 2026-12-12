@@ -251,6 +251,31 @@ interface SonataEngineGateway {
         outgoingAnalysis: AndroidTrackAnalysis?,
         incomingAnalysis: AndroidTrackAnalysis?,
     ): AndroidTransitionPlan
+
+    suspend fun extensionsSnapshotJson(): String = """{"registries":[],"installed":[],"streamPriority":[],"lyricsPriority":[],"metadataPriority":[],"allowLocalNetwork":false}"""
+    suspend fun extensionsAddRegistryJson(url: String, name: String?): String = """{"version":1,"updated_at":"","extensions":[]}"""
+    suspend fun extensionsRemoveRegistryJson(url: String): String = extensionsSnapshotJson()
+    suspend fun extensionsFetchRegistryJson(url: String): String = """{"version":1,"updated_at":"","extensions":[]}"""
+    suspend fun extensionsInstallFromRegistryJson(registryUrl: String, extId: String): String = "{}"
+    suspend fun extensionsInstallFromBytesJson(bytes: ByteArray): String = "{}"
+    suspend fun extensionsUninstallJson(extId: String): String = extensionsSnapshotJson()
+    suspend fun extensionsUpdateConfigJson(
+        extId: String,
+        enabled: Boolean,
+        rolesJson: String,
+        selectedQuality: String?,
+        settingsJson: String,
+    ): String = "{}"
+    suspend fun extensionsSetPriorityJson(kind: String, orderedIds: List<String>): String = extensionsSnapshotJson()
+    suspend fun extensionsSetAllowLocalNetworkJson(allow: Boolean): String = extensionsSnapshotJson()
+    suspend fun extensionsRunActionJson(extId: String, action: String): String = "null"
+    suspend fun extensionsSearch(extId: String, query: String, filter: String?, limit: UInt): List<AndroidTrack> = emptyList()
+    suspend fun extensionsStartVerificationJson(extId: String): String = "null"
+    suspend fun extensionsPendingVerificationJson(extId: String?): String = "null"
+    suspend fun extensionsCompleteGrantJson(extId: String, grantOrUrl: String): String = extensionsSnapshotJson()
+    suspend fun extensionsClearSessionJson(extId: String): String = extensionsSnapshotJson()
+    suspend fun extensionsLogsJson(): String = "[]"
+    suspend fun extensionsClearLogs() {}
 }
 
 /** Production [SonataEngineGateway] backed directly by UniFFI async [SonataAndroidEngine]. */
@@ -674,4 +699,66 @@ class NativeSonataEngineGateway(
         outgoingAnalysis = outgoingAnalysis,
         incomingAnalysis = incomingAnalysis,
     )
+
+    override suspend fun extensionsSnapshotJson(): String = engine.extensionsSnapshotJson()
+
+    override suspend fun extensionsAddRegistryJson(url: String, name: String?): String =
+        engine.extensionsAddRegistryJson(url, name)
+
+    override suspend fun extensionsRemoveRegistryJson(url: String): String =
+        engine.extensionsRemoveRegistryJson(url)
+
+    override suspend fun extensionsFetchRegistryJson(url: String): String =
+        engine.extensionsFetchRegistryJson(url)
+
+    override suspend fun extensionsInstallFromRegistryJson(registryUrl: String, extId: String): String =
+        engine.extensionsInstallFromRegistryJson(registryUrl, extId)
+
+    override suspend fun extensionsInstallFromBytesJson(bytes: ByteArray): String =
+        engine.extensionsInstallFromBytesJson(bytes)
+
+    override suspend fun extensionsUninstallJson(extId: String): String =
+        engine.extensionsUninstallJson(extId)
+
+    override suspend fun extensionsUpdateConfigJson(
+        extId: String,
+        enabled: Boolean,
+        rolesJson: String,
+        selectedQuality: String?,
+        settingsJson: String,
+    ): String = engine.extensionsUpdateConfigJson(extId, enabled, rolesJson, selectedQuality, settingsJson)
+
+    override suspend fun extensionsSetPriorityJson(kind: String, orderedIds: List<String>): String =
+        engine.extensionsSetPriorityJson(kind, orderedIds)
+
+    override suspend fun extensionsSetAllowLocalNetworkJson(allow: Boolean): String =
+        engine.extensionsSetAllowLocalNetworkJson(allow)
+
+    override suspend fun extensionsRunActionJson(extId: String, action: String): String =
+        engine.extensionsRunActionJson(extId, action)
+
+    override suspend fun extensionsSearch(
+        extId: String,
+        query: String,
+        filter: String?,
+        limit: UInt,
+    ): List<AndroidTrack> = engine.extensionsSearch(extId, query, filter, limit)
+
+    override suspend fun extensionsStartVerificationJson(extId: String): String =
+        engine.extensionsStartVerificationJson(extId)
+
+    override suspend fun extensionsPendingVerificationJson(extId: String?): String =
+        engine.extensionsPendingVerificationJson(extId)
+
+    override suspend fun extensionsCompleteGrantJson(extId: String, grantOrUrl: String): String =
+        engine.extensionsCompleteGrantJson(extId, grantOrUrl)
+
+    override suspend fun extensionsClearSessionJson(extId: String): String =
+        engine.extensionsClearSessionJson(extId)
+
+    override suspend fun extensionsLogsJson(): String =
+        engine.extensionsLogsJson()
+
+    override suspend fun extensionsClearLogs() =
+        engine.extensionsClearLogs()
 }

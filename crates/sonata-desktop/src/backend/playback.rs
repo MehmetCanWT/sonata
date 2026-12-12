@@ -6,7 +6,7 @@
 //!    covers under a per-generation `PlaybackTaskSet`.
 //! 3. **Now Playing Export**: writes deduplicated `$XDG_RUNTIME_DIR/sonata/now_playing.json` state.
 
-use super::types::{track_source_tag, ExportFingerprint, InternalEvent};
+use super::types::{track_source_tag, ExportFingerprint, InternalEvent, UiWindowCmd};
 use super::BackendEngine;
 use crate::integrations::mpris::MprisUpdate;
 use sonata_core::cache::{apply_lyric_offset_secs, lyric_offset_storage_key};
@@ -372,6 +372,40 @@ impl BackendEngine {
 
     pub(super) async fn handle_session_event(&mut self, event: SessionEvent) {
         match event {
+            SessionEvent::SessionRestored {
+                mut queue,
+                current_index,
+                history,
+                position_secs,
+                stream_badge,
+            } => {
+                for track in &mut queue {
+                    track.liked = self.liked_track_ids.contains(&track.id);
+                }
+                let duration_secs = current_index
+                    .and_then(|idx| queue.get(idx))
+                    .and_then(|track| track.duration_secs)
+                    .unwrap_or(0) as f64;
+                self.playback.queue = queue;
+                self.playback.current_index = current_index;
+                self.playback.history = history;
+                self.playback.clear_upcoming();
+                self.playback.active_stream = None;
+                self.playback.base_stream = None;
+                self.playback.paused = true;
+                self.playback.loading_track = false;
+                self.playback.position_secs = position_secs;
+                self.playback.duration_secs = duration_secs;
+                self.playback.stream_badge = stream_badge;
+                self.revisions.queue = self.revisions.queue.wrapping_add(1);
+                self.last_session_persist_at = Some(Instant::now());
+                self.sync_lyrics_offset_for_active_track().await;
+                if let Some(track) = self.playback.current_track().cloned() {
+                    self.start_client_media_for_track(self.play_seq, track)
+                        .await;
+                }
+                self.maybe_prefetch_endless_autoplay();
+            }
             SessionEvent::QueueChanged {
                 mut queue,
                 current_index,
@@ -383,6 +417,9 @@ impl BackendEngine {
                 }
                 self.playback.queue = queue;
                 self.playback.current_index = current_index;
+                self.playback
+                    .history
+                    .retain(|&idx| idx < self.playback.queue.len());
                 self.revisions.queue = self.revisions.queue.wrapping_add(1);
                 let next_track_id = self.playback.current_track().map(|t| t.id.clone());
                 if next_track_id != prev_track_id {
@@ -393,6 +430,7 @@ impl BackendEngine {
                         sonata_runtime::i18n::format_queue_status(self.config.language, &notice);
                 }
                 self.maybe_prefetch_endless_autoplay();
+                self.persist_playback_session_async();
             }
             SessionEvent::TrackTransition {
                 generation,
@@ -404,6 +442,15 @@ impl BackendEngine {
                 self.scrobble_tracker = None;
                 self.active_listen_session = None;
                 self.play_seq = generation.value();
+                if let Some(prev) = self.playback.current_index {
+                    if prev != index && prev < self.playback.queue.len() {
+                        self.playback.history.push(prev);
+                        if self.playback.history.len() > 100 {
+                            let excess = self.playback.history.len() - 100;
+                            self.playback.history.drain(..excess);
+                        }
+                    }
+                }
                 self.playback.current_index = Some(index);
                 self.playback.position_secs = 0.0;
                 self.playback.duration_secs = track.duration_secs.unwrap_or(0) as f64;
@@ -441,6 +488,7 @@ impl BackendEngine {
                     .await;
                 self.maybe_prefetch_endless_autoplay();
                 self.sync_discord_rpc();
+                self.persist_playback_session_async();
             }
             SessionEvent::PreparingNextTrack { track, .. } => {
                 let s = sonata_runtime::i18n::strings(self.config.language);
@@ -474,6 +522,7 @@ impl BackendEngine {
                         format!("{}: {} — {}", s.starting_prefix, track.title, track.artist);
                 }
                 self.sync_discord_rpc();
+                self.persist_playback_session_async();
             }
             SessionEvent::PlaybackStarted {
                 generation,
@@ -588,6 +637,7 @@ impl BackendEngine {
                 self.playback.position_secs = position_secs;
                 if paused {
                     self.pause_listen_tracking();
+                    self.persist_playback_session_async();
                 } else {
                     self.resume_listen_tracking();
                 }
@@ -597,6 +647,7 @@ impl BackendEngine {
                 self.playback.position_secs = position_secs;
                 let _ = self.mpris_tx.send(MprisUpdate::Seeked(position_secs));
                 self.sync_discord_rpc();
+                self.persist_playback_session_async();
             }
             SessionEvent::DurationChanged {
                 generation,
@@ -640,14 +691,16 @@ impl BackendEngine {
                         let lyrics_cache = self.cache_db.clone();
                         let lyrics_paths = self.paths.clone();
                         let lyrics_limit = self.config.cache_limit_bytes();
+                        let lyrics_ext = self.resolver.extension_manager();
                         self.media_tasks.spawn(async move {
-                            let lyrics = lrclib::fetch_lyrics(
+                            let lyrics = lrclib::fetch_lyrics_with_extensions(
                                 &lyrics_http,
                                 &lyrics_ytm,
                                 &lyrics_track,
                                 lyrics_cache.as_ref(),
                                 &lyrics_paths,
                                 lyrics_limit,
+                                lyrics_ext.as_deref(),
                             )
                             .await;
                             let _ = lyrics_tx.send(InternalEvent::LyricsReady {
@@ -802,6 +855,7 @@ impl BackendEngine {
                 self.playback.stream_badge = s.badge_stopped.to_string();
                 self.mixing_state = None;
                 self.discord_rpc.try_clear_activity();
+                self.persist_playback_session_async();
             }
             SessionEvent::PlaybackError {
                 generation,
@@ -822,6 +876,18 @@ impl BackendEngine {
                 let localized =
                     sonata_runtime::i18n::localize_playback_error(self.config.language, &error);
                 self.status_line = format!("{}: {localized}", s.playback_failed);
+                if sonata_core::extensions::is_verification_required_error(&error) {
+                    if let Some(pending) = self
+                        .resolver
+                        .extension_manager()
+                        .and_then(|m| m.pending_verification(None))
+                    {
+                        let _ = self.win_tx.send(UiWindowCmd::OpenExtensionVerification {
+                            ext_id: pending.extension_id,
+                            auth_url: pending.auth_url,
+                        });
+                    }
+                }
                 self.sync_discord_rpc();
             }
             SessionEvent::ModeChanged {
@@ -1500,14 +1566,16 @@ impl BackendEngine {
         let lyrics_paths = self.paths.clone();
         let lyrics_limit = self.config.cache_limit_bytes();
         let lyrics_tx = self.int_tx.clone();
+        let lyrics_ext = self.resolver.extension_manager();
         self.media_tasks.spawn(async move {
-            let lyrics = lrclib::fetch_lyrics(
+            let lyrics = lrclib::fetch_lyrics_with_extensions(
                 &lyrics_http,
                 &lyrics_ytm,
                 &lyrics_track,
                 lyrics_cache.as_ref(),
                 &lyrics_paths,
                 lyrics_limit,
+                lyrics_ext.as_deref(),
             )
             .await;
             let _ = lyrics_tx.send(InternalEvent::LyricsReady {

@@ -2,6 +2,7 @@ import { Activity, ExternalLink, RefreshCw, RotateCcw, Upload, X } from "lucide-
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Badge } from "@/components/ui/badge";
+import { ExtensionsSettingsSection } from "@/components/ExtensionsSettingsSection";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -1542,6 +1543,8 @@ export function SettingsView() {
             </div>
           </SettingRow>
         </section>
+
+        <ExtensionsSettingsSection />
       </div>
     </div>
   );

@@ -769,6 +769,37 @@ impl App {
 
     pub fn handle_session_event(&mut self, event: SessionEvent) {
         match event {
+            SessionEvent::SessionRestored {
+                mut queue,
+                current_index,
+                history,
+                position_secs,
+                stream_badge,
+            } => {
+                for track in &mut queue {
+                    track.liked = self.liked_track_ids.contains(&track.id);
+                }
+                let duration_secs = current_index
+                    .and_then(|idx| queue.get(idx))
+                    .and_then(|track| track.duration_secs)
+                    .unwrap_or(0) as f64;
+                self.playback.queue = queue;
+                self.playback.current_index = current_index;
+                self.playback.history = history;
+                self.playback.clear_upcoming();
+                self.playback.active_stream = None;
+                self.playback.base_stream = None;
+                self.playback.paused = true;
+                self.playback.loading_track = false;
+                self.playback.position_secs = position_secs;
+                self.playback.duration_secs = duration_secs;
+                self.playback.stream_badge = stream_badge;
+                self.last_session_persist_at = Some(Instant::now());
+                self.reload_lyrics_offset();
+                if let Some(track) = self.playback.current_track().cloned() {
+                    self.start_client_media_for_track(self.play_seq, track);
+                }
+            }
             SessionEvent::QueueChanged {
                 mut queue,
                 current_index,
@@ -780,6 +811,9 @@ impl App {
                 }
                 self.playback.queue = queue;
                 self.playback.current_index = current_index;
+                self.playback
+                    .history
+                    .retain(|&idx| idx < self.playback.queue.len());
                 let next_track_id = self.playback.current_track().map(|t| t.id.clone());
                 if prev_track_id != next_track_id {
                     self.reload_lyrics_offset();
@@ -789,6 +823,7 @@ impl App {
                         sonata_runtime::i18n::format_queue_status(self.config.language, &notice);
                     self.status_line = crate::ui::sanitize_tui_text(&msg);
                 }
+                self.persist_playback_session_async();
             }
             SessionEvent::TrackTransition {
                 generation,
@@ -800,6 +835,15 @@ impl App {
                 self.scrobble_tracker = None;
                 self.active_listen_session = None;
                 self.play_seq = generation.value();
+                if let Some(prev) = self.playback.current_index {
+                    if prev != index && prev < self.playback.queue.len() {
+                        self.playback.history.push(prev);
+                        if self.playback.history.len() > 100 {
+                            let excess = self.playback.history.len() - 100;
+                            self.playback.history.drain(..excess);
+                        }
+                    }
+                }
                 self.playback.current_index = Some(index);
                 self.playback.position_secs = 0.0;
                 self.playback.duration_secs = track.duration_secs.unwrap_or(0) as f64;
@@ -815,6 +859,7 @@ impl App {
                 );
                 self.start_client_media_for_track(generation.value(), track);
                 self.sync_discord_rpc();
+                self.persist_playback_session_async();
             }
             SessionEvent::PreparingNextTrack { track, .. } => {
                 let s = sonata_runtime::i18n::strings(self.config.language);
@@ -852,6 +897,7 @@ impl App {
                     );
                 }
                 self.sync_discord_rpc();
+                self.persist_playback_session_async();
             }
             SessionEvent::PlaybackStarted {
                 generation,
@@ -954,6 +1000,7 @@ impl App {
                 self.playback.position_secs = position_secs;
                 if paused {
                     self.pause_listen_tracking();
+                    self.persist_playback_session_async();
                 } else {
                     self.resume_listen_tracking();
                 }
@@ -967,6 +1014,7 @@ impl App {
                 self.playback.position_secs = pos;
                 let _ = self.mpris_tx.send(crate::mpris::MprisUpdate::Seeked(pos));
                 self.sync_discord_rpc();
+                self.persist_playback_session_async();
             }
             SessionEvent::DurationChanged {
                 generation,
@@ -1011,14 +1059,16 @@ impl App {
                         let lyrics_cache = self.cache_db.clone();
                         let lyrics_paths = self.paths.clone();
                         let lyrics_limit = self.config.cache_limit_bytes();
+                        let lyrics_ext = self.resolver.extension_manager();
                         self.media_tasks.spawn(async move {
-                            let lyrics = lrclib::fetch_lyrics(
+                            let lyrics = lrclib::fetch_lyrics_with_extensions(
                                 &lyrics_http,
                                 &lyrics_ytm,
                                 &lyrics_track,
                                 lyrics_cache.as_ref(),
                                 &lyrics_paths,
                                 lyrics_limit,
+                                lyrics_ext.as_deref(),
                             )
                             .await;
                             let _ = lyrics_tx.send(AppEvent::LyricsReady {
@@ -1144,6 +1194,7 @@ impl App {
                 self.playback.stream_badge = s.badge_stopped.to_string();
                 self.mixing_state = None;
                 self.discord_rpc.try_clear_activity();
+                self.persist_playback_session_async();
             }
             SessionEvent::PlaybackError {
                 generation,
@@ -1681,14 +1732,16 @@ impl App {
         let lyrics_paths = self.paths.clone();
         let lyrics_limit = self.config.cache_limit_bytes();
         let lyrics_track = track.clone();
+        let lyrics_ext = self.resolver.extension_manager();
         self.media_tasks.spawn(async move {
-            let lyrics = lrclib::fetch_lyrics(
+            let lyrics = lrclib::fetch_lyrics_with_extensions(
                 &lyrics_http,
                 &lyrics_ytm,
                 &lyrics_track,
                 lyrics_cache.as_ref(),
                 &lyrics_paths,
                 lyrics_limit,
+                lyrics_ext.as_deref(),
             )
             .await;
             let _ = lyrics_tx.send(AppEvent::LyricsReady {

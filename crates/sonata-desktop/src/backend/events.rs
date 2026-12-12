@@ -61,6 +61,7 @@ impl BackendEngine {
                 self.cookies = cookies;
                 self.ytm = YtMusicClient::new(self.http.clone(), self.cookies.clone())
                     .with_language(self.config.language.code());
+                let prev_ext = self.resolver.extension_manager();
                 self.resolver = LinuxStreamResolver::with_profile(
                     self.http.clone(),
                     self.ytm.clone(),
@@ -69,6 +70,9 @@ impl BackendEngine {
                     linux_core_paths(),
                     linux_resolver_profile(&self.config),
                 );
+                if let Some(ext) = prev_ext {
+                    self.resolver.set_extension_manager(ext);
+                }
                 if let Some(ref store) = self.download_store {
                     self.resolver.set_downloads_store(Some(store.clone()));
                 }

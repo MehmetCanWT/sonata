@@ -187,6 +187,33 @@ impl App {
             .cloned()
             .collect();
         let tx = self.tx.clone();
+        let ext_mgr = self.resolver.extension_manager();
+        if let Some(rest) = q.strip_prefix("ext:") {
+            if let Some((ext_id, ext_query)) = rest.split_once(' ') {
+                let ext_id = ext_id.trim().to_string();
+                let ext_query = ext_query.trim().to_string();
+                if !ext_id.is_empty() && !ext_query.is_empty() {
+                    tokio::spawn(async move {
+                        let tracks = if let Some(mgr) = ext_mgr {
+                            mgr.search(&ext_id, &ext_query, None, 25)
+                                .await
+                                .map(|r| r.tracks)
+                                .unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
+                        let _ = tx.send(AppEvent::TracksLoaded {
+                            req_id,
+                            playlist_id: None,
+                            heading: format!("ext:{ext_id}: {ext_query}"),
+                            tracks,
+                            silent_replace: false,
+                        });
+                    });
+                    return;
+                }
+            }
+        }
         tokio::spawn(async move {
             let mut combined: Vec<Track> = Vec::new();
             let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();

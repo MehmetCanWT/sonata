@@ -76,6 +76,7 @@ pub enum UiWindowCmd {
     ToggleWindow,
     QuitApp,
     AllowAssetDir(PathBuf),
+    OpenExtensionVerification { ext_id: String, auth_url: String },
 }
 
 #[derive(Debug)]
@@ -767,9 +768,14 @@ pub struct BackendHandle {
     pub(super) snap_rx: watch::Receiver<Arc<DesktopSnapshot>>,
     pub(super) progress_rx: watch::Receiver<(f64, f64)>,
     pub(super) shutdown_completed: Arc<AtomicBool>,
+    pub(super) extensions: Arc<sonata_core::extensions::ExtensionManager>,
 }
 
 impl BackendHandle {
+    pub fn extensions(&self) -> Arc<sonata_core::extensions::ExtensionManager> {
+        self.extensions.clone()
+    }
+
     pub fn send(&self, cmd: BackendCmd) {
         let _ = self.cmd_tx.send(cmd);
     }

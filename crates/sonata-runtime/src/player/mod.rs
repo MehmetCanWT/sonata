@@ -7,10 +7,15 @@
 
 pub mod dual_deck;
 pub mod mpv;
+pub mod persistence;
 pub mod session;
 
 pub use dual_deck::DualDeckMpvDriver;
 pub use mpv::{AudioOutputDevice, MpvAudioParams, MpvController, MpvEvent};
+pub use persistence::{
+    load_playback_session, remove_playback_session, save_playback_session,
+    PersistedPlaybackSession, MAX_PERSISTED_QUEUE_TRACKS,
+};
 pub use session::{
     AudioPipelineTelemetry, MixingState, NoopAudioDriver, PlaybackAudioDriver, PlaybackErrorBadge,
     PlaybackProgress, PlaybackSession, PlaybackSessionConfig, PlaybackSessionHandle,

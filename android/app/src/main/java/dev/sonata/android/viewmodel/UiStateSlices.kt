@@ -105,6 +105,12 @@ data class VideoModeUiState(
 )
 
 @Immutable
+data class SearchExtensionProvider(
+    val id: String,
+    val displayName: String,
+)
+
+@Immutable
 data class SearchUiState(
     val query: String = "",
     val loading: Boolean = false,
@@ -113,6 +119,9 @@ data class SearchUiState(
     val recentSearches: List<String> = emptyList(),
     val serverSearchResult: AndroidServerSearchResult? = null,
     val serverSearchLoading: Boolean = false,
+    val availableExtensionProviders: List<SearchExtensionProvider> = emptyList(),
+    val selectedExtensionProviderId: String? = null,
+    val extensionSearchError: String? = null,
 )
 
 @Immutable

@@ -91,9 +91,18 @@ impl LinuxStreamResolver {
         paths: CorePaths,
         profile: ResolverProfile,
     ) -> Self {
-        let core =
-            StreamResolver::with_profile(http, ytm, cookies, cache_db, paths.clone(), profile);
-        core.set_js_cipher_bridge(Arc::new(CliJsCipherBridge::new(paths)));
+        let core = StreamResolver::with_profile(
+            http.clone(),
+            ytm,
+            cookies,
+            cache_db,
+            paths.clone(),
+            profile,
+        );
+        core.set_js_cipher_bridge(Arc::new(CliJsCipherBridge::new(paths.clone())));
+        core.set_extension_manager(crate::extensions::create_runtime_extension_manager(
+            paths, http,
+        ));
         Self {
             core,
             in_flight_prefetch: Arc::new(std::sync::Mutex::new(HashSet::new())),
@@ -101,6 +110,16 @@ impl LinuxStreamResolver {
             downloads_dir: Arc::new(std::sync::RwLock::new(None)),
             downloads_store: Arc::new(std::sync::Mutex::new(None)),
         }
+    }
+
+    /// Returns the shared `.sflx` extension manager attached to this resolver.
+    pub fn extension_manager(&self) -> Option<Arc<sonata_core::extensions::ExtensionManager>> {
+        self.core.extension_manager()
+    }
+
+    /// Replaces the shared `.sflx` extension manager attached to this resolver.
+    pub fn set_extension_manager(&self, mgr: Arc<sonata_core::extensions::ExtensionManager>) {
+        self.core.set_extension_manager(mgr);
     }
 
     /// Overrides the shared offline downloads directory used before network stream resolution.
@@ -260,7 +279,7 @@ impl LinuxStreamResolver {
         }
 
         let profile = self.profile();
-        if !profile.allows_external_fallback() || track.is_jiosaavn() {
+        if !profile.allows_external_fallback() || track.is_jiosaavn() || track.is_extension() {
             return self.core.resolve_fast(track).await;
         }
 
@@ -312,7 +331,7 @@ impl LinuxStreamResolver {
         }
 
         let profile = self.profile();
-        if !profile.allows_external_fallback() || track.is_jiosaavn() {
+        if !profile.allows_external_fallback() || track.is_jiosaavn() || track.is_extension() {
             return self.core.resolve_recovery(track).await;
         }
 
@@ -370,7 +389,11 @@ impl LinuxStreamResolver {
         }
 
         let profile = self.profile();
-        if !profile.allows_external_fallback() || track.is_jiosaavn() {
+        if !profile.allows_external_fallback()
+            || track.is_jiosaavn()
+            || track.is_extension()
+            || current.badge.starts_with("EXT")
+        {
             return self
                 .core
                 .resolve_hifi_upgrade(track, current, allow_hifi)

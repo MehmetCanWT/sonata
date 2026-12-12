@@ -40,7 +40,7 @@ flowchart TD
 | `auth/cookies.rs` | Portable Netscape/header cookie parsing, `SAPISIDHASH`, Spotify `sp_dc`, and atomic `0o600`/`0o700` session storage |
 | `providers/ytmusic/{mod,parsers,browse,album,search}.rs` | InnerTube client & split pure parsers: library, home + mood chips, explore + mood tiles, radio mixes, artist pages & banners, album details, search suggestions & rich typed search, `FEmusic_history`, likes/dislikes, playlist metadata editing & custom cover upload (`ACTION_SET_CUSTOM_THUMBNAIL`), `report_playback` |
 | `providers/spotify/{mod,embed}.rs` | Spotify web-player GraphQL client plus keyless embed-page playlist parsing |
-| `providers/jiosaavn.rs` | Pure-Rust DES-ECB JioSaavn decryptor, catalog search, strict metadata matching, and typed upgrade selection (shared across Linux and Android) |
+| `providers/jiosaavn.rs` | JioSaavn playback, catalog search, strict metadata matching, and typed upgrade selection (shared across Linux and Android) |
 | `providers/profile.rs`, `providers/hifi.rs`, `providers/hifi/*` | Explicit `ResolverProfile`, `StreamResolver`, `TVHTML5` (`itag=774`/`141`) zero-AST `base.js` cipher hook, Hi-Fi upgrades, recovery, and bounded prefetching |
 | `player/{mod,coordinator,tasks,precache}.rs` | Pure `PlaybackState`, `PlaybackGeneration`, `PlaybackCoordinator`, `PlaybackTaskSet`, and `NextTrackPrecache` |
 | `cache.rs`, `cache/media.rs` | SQLite WAL record cache with poison recovery; byte-budget pruning of art/audio/lyrics files |

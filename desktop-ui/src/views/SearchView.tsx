@@ -1,4 +1,4 @@
-import { Play, Search } from "lucide-react";
+import { Play, Puzzle, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ArtworkImage } from "@/components/ArtworkImage";
@@ -6,6 +6,13 @@ import { MediaCard } from "@/components/MediaCard";
 import { TrackRow } from "@/components/TrackRow";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  getExtensionsSnapshot,
+  handleExtensionUrl,
+  searchExtension,
+  type ExtensionSearchResultDto,
+  type InstalledExtensionViewDto,
+} from "@/lib/extensionsIpc";
 import { getStrings } from "@/lib/i18n";
 import { createDebouncedCallback } from "@/lib/timing";
 import { useSonataStore } from "@/store/useSonataStore";
@@ -32,7 +39,20 @@ export function SearchView() {
   );
   const dispatch = useSonataStore((s) => s.dispatch);
   const [query, setQuery] = useState(searchQuery);
+  const [metadataExts, setMetadataExts] = useState<InstalledExtensionViewDto[]>([]);
+  const [activeExtId, setActiveExtId] = useState<string | null>(null);
+  const [extResult, setExtResult] = useState<ExtensionSearchResultDto | null>(null);
+  const [extLoading, setExtLoading] = useState(false);
+  const [extError, setExtError] = useState<string | null>(null);
   const t = getStrings(language);
+
+  useEffect(() => {
+    void getExtensionsSnapshot()
+      .then((snap) => {
+        setMetadataExts(snap.installed.filter((e) => e.enabled && e.roles.metadata));
+      })
+      .catch(() => {});
+  }, []);
 
   const debouncedSuggest = useMemo(
     () =>
@@ -53,6 +73,45 @@ export function SearchView() {
     if (!trimmed) return;
     debouncedSuggest.cancel();
     setQuery(trimmed);
+    if (/^https?:\/\//i.test(trimmed)) {
+      setExtLoading(true);
+      setExtError(null);
+      void handleExtensionUrl(trimmed)
+        .then((matched) => {
+          if (!matched) {
+            void dispatch({ type: "Search", query: trimmed });
+            return;
+          }
+          const tracks =
+            "track" in matched
+              ? [matched.track]
+              : "album" in matched
+                ? matched.album.tracks
+                : "playlist" in matched
+                  ? matched.playlist.tracks
+                  : matched.artist.topTracks;
+          setActiveExtId("url");
+          setExtResult({
+            extensionId: "url",
+            tracks,
+            albums: [],
+            artists: [],
+            playlists: [],
+          });
+        })
+        .catch((err) => setExtError(String(err)))
+        .finally(() => setExtLoading(false));
+      return;
+    }
+    if (activeExtId && activeExtId !== "url") {
+      setExtLoading(true);
+      setExtError(null);
+      void searchExtension(activeExtId, trimmed)
+        .then((res) => setExtResult(res))
+        .catch((err) => setExtError(String(err)))
+        .finally(() => setExtLoading(false));
+      return;
+    }
     void dispatch({ type: "Search", query: trimmed });
   };
 
@@ -95,6 +154,70 @@ export function SearchView() {
           {t.search}
         </Button>
       </form>
+
+      {metadataExts.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveExtId(null);
+              setExtResult(null);
+              setExtError(null);
+            }}
+            className={`rounded-full border px-3 py-1 text-xs transition ${
+              activeExtId === null
+                ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-canvas)]"
+                : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+            }`}
+          >
+            Built-in
+          </button>
+          {metadataExts.map((ext) => (
+            <button
+              key={ext.id}
+              type="button"
+              onClick={() => {
+                setActiveExtId(ext.id);
+                setExtResult(null);
+                setExtError(null);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition ${
+                activeExtId === ext.id
+                  ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-canvas)]"
+                  : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              <Puzzle className="h-3 w-3" />
+              {ext.manifest.displayName || ext.id}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {activeExtId && (
+        <div className="space-y-3">
+          {extLoading && <div className="py-6 text-sm text-[var(--ink-muted)]">{t.searching}</div>}
+          {extError && (
+            <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+              {extError}
+            </div>
+          )}
+          {extResult && extResult.tracks.length > 0 && (
+            <div className="space-y-1">
+              {extResult.tracks.map((track, idx) => (
+                <TrackRow
+                  key={`${track.id}-${idx}`}
+                  track={track}
+                  index={idx}
+                  allTracks={extResult.tracks}
+                  showCover
+                  showAlbum
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Suggestions & Recent Searches */}
       {!searchLoading &&

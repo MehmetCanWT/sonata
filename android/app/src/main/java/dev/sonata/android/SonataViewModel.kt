@@ -9,6 +9,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.hardware.display.DisplayManager
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.util.Log
 import kotlin.math.roundToInt
 import android.view.Display
@@ -71,6 +74,12 @@ import dev.sonata.android.viewmodel.UpdateUiState
 import dev.sonata.android.viewmodel.VideoAndRadioController
 import dev.sonata.android.viewmodel.VideoModeUiState
 import dev.sonata.android.viewmodel.WebViewJsCipherSolver
+import dev.sonata.android.ui.components.ExtensionVerificationBrowser
+import dev.sonata.android.ui.components.extensionCallbackMatchesChallenge
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import android.os.SystemClock
@@ -108,6 +117,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     private val cipherSolver = WebViewJsCipherSolver(application)
     @Volatile private var attachedSyncEngine: SonataEngineGateway? = null
+    fun currentEngineGateway(): SonataEngineGateway? = attachedSyncEngine
     @Volatile private var lastAppliedLanguageCode: String? = null
     @Volatile private var lastAutoEqDeviceId: String? = null
 
@@ -226,6 +236,9 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             resolveOrFetchMusicVideo = { videoRadioController.resolveOrFetchMusicVideo(it) },
             onRefreshOpenDownloadsDetail = { libraryController.refreshOpenDownloadsCollectionIfVisible() },
             onPlayTracks = { target, queue -> playbackController.playTrack(target, queue) },
+            onExtensionVerificationRequired = { extId, authUrl ->
+                offerExtensionVerification(PendingExtensionVerificationUi(extId, authUrl, null))
+            },
         )
     }
 
@@ -336,6 +349,9 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             signedInHintProvider = { prefs.getBoolean("last_ytm_signed_in", false) },
             signedInHintRecorder = { signedIn -> prefs.edit().putBoolean("last_ytm_signed_in", signedIn).apply() },
             languageCodeProvider = { resolveEffectiveLanguageCode(preferences.state.value.appLanguage) },
+            onExtensionVerificationRequired = { extId, authUrl ->
+                offerExtensionVerification(PendingExtensionVerificationUi(extId, authUrl, null, retrySearch = true))
+            },
         )
     }
 
@@ -530,7 +546,232 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 videoRadioController.startDirectVideoMode(track, gen, onFallback)
             },
             onToggleLikeTrack = { trackId -> libraryController.toggleStarTrack(trackId) },
+            onExtensionVerificationRequired = { extId, authUrl, retryTrack ->
+                offerExtensionVerification(PendingExtensionVerificationUi(
+                    extId, authUrl,
+                    retryTrack.takeIf { playbackController.playbackState.value.activeTrack?.id == it.id },
+                    playbackGeneration = playbackController.playbackGeneration.current,
+                ))
+            },
+            onAutoDownloadFlacTrack = { track ->
+                downloadsController.downloadTrack(track)
+            },
         )
+    }
+
+    data class PendingExtensionVerificationUi(
+        val extensionId: String,
+        val authUrl: String,
+        val retryTrack: AndroidTrack?,
+        val retrySearch: Boolean = false,
+        val trySilently: Boolean = true,
+        val networkRevision: Long = 0L,
+        val playbackGeneration: Long? = null,
+    )
+
+    private val _pendingExtensionVerification = MutableStateFlow<PendingExtensionVerificationUi?>(null)
+    val pendingExtensionVerification: StateFlow<PendingExtensionVerificationUi?> =
+        _pendingExtensionVerification.asStateFlow()
+
+    fun refreshSearchExtensionProviders() = searchExploreController.refreshAvailableExtensionProviders()
+
+    fun selectSearchExtensionProvider(extId: String?) = searchExploreController.selectExtensionProvider(extId)
+
+    @Volatile private var extensionVerificationPausedUntil = 0L
+    @Volatile private var extensionGrantExchangeInFlight = false
+    private val extensionVerificationLock = Any()
+    private val extensionMaintenanceWake = Channel<Unit>(Channel.CONFLATED)
+
+    fun onAppForegrounded() {
+        extensionMaintenanceWake.trySend(Unit)
+    }
+
+    fun requestExtensionVerification(extensionId: String, authUrl: String) {
+        extensionVerificationPausedUntil = 0L
+        offerExtensionVerification(PendingExtensionVerificationUi(extensionId, authUrl, null, trySilently = false))
+    }
+
+    private fun offerExtensionVerification(request: PendingExtensionVerificationUi) {
+        synchronized(extensionVerificationLock) {
+            if (extensionGrantExchangeInFlight || SystemClock.elapsedRealtime() < extensionVerificationPausedUntil) return
+            val current = _pendingExtensionVerification.value
+            if (current == null) {
+                _pendingExtensionVerification.value = request
+            } else if (current.extensionId == request.extensionId) {
+                _pendingExtensionVerification.value = current.copy(
+                    retryTrack = request.retryTrack ?: current.retryTrack,
+                    retrySearch = request.retrySearch || current.retrySearch,
+                    playbackGeneration = request.playbackGeneration ?: current.playbackGeneration,
+                )
+            }
+        }
+    }
+
+    fun dismissExtensionVerification() {
+        extensionVerificationPausedUntil = SystemClock.elapsedRealtime() + 300_000L
+        _pendingExtensionVerification.value = null
+    }
+
+    private suspend fun acceptBrowserGrant(callback: String) {
+        val active = _pendingExtensionVerification.value
+        if (active != null) {
+            if (extensionCallbackMatchesChallenge(callback, active.authUrl)) {
+                completeExtensionVerification(active.extensionId, active.authUrl, callback)
+            }
+            return
+        }
+        // On a cold return, match the persisted challenge before opening any WebView.
+        val engine = authEngineController.requireEngineOrNull() ?: return
+        val installed = org.json.JSONObject(engine.extensionsSnapshotJson()).optJSONArray("installed") ?: return
+        for (i in 0 until installed.length()) {
+            val ext = installed.optJSONObject(i) ?: continue
+            val url = ext.optString("pendingAuthUrl")
+            if (!ext.optBoolean("enabled") || !extensionCallbackMatchesChallenge(callback, url)) continue
+            val id = ext.getString("id")
+            offerExtensionVerification(PendingExtensionVerificationUi(id, url, null))
+            completeExtensionVerification(id, url, callback)
+            return
+        }
+    }
+
+    private suspend fun watchExtensionSessions() {
+        val connectivity = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val wake = Channel<Unit>(Channel.CONFLATED)
+        fun onlineNetwork(): Network? = connectivity.activeNetwork?.takeIf {
+            connectivity.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        }
+        val initial = onlineNetwork()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            private var validated: Network? = initial
+
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                    if (validated == network) validated = null
+                } else if (validated != network) {
+                    validated = network
+                    wake.trySend(Unit)
+                }
+            }
+
+            override fun onLost(network: Network) {
+                if (validated == network) validated = null
+            }
+        }
+        val registered = runCatching { connectivity.registerDefaultNetworkCallback(callback) }.isSuccess
+        try {
+            while (currentCoroutineContext().isActive) {
+                if (onlineNetwork() != null) runSuspendCatching { maintainExtensionSessions() }
+                val networkReconnected = withTimeoutOrNull(60_000L) {
+                    kotlinx.coroutines.selects.select<Boolean> {
+                        wake.onReceive { true }
+                        extensionMaintenanceWake.onReceive { false }
+                    }
+                }
+                if (networkReconnected == true) {
+                    runSuspendCatching { reconnectPendingVerification() }
+                }
+            }
+        } finally {
+            if (registered) runCatching { connectivity.unregisterNetworkCallback(callback) }
+            wake.close()
+        }
+    }
+
+    private suspend fun reconnectPendingVerification() {
+        val active = _pendingExtensionVerification.value ?: return
+        val engine = authEngineController.requireEngineOrNull() ?: return
+        // The native coordinator reuses live challenges and replaces expired ones.
+        val result = engine.extensionsStartVerificationJson(active.extensionId)
+        val url = if (result == "null") null else org.json.JSONObject(result).getString("authUrl")
+        _pendingExtensionVerification.update { current ->
+            if (current == null || current.extensionId != active.extensionId || current.authUrl != active.authUrl) {
+                current
+            } else if (url == null) {
+                null
+            } else {
+                current.copy(authUrl = url, networkRevision = current.networkRevision + 1)
+            }
+        }
+    }
+
+    private suspend fun maintainExtensionSessions() {
+        val engine = authEngineController.requireEngineOrNull() ?: return
+        val snapshot = runSuspendCatching { engine.extensionsSnapshotJson() }.getOrNull() ?: return
+        val installed = runCatching { org.json.JSONObject(snapshot).optJSONArray("installed") }.getOrNull() ?: return
+        for (i in 0 until installed.length()) {
+            val extension = installed.optJSONObject(i) ?: continue
+            if (!extension.optBoolean("enabled") || !extension.optBoolean("requiresSignedSession")) continue
+            // Installation and explicit Reset Session require a user-initiated first verification.
+            if (!extension.optBoolean("sessionPresent") && !extension.optBoolean("sessionAuthenticated") &&
+                extension.optString("pendingAuthUrl").let { it.isBlank() || it == "null" }
+            ) continue
+            // Refresh authenticated sessions even while a different gateway needs interaction.
+            // New challenges are serialized so multiple extensions cannot replace the active callback.
+            if (!extension.optBoolean("sessionAuthenticated") &&
+                (_pendingExtensionVerification.value != null || extensionGrantExchangeInFlight || SystemClock.elapsedRealtime() < extensionVerificationPausedUntil)
+            ) continue
+            val id = extension.optString("id")
+            val result = runSuspendCatching { engine.extensionsStartVerificationJson(id) }.getOrNull() ?: continue
+            val pending = runCatching { org.json.JSONObject(result) }.getOrNull() ?: continue
+            val url = pending.optString("authUrl")
+            if (url.isNotBlank() && _pendingExtensionVerification.value == null) {
+                offerExtensionVerification(PendingExtensionVerificationUi(id, url, null))
+            }
+        }
+    }
+
+    fun completeExtensionVerification(extensionId: String, authUrl: String, grantOrUrl: String) {
+        val current = synchronized(extensionVerificationLock) {
+            val pending = _pendingExtensionVerification.value ?: return
+            if (pending.extensionId != extensionId || pending.authUrl != authUrl || extensionGrantExchangeInFlight) return
+            extensionGrantExchangeInFlight = true
+            _pendingExtensionVerification.value = null
+            pending
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val engine = authEngineController.requireEngineOrNull() ?: return@launch
+                runSuspendCatching { engine.extensionsCompleteGrantJson(current.extensionId, grantOrUrl) }
+                    .onSuccess {
+                        extensionVerificationPausedUntil = 0L
+                        _statusMessage.value = uiStrings().extensionSessionVerified
+                        playbackController.clearStreamCache()
+                        if (current.retryTrack == null) {
+                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                playbackController.retryLosslessPlayback(engine)
+                            }
+                        }
+                        downloadsController.retryLosslessRepairs()
+                        if (current.retrySearch) {
+                            searchExploreController.search()
+                        }
+                        current.retryTrack?.let { retry ->
+                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                if (current.playbackGeneration == playbackController.playbackGeneration.current &&
+                                    playbackController.playbackState.value.activeTrack?.id == retry.id
+                                ) {
+                                    val pb = playbackController.playbackState.value
+                                    if (pb.isPlaying || playbackController.playbackClock.positionMs > 0L) {
+                                        playbackController.retryLosslessPlayback(engine)
+                                    } else {
+                                        playbackController.playTrack(
+                                            retry,
+                                            pb.queue.ifEmpty { listOf(retry) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        extensionMaintenanceWake.trySend(Unit)
+                    }
+                    .onFailure {
+                        extensionVerificationPausedUntil = SystemClock.elapsedRealtime() + 300_000L
+                        _statusMessage.value = uiStrings().extensionVerificationFailed
+                    }
+            } finally {
+                extensionGrantExchangeInFlight = false
+            }
+        }
     }
 
     // Exposed focused StateFlow slices
@@ -605,6 +846,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     private val widgetLyricOffsetRevision = MutableStateFlow(0)
 
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            for (callback in ExtensionVerificationBrowser.callbacks) {
+                runSuspendCatching { acceptBrowserGrant(callback) }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) { watchExtensionSessions() }
         val displayManager = application.getSystemService(DisplayManager::class.java)
         val defaultDisplay = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
         val supports120Hz = defaultDisplay?.supportedModes?.any { it.refreshRate >= 115f } ?: false
@@ -869,18 +1116,26 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 runCatching { File(application.cacheDir, "sonata/android_home.json").delete() }
 
                 val loadedSettings = preferences.ensureLoadedState()
+                playbackController.syncPreferences(loadedSettings, null)
                 val initialPersonalOnly = loadedSettings.personalOnlyMode
                 lastAppliedLanguageCode = resolveEffectiveLanguageCode(loadedSettings.appLanguage)
                 if (!initialPersonalOnly) {
                     searchExploreController.hydrateFromSwrCacheIfEmpty()
                 }
                 val savedFps = if (loadedSettings.fpsLimit >= 120 && supports120Hz) 120 else 60
-                val restoredTrack = playbackController.loadSavedActiveTrack(emptyList())?.takeIf {
-                    !initialPersonalOnly || isPersonalTrackId(it.id)
+                val restoredSession = playbackController.loadSavedPlaybackSession(initialPersonalOnly)
+                val fallbackTrack = if (restoredSession == null) {
+                    playbackController.loadSavedActiveTrack(emptyList())?.takeIf {
+                        !initialPersonalOnly || isPersonalTrackId(it.id)
+                    }
+                } else {
+                    null
                 }
+                val restoredTrack = restoredSession?.let { it.queue.getOrNull(it.queueIndex) ?: it.queue.firstOrNull() }
+                    ?: fallbackTrack
                 val savedBadge = if (restoredTrack != null) prefs.getString("last_track_badge", null).orEmpty() else ""
                 libraryController.latestLikedCoverUrl = prefs.getString("last_liked_cover_url", null)?.takeIf { it.isNotBlank() }
-                playbackController.restoreSavedTrackIfQueueEmpty(restoredTrack, savedBadge, initialPersonalOnly)
+                playbackController.restoreSavedSessionIfQueueEmpty(restoredSession, fallbackTrack, savedBadge, initialPersonalOnly)
                 ecosystemController.syncPreferenceVisualFlags(loadedSettings.liquidGlassEnabled, savedFps)
 
                 launch(Dispatchers.IO) {

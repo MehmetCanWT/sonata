@@ -12,19 +12,25 @@ mod integrations;
 mod ipc;
 mod settings;
 
-use crate::backend::{spawn_backend, BackendCmd, UiWindowCmd};
+use crate::backend::{spawn_backend, BackendCmd, BackendHandle, UiWindowCmd};
 use crate::integrations::tray::is_tray_active;
 use crate::ipc::{
-    dispatch_cmd, format_playlist_export, get_desktop_settings, get_platform,
-    should_show_window_controls, subscribe_state, update_desktop_settings, window_close,
-    window_minimize, window_set_mini_mode, window_start_dragging, window_toggle_fullscreen,
-    window_toggle_maximize, AppState,
+    dispatch_cmd, extensions_add_registry, extensions_check_health, extensions_clear_session,
+    extensions_complete_grant, extensions_fetch_registry, extensions_get_album,
+    extensions_get_artist, extensions_get_playlist, extensions_get_snapshot, extensions_handle_url,
+    extensions_install_from_file, extensions_install_from_registry,
+    extensions_pending_verification, extensions_remove_registry, extensions_run_action,
+    extensions_search, extensions_set_allow_local_network, extensions_set_priority,
+    extensions_start_verification, extensions_uninstall, extensions_update_config,
+    format_playlist_export, get_desktop_settings, get_platform, should_show_window_controls,
+    subscribe_state, update_desktop_settings, window_close, window_minimize, window_set_mini_mode,
+    window_start_dragging, window_toggle_fullscreen, window_toggle_maximize, AppState,
 };
 use crate::settings::DesktopSettings;
 use sonata_runtime::config::AppConfig;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
-use tauri::{Manager, RunEvent, WindowEvent};
+use std::sync::{Arc, Mutex};
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tokio::sync::mpsc;
 
 static EXPLICIT_QUIT: AtomicBool = AtomicBool::new(false);
@@ -365,6 +371,89 @@ fn allow_asset_dir(app: &tauri::AppHandle, dir: &std::path::Path) {
     let _ = scope.allow_directory(canon, true);
 }
 
+fn open_extension_verification_window(
+    app: &tauri::AppHandle,
+    backend: BackendHandle,
+    ext_id: String,
+    auth_url: String,
+) {
+    if let Some(existing) = app.get_webview_window("ext-auth") {
+        let _ = existing.close();
+    }
+    let Ok(parsed_url) = tauri::Url::parse(&auth_url) else {
+        tracing::warn!(ext_id = %ext_id, "invalid extension verification URL");
+        return;
+    };
+    if !matches!(parsed_url.scheme(), "https" | "http") {
+        tracing::warn!(ext_id = %ext_id, "refused non-http extension verification URL");
+        return;
+    }
+
+    let app_for_nav = app.clone();
+    let ext_for_nav = ext_id.clone();
+    let handled = Arc::new(AtomicBool::new(false));
+    let title = format!("Verify {ext_id}");
+
+    let builder =
+        tauri::WebviewWindowBuilder::new(app, "ext-auth", tauri::WebviewUrl::External(parsed_url))
+            .title(&title)
+            .inner_size(520.0, 680.0)
+            .center()
+            .resizable(true)
+            .on_navigation(move |nav_url| {
+                let raw = nav_url.as_str();
+                let is_callback_scheme = !matches!(
+                    nav_url.scheme(),
+                    "https" | "http" | "about" | "blob" | "data" | "javascript"
+                );
+                let has_grant_query = nav_url
+                    .query()
+                    .is_some_and(|q| q.contains("grant=") || q.contains("cb_version=v2grant"));
+                if is_callback_scheme || has_grant_query {
+                    if sonata_core::extensions::signed_session::parse_grant_from_input(raw)
+                        .is_some()
+                    {
+                        if handled.swap(true, Ordering::SeqCst) {
+                            return false;
+                        }
+                        let raw_owned = raw.to_string();
+                        let ext_owned = ext_for_nav.clone();
+                        let app_done = app_for_nav.clone();
+                        let backend_done = backend.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let mgr = backend_done.extensions();
+                            let res = mgr.complete_session_grant(&ext_owned, &raw_owned).await;
+                            let payload = match &res {
+                                Ok(()) => serde_json::json!({
+                                    "extId": ext_owned,
+                                    "ok": true,
+                                    "error": serde_json::Value::Null
+                                }),
+                                Err(err) => serde_json::json!({
+                                    "extId": ext_owned,
+                                    "ok": false,
+                                    "error": err.to_string()
+                                }),
+                            };
+                            let _ = app_done.emit("extension-verification-completed", payload);
+                            if let Some(win) = app_done.get_webview_window("ext-auth") {
+                                let _ = win.close();
+                            }
+                        });
+                        return false;
+                    }
+                    if is_callback_scheme {
+                        return false;
+                    }
+                }
+                true
+            });
+
+    if let Err(err) = builder.build() {
+        tracing::warn!(ext_id = %ext_id, error = %err, "failed to open extension verification window");
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     configure_allocator();
 
@@ -417,10 +506,34 @@ fn main() -> anyhow::Result<()> {
             window_toggle_fullscreen,
             window_set_mini_mode,
             format_playlist_export,
+            extensions_get_snapshot,
+            extensions_add_registry,
+            extensions_remove_registry,
+            extensions_fetch_registry,
+            extensions_install_from_registry,
+            extensions_install_from_file,
+            extensions_uninstall,
+            extensions_update_config,
+            extensions_set_priority,
+            extensions_set_allow_local_network,
+            extensions_run_action,
+            extensions_check_health,
+            extensions_search,
+            extensions_get_album,
+            extensions_get_playlist,
+            extensions_get_artist,
+            extensions_handle_url,
+            extensions_start_verification,
+            extensions_pending_verification,
+            extensions_complete_grant,
+            extensions_clear_session,
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if !EXPLICIT_QUIT.load(Ordering::Relaxed) && is_tray_active() {
+                if window.label() == "main"
+                    && !EXPLICIT_QUIT.load(Ordering::Relaxed)
+                    && is_tray_active()
+                {
                     api.prevent_close();
                     let _ = window.hide();
                     WINDOW_VISIBLE.store(false, Ordering::Relaxed);
@@ -546,6 +659,14 @@ fn main() -> anyhow::Result<()> {
                         }
                         UiWindowCmd::AllowAssetDir(dir) => {
                             allow_asset_dir(&app_win, &dir);
+                        }
+                        UiWindowCmd::OpenExtensionVerification { ext_id, auth_url } => {
+                            open_extension_verification_window(
+                                &app_win,
+                                backend_win.clone(),
+                                ext_id,
+                                auth_url,
+                            );
                         }
                     }
                 }

@@ -259,6 +259,9 @@ fn close_active_modal(app: &mut App) {
         ActiveModal::ServerManager(_) => {
             app.modal = ActiveModal::Settings(SettingsRow::Servers as usize);
         }
+        ActiveModal::ExtensionManager(_) => {
+            app.modal = ActiveModal::Settings(SettingsRow::Extensions as usize);
+        }
         ActiveModal::AddServer(_) => {
             app.modal = ActiveModal::ServerManager(0);
         }

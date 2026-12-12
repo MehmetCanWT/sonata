@@ -203,6 +203,7 @@ pub(super) fn activate_settings_row(app: &mut App, row: SettingsRow) {
         }
         SettingsRow::BrowserSession => app.refresh_account(),
         SettingsRow::VersionUpdates => app.check_for_updates(),
+        SettingsRow::Extensions => app.modal = ActiveModal::ExtensionManager(0),
     }
 }
 

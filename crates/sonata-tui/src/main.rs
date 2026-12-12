@@ -9,6 +9,7 @@
 //!    playback tasks and restores the terminal on exit.
 
 mod app;
+mod ext_cli;
 mod input;
 mod mpris;
 mod theme;
@@ -265,6 +266,9 @@ fn dispatch_term_event(app: &mut App, ev: Event, had_resize: &mut bool) -> bool 
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("ext") {
+        return ext_cli::run_ext_cli(&args[1..]).await;
+    }
     if args.iter().any(|a| a == "-v" || a == "--version") {
         println!("sonata {}", env!("CARGO_PKG_VERSION"));
         return Ok(());

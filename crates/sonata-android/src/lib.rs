@@ -21,6 +21,8 @@ use sonata_core::automix::{
 };
 use sonata_core::cache::{CacheDb, DEFAULT_CACHE_LIMIT_BYTES};
 use sonata_core::error::CoreError;
+use sonata_core::extensions::store::ExtensionRoleConfig;
+use sonata_core::extensions::{ExtensionManager, ExtensionRoleKind};
 use sonata_core::lyrics::{self, lrclib, LyricsState};
 use sonata_core::motion::{MotionMedia, MotionMediaKind};
 use sonata_core::paths::CorePaths;
@@ -1631,6 +1633,7 @@ pub struct SonataAndroidEngine {
     automix_download_lock: Arc<tokio::sync::Mutex<()>>,
     automix_downloading: Arc<AtomicBool>,
     automix_last_error: Arc<RwLock<Option<String>>>,
+    extensions: Arc<ExtensionManager>,
 }
 
 impl SonataAndroidEngine {
@@ -1815,6 +1818,7 @@ impl SonataAndroidEngine {
         cache_db: Option<CacheDb>,
         cookies: ExtractedCookies,
         cipher_bridge: Option<Arc<dyn JsCipherBridge>>,
+        extensions: Arc<ExtensionManager>,
         language: &str,
     ) -> AuthSession {
         let ytm = YtMusicClient::new(http.clone(), cookies.clone()).with_language(language);
@@ -1826,6 +1830,7 @@ impl SonataAndroidEngine {
             paths.clone(),
             android_resolver_profile(),
         );
+        resolver.set_extension_manager(extensions);
         if let Some(bridge) = cipher_bridge {
             resolver.set_js_cipher_bridge(bridge);
         }
@@ -1890,7 +1895,16 @@ impl SonataAndroidEngine {
 
         let cache_db = CacheDb::open_with_paths(&paths, true);
         let cookies = ExtractedCookies::load_saved_ytm_header(&paths).unwrap_or_default();
-        let session = Self::build_session(&http, &paths, cache_db.clone(), cookies, None, "en");
+        let extensions = Arc::new(ExtensionManager::new(paths.clone(), http.clone()));
+        let session = Self::build_session(
+            &http,
+            &paths,
+            cache_db.clone(),
+            cookies,
+            None,
+            extensions.clone(),
+            "en",
+        );
         let personal_playlists = PersonalPlaylistStore::new(&paths);
         let scrobble_client = ScrobbleClient::new();
 
@@ -1910,6 +1924,7 @@ impl SonataAndroidEngine {
             automix_download_lock: Arc::new(tokio::sync::Mutex::new(())),
             automix_downloading: Arc::new(AtomicBool::new(false)),
             automix_last_error: Arc::new(RwLock::new(None)),
+            extensions,
         })
     }
 
@@ -2012,6 +2027,7 @@ impl SonataAndroidEngine {
             self.cache_db.clone(),
             cookies,
             bridge,
+            self.extensions.clone(),
             &lang,
         );
         {
@@ -2091,6 +2107,7 @@ impl SonataAndroidEngine {
             self.cache_db.clone(),
             ExtractedCookies::default(),
             bridge,
+            self.extensions.clone(),
             &lang,
         );
         {
@@ -2584,6 +2601,16 @@ impl SonataAndroidEngine {
         }
         let resolver = self.current_resolver();
         let core_track: Track = track.into();
+        if core_track.is_extension() {
+            return self
+                .extensions
+                .resolve_lossless_stream_for_track(&core_track)
+                .await
+                .ok()
+                .flatten()
+                .filter(|stream| stream.url != current.url)
+                .map(AndroidResolvedStream::from);
+        }
         let core_stream = ResolvedStream {
             url: current.url,
             badge: current.badge,
@@ -2643,16 +2670,257 @@ impl SonataAndroidEngine {
         let cache = self.cache_db.clone();
         let paths = self.paths.clone();
         let core_track: Track = track.into();
-        let state = lrclib::fetch_lyrics(
+        let state = lrclib::fetch_lyrics_with_extensions(
             &http,
             &ytm,
             &core_track,
             cache.as_ref(),
             &paths,
             DEFAULT_CACHE_LIMIT_BYTES,
+            Some(&self.extensions),
         )
         .await;
         lyrics_state_to_android(state)
+    }
+
+    /// Returns JSON snapshot of user-added registries, installed extensions, and priority lists.
+    pub async fn extensions_snapshot_json(&self) -> Result<String, SonataAndroidError> {
+        let mgr = self.extensions.clone();
+        run_blocking("extensions_snapshot", move || {
+            serde_json::to_string(&mgr.snapshot()).map_err(|e| SonataAndroidError::Internal {
+                reason: e.to_string(),
+            })
+        })
+        .await
+    }
+
+    /// Adds a user-supplied HTTPS `registry.json` URL and returns its filtered JS catalog as JSON.
+    pub async fn extensions_add_registry_json(
+        &self,
+        url: String,
+        name: Option<String>,
+    ) -> Result<String, SonataAndroidError> {
+        let doc = self.extensions.add_registry(&url, name).await?;
+        serde_json::to_string(&doc).map_err(|e| SonataAndroidError::Internal {
+            reason: e.to_string(),
+        })
+    }
+
+    /// Removes a saved registry URL and returns the updated snapshot JSON.
+    pub async fn extensions_remove_registry_json(
+        &self,
+        url: String,
+    ) -> Result<String, SonataAndroidError> {
+        let mgr = self.extensions.clone();
+        run_blocking("extensions_remove_registry", move || {
+            mgr.remove_registry(&url)?;
+            serde_json::to_string(&mgr.snapshot()).map_err(|e| anyhow::anyhow!(e))
+        })
+        .await
+    }
+
+    /// Fetches a registry catalog JSON without modifying saved registries.
+    pub async fn extensions_fetch_registry_json(
+        &self,
+        url: String,
+    ) -> Result<String, SonataAndroidError> {
+        let doc = self.extensions.fetch_registry(&url).await?;
+        serde_json::to_string(&doc).map_err(|e| SonataAndroidError::Internal {
+            reason: e.to_string(),
+        })
+    }
+
+    /// Installs or updates an extension package from a registry URL + ID (SHA-256 verified).
+    pub async fn extensions_install_from_registry_json(
+        &self,
+        registry_url: String,
+        ext_id: String,
+    ) -> Result<String, SonataAndroidError> {
+        let installed = self
+            .extensions
+            .install_from_registry(&registry_url, &ext_id)
+            .await?;
+        serde_json::to_string(&installed).map_err(|e| SonataAndroidError::Internal {
+            reason: e.to_string(),
+        })
+    }
+
+    /// Installs or updates an extension package from raw archive bytes picked by the user.
+    pub async fn extensions_install_from_bytes_json(
+        &self,
+        bytes: Vec<u8>,
+    ) -> Result<String, SonataAndroidError> {
+        let mgr = self.extensions.clone();
+        run_blocking("extensions_install_bytes", move || {
+            let installed = mgr.install_from_sflx_bytes(&bytes)?;
+            serde_json::to_string(&installed).map_err(|e| anyhow::anyhow!(e))
+        })
+        .await
+    }
+
+    /// Uninstalls an extension and returns the updated snapshot JSON.
+    pub async fn extensions_uninstall_json(
+        &self,
+        ext_id: String,
+    ) -> Result<String, SonataAndroidError> {
+        let mgr = self.extensions.clone();
+        run_blocking("extensions_uninstall", move || {
+            mgr.uninstall(&ext_id)?;
+            serde_json::to_string(&mgr.snapshot()).map_err(|e| anyhow::anyhow!(e))
+        })
+        .await
+    }
+
+    /// Updates enablement, per-capability roles JSON, quality selection, and settings patch JSON.
+    pub async fn extensions_update_config_json(
+        &self,
+        ext_id: String,
+        enabled: bool,
+        roles_json: String,
+        selected_quality: Option<String>,
+        settings_json: String,
+    ) -> Result<String, SonataAndroidError> {
+        let mgr = self.extensions.clone();
+        run_blocking("extensions_update_config", move || {
+            let roles: ExtensionRoleConfig = serde_json::from_str(&roles_json)
+                .map_err(|e| anyhow::anyhow!("invalid roles JSON: {e}"))?;
+            let settings: std::collections::HashMap<String, serde_json::Value> =
+                if settings_json.trim().is_empty() {
+                    std::collections::HashMap::new()
+                } else {
+                    serde_json::from_str(&settings_json)
+                        .map_err(|e| anyhow::anyhow!("invalid settings JSON: {e}"))?
+                };
+            let updated = mgr.update_config(&ext_id, enabled, roles, selected_quality, settings)?;
+            serde_json::to_string(&updated).map_err(|e| anyhow::anyhow!(e))
+        })
+        .await
+    }
+
+    /// Updates priority order for `"metadata"`, `"stream"`, or `"lyrics"` role.
+    pub async fn extensions_set_priority_json(
+        &self,
+        kind: String,
+        ordered_ids: Vec<String>,
+    ) -> Result<String, SonataAndroidError> {
+        let mgr = self.extensions.clone();
+        run_blocking("extensions_set_priority", move || {
+            let role_kind = match kind.to_ascii_lowercase().as_str() {
+                "metadata" => ExtensionRoleKind::Metadata,
+                "lyrics" => ExtensionRoleKind::Lyrics,
+                _ => ExtensionRoleKind::Stream,
+            };
+            mgr.set_priority(role_kind, ordered_ids)?;
+            serde_json::to_string(&mgr.snapshot()).map_err(|e| anyhow::anyhow!(e))
+        })
+        .await
+    }
+
+    /// Toggles opt-in local network access for extensions (RFC1918/localhost).
+    pub async fn extensions_set_allow_local_network_json(
+        &self,
+        allow: bool,
+    ) -> Result<String, SonataAndroidError> {
+        let mgr = self.extensions.clone();
+        run_blocking("extensions_allow_local_network", move || {
+            mgr.set_allow_local_network(allow)?;
+            serde_json::to_string(&mgr.snapshot()).map_err(|e| anyhow::anyhow!(e))
+        })
+        .await
+    }
+
+    /// Runs a custom action button exported by an extension (e.g. `testConnection`).
+    pub async fn extensions_run_action_json(
+        &self,
+        ext_id: String,
+        action: String,
+    ) -> Result<String, SonataAndroidError> {
+        let val = self.extensions.run_action(&ext_id, &action).await?;
+        serde_json::to_string(&val).map_err(|e| SonataAndroidError::Internal {
+            reason: e.to_string(),
+        })
+    }
+
+    /// Searches an enabled metadata extension and returns playable `AndroidTrack` results.
+    pub async fn extensions_search(
+        &self,
+        ext_id: String,
+        query: String,
+        filter: Option<String>,
+        limit: u32,
+    ) -> Result<Vec<AndroidTrack>, SonataAndroidError> {
+        let res = self
+            .extensions
+            .search(&ext_id, &query, filter.as_deref(), limit as usize)
+            .await?;
+        Ok(res.tracks.into_iter().map(AndroidTrack::from).collect())
+    }
+
+    /// Starts signed-session bootstrap for `ext_id`, returning pending challenge JSON or `"null"`.
+    pub async fn extensions_start_verification_json(
+        &self,
+        ext_id: String,
+    ) -> Result<String, SonataAndroidError> {
+        let pending = self.extensions.start_session_verification(&ext_id).await?;
+        serde_json::to_string(&pending).map_err(|e| SonataAndroidError::Internal {
+            reason: e.to_string(),
+        })
+    }
+
+    /// Returns any active pending verification challenge JSON (for `ext_id` or latest) or `"null"`.
+    pub async fn extensions_pending_verification_json(
+        &self,
+        ext_id: Option<String>,
+    ) -> Result<String, SonataAndroidError> {
+        let mgr = self.extensions.clone();
+        run_blocking("extensions_pending_verification", move || {
+            let pending = mgr.pending_verification(ext_id.as_deref());
+            serde_json::to_string(&pending).map_err(|e| anyhow::anyhow!(e))
+        })
+        .await
+    }
+
+    /// Exchanges a completed verification grant (token or callback URL) and returns updated snapshot JSON.
+    pub async fn extensions_complete_grant_json(
+        &self,
+        ext_id: String,
+        grant_or_url: String,
+    ) -> Result<String, SonataAndroidError> {
+        self.extensions
+            .complete_session_grant(&ext_id, &grant_or_url)
+            .await?;
+        let mgr = self.extensions.clone();
+        run_blocking("extensions_complete_grant_snapshot", move || {
+            serde_json::to_string(&mgr.snapshot()).map_err(|e| anyhow::anyhow!(e))
+        })
+        .await
+    }
+
+    /// Clears stored signed-session credentials for `ext_id` and returns updated snapshot JSON.
+    pub async fn extensions_clear_session_json(
+        &self,
+        ext_id: String,
+    ) -> Result<String, SonataAndroidError> {
+        let mgr = self.extensions.clone();
+        run_blocking("extensions_clear_session", move || {
+            mgr.clear_session(&ext_id)?;
+            serde_json::to_string(&mgr.snapshot()).map_err(|e| anyhow::anyhow!(e))
+        })
+        .await
+    }
+
+    /// Returns recent secret-redacted extension diagnostic logs as JSON array.
+    pub async fn extensions_logs_json(&self) -> Result<String, SonataAndroidError> {
+        let mgr = self.extensions.clone();
+        run_blocking("extensions_logs_json", move || {
+            serde_json::to_string(&mgr.recent_logs()).map_err(|e| anyhow::anyhow!(e))
+        })
+        .await
+    }
+
+    /// Clears the in-memory extension diagnostic log buffer.
+    pub async fn extensions_clear_logs(&self) {
+        self.extensions.clear_logs();
     }
 
     /// Clears persisted lyrics from SQLite enrichment and on-disk `.lrc`/`.txt` cache files.

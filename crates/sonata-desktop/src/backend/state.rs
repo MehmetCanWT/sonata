@@ -38,7 +38,8 @@ use sonata_runtime::discord::DiscordRpcHandle;
 use sonata_runtime::downloads::{DownloadStore, DownloadedCollection, DownloadedTrack};
 use sonata_runtime::player::mpv::audio_backend_supports_exclusive;
 use sonata_runtime::player::{
-    AudioOutputDevice, AudioPipelineTelemetry, MixingState, PlaybackSessionHandle,
+    save_playback_session, AudioOutputDevice, AudioPipelineTelemetry, MixingState,
+    PersistedPlaybackSession, PlaybackSessionHandle,
 };
 use sonata_runtime::process::LinuxStreamResolver;
 use std::collections::{HashMap, HashSet};
@@ -276,6 +277,7 @@ pub(super) struct BackendEngine {
     pub(super) automix_service: AutomixService,
     pub(super) automix_downloading: bool,
     pub(super) automix_error: Option<String>,
+    pub(super) last_session_persist_at: Option<Instant>,
     #[cfg(test)]
     pub(super) suppress_config_save: bool,
 }
@@ -292,6 +294,42 @@ impl BackendEngine {
                 tracing::warn!(?err, "failed to save desktop config");
             }
         });
+    }
+
+    pub(super) fn persist_playback_session_async(&mut self) {
+        #[cfg(test)]
+        if self.suppress_config_save {
+            return;
+        }
+        let pos = self.interpolated_position();
+        let snapshot = PersistedPlaybackSession::from_playback(
+            &self.playback.queue,
+            self.playback.current_index,
+            &self.playback.history,
+            pos,
+            self.active_queue_playlist_id.clone(),
+            self.playback.stream_badge.clone(),
+        );
+        let path = self.paths.playback_session_path();
+        self.last_session_persist_at = Some(Instant::now());
+        tokio::task::spawn_blocking(move || {
+            if let Err(err) = save_playback_session(&path, snapshot.as_ref()) {
+                tracing::warn!(
+                    client = "desktop",
+                    ?err,
+                    "failed to persist playback session"
+                );
+            }
+        });
+    }
+
+    pub(super) fn maybe_persist_playback_session_tick(&mut self) {
+        if self
+            .last_session_persist_at
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(5))
+        {
+            self.persist_playback_session_async();
+        }
     }
 
     pub(super) fn put_library_async(&self, source: &'static str, playlists: Vec<Playlist>) {

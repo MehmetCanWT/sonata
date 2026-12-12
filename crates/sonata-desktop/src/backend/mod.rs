@@ -294,6 +294,11 @@ pub fn spawn_backend(win_tx: mpsc::UnboundedSender<UiWindowCmd>) -> anyhow::Resu
         ..MprisSnapshot::default()
     })));
 
+    let extensions = sonata_runtime::extensions::create_runtime_extension_manager(
+        paths.clone(),
+        build_http_client(),
+    );
+    let extensions_thread = extensions.clone();
     let cmd_tx_thread = cmd_tx.clone();
     let win_tx_thread = win_tx.clone();
     std::thread::Builder::new()
@@ -330,6 +335,7 @@ pub fn spawn_backend(win_tx: mpsc::UnboundedSender<UiWindowCmd>) -> anyhow::Resu
                 progress_tx,
                 mpris_tx,
                 win_tx_thread,
+                extensions_thread,
             ));
         })?;
 
@@ -338,6 +344,7 @@ pub fn spawn_backend(win_tx: mpsc::UnboundedSender<UiWindowCmd>) -> anyhow::Resu
         snap_rx,
         progress_rx,
         shutdown_completed: Arc::new(AtomicBool::new(false)),
+        extensions,
     })
 }
 
@@ -372,6 +379,7 @@ async fn run_backend_loop(
     progress_tx: watch::Sender<(f64, f64)>,
     mpris_tx: mpsc::UnboundedSender<MprisUpdate>,
     win_tx: mpsc::UnboundedSender<UiWindowCmd>,
+    extensions: Arc<sonata_core::extensions::ExtensionManager>,
 ) {
     let paths = linux_core_paths();
     let cache_limit_bytes = Arc::new(AtomicU64::new(config.cache_limit_bytes()));
@@ -408,6 +416,7 @@ async fn run_backend_loop(
         paths.clone(),
         linux_resolver_profile(&config),
     );
+    resolver.set_extension_manager(extensions);
     if let Some(ref store) = download_store {
         resolver = resolver.with_downloads_store(store.clone());
     }
@@ -676,6 +685,7 @@ async fn run_backend_loop(
         automix_service,
         automix_downloading: false,
         automix_error: None,
+        last_session_persist_at: None,
         #[cfg(test)]
         suppress_config_save: false,
     };
@@ -705,6 +715,28 @@ async fn run_backend_loop(
     }
     engine.spawn_update_check();
     engine.sync_hyprland_opacity(None);
+    let restore_path = engine.paths.playback_session_path();
+    let restored_session = tokio::task::spawn_blocking(move || {
+        sonata_runtime::player::load_playback_session(&restore_path)
+    })
+    .await
+    .ok()
+    .flatten();
+    if let Some(mut saved) = restored_session {
+        if !engine.config.personal_only_mode || saved.retain_personal_only() {
+            engine.active_queue_playlist_id = saved.active_queue_playlist_id.clone();
+            let _ = engine
+                .session
+                .send(SessionCommand::RestoreQueue {
+                    tracks: saved.queue,
+                    current_index: saved.current_index,
+                    history: saved.history,
+                    position_secs: saved.position_secs,
+                    stream_badge: saved.stream_badge,
+                })
+                .await;
+        }
+    }
     engine.publish(true).await;
 
     let mut smooth_tick = tokio::time::interval(Duration::from_millis(250));
@@ -730,6 +762,7 @@ async fn run_backend_loop(
             }
             _ = listen_tick.tick(), if active_play => {
                 engine.advance_listen_tracking();
+                engine.maybe_persist_playback_session_tick();
                 engine.export_now_playing();
                 engine.sync_discord_rpc();
                 engine.publish_connect_snapshot();

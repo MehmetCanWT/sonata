@@ -227,9 +227,9 @@ class SonataThemeAndPreferencesTest {
         assertEquals(DesignTheme.BASIC, basicLight.resolvedDesignTheme())
         assertFalse(basicLight.isDarkActive(systemDark = true))
 
-        // Download quality tiers ordered strictly Highest -> Lowest with MB/song metadata.
+        // Download quality tiers ordered strictly Lossless FLAC -> Lowest with MB/song metadata.
         val tiers = DownloadQualityTier.entries
-        assertEquals(DownloadQualityTier.HIGHEST, tiers.first())
+        assertEquals(DownloadQualityTier.LOSSLESS_FLAC, tiers.first())
         assertEquals(DownloadQualityTier.LOW, tiers.last())
         for (i in 0 until tiers.lastIndex) {
             assertTrue(tiers[i].maxBitrateKbps > tiers[i + 1].maxBitrateKbps)

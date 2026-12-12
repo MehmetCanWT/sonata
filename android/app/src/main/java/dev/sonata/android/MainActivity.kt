@@ -44,6 +44,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -180,11 +185,13 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         dispatchWidgetLaunchIntent(intent)
+        if (dev.sonata.android.ui.components.ExtensionVerificationBrowser.receive(intent.data)) intent.data = null
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         dispatchWidgetLaunchIntent(intent)
+        if (dev.sonata.android.ui.components.ExtensionVerificationBrowser.receive(intent.data)) intent.data = null
         if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             StrictMode.setThreadPolicy(
                 StrictMode.ThreadPolicy.Builder()
@@ -776,6 +783,7 @@ private fun SonataAppContent(
     }
 
     UpdateAvailableDialogHost(vm = vm)
+    ExtensionVerificationDialogHost(vm = vm)
 
     val artistWindowBg = MaterialTheme.colorScheme.background
     val artistBackdrop = rememberLayerBackdrop {
@@ -1484,6 +1492,32 @@ private fun UpdateAvailableDialogHost(vm: SonataViewModel) {
 }
 
 @Composable
+private fun ExtensionVerificationDialogHost(vm: SonataViewModel) {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, vm) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                vm.onAppForegrounded()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val pending by vm.pendingExtensionVerification.collectAsStateWithLifecycle()
+    val active = pending ?: return
+    androidx.compose.runtime.key(active.extensionId, active.authUrl) {
+        dev.sonata.android.ui.components.ExtensionVerificationDialog(
+            extensionId = active.extensionId,
+            authUrl = active.authUrl,
+            networkRevision = active.networkRevision,
+            onGrantCaptured = { vm.completeExtensionVerification(active.extensionId, active.authUrl, it) },
+            onDismiss = vm::dismissExtensionVerification,
+            trySilently = active.trySilently,
+        )
+    }
+}
+
+@Composable
 private fun DetailScreenHost(
     vm: SonataViewModel,
     settings: SonataSettingsState,
@@ -1973,34 +2007,78 @@ private fun SearchTabHost(
     val isPlaying by remember(vm) {
         vm.playbackState.map { it.isPlaying }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.isPlaying)
-    SearchTabContent(
-        searchState = searchState,
-        homeState = homeState,
-        libraryState = libraryState,
-        serversState = serversState,
-        activeTrackId = activeTrackId,
-        isPlaying = isPlaying,
-        listState = listState,
-        contentPadding = contentPadding,
-        modifier = Modifier.nestedScroll(navBarScroll),
-        appLanguage = settings.appLanguage,
-        onSearchQuery = { q -> vm.searchDebounced(q) },
-        onRemoveRecentSearch = vm::removeRecentSearch,
-        onClearRecentSearches = vm::clearRecentSearches,
-        onPlayTrack = { track, queue -> vm.playTrack(track, queue) },
-        onTrackOptions = onTrackOptions,
-        onTrackLongClick = onTrackLongClick,
-        onOpenPlaylist = vm::openPlaylist,
-        onOpenAlbumOrPlaylist = { id, title, cover, sub, kind ->
-            vm.openAlbumOrPlaylist(
-                id = id,
-                title = title,
-                coverUrl = cover,
-                subtitle = sub,
-                kindLabel = kind,
+    LaunchedEffect(vm) {
+        vm.refreshSearchExtensionProviders()
+    }
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (searchState.availableExtensionProviders.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = contentPadding.calculateTopPadding() + 4.dp, bottom = 4.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                item(key = "search_provider_default") {
+                    val selected = searchState.selectedExtensionProviderId == null
+                    FilterChip(
+                        selected = selected,
+                        onClick = { vm.selectSearchExtensionProvider(null) },
+                        label = { Text("Sonata") },
+                    )
+                }
+                items(
+                    items = searchState.availableExtensionProviders,
+                    key = { "search_provider_${it.id}" },
+                ) { provider ->
+                    val selected = searchState.selectedExtensionProviderId == provider.id
+                    FilterChip(
+                        selected = selected,
+                        onClick = { vm.selectSearchExtensionProvider(provider.id) },
+                        label = { Text(provider.displayName) },
+                    )
+                }
+            }
+        }
+        val adjustedPadding = if (searchState.availableExtensionProviders.isNotEmpty()) {
+            PaddingValues(
+                start = contentPadding.calculateStartPadding(androidx.compose.ui.platform.LocalLayoutDirection.current),
+                top = 4.dp,
+                end = contentPadding.calculateEndPadding(androidx.compose.ui.platform.LocalLayoutDirection.current),
+                bottom = contentPadding.calculateBottomPadding(),
             )
-        },
-    )
+        } else {
+            contentPadding
+        }
+        SearchTabContent(
+            searchState = searchState,
+            homeState = homeState,
+            libraryState = libraryState,
+            serversState = serversState,
+            activeTrackId = activeTrackId,
+            isPlaying = isPlaying,
+            listState = listState,
+            contentPadding = adjustedPadding,
+            modifier = Modifier.weight(1f).nestedScroll(navBarScroll),
+            appLanguage = settings.appLanguage,
+            onSearchQuery = { q -> vm.searchDebounced(q) },
+            onRemoveRecentSearch = vm::removeRecentSearch,
+            onClearRecentSearches = vm::clearRecentSearches,
+            onPlayTrack = { track, queue -> vm.playTrack(track, queue) },
+            onTrackOptions = onTrackOptions,
+            onTrackLongClick = onTrackLongClick,
+            onOpenPlaylist = vm::openPlaylist,
+            onOpenAlbumOrPlaylist = { id, title, cover, sub, kind ->
+                vm.openAlbumOrPlaylist(
+                    id = id,
+                    title = title,
+                    coverUrl = cover,
+                    subtitle = sub,
+                    kindLabel = kind,
+                )
+            },
+        )
+    }
 }
 
 @Composable
@@ -2686,6 +2764,8 @@ private fun SettingsSheetHost(
         onDownloadAutomixModels = vm::downloadAutomixModels,
         onDeleteAutomixModels = vm::deleteAutomixModels,
         onOpenEqualizerStudio = onOpenEqualizerStudio,
+        extensionGateway = vm.currentEngineGateway(),
+        onExtensionVerificationRequested = vm::requestExtensionVerification,
         onToggleLocalMusicFolder = { folder ->
             val normalizedTarget = dev.sonata.android.data.LocalMusicScanner.normalizeFolderPath(folder)
             val targetKey = normalizedTarget.lowercase(Locale.ROOT)

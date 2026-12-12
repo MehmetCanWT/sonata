@@ -110,6 +110,7 @@ object SmartOfflineSyncPlanner {
         val clampedDuration = (durationSecs ?: DEFAULT_TRACK_DURATION_SECS)
             .coerceIn(MIN_ESTIMATED_DURATION_SECS, MAX_ESTIMATED_DURATION_SECS)
         val bytesPerSec = when (quality) {
+            DownloadQualityTier.LOSSLESS_FLAC -> 160_000L
             DownloadQualityTier.HIGHEST -> 40_000L
             DownloadQualityTier.HIGH -> 32_000L
             DownloadQualityTier.STANDARD -> 16_000L
@@ -426,7 +427,9 @@ object SmartOfflineSyncCoordinator {
                     }
                 }
 
-                val downloadedIds = downloadManager.downloads.value.mapTo(HashSet()) { it.videoId }
+                val downloadedIds = downloadManager.downloads.value
+                    .filter { !downloadManager.needsAudioDownload(it.videoId, settings.downloadQuality) }
+                    .mapTo(HashSet()) { it.videoId }
                 candidates.filter { it.track.id in downloadedIds }.forEach { candidate ->
                     downloadManager.attachCollectionMembership(candidate.track.id, candidate.collectionId)
                 }
@@ -500,6 +503,7 @@ object SmartOfflineSyncCoordinator {
                             collectionId = candidate.collectionId,
                             wifiOnly = config.wifiOnly,
                             headers = stream.headers.associate { it.name to it.value },
+                            requireLossless = liveSettings.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC,
                         )
 
                         if (result.exceptionOrNull() is SonataDownloadManager.WifiOnlyNetworkException) {
@@ -516,7 +520,7 @@ object SmartOfflineSyncCoordinator {
                             val recovered = runSuspendCatching {
                                 engine.resolveRecovery(candidate.track)
                             }.getOrNull()
-                            if (recovered != null) {
+                            if (recovered != null && DownloadQualityPolicy.accepts(liveSettings.downloadQuality, recovered.badge)) {
                                 result = downloadManager.downloadTrack(
                                     track = input.copy(codec = recovered.badge.ifBlank { input.codec }),
                                     streamUrl = SonataViewModel.stripRangeQueryParam(recovered.url),
@@ -524,6 +528,7 @@ object SmartOfflineSyncCoordinator {
                                     collectionId = candidate.collectionId,
                                     wifiOnly = config.wifiOnly,
                                     headers = recovered.headers.associate { it.name to it.value },
+                            requireLossless = liveSettings.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC,
                                 )
                             }
                         }
@@ -645,63 +650,7 @@ object SmartOfflineSyncCoordinator {
         track: AndroidTrack,
         settings: SonataSettingsState,
         signedIn: Boolean,
-    ): AndroidResolvedStream? {
-        val quality = settings.downloadQuality
-        val wantsHighOrHighest =
-            quality == DownloadQualityTier.HIGHEST || quality == DownloadQualityTier.HIGH
-
-        var stream = when {
-            track.id.startsWith("jiosaavn:") -> {
-                runSuspendCatching { engine.resolveJiosaavnById(track.id) }.getOrNull()?.let { js ->
-                    AndroidResolvedStream(
-                        url = js.url,
-                        badge = js.badge,
-                        headers = emptyList(),
-                    )
-                } ?: return null
-            }
-            track.id.startsWith("smb:") -> {
-                val (srvId, relPath) = SmbClient.parseTrackId(track.id) ?: return null
-                AndroidResolvedStream(
-                    url = SmbClient.buildStreamUri(srvId, relPath),
-                    badge = SmbClient.initialBadgeForTrack(srvId, relPath),
-                    headers = emptyList(),
-                )
-            }
-            else -> runSuspendCatching { engine.resolveStream(track) }.getOrNull() ?: return null
-        }
-
-        if (!settings.personalOnlyMode &&
-            !track.id.startsWith("jiosaavn:") &&
-            !track.id.startsWith("smb:") &&
-            !isSelfHostedId(track.id) &&
-            wantsHighOrHighest
-        ) {
-            if (SonataViewModel.shouldUpgradeStreamBadge(stream.badge, signedIn)) {
-                runSuspendCatching { engine.resolveHifiUpgrade(track, stream) }
-                    .getOrNull()
-                    ?.let { upgraded -> stream = upgraded }
-            }
-            if (settings.downloadIncludeJioSaavn) {
-                val curKbps = SonataViewModel.parseBitrateKbps(stream.badge).coerceAtLeast(0)
-                if (quality == DownloadQualityTier.HIGHEST || curKbps < 256) {
-                    runSuspendCatching {
-                        engine.findJiosaavnUpgrade(track, curKbps.toUInt())
-                    }.getOrNull()?.let { js ->
-                        val jsKbps = js.bitrateKbps.toInt()
-                        if (jsKbps > curKbps) {
-                            stream = AndroidResolvedStream(
-                                url = js.url,
-                                badge = js.badge,
-                                headers = emptyList(),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        return stream
-    }
+    ): AndroidResolvedStream? = resolveDownloadStream(engine, track, settings, signedIn)
 }
 
 /**

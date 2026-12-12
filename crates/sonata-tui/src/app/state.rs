@@ -615,6 +615,7 @@ pub enum ActiveModal {
     },
     LocalMusicManager(usize),
     ServerManager(usize),
+    ExtensionManager(usize),
     AddServer(ServerFormState),
     ServerBrowser(ServerBrowserState),
     ListeningStats(StatsModalState),

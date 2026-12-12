@@ -67,6 +67,11 @@ impl CorePaths {
         self.config_dir.join("personal_playlists.json")
     }
 
+    /// Path to the persistent playback queue and resume position snapshot JSON (`0o600`).
+    pub fn playback_session_path(&self) -> PathBuf {
+        self.config_dir.join("playback_session.json")
+    }
+
     /// Path to the persistent Last.fm and ListenBrainz scrobbling configuration JSON (`0o600`).
     pub fn scrobble_config_path(&self) -> PathBuf {
         self.config_dir.join("scrobble.json")
@@ -85,6 +90,26 @@ impl CorePaths {
     /// Path to the persisted YouTube Music WebView session cookie file.
     pub fn ytm_session_cookie_path(&self) -> PathBuf {
         self.config_dir.join("ytm_session.cookie")
+    }
+
+    /// Directory containing installed JS extension packages.
+    pub fn extensions_dir(&self) -> PathBuf {
+        self.config_dir.join("extensions")
+    }
+
+    /// Path to the persistent extension registries, role toggles, priorities, and non-secret settings JSON (`0o600`).
+    pub fn extensions_state_path(&self) -> PathBuf {
+        self.config_dir.join("extensions_state.json")
+    }
+
+    /// Path to the persistent extension secret settings (`secret: true`) JSON (`0o600`).
+    pub fn extensions_secrets_path(&self) -> PathBuf {
+        self.config_dir.join("extensions_secrets.json")
+    }
+
+    /// Directory containing sandboxed temporary/segment cache files for extensions.
+    pub fn extensions_cache_dir(&self) -> PathBuf {
+        self.cache_dir.join("extensions")
     }
 
     /// Directory containing cached synced and plain lyrics files.

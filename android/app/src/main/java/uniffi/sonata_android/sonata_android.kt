@@ -951,6 +951,42 @@ internal open class UniffiVTableCallbackInterfaceAndroidJsCipherSolver(
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1017,6 +1053,42 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_edit_playlist_meta
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_export_playlist_json(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_export_playlist_m3u8(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_add_registry_json(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_clear_logs(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_clear_session_json(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_complete_grant_json(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_fetch_registry_json(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_install_from_bytes_json(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_install_from_registry_json(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_logs_json(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_pending_verification_json(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_remove_registry_json(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_run_action_json(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_search(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_set_allow_local_network_json(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_set_priority_json(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_snapshot_json(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_start_verification_json(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_uninstall_json(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_update_config_json(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_artist_by_name(
 ): Short
@@ -1273,6 +1345,42 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_edit_playlist_metadata(`
 fun uniffi_sonata_android_fn_method_sonataandroidengine_export_playlist_json(`ptr`: Pointer,`name`: RustBuffer.ByValue,`tracks`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_export_playlist_m3u8(`ptr`: Pointer,`name`: RustBuffer.ByValue,`tracks`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_add_registry_json(`ptr`: Pointer,`url`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_clear_logs(`ptr`: Pointer,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_clear_session_json(`ptr`: Pointer,`extId`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_complete_grant_json(`ptr`: Pointer,`extId`: RustBuffer.ByValue,`grantOrUrl`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_fetch_registry_json(`ptr`: Pointer,`url`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_install_from_bytes_json(`ptr`: Pointer,`bytes`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_install_from_registry_json(`ptr`: Pointer,`registryUrl`: RustBuffer.ByValue,`extId`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_logs_json(`ptr`: Pointer,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_pending_verification_json(`ptr`: Pointer,`extId`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_remove_registry_json(`ptr`: Pointer,`url`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_run_action_json(`ptr`: Pointer,`extId`: RustBuffer.ByValue,`action`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_search(`ptr`: Pointer,`extId`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`filter`: RustBuffer.ByValue,`limit`: Int,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_set_allow_local_network_json(`ptr`: Pointer,`allow`: Byte,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_set_priority_json(`ptr`: Pointer,`kind`: RustBuffer.ByValue,`orderedIds`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_snapshot_json(`ptr`: Pointer,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_start_verification_json(`ptr`: Pointer,`extId`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_uninstall_json(`ptr`: Pointer,`extId`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_update_config_json(`ptr`: Pointer,`extId`: RustBuffer.ByValue,`enabled`: Byte,`rolesJson`: RustBuffer.ByValue,`selectedQuality`: RustBuffer.ByValue,`settingsJson`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_fetch_artist_by_name(`ptr`: Pointer,`name`: RustBuffer.ByValue,
 ): Long
@@ -1632,6 +1740,60 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_export_playlist_m3u8() != 48954.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_add_registry_json() != 15375.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_clear_logs() != 20336.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_clear_session_json() != 26280.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_complete_grant_json() != 52624.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_fetch_registry_json() != 38677.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_install_from_bytes_json() != 51447.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_install_from_registry_json() != 8023.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_logs_json() != 2439.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_pending_verification_json() != 2875.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_remove_registry_json() != 3102.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_run_action_json() != 24014.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_search() != 2389.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_set_allow_local_network_json() != 19157.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_set_priority_json() != 14672.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_snapshot_json() != 14883.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_start_verification_json() != 15878.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_uninstall_json() != 39851.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_update_config_json() != 7849.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_artist_by_name() != 49479.toShort()) {
@@ -2531,6 +2693,96 @@ public interface SonataAndroidEngineInterface {
      * Formats a playlist and its tracks as an extended M3U8 document.
      */
     suspend fun `exportPlaylistM3u8`(`name`: kotlin.String, `tracks`: List<AndroidTrack>): kotlin.String
+    
+    /**
+     * Adds a user-supplied HTTPS `registry.json` URL and returns its filtered JS catalog as JSON.
+     */
+    suspend fun `extensionsAddRegistryJson`(`url`: kotlin.String, `name`: kotlin.String?): kotlin.String
+    
+    /**
+     * Clears the in-memory extension diagnostic log buffer.
+     */
+    suspend fun `extensionsClearLogs`()
+    
+    /**
+     * Clears stored signed-session credentials for `ext_id` and returns updated snapshot JSON.
+     */
+    suspend fun `extensionsClearSessionJson`(`extId`: kotlin.String): kotlin.String
+    
+    /**
+     * Exchanges a completed verification grant (token or callback URL) and returns updated snapshot JSON.
+     */
+    suspend fun `extensionsCompleteGrantJson`(`extId`: kotlin.String, `grantOrUrl`: kotlin.String): kotlin.String
+    
+    /**
+     * Fetches a registry catalog JSON without modifying saved registries.
+     */
+    suspend fun `extensionsFetchRegistryJson`(`url`: kotlin.String): kotlin.String
+    
+    /**
+     * Installs or updates an extension package from raw archive bytes picked by the user.
+     */
+    suspend fun `extensionsInstallFromBytesJson`(`bytes`: kotlin.ByteArray): kotlin.String
+    
+    /**
+     * Installs or updates an extension package from a registry URL + ID (SHA-256 verified).
+     */
+    suspend fun `extensionsInstallFromRegistryJson`(`registryUrl`: kotlin.String, `extId`: kotlin.String): kotlin.String
+    
+    /**
+     * Returns recent secret-redacted extension diagnostic logs as JSON array.
+     */
+    suspend fun `extensionsLogsJson`(): kotlin.String
+    
+    /**
+     * Returns any active pending verification challenge JSON (for `ext_id` or latest) or `"null"`.
+     */
+    suspend fun `extensionsPendingVerificationJson`(`extId`: kotlin.String?): kotlin.String
+    
+    /**
+     * Removes a saved registry URL and returns the updated snapshot JSON.
+     */
+    suspend fun `extensionsRemoveRegistryJson`(`url`: kotlin.String): kotlin.String
+    
+    /**
+     * Runs a custom action button exported by an extension (e.g. `testConnection`).
+     */
+    suspend fun `extensionsRunActionJson`(`extId`: kotlin.String, `action`: kotlin.String): kotlin.String
+    
+    /**
+     * Searches an enabled metadata extension and returns playable `AndroidTrack` results.
+     */
+    suspend fun `extensionsSearch`(`extId`: kotlin.String, `query`: kotlin.String, `filter`: kotlin.String?, `limit`: kotlin.UInt): List<AndroidTrack>
+    
+    /**
+     * Toggles opt-in local network access for extensions (RFC1918/localhost).
+     */
+    suspend fun `extensionsSetAllowLocalNetworkJson`(`allow`: kotlin.Boolean): kotlin.String
+    
+    /**
+     * Updates priority order for `"metadata"`, `"stream"`, or `"lyrics"` role.
+     */
+    suspend fun `extensionsSetPriorityJson`(`kind`: kotlin.String, `orderedIds`: List<kotlin.String>): kotlin.String
+    
+    /**
+     * Returns JSON snapshot of user-added registries, installed extensions, and priority lists.
+     */
+    suspend fun `extensionsSnapshotJson`(): kotlin.String
+    
+    /**
+     * Starts signed-session bootstrap for `ext_id`, returning pending challenge JSON or `"null"`.
+     */
+    suspend fun `extensionsStartVerificationJson`(`extId`: kotlin.String): kotlin.String
+    
+    /**
+     * Uninstalls an extension and returns the updated snapshot JSON.
+     */
+    suspend fun `extensionsUninstallJson`(`extId`: kotlin.String): kotlin.String
+    
+    /**
+     * Updates enablement, per-capability roles JSON, quality selection, and settings patch JSON.
+     */
+    suspend fun `extensionsUpdateConfigJson`(`extId`: kotlin.String, `enabled`: kotlin.Boolean, `rolesJson`: kotlin.String, `selectedQuality`: kotlin.String?, `settingsJson`: kotlin.String): kotlin.String
     
     /**
      * Resolves an artist name to its `UC...` browse ID and fetches its full `AndroidArtistPage`.
@@ -3546,6 +3798,438 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { FfiConverterString.lift(it) },
         // Error FFI converter
         UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Adds a user-supplied HTTPS `registry.json` URL and returns its filtered JS catalog as JSON.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `extensionsAddRegistryJson`(`url`: kotlin.String, `name`: kotlin.String?) : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_add_registry_json(
+                thisPtr,
+                FfiConverterString.lower(`url`),FfiConverterOptionalString.lower(`name`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Clears the in-memory extension diagnostic log buffer.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `extensionsClearLogs`() {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_clear_logs(
+                thisPtr,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Clears stored signed-session credentials for `ext_id` and returns updated snapshot JSON.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `extensionsClearSessionJson`(`extId`: kotlin.String) : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_clear_session_json(
+                thisPtr,
+                FfiConverterString.lower(`extId`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Exchanges a completed verification grant (token or callback URL) and returns updated snapshot JSON.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `extensionsCompleteGrantJson`(`extId`: kotlin.String, `grantOrUrl`: kotlin.String) : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_complete_grant_json(
+                thisPtr,
+                FfiConverterString.lower(`extId`),FfiConverterString.lower(`grantOrUrl`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Fetches a registry catalog JSON without modifying saved registries.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `extensionsFetchRegistryJson`(`url`: kotlin.String) : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_fetch_registry_json(
+                thisPtr,
+                FfiConverterString.lower(`url`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Installs or updates an extension package from raw archive bytes picked by the user.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `extensionsInstallFromBytesJson`(`bytes`: kotlin.ByteArray) : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_install_from_bytes_json(
+                thisPtr,
+                FfiConverterByteArray.lower(`bytes`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Installs or updates an extension package from a registry URL + ID (SHA-256 verified).
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `extensionsInstallFromRegistryJson`(`registryUrl`: kotlin.String, `extId`: kotlin.String) : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_install_from_registry_json(
+                thisPtr,
+                FfiConverterString.lower(`registryUrl`),FfiConverterString.lower(`extId`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Returns recent secret-redacted extension diagnostic logs as JSON array.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `extensionsLogsJson`() : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_logs_json(
+                thisPtr,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Returns any active pending verification challenge JSON (for `ext_id` or latest) or `"null"`.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `extensionsPendingVerificationJson`(`extId`: kotlin.String?) : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_pending_verification_json(
+                thisPtr,
+                FfiConverterOptionalString.lower(`extId`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Removes a saved registry URL and returns the updated snapshot JSON.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `extensionsRemoveRegistryJson`(`url`: kotlin.String) : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_remove_registry_json(
+                thisPtr,
+                FfiConverterString.lower(`url`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Runs a custom action button exported by an extension (e.g. `testConnection`).
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `extensionsRunActionJson`(`extId`: kotlin.String, `action`: kotlin.String) : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_run_action_json(
+                thisPtr,
+                FfiConverterString.lower(`extId`),FfiConverterString.lower(`action`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Searches an enabled metadata extension and returns playable `AndroidTrack` results.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `extensionsSearch`(`extId`: kotlin.String, `query`: kotlin.String, `filter`: kotlin.String?, `limit`: kotlin.UInt) : List<AndroidTrack> {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_search(
+                thisPtr,
+                FfiConverterString.lower(`extId`),FfiConverterString.lower(`query`),FfiConverterOptionalString.lower(`filter`),FfiConverterUInt.lower(`limit`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeAndroidTrack.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Toggles opt-in local network access for extensions (RFC1918/localhost).
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `extensionsSetAllowLocalNetworkJson`(`allow`: kotlin.Boolean) : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_set_allow_local_network_json(
+                thisPtr,
+                FfiConverterBoolean.lower(`allow`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Updates priority order for `"metadata"`, `"stream"`, or `"lyrics"` role.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `extensionsSetPriorityJson`(`kind`: kotlin.String, `orderedIds`: List<kotlin.String>) : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_set_priority_json(
+                thisPtr,
+                FfiConverterString.lower(`kind`),FfiConverterSequenceString.lower(`orderedIds`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Returns JSON snapshot of user-added registries, installed extensions, and priority lists.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `extensionsSnapshotJson`() : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_snapshot_json(
+                thisPtr,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Starts signed-session bootstrap for `ext_id`, returning pending challenge JSON or `"null"`.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `extensionsStartVerificationJson`(`extId`: kotlin.String) : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_start_verification_json(
+                thisPtr,
+                FfiConverterString.lower(`extId`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Uninstalls an extension and returns the updated snapshot JSON.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `extensionsUninstallJson`(`extId`: kotlin.String) : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_uninstall_json(
+                thisPtr,
+                FfiConverterString.lower(`extId`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Updates enablement, per-capability roles JSON, quality selection, and settings patch JSON.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `extensionsUpdateConfigJson`(`extId`: kotlin.String, `enabled`: kotlin.Boolean, `rolesJson`: kotlin.String, `selectedQuality`: kotlin.String?, `settingsJson`: kotlin.String) : kotlin.String {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_update_config_json(
+                thisPtr,
+                FfiConverterString.lower(`extId`),FfiConverterBoolean.lower(`enabled`),FfiConverterString.lower(`rolesJson`),FfiConverterOptionalString.lower(`selectedQuality`),FfiConverterString.lower(`settingsJson`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterString.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
     )
     }
 

@@ -6,6 +6,7 @@
 
 mod audio;
 mod ecosystem;
+mod extensions;
 mod general;
 mod servers;
 mod settings;
@@ -256,6 +257,9 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         }
         ActiveModal::ServerManager(selected) => {
             servers::render_server_manager(frame, area, app, *selected)
+        }
+        ActiveModal::ExtensionManager(selected) => {
+            extensions::render_extension_manager(frame, area, app, *selected)
         }
         ActiveModal::AddServer(form) => servers::render_add_server(frame, area, app, form),
         ActiveModal::ServerBrowser(st) => servers::render_server_browser(frame, area, app, st),
