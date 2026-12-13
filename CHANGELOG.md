@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.7] - 2026-12-13
+
+### Fixed
+- Lossless FLAC downloads on Android now use a dedicated resolver that checks every provider and extension. A confirmed miss is reported as unavailable instead of an error, and extension failures are no longer hidden. When Opus fallback is allowed, an Opus stream is accepted rather than failing the download.
+- Extension stream resolution tries the extension that owns the track first, and rejects lossless results whose format is not FLAC, ALAC, or Lossless.
+- Hi-Fi stream lookup through InnerTube handles more responses.
+
 ## [1.1.6] - 2026-12-12
 
 ### Fixed

@@ -208,10 +208,13 @@ class SonataDownloadManager(private val context: Context) {
         if (!isDownloaded(videoId)) return true
         if (quality != DownloadQualityTier.LOSSLESS_FLAC) return false
         val record = _downloads.value.firstOrNull { it.videoId == videoId } ?: return true
+        if (DownloadQualityPolicy.isOpus(record.codec) &&
+            System.currentTimeMillis() - record.downloadedAtMs in 0 until 15L * 60_000L
+        ) return false
         val key = record.localUri to record.downloadedAtMs
         val lossless = losslessChecks[key] ?: runCatching {
             val uri = Uri.parse(record.localUri)
-            verifyLosslessAudio(uri)
+            verifyDownloadedAudio(uri)
             !isLegacyAmazonAudio(record, uri)
         }.getOrDefault(false).also { losslessChecks[key] = it }
         return !lossless
@@ -497,7 +500,7 @@ class SonataDownloadManager(private val context: Context) {
         collectionId: String? = null,
         wifiOnly: Boolean = false,
         headers: Map<String, String> = emptyMap(),
-        requireLossless: Boolean = false,
+        verifySelectedCodec: Boolean = false,
     ): Result<DownloadedTrackRecord> = withContext(Dispatchers.IO) {
         ensureLoaded()
         val isSmbStream = streamUrl.startsWith("${SmbClient.STREAM_SCHEME}://", ignoreCase = true)
@@ -572,7 +575,7 @@ class SonataDownloadManager(private val context: Context) {
                     headers = headers,
                     cancelFlag = cancelFlag,
                     onProgress = ::publishProgress,
-                    requireLossless = requireLossless,
+                    verifySelectedCodec = verifySelectedCodec,
                 )
             } else {
                 downloadToPrivateStorage(
@@ -586,7 +589,7 @@ class SonataDownloadManager(private val context: Context) {
                     headers = headers,
                     cancelFlag = cancelFlag,
                     onProgress = ::publishProgress,
-                    requireLossless = requireLossless,
+                    verifySelectedCodec = verifySelectedCodec,
                 )
             }
 
@@ -810,7 +813,7 @@ class SonataDownloadManager(private val context: Context) {
         headers: Map<String, String> = emptyMap(),
         cancelFlag: AtomicBoolean,
         onProgress: (Float, String) -> Unit,
-        requireLossless: Boolean = false,
+        verifySelectedCodec: Boolean = false,
     ): DownloadedTrackRecord {
         val dir = privateDownloadsDir()
         val safeId = sanitizeId(track.videoId)
@@ -836,7 +839,7 @@ class SonataDownloadManager(private val context: Context) {
             }
             if (written <= 0L) throw IOException("Downloaded file is empty")
             FileOutputStream(partFile, true).use { it.fd.sync() }
-            if (requireLossless) verifyLosslessAudio(Uri.fromFile(partFile))
+            if (verifySelectedCodec) verifyDownloadedAudio(Uri.fromFile(partFile), DownloadQualityPolicy.isOpus(track.codec))
             val detectedMime = detectAudioContainer(Uri.fromFile(partFile))
             if (detectedMime != null) finalFile = File(dir, "$stem.${extensionForMime(detectedMime)}")
             if (finalFile.exists()) finalFile.delete()
@@ -878,7 +881,7 @@ class SonataDownloadManager(private val context: Context) {
         headers: Map<String, String> = emptyMap(),
         cancelFlag: AtomicBoolean,
         onProgress: (Float, String) -> Unit,
-        requireLossless: Boolean = false,
+        verifySelectedCodec: Boolean = false,
     ): DownloadedTrackRecord {
         val resolver = appContext.contentResolver
         val displayName = buildDisplayName(track.artist, track.title, track.videoId, extension)
@@ -916,7 +919,7 @@ class SonataDownloadManager(private val context: Context) {
             } ?: throw IOException("Could not open MediaStore output stream")
 
             if (written <= 0L) throw IOException("Downloaded audio is empty")
-            if (requireLossless) verifyLosslessAudio(itemUri)
+            if (verifySelectedCodec) verifyDownloadedAudio(itemUri, DownloadQualityPolicy.isOpus(track.codec))
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val finalizeValues = ContentValues().apply {
@@ -1615,15 +1618,15 @@ class SonataDownloadManager(private val context: Context) {
         }
     }
 
-    private fun verifyLosslessAudio(uri: Uri) {
+    private fun verifyDownloadedAudio(uri: Uri, expectOpus: Boolean = false) {
         val extractor = android.media.MediaExtractor()
         try {
             extractor.setDataSource(appContext, uri, null)
-            val lossless = (0 until extractor.trackCount).any { index ->
+            val valid = (0 until extractor.trackCount).any { index ->
                 val mime = extractor.getTrackFormat(index).getString(android.media.MediaFormat.KEY_MIME)
-                mime == "audio/flac" || mime == "audio/alac"
+                if (expectOpus) mime == "audio/opus" else mime == "audio/flac" || mime == "audio/alac"
             }
-            if (!lossless) throw IOException("LOSSLESS_REQUIRED")
+            if (!valid) throw IOException(if (expectOpus) "OPUS_REQUIRED" else "LOSSLESS_REQUIRED")
         } finally {
             extractor.release()
         }

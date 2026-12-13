@@ -1012,42 +1012,44 @@ impl ExtensionManager {
         track: &Track,
         lossless: bool,
     ) -> Result<Option<ResolvedStream>> {
-        if let Some((ext_id, native_id)) = parse_extension_track_id(&track.id) {
-            push_extension_log(
-                &self.logs,
-                "INFO",
-                ext_id,
-                &format!(
-                    "resolve stream start native_id={native_id} title=\"{}\"",
-                    track.title
-                ),
-            );
-            match self
-                .resolve_via_extension(ext_id, Some(native_id), track, lossless)
-                .await
-            {
-                Ok(stream) => {
-                    push_extension_log(
-                        &self.logs,
-                        "INFO",
-                        ext_id,
-                        &format!("resolve stream ok badge=\"{}\"", stream.badge),
-                    );
-                    return Ok(Some(stream));
-                }
-                Err(err) => {
-                    push_extension_log(
-                        &self.logs,
-                        "ERROR",
-                        ext_id,
-                        &format!("resolve stream failed: {err}"),
-                    );
-                    return Err(err);
+        let direct = parse_extension_track_id(&track.id);
+        if !lossless {
+            if let Some((ext_id, native_id)) = direct {
+                push_extension_log(
+                    &self.logs,
+                    "INFO",
+                    ext_id,
+                    &format!(
+                        "resolve stream start native_id={native_id} title=\"{}\"",
+                        track.title
+                    ),
+                );
+                match self
+                    .resolve_via_extension(ext_id, Some(native_id), track, lossless)
+                    .await
+                {
+                    Ok(stream) => {
+                        push_extension_log(
+                            &self.logs,
+                            "INFO",
+                            ext_id,
+                            &format!("resolve stream ok badge=\"{}\"", stream.badge),
+                        );
+                        return Ok(Some(stream));
+                    }
+                    Err(err) => {
+                        push_extension_log(
+                            &self.logs,
+                            "ERROR",
+                            ext_id,
+                            &format!("resolve stream failed: {err}"),
+                        );
+                        return Err(err);
+                    }
                 }
             }
         }
-
-        let ordered: Vec<String> = {
+        let mut ordered: Vec<String> = {
             let state = self.state.read().unwrap_or_else(|p| p.into_inner());
             state
                 .stream_priority
@@ -1062,7 +1064,12 @@ impl ExtensionManager {
                 .collect()
         };
 
+        if let Some((id, _)) = direct {
+            ordered.retain(|other| other != id);
+            ordered.insert(0, id.to_owned());
+        }
         let mut verification_required = false;
+        let mut failure = None;
         for ext_id in ordered {
             push_extension_log(
                 &self.logs,
@@ -1074,7 +1081,14 @@ impl ExtensionManager {
                 ),
             );
             match self
-                .resolve_via_extension(&ext_id, None, track, lossless)
+                .resolve_via_extension(
+                    &ext_id,
+                    direct
+                        .filter(|(id, _)| *id == ext_id)
+                        .map(|(_, native)| native),
+                    track,
+                    lossless,
+                )
                 .await
             {
                 Ok(stream) => {
@@ -1084,6 +1098,15 @@ impl ExtensionManager {
                         &ext_id,
                         &format!("priority stream match ok: badge=\"{}\"", stream.badge),
                     );
+                    if lossless
+                        && !matches!(
+                            stream.badge.split_whitespace().next(),
+                            Some("FLAC" | "ALAC" | "Lossless")
+                        )
+                    {
+                        failure = Some(anyhow::anyhow!("Unexpected lossless stream format"));
+                        continue;
+                    }
                     return Ok(Some(stream));
                 }
                 Err(err) => {
@@ -1102,11 +1125,17 @@ impl ExtensionManager {
                         verification_required = true;
                     }
                     tracing::debug!(extension = %ext_id, error = %err, "extension stream attempt missed");
+                    if lossless && !err.is::<NoLosslessMatch>() {
+                        failure = Some(err);
+                    }
                 }
             }
         }
         if verification_required {
             bail!("VERIFY_REQUIRED");
+        }
+        if let Some(err) = failure {
+            return Err(err);
         }
         Ok(None)
     }
@@ -1145,7 +1174,7 @@ impl ExtensionManager {
                         }
                     })
                     .map(|q| q.id.clone())
-                    .ok_or_else(|| anyhow::anyhow!("LOSSLESS_UNAVAILABLE"))?
+                    .ok_or_else(|| anyhow::Error::new(NoLosslessMatch))?
             } else {
                 rec.selected_quality
                     .clone()
@@ -1188,6 +1217,9 @@ impl ExtensionManager {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             if !is_avail {
+                if lossless && confirmed_absence(&avail) {
+                    return Err(NoLosslessMatch.into());
+                }
                 let reason = avail
                     .get("reason")
                     .and_then(Value::as_str)
@@ -1472,6 +1504,33 @@ impl ExtensionManager {
 
 /// Strips a redundant provider prefix such as `qobuz:13112397` -> `13112397` or `tidal:622469` -> `622469`
 /// so download endpoints expecting a bare provider track ID do not fail with HTTP 400.
+#[derive(Debug, thiserror::Error)]
+#[error("No lossless match")]
+struct NoLosslessMatch;
+
+fn confirmed_absence(response: &Value) -> bool {
+    if response.get("available") != Some(&Value::Bool(false))
+        || response.get("error").is_some_and(|v| !v.is_null())
+    {
+        return false;
+    }
+    let reason = response.get("reason").unwrap_or(&Value::Null);
+    reason.is_null()
+        || reason.as_str().is_some_and(|s| {
+            matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "" | "not found"
+                    | "track not found"
+                    | "no match"
+                    | "no match found"
+                    | "no results"
+                    | "no results found"
+                    | "not available"
+                    | "lossless_unavailable"
+            )
+        })
+}
+
 fn strip_provider_prefix(ext_id: &str, raw_id: &str) -> String {
     let trimmed = raw_id.trim();
     let ext_base = ext_id
@@ -1569,6 +1628,9 @@ mod tests {
                 }];
             }
             function checkAvailability(isrc, name, artist, opts) {
+                if (name === "missing") return { available: false, reason: "No match" };
+                if (name === "timeout") return { available: false, reason: "Network timeout" };
+                if (name === "broken") return {};
                 return { available: true, track_id: "test-track-1" };
             }
             function download(trackId, quality, outPath, onProgress, opts) {
@@ -1605,6 +1667,28 @@ mod tests {
         assert_eq!(res.tracks[0].id, "ext:test-provider:test-track-1");
         assert_eq!(res.tracks[0].title, "Test Song alpha");
         assert_eq!(res.tracks[0].duration_secs, Some(185));
+
+        let mut lookup = res.tracks[0].clone();
+        lookup.id = "yt-video-id".into();
+        lookup.title = "missing".into();
+        assert!(mgr
+            .resolve_lossless_stream_for_track(&lookup)
+            .await
+            .unwrap()
+            .is_none());
+        for title in ["timeout", "broken"] {
+            lookup.title = title.into();
+            assert!(mgr
+                .resolve_lossless_stream_for_track(&lookup)
+                .await
+                .is_err());
+        }
+        lookup.title = "found".into();
+        assert!(mgr
+            .resolve_lossless_stream_for_track(&lookup)
+            .await
+            .unwrap()
+            .is_some());
 
         // Direct stream URL interception
         let stream = mgr

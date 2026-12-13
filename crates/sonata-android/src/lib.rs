@@ -2590,6 +2590,28 @@ impl SonataAndroidEngine {
         Ok(stream.into())
     }
 
+    /// Only a completed provider search without a match permits YouTube fallback.
+    pub async fn resolve_lossless_download(
+        &self,
+        track: AndroidTrack,
+        allow_opus: bool,
+    ) -> Result<Option<AndroidResolvedStream>, SonataAndroidError> {
+        let track: Track = track.into();
+        let stream = self
+            .extensions
+            .resolve_lossless_stream_for_track(&track)
+            .await
+            .map_err(|err| CoreError::classify_anyhow(&err))?;
+        if stream.is_some() || !allow_opus {
+            return Ok(stream.map(Into::into));
+        }
+        Ok(self
+            .current_resolver()
+            .resolve_youtube_opus(&track)
+            .await
+            .map(Into::into))
+    }
+
     /// Attempts a background Hi-Fi stream upgrade and local cache download for an active track.
     pub async fn resolve_hifi_upgrade(
         &self,

@@ -266,7 +266,9 @@ pub fn parse_innertube_video_formats(
 impl StreamResolver {
     pub async fn resolve_youtube_video_id(&self, track: &Track) -> Option<String> {
         match track.source {
-            ProviderSource::YouTubeMusic if !track.id.is_empty() && !track.id.contains(' ') => {
+            ProviderSource::YouTubeMusic
+                if !track.is_extension() && !track.id.is_empty() && !track.id.contains(' ') =>
+            {
                 Some(track.id.clone())
             }
             _ => {
@@ -579,10 +581,28 @@ impl StreamResolver {
             .await
     }
 
+    /// Select Opus before ranking formats so higher bitrate AAC cannot displace it.
+    pub async fn resolve_youtube_opus(&self, track: &Track) -> Option<ResolvedStream> {
+        let video_id = self.resolve_youtube_video_id(track).await?;
+        if self.cookies.has_ytm_auth() {
+            if let Some(stream) = self.post_innertube_tv_authenticated(&video_id, true).await {
+                return Some(stream);
+            }
+        }
+        let visitor = self.ensure_visitor_data().await;
+        let mut payload = self
+            .send_visionos_player(&video_id, visitor.as_deref(), Duration::from_millis(3200))
+            .await?;
+        retain_opus(&mut payload);
+        let mut stream = parse_innertube_best_audio(&payload)?;
+        apply_innertube_stream_headers(&mut stream, VISIONOS_USER_AGENT, None);
+        Some(stream)
+    }
+
     async fn post_innertube_tv_authenticated(
         &self,
         video_id: &str,
-        prefer_fast_start: bool,
+        opus_only: bool,
     ) -> Option<ResolvedStream> {
         let cookie_header = self.cookies.ytm_cookie_header()?;
         let auth_header = self
@@ -591,7 +611,7 @@ impl StreamResolver {
         let visitor_data = self.ensure_visitor_data().await;
         let prepared = self.ensure_prepared_player_js_for(Some(video_id)).await?;
 
-        let payload = self
+        let mut payload = self
             .send_tvhtml5_player(
                 video_id,
                 prepared.signature_timestamp,
@@ -601,9 +621,11 @@ impl StreamResolver {
                 Duration::from_millis(4500),
             )
             .await?;
-        let effective_fast_start = prefer_fast_start && self.profile().uses_bounded_fast_start();
+        if opus_only {
+            retain_opus(&mut payload);
+        }
         let (_, _, mut stream) = self
-            .parse_innertube_ciphered_audio_candidate(&payload, &prepared, effective_fast_start)
+            .parse_innertube_ciphered_audio_candidate(&payload, &prepared, false)
             .await?;
 
         apply_innertube_stream_headers(
@@ -1188,6 +1210,20 @@ struct AudioCandidate {
     content_length: Option<u64>,
 }
 
+fn retain_opus(payload: &mut Value) {
+    if let Some(formats) = payload
+        .pointer_mut("/streamingData/adaptiveFormats")
+        .and_then(Value::as_array_mut)
+    {
+        formats.retain(|format| {
+            format
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .is_some_and(|mime| mime.to_ascii_lowercase().contains("opus"))
+        });
+    }
+}
+
 fn parse_innertube_audio(payload: &Value, prefer_fast_start: bool) -> Option<ResolvedStream> {
     parse_innertube_audio_candidate(payload, prefer_fast_start).map(|(_, _, stream)| stream)
 }
@@ -1375,6 +1411,19 @@ fn find_visitor_data_recursive(val: &Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opus_download_excludes_higher_ranked_aac() {
+        let mut payload = serde_json::json!({"streamingData": {"adaptiveFormats": [
+            {"itag":141,"mimeType":"audio/mp4","url":"https://audio.test/aac"},
+            {"itag":251,"mimeType":"audio/webm; codecs=opus","url":"https://audio.test/opus"}
+        ]}});
+        retain_opus(&mut payload);
+        assert_eq!(
+            parse_innertube_best_audio(&payload).unwrap().url,
+            "https://audio.test/opus"
+        );
+    }
 
     #[test]
     fn extracts_visitor_data_from_sw_js_pointer_and_fallback() {

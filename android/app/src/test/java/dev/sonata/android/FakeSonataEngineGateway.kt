@@ -89,6 +89,7 @@ class FakeSonataEngineGateway : SonataEngineGateway {
             headers = emptyList(),
         )
     }
+    var resolveLosslessDownloadHandler: suspend (AndroidTrack, Boolean) -> AndroidResolvedStream? = { _, _ -> null }
     var resolveHifiUpgradeHandler: suspend (AndroidTrack, AndroidResolvedStream) -> AndroidResolvedStream? =
         { _, _ -> null }
     var resolveExplicitCounterpartHandler: suspend (AndroidTrack) -> AndroidTrack? = { null }
@@ -278,6 +279,9 @@ class FakeSonataEngineGateway : SonataEngineGateway {
         cancelledRecoveryCount.incrementAndGet()
         throw ce
     }
+
+    override suspend fun resolveLosslessDownload(track: AndroidTrack, allowOpus: Boolean): AndroidResolvedStream? =
+        resolveLosslessDownloadHandler(track, allowOpus)
 
     override suspend fun resolveHifiUpgrade(
         track: AndroidTrack,

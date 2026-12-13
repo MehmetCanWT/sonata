@@ -18,6 +18,7 @@ import dev.sonata.android.data.ActiveDownload
 import dev.sonata.android.data.DownloadForegroundService
 import dev.sonata.android.data.DownloadNetworkState
 import dev.sonata.android.data.DownloadNotificationController
+import dev.sonata.android.data.DownloadQualityPolicy
 import dev.sonata.android.data.DownloadQualityTier
 import dev.sonata.android.data.DownloadQueueCoordinator
 import dev.sonata.android.data.DownloadQueueItem
@@ -234,6 +235,7 @@ internal class DownloadsController(
     suspend fun resolveBestDownloadStream(
         engine: SonataEngineGateway,
         track: AndroidTrack,
+        allowOpus: Boolean,
         allowVerificationRecovery: Boolean = true,
     ): AndroidResolvedStream? {
         if (track.id.startsWith("smb:")) {
@@ -242,8 +244,8 @@ internal class DownloadsController(
             }
         }
         val stream = dev.sonata.android.data.resolveDownloadStream(
-            engine, track, preferences.state.value, signedInProvider(), getCachedStream(track.id),
-        ) ?: return recoverDownloadAfterVerification(engine, track, allowVerificationRecovery)
+            engine, track, preferences.state.value, signedInProvider(), getCachedStream(track.id), allowOpus,
+        ) ?: return recoverDownloadAfterVerification(engine, track, allowVerificationRecovery, allowOpus)
         putCachedStream(track.id, stream)
         return stream
     }
@@ -252,6 +254,7 @@ internal class DownloadsController(
         engine: SonataEngineGateway,
         track: AndroidTrack,
         allowed: Boolean,
+        allowOpus: Boolean,
     ): AndroidResolvedStream? {
         if (!allowed) return null
         val raw = runSuspendCatching { engine.extensionsPendingVerificationJson(null) }.getOrNull() ?: return null
@@ -275,7 +278,7 @@ internal class DownloadsController(
         } ?: false
         if (!authenticated) return null
         removeCachedStream(track.id)
-        return resolveBestDownloadStream(engine, track, allowVerificationRecovery = false)
+        return resolveBestDownloadStream(engine, track, allowOpus, allowVerificationRecovery = false)
     }
 
     private fun needsCompanionVideo(track: AndroidTrack): Boolean =
@@ -660,6 +663,7 @@ internal class DownloadsController(
         DownloadForegroundService.start(application)
         val netCallback = registerConnectivityCallback()
         val retryCounts = HashMap<String, Int>()
+        val losslessTransfers = HashSet<String>()
         var stopServiceOnExit = false
         try {
             while (currentCoroutineContext().isActive) {
@@ -695,8 +699,13 @@ internal class DownloadsController(
 
                 try {
                     if (needsAudio) {
-                        val stream = resolveBestDownloadStream(engine, track)
+                        val stream = resolveBestDownloadStream(
+                            engine, track, allowOpus = !alreadyHasAudio && track.id !in losslessTransfers,
+                        )
                         if (stream != null) {
+                            if (DownloadQualityPolicy.accepts(DownloadQualityTier.LOSSLESS_FLAC, stream.badge)) {
+                                losslessTransfers.add(track.id)
+                            }
                             val input = DownloadedTrackInput(
                                 videoId = track.id,
                                 title = track.title,
@@ -713,7 +722,7 @@ internal class DownloadsController(
                                 collectionId = initialCollectionId,
                                 wifiOnly = wifiOnly,
                                 headers = stream.headers.associate { it.name to it.value },
-                                requireLossless = preferences.state.value.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC,
+                                verifySelectedCodec = preferences.state.value.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC,
                             )
                             val firstErr = res.exceptionOrNull()
                             if (firstErr is SonataDownloadManager.WifiOnlyNetworkException) {
@@ -723,14 +732,13 @@ internal class DownloadsController(
                                 !track.id.startsWith("jiosaavn:") &&
                                 !isSelfHostedId(track.id)
                             ) {
-                                val recovered = runSuspendCatching { engine.resolveRecovery(track) }.getOrNull()?.let { candidate ->
-                                    dev.sonata.android.data.resolveDownloadStream(
-                                        engine, track, preferences.state.value, signedInProvider(), candidate,
-                                    )
-                                }
-                                if (recovered != null && dev.sonata.android.data.DownloadQualityPolicy.accepts(
-                                        preferences.state.value.downloadQuality, recovered.badge,
-                                    )) {
+                                val recovered = dev.sonata.android.data.recoverDownloadStream(
+                                    engine, track, preferences.state.value, signedInProvider(), stream,
+                                )
+                                if (recovered != null) {
+                                    if (DownloadQualityPolicy.accepts(DownloadQualityTier.LOSSLESS_FLAC, recovered.badge)) {
+                                        losslessTransfers.add(track.id)
+                                    }
                                     putCachedStream(track.id, recovered)
                                     res = downloadManager.downloadTrack(
                                         track = input.copy(codec = recovered.badge.ifBlank { input.codec }),
@@ -739,7 +747,7 @@ internal class DownloadsController(
                                         collectionId = initialCollectionId,
                                         wifiOnly = wifiOnly,
                                         headers = recovered.headers.associate { it.name to it.value },
-                                        requireLossless = preferences.state.value.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC,
+                                        verifySelectedCodec = preferences.state.value.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC,
                                     )
                                 }
                                 if (res.exceptionOrNull() is SonataDownloadManager.WifiOnlyNetworkException) {
@@ -777,7 +785,7 @@ internal class DownloadsController(
                                     }
                                 }
                             }
-                        } else {
+                        } else if (!alreadyHasAudio) {
                             val liveWifiOnly = preferences.state.value.wifiOnlyDownloads
                             val postNet = downloadManager.evaluateNetworkState(liveWifiOnly)
                             if (postNet != DownloadNetworkState.AVAILABLE) {
@@ -817,6 +825,7 @@ internal class DownloadsController(
                         queueCoordinator.requeueActiveAtFront(track.id)
                         emitDownloadStatus(s.wifiOnlyDownloadBlocked, s.wifiOnlyDownloadBlocked)
                     } else if (!requeuedForRetryOrNetwork) {
+                        losslessTransfers.remove(track.id)
                         val finalOwners = queueCoordinator.completeActive(track.id)
                         if (audioReady) {
                             retryCounts.remove(track.id)
@@ -850,7 +859,7 @@ internal class DownloadsController(
                                 downloadNotifications.onTrackCompleted()
                             } else if (validFinalOwners.isEmpty()) {
                                 downloadNotifications.onRemainingCancelled(1)
-                            } else if (needsAudio) {
+                            } else if (needsAudio && !alreadyHasAudio) {
                                 downloadNotifications.onTrackFailed()
                             } else {
                                 downloadNotifications.onTrackCompleted()

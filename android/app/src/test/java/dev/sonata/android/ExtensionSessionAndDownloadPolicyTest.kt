@@ -39,7 +39,7 @@ class ExtensionSessionAndDownloadPolicyTest {
         val opus = uniffi.sonata_android.AndroidResolvedStream("https://audio.test/opus", "OPUS · YT Music", emptyList())
         org.junit.Assert.assertNull(dev.sonata.android.data.resolveDownloadStream(gateway, track, settings, false, opus))
         var upgrades = 0
-        gateway.resolveHifiUpgradeHandler = { _, _ ->
+        gateway.resolveLosslessDownloadHandler = { _, _ ->
             upgrades++
             uniffi.sonata_android.AndroidResolvedStream("https://audio.test/flac", "FLAC · Provider", emptyList())
         }
@@ -49,12 +49,34 @@ class ExtensionSessionAndDownloadPolicyTest {
     }
 
     @Test
+    fun onlyConfirmedMissesAllowYoutubeOpusAndRepairsNeverRedownloadIt() = kotlinx.coroutines.test.runTest {
+        val gateway = FakeSonataEngineGateway()
+        val track = uniffi.sonata_android.AndroidTrack("video-id", "Song", "Artist", "Album", null, null, false)
+        val settings = dev.sonata.android.data.SonataSettingsState(downloadQuality = DownloadQualityTier.LOSSLESS_FLAC)
+        val opus = uniffi.sonata_android.AndroidResolvedStream("https://audio.test/opus", "OPUS 137kbps · HQ", emptyList())
+        suspend fun resolve(allow: Boolean) =
+            dev.sonata.android.data.resolveDownloadStream(gateway, track, settings, false, opus, allow)
+        gateway.resolveLosslessDownloadHandler = { _, _ -> throw java.io.IOException("timeout") }
+        org.junit.Assert.assertNull(resolve(true))
+        gateway.resolveLosslessDownloadHandler = { _, allow -> assertTrue(allow); opus }
+        org.junit.Assert.assertEquals(opus, resolve(true))
+        gateway.resolveLosslessDownloadHandler = { _, allow -> assertFalse(allow); opus }
+        org.junit.Assert.assertNull(resolve(false))
+        val flac = opus.copy(badge = "FLAC · Provider")
+        org.junit.Assert.assertNull(
+            dev.sonata.android.data.recoverDownloadStream(gateway, track, settings, false, flac),
+        )
+        gateway.resolveLosslessDownloadHandler = { _, _ -> opus.copy(badge = "FLAC · Provider") }
+        org.junit.Assert.assertEquals("FLAC · Provider", resolve(false)?.badge)
+    }
+
+    @Test
     fun resolverPreservesCancellationAndExplicitLossyPreference() = kotlinx.coroutines.test.runTest {
         val gateway = FakeSonataEngineGateway()
         val track = uniffi.sonata_android.AndroidTrack("video-id", "Song", "Artist", "Album", null, null, false)
         val settings = dev.sonata.android.data.SonataSettingsState(downloadQuality = DownloadQualityTier.HIGH)
         assertTrue(dev.sonata.android.data.resolveDownloadStream(gateway, track, settings, false)!!.badge.contains("OPUS"))
-        gateway.resolveHifiUpgradeHandler = { _, _ -> throw kotlinx.coroutines.CancellationException("cancelled") }
+        gateway.resolveLosslessDownloadHandler = { _, _ -> throw kotlinx.coroutines.CancellationException("cancelled") }
         try {
             dev.sonata.android.data.resolveDownloadStream(gateway, track, settings.copy(downloadQuality = DownloadQualityTier.LOSSLESS_FLAC), false)
             org.junit.Assert.fail("Cancellation must propagate")

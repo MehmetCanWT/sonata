@@ -33,7 +33,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import uniffi.sonata_android.AndroidResolvedStream
 import uniffi.sonata_android.AndroidTrack
 import uniffi.sonata_android.SonataAndroidEngine
 
@@ -305,15 +304,17 @@ class DownloadResumeJobService : JobService() {
                     continue
                 }
 
-                if (!downloadManager.needsAudioDownload(track.id, liveSettings.downloadQuality)) {
+                val existing = downloadManager.isDownloaded(track.id)
+                val stream = if (downloadManager.needsAudioDownload(track.id, liveSettings.downloadQuality)) {
+                    resolveDownloadStream(engine, track, liveSettings, signedIn, allowOpus = !existing)
+                } else null
+                if (stream == null && existing) {
                     applyHeadlessOwnership(downloadManager, track.id, activeOwners)
                     pendingItems.removeFirst()
                     DownloadRuntimeBridge.writePersistedPendingQueue(appContext, pendingItems.toList())
                     notifications.onTrackCompleted()
                     continue
                 }
-
-                val stream = resolveHeadlessStream(engine, track, liveSettings, signedIn)
                 if (stream == null) {
                     val pending = runSuspendCatching { engine.extensionsPendingVerificationJson(null) }.getOrNull()
                     // Keep the persisted item until the app can complete an interactive challenge.
@@ -352,7 +353,7 @@ class DownloadResumeJobService : JobService() {
                     collectionId = initialCollectionId,
                     wifiOnly = liveSettings.wifiOnlyDownloads,
                     headers = stream.headers.associate { it.name to it.value },
-                            requireLossless = liveSettings.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC,
+                    verifySelectedCodec = liveSettings.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC,
                 )
                 if (result.exceptionOrNull() is SonataDownloadManager.WifiOnlyNetworkException) {
                     notifications.onPausedForNetwork(DownloadNetworkState.WAITING_FOR_WIFI)
@@ -364,8 +365,8 @@ class DownloadResumeJobService : JobService() {
                     !track.id.startsWith("smb:") &&
                     !isSelfHostedId(track.id)
                 ) {
-                    val recovered = runSuspendCatching { engine.resolveRecovery(track) }.getOrNull()
-                    if (recovered != null && DownloadQualityPolicy.accepts(liveSettings.downloadQuality, recovered.badge)) {
+                    val recovered = recoverDownloadStream(engine, track, liveSettings, signedIn, stream)
+                    if (recovered != null) {
                         result = downloadManager.downloadTrack(
                             track = input.copy(codec = recovered.badge.ifBlank { input.codec }),
                             streamUrl = SonataViewModel.stripRangeQueryParam(recovered.url),
@@ -373,7 +374,7 @@ class DownloadResumeJobService : JobService() {
                             collectionId = initialCollectionId,
                             wifiOnly = liveSettings.wifiOnlyDownloads,
                             headers = recovered.headers.associate { it.name to it.value },
-                            requireLossless = liveSettings.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC,
+                            verifySelectedCodec = liveSettings.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC,
                         )
                     }
                 }
@@ -419,11 +420,4 @@ class DownloadResumeJobService : JobService() {
                 downloadManager.attachCollectionMembership(trackId, ownerCol)
             }
     }
-
-    private suspend fun resolveHeadlessStream(
-        engine: SonataEngineGateway,
-        track: AndroidTrack,
-        settings: SonataSettingsState,
-        signedIn: Boolean,
-    ): AndroidResolvedStream? = resolveDownloadStream(engine, track, settings, signedIn)
 }

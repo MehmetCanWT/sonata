@@ -133,6 +133,7 @@ interface SonataEngineGateway {
 
     suspend fun resolveStream(track: AndroidTrack): AndroidResolvedStream
     suspend fun resolveRecovery(track: AndroidTrack): AndroidResolvedStream
+    suspend fun resolveLosslessDownload(track: AndroidTrack, allowOpus: Boolean): AndroidResolvedStream?
     suspend fun resolveHifiUpgrade(
         track: AndroidTrack,
         current: AndroidResolvedStream,
@@ -414,6 +415,9 @@ class NativeSonataEngineGateway(
 
     override suspend fun resolveRecovery(track: AndroidTrack): AndroidResolvedStream =
         engine.resolveRecovery(track)
+
+    override suspend fun resolveLosslessDownload(track: AndroidTrack, allowOpus: Boolean): AndroidResolvedStream? =
+        engine.resolveLosslessDownload(track, allowOpus)
 
     override suspend fun resolveHifiUpgrade(
         track: AndroidTrack,

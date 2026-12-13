@@ -35,7 +35,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import uniffi.sonata_android.AndroidPersonalPlaylist
-import uniffi.sonata_android.AndroidResolvedStream
 import uniffi.sonata_android.AndroidServerProfile
 import uniffi.sonata_android.AndroidTrack
 import uniffi.sonata_android.SonataAndroidEngine
@@ -475,11 +474,12 @@ object SmartOfflineSyncCoordinator {
                             break
                         }
 
-                        val stream = resolveStreamForSync(
+                        val stream = resolveDownloadStream(
                             engine = engine,
                             track = candidate.track,
                             settings = liveSettings,
                             signedIn = signedIn,
+                            allowOpus = !downloadManager.isDownloaded(candidate.track.id),
                         ) ?: continue
 
                         val input = DownloadedTrackInput(
@@ -503,7 +503,7 @@ object SmartOfflineSyncCoordinator {
                             collectionId = candidate.collectionId,
                             wifiOnly = config.wifiOnly,
                             headers = stream.headers.associate { it.name to it.value },
-                            requireLossless = liveSettings.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC,
+                            verifySelectedCodec = liveSettings.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC,
                         )
 
                         if (result.exceptionOrNull() is SonataDownloadManager.WifiOnlyNetworkException) {
@@ -517,10 +517,8 @@ object SmartOfflineSyncCoordinator {
                             !candidate.track.id.startsWith("smb:") &&
                             !isSelfHostedId(candidate.track.id)
                         ) {
-                            val recovered = runSuspendCatching {
-                                engine.resolveRecovery(candidate.track)
-                            }.getOrNull()
-                            if (recovered != null && DownloadQualityPolicy.accepts(liveSettings.downloadQuality, recovered.badge)) {
+                            val recovered = recoverDownloadStream(engine, candidate.track, liveSettings, signedIn, stream)
+                            if (recovered != null) {
                                 result = downloadManager.downloadTrack(
                                     track = input.copy(codec = recovered.badge.ifBlank { input.codec }),
                                     streamUrl = SonataViewModel.stripRangeQueryParam(recovered.url),
@@ -528,7 +526,7 @@ object SmartOfflineSyncCoordinator {
                                     collectionId = candidate.collectionId,
                                     wifiOnly = config.wifiOnly,
                                     headers = recovered.headers.associate { it.name to it.value },
-                            requireLossless = liveSettings.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC,
+                                    verifySelectedCodec = liveSettings.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC,
                                 )
                             }
                         }
@@ -644,13 +642,6 @@ object SmartOfflineSyncCoordinator {
             else -> runSuspendCatching { engine.fetchCollectionTracks(id) }.getOrDefault(emptyList())
         }
     }
-
-    private suspend fun resolveStreamForSync(
-        engine: SonataEngineGateway,
-        track: AndroidTrack,
-        settings: SonataSettingsState,
-        signedIn: Boolean,
-    ): AndroidResolvedStream? = resolveDownloadStream(engine, track, settings, signedIn)
 }
 
 /**

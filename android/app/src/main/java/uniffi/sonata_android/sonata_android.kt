@@ -987,6 +987,8 @@ internal open class UniffiVTableCallbackInterfaceAndroidJsCipherSolver(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1183,6 +1185,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_explicit_c
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_hifi_upgrade(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_jiosaavn_by_id(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_lossless_download(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_motion_media(
 ): Short
@@ -1475,6 +1479,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_resolve_explicit_counter
 fun uniffi_sonata_android_fn_method_sonataandroidengine_resolve_hifi_upgrade(`ptr`: Pointer,`track`: RustBuffer.ByValue,`current`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_resolve_jiosaavn_by_id(`ptr`: Pointer,`rawId`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_resolve_lossless_download(`ptr`: Pointer,`track`: RustBuffer.ByValue,`allowOpus`: Byte,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_resolve_motion_media(`ptr`: Pointer,`track`: RustBuffer.ByValue,`storefront`: RustBuffer.ByValue,`countryCode`: RustBuffer.ByValue,
 ): Long
@@ -1935,6 +1941,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_jiosaavn_by_id() != 17689.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_lossless_download() != 63505.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_motion_media() != 14597.toShort()) {
@@ -3021,6 +3030,11 @@ public interface SonataAndroidEngineInterface {
      * Resolves a direct `jiosaavn:<id>` track stream via shared Rust DES-ECB decryption.
      */
     suspend fun `resolveJiosaavnById`(`rawId`: kotlin.String): AndroidJioSaavnStream?
+    
+    /**
+     * Only a completed provider search without a match permits YouTube fallback.
+     */
+    suspend fun `resolveLosslessDownload`(`track`: AndroidTrack, `allowOpus`: kotlin.Boolean): AndroidResolvedStream?
     
     /**
      * Discovers platform-neutral animated album artwork across Apple Music, Tidal, and Community Canvas.
@@ -5343,6 +5357,30 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterOptionalTypeAndroidJioSaavnStream.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Only a completed provider search without a match permits YouTube fallback.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `resolveLosslessDownload`(`track`: AndroidTrack, `allowOpus`: kotlin.Boolean) : AndroidResolvedStream? {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_resolve_lossless_download(
+                thisPtr,
+                FfiConverterTypeAndroidTrack.lower(`track`),FfiConverterBoolean.lower(`allowOpus`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterOptionalTypeAndroidResolvedStream.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
