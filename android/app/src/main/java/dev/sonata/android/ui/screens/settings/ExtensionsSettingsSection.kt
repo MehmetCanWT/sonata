@@ -127,6 +127,14 @@ internal data class ExtStrings(
     val save: String,
     val savedTag: String,
     val close: String,
+    val packageInstalledStatus: String,
+    val installFailedStatus: String,
+    val unableToReadPackageError: String,
+    val extensionsReadyStatus: (Int) -> String,
+    val statusActive: String,
+    val statusDisabled: String,
+    val dragToReorderCd: String,
+    val moreOptionsCd: String,
 )
 
 internal fun extensionsStrings(lang: AppLanguage): ExtStrings {
@@ -184,6 +192,14 @@ internal fun extensionsStrings(lang: AppLanguage): ExtStrings {
             save = "Kaydet",
             savedTag = "kayıtlı",
             close = "Kapat",
+            packageInstalledStatus = "Paket kuruldu.",
+            installFailedStatus = "Kurulum başarısız",
+            unableToReadPackageError = "Seçilen paket okunamadı",
+            extensionsReadyStatus = { count -> "$count eklenti hazır." },
+            statusActive = "Aktif",
+            statusDisabled = "Devre dışı",
+            dragToReorderCd = "Sıralamak için sürükle",
+            moreOptionsCd = "Diğer seçenekler",
         )
         resolved.startsWith("ru") -> ExtStrings(
             pageTitle = "Расширения",
@@ -232,6 +248,14 @@ internal fun extensionsStrings(lang: AppLanguage): ExtStrings {
             save = "Сохранить",
             savedTag = "сохранено",
             close = "Закрыть",
+            packageInstalledStatus = "Пакет установлен.",
+            installFailedStatus = "Ошибка установки",
+            unableToReadPackageError = "Не удалось прочитать выбранный пакет",
+            extensionsReadyStatus = { count -> "Доступно расширений: $count." },
+            statusActive = "Активно",
+            statusDisabled = "Отключено",
+            dragToReorderCd = "Перетащите для изменения порядка",
+            moreOptionsCd = "Дополнительные параметры",
         )
         else -> ExtStrings(
             pageTitle = "Extensions",
@@ -280,6 +304,14 @@ internal fun extensionsStrings(lang: AppLanguage): ExtStrings {
             save = "Save",
             savedTag = "saved",
             close = "Close",
+            packageInstalledStatus = "Package installed.",
+            installFailedStatus = "Installation failed",
+            unableToReadPackageError = "Unable to read selected package",
+            extensionsReadyStatus = { count -> if (count == 1) "1 extension ready." else "$count extensions ready." },
+            statusActive = "Active",
+            statusDisabled = "Disabled",
+            dragToReorderCd = "Drag to reorder",
+            moreOptionsCd = "More options",
         )
     }
 }
@@ -579,14 +611,14 @@ internal fun ExtensionsCategoryContent(
             runCatching {
                 val bytes = withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                } ?: error("Unable to read selected package")
+                } ?: error(t.unableToReadPackageError)
                 gateway.extensionsInstallFromBytesJson(bytes)
             }.onSuccess {
                 reload()
                 activeTab = 0
-                statusMsg = "Package installed."
+                statusMsg = t.packageInstalledStatus
             }.onFailure {
-                errorMsg = it.message ?: "Installation failed"
+                errorMsg = it.message ?: t.installFailedStatus
             }
             busy = false
         }
@@ -823,7 +855,7 @@ internal fun ExtensionsCategoryContent(
                                             selectedRegistryUrl = url
                                             registryUrlInput = ""
                                             reload()
-                                            statusMsg = "${catalog.size} extensions ready."
+                                            statusMsg = t.extensionsReadyStatus(catalog.size)
                                         }
                                         .onFailure { errorMsg = it.message }
                                     busy = false
@@ -1119,6 +1151,7 @@ internal fun ExtensionsCategoryContent(
                 } else {
                     DraggableStreamPriorityList(
                         items = streamItems,
+                        strings = t,
                         dividerColor = dividerColor,
                         primaryText = primaryText,
                         secondaryText = secondaryText,
@@ -1235,6 +1268,7 @@ internal fun ExtensionsCategoryContent(
 @Composable
 private fun DraggableStreamPriorityList(
     items: List<ExtInstalledItem>,
+    strings: ExtStrings,
     dividerColor: Color,
     primaryText: Color,
     secondaryText: Color,
@@ -1290,7 +1324,7 @@ private fun DraggableStreamPriorityList(
                         color = primaryText,
                     )
                     Text(
-                        text = if (item.enabled && item.roleDownload) "Active" else "Disabled",
+                        text = if (item.enabled && item.roleDownload) strings.statusActive else strings.statusDisabled,
                         style = MaterialTheme.typography.labelSmall,
                         color = secondaryText,
                     )
@@ -1338,7 +1372,7 @@ private fun DraggableStreamPriorityList(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Menu,
-                        contentDescription = "Drag to reorder",
+                        contentDescription = strings.dragToReorderCd,
                         tint = secondaryText,
                     )
                 }
@@ -1458,7 +1492,7 @@ private fun ModernInstalledExtensionCard(
                 IconButton(onClick = { overflowExpanded = true }) {
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "More options",
+                        contentDescription = strings.moreOptionsCd,
                         tint = secondaryText,
                     )
                 }

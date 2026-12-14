@@ -30,6 +30,13 @@ export default defineConfig({
           if (id.includes("node_modules/@radix-ui/")) {
             return "radix-vendor";
           }
+          if (
+            id.includes("node_modules/motion/") ||
+            id.includes("node_modules/framer-motion/") ||
+            id.includes("node_modules/lenis/")
+          ) {
+            return "motion-vendor";
+          }
         },
       },
     },

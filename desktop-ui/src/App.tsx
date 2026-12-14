@@ -15,7 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { WindowControls } from "@/components/WindowControls";
-import { getStrings } from "@/lib/i18n";
+import { getStrings } from "@/i18n";
 import { useSonataStore } from "@/store/useSonataStore";
 import { AlbumView } from "@/views/AlbumView";
 import { ArtistView } from "@/views/ArtistView";
@@ -344,5 +344,3 @@ export function App() {
       </div>
   );
 }
-
-export default App;

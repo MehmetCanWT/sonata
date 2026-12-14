@@ -17,14 +17,14 @@ use sonata_core::providers::Track;
 use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry, MixingState};
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiTimedWordDto {
+pub(crate) struct UiTimedWordDto {
     pub text: String,
     pub start_ms: u64,
     pub end_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiTimedLineDto {
+pub(crate) struct UiTimedLineDto {
     pub text: String,
     pub start_ms: u64,
     pub end_ms: u64,
@@ -121,7 +121,7 @@ impl From<&LyricLine> for UiTimedLineDto {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind")]
-pub enum UiLyricsDto {
+pub(crate) enum UiLyricsDto {
     Empty,
     Loading,
     Synced { lines: Vec<UiTimedLineDto> },
@@ -162,7 +162,7 @@ impl From<&LyricsState> for UiLyricsDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct AudioOutputDeviceDto {
+pub(crate) struct AudioOutputDeviceDto {
     pub name: String,
     pub description: String,
 }
@@ -177,7 +177,7 @@ impl From<&AudioOutputDevice> for AudioOutputDeviceDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct AudioPipelineDto {
+pub(crate) struct AudioPipelineDto {
     pub source_label: String,
     pub delivery: String,
     pub codec: Option<String>,
@@ -228,7 +228,7 @@ impl From<&AudioPipelineTelemetry> for AudioPipelineDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct MixingStateDto {
+pub(crate) struct MixingStateDto {
     pub active: bool,
     pub kind: String,
     pub outgoing_title: String,
@@ -259,7 +259,7 @@ impl From<&MixingState> for MixingStateDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct ProgressTickDto {
+pub(crate) struct ProgressTickDto {
     pub position_secs: f64,
     pub duration_secs: f64,
     pub paused: bool,
@@ -268,7 +268,7 @@ pub struct ProgressTickDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiQueueSliceDto {
+pub(crate) struct UiQueueSliceDto {
     pub queue: Vec<Track>,
 }
 
@@ -281,7 +281,7 @@ impl From<&DesktopSnapshot> for UiQueueSliceDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiPlaybackSliceDto {
+pub(crate) struct UiPlaybackSliceDto {
     pub current_index: Option<usize>,
     pub paused: bool,
     pub muted: bool,
@@ -310,7 +310,7 @@ pub struct UiPlaybackSliceDto {
 }
 
 impl UiPlaybackSliceDto {
-    pub fn from_snapshot(s: &DesktopSnapshot, live_pos: f64, live_dur: f64) -> Self {
+    pub(crate) fn from_snapshot(s: &DesktopSnapshot, live_pos: f64, live_dur: f64) -> Self {
         let duration_secs = if live_dur > 0.0 {
             live_dur
         } else {
@@ -357,7 +357,7 @@ impl UiPlaybackSliceDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiAudioSliceDto {
+pub(crate) struct UiAudioSliceDto {
     pub audio_devices: Vec<AudioOutputDeviceDto>,
     pub audio_pipeline: AudioPipelineDto,
 }
@@ -376,7 +376,7 @@ impl From<&DesktopSnapshot> for UiAudioSliceDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiLyricsSliceDto {
+pub(crate) struct UiLyricsSliceDto {
     pub lyrics: UiLyricsDto,
     pub lyrics_offset_ms: i32,
     pub translated_lyrics: Option<Vec<String>>,

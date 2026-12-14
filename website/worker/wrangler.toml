@@ -1,0 +1,8 @@
+name = "sonata-stats"
+main = "active-users-worker.ts"
+compatibility_date = "2025-05-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "sonata-active-users"
+database_id = "4c7c9c08-b072-4812-8d50-abe20c68bb0d"

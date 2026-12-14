@@ -7,7 +7,7 @@ use sonata_runtime::extensions::create_runtime_extension_manager;
 use std::collections::HashMap;
 use std::path::Path;
 
-pub async fn run_ext_cli(args: &[String]) -> Result<()> {
+pub(crate) async fn run_ext_cli(args: &[String]) -> Result<()> {
     let paths = AppConfig::default_core_paths();
     let mgr = create_runtime_extension_manager(paths, build_http_client());
 

@@ -6,54 +6,32 @@
 //!    covers under a per-generation `PlaybackTaskSet`.
 //! 3. **Now Playing Export**: writes deduplicated `$XDG_RUNTIME_DIR/sonata/now_playing.json` state.
 
-use super::types::{track_source_tag, ExportFingerprint, InternalEvent, UiWindowCmd};
+use super::types::{ExportFingerprint, InternalEvent, UiWindowCmd};
 use super::BackendEngine;
 use crate::integrations::mpris::MprisUpdate;
 use sonata_core::cache::{apply_lyric_offset_secs, lyric_offset_storage_key};
-use sonata_core::lyrics::{lrclib, romanize_lyrics_state, translate_lyrics_state, LyricsState};
+use sonata_core::lyrics::{lrclib, LyricsState};
 use sonata_core::player::RepeatMode;
 use sonata_core::providers::hifi::{ResolvedMusicVideo, VideoQualityStream};
 use sonata_core::providers::ytmusic::MusicVideoSyncSegment;
 use sonata_core::providers::Track;
-use sonata_core::redaction::sensitive_text;
-use sonata_core::scrobble::{should_scrobble, ScrobbleTrack, ScrobbleTracker};
-use sonata_runtime::config::AppConfig;
-use sonata_runtime::discord::{DiscordConfig, DiscordPlaybackState, DiscordTrackInfo};
+use sonata_core::scrobble::{ScrobbleTrack, ScrobbleTracker};
+use sonata_runtime::discord::DiscordPlaybackState;
 use sonata_runtime::media;
 use sonata_runtime::motion;
-use sonata_runtime::player::{SessionCommand, SessionEvent};
+pub(crate) use sonata_runtime::player::merge_measured_audio_badge;
+pub(super) use sonata_runtime::player::{
+    discord_config_from, discord_track_info, now_unix_secs, remaining_sleep_secs,
+    spawn_lyrics_transforms, spawn_record_finalized_listen, spawn_scrobble_now_playing,
+    spawn_scrobble_submit, ActiveListenSession, SessionCommand, SessionEvent,
+};
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-pub const VIDEO_QUALITY_OPTIONS: &[&str] = &["Auto", "1080p", "720p", "480p", "360p"];
-
-/// Preserves source context tags (e.g., `Cached`, `Offline`, `JioSaavn`, `Jellyfin`) when
-/// replacing an initial stream badge with live measured `mpv` codec/bitrate/bit-depth telemetry.
-pub fn merge_measured_audio_badge(existing_badge: &str, measured_badge: &str) -> String {
-    const SOURCE_TAGS: &[&str] = &[
-        "Cached", "Offline", "JioSaavn", "Jellyfin", "Subsonic", "WebDAV", "Video",
-    ];
-    let measured_trimmed = measured_badge.trim();
-    if measured_trimmed.is_empty() {
-        return existing_badge.to_string();
-    }
-    let mut parts: Vec<String> = vec![measured_trimmed.to_string()];
-    for token in existing_badge.split(" · ").map(str::trim) {
-        if SOURCE_TAGS
-            .iter()
-            .any(|tag| tag.eq_ignore_ascii_case(token))
-            && !parts
-                .iter()
-                .any(|p| p.to_ascii_lowercase().contains(&token.to_ascii_lowercase()))
-        {
-            parts.push(token.to_string());
-        }
-    }
-    parts.join(" · ")
-}
+pub(crate) const VIDEO_QUALITY_OPTIONS: &[&str] = &["Auto", "1080p", "720p", "480p", "360p"];
 
 /// Parses a video quality preference (`"Auto"`, `"1080p"`, `"720p"`, `"480p"`, `"360p"`) into a height cap.
-pub fn video_quality_max_height(preference: &str) -> Option<u32> {
+pub(crate) fn video_quality_max_height(preference: &str) -> Option<u32> {
     let trimmed = preference.trim().to_ascii_lowercase();
     if trimmed.is_empty() || trimmed == "auto" {
         return None;
@@ -67,7 +45,7 @@ pub fn video_quality_max_height(preference: &str) -> Option<u32> {
 
 /// Selects the best matching [`VideoQualityStream`] for `preference`, honoring height cap with
 /// fps and bitrate tie-breakers and falling back to the lowest available stream if all exceed the cap.
-pub fn select_video_quality_stream<'a>(
+pub(crate) fn select_video_quality_stream<'a>(
     qualities: &'a [VideoQualityStream],
     preference: &str,
 ) -> Option<&'a VideoQualityStream> {
@@ -93,7 +71,7 @@ pub fn select_video_quality_stream<'a>(
 }
 
 /// Maps an album-audio playback position (seconds) onto the companion Music Video timeline.
-pub fn map_music_to_video_secs(music_secs: f64, segments: &[MusicVideoSyncSegment]) -> f64 {
+pub(crate) fn map_music_to_video_secs(music_secs: f64, segments: &[MusicVideoSyncSegment]) -> f64 {
     let clamped_secs = if music_secs.is_finite() {
         music_secs.max(0.0)
     } else {
@@ -134,7 +112,7 @@ pub fn map_music_to_video_secs(music_secs: f64, segments: &[MusicVideoSyncSegmen
 
 /// Maps a Music Video playback position (seconds) onto the canonical album-audio timeline
 /// used by synced lyrics and Music mode resume.
-pub fn map_video_to_music_secs(video_secs: f64, segments: &[MusicVideoSyncSegment]) -> f64 {
+pub(crate) fn map_video_to_music_secs(video_secs: f64, segments: &[MusicVideoSyncSegment]) -> f64 {
     if !video_secs.is_finite() || video_secs <= 0.0 {
         return 0.0;
     }
@@ -169,41 +147,13 @@ pub fn map_video_to_music_secs(video_secs: f64, segments: &[MusicVideoSyncSegmen
     last.music_start_ms.saturating_add(last.duration_ms) as f64 / 1000.0
 }
 
-pub(super) fn discord_config_from(config: &AppConfig) -> DiscordConfig {
-    DiscordConfig {
-        enabled: config.discord_rpc_enabled,
-        ..DiscordConfig::default()
-    }
-}
-
-fn discord_track_info(track: &Track, duration_secs: f64) -> DiscordTrackInfo {
-    let mut info = DiscordTrackInfo::from_track(track);
-    if duration_secs > 0.0 {
-        info.duration_secs = Some(duration_secs);
-    }
-    if sonata_core::playlists::is_personal_track_id(&track.id) {
-        info.listen_url = None;
-        info.buttons.clear();
-        if track.thumbnail_url.is_none() {
-            info.artwork_url = None;
-        }
-    }
-    info
-}
-
 impl BackendEngine {
     pub(super) fn remaining_sleep_secs(&self) -> Option<u64> {
-        let deadline = self.sleep_timer_deadline?;
-        let rem = deadline.saturating_duration_since(Instant::now());
-        let secs = rem.as_secs() + u64::from(rem.subsec_nanos() > 0);
-        (secs > 0).then_some(secs)
+        remaining_sleep_secs(self.sleep_timer_deadline)
     }
 
     pub(super) fn now_unix_secs() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0)
+        now_unix_secs()
     }
 
     pub(super) fn start_listen_tracking(&mut self, play_seq: u64, track: &Track) {
@@ -214,50 +164,32 @@ impl BackendEngine {
             scrobble_track.clone(),
             now_unix,
         ));
-        self.active_listen_session = Some(super::state::ActiveListenSession {
+        self.active_listen_session = Some(ActiveListenSession::start(
             play_seq,
-            track: track.clone(),
-            started_at_unix: now_unix,
-            accumulated_secs: 0.0,
-            last_tick: Some(Instant::now()),
-            stats_recorded: false,
-        });
-        if self.scrobble_config.any_configured()
-            && !scrobble_track.title.trim().is_empty()
-            && !scrobble_track.artist.trim().is_empty()
-        {
-            let client = self.scrobble_client.clone();
-            let cfg = self.scrobble_config.clone();
-            let int_tx = self.int_tx.clone();
-            tokio::spawn(async move {
-                match client.update_now_playing(&cfg, &scrobble_track).await {
-                    Ok(()) => {
-                        let _ = int_tx.send(InternalEvent::ScrobbleError(None));
-                    }
-                    Err(err) => {
-                        let safe = sensitive_text(&err.to_string());
-                        tracing::debug!(client = "desktop", error = %safe, "scrobble now-playing failed");
-                        let _ = int_tx.send(InternalEvent::ScrobbleError(Some(safe)));
-                    }
-                }
-            });
-        }
+            track.clone(),
+            now_unix,
+        ));
+        let int_tx = self.int_tx.clone();
+        spawn_scrobble_now_playing(
+            self.scrobble_client.clone(),
+            self.scrobble_config.clone(),
+            scrobble_track,
+            "desktop",
+            move |err| {
+                let _ = int_tx.send(InternalEvent::ScrobbleError(err));
+            },
+        );
     }
 
     pub(super) fn pause_listen_tracking(&mut self) {
         if let Some(ref mut sess) = self.active_listen_session {
-            if let Some(prev) = sess.last_tick.take() {
-                let delta = prev.elapsed().as_secs_f64().clamp(0.0, 2.0);
-                sess.accumulated_secs += delta;
-            }
+            sess.pause();
         }
     }
 
     pub(super) fn resume_listen_tracking(&mut self) {
         if let Some(ref mut sess) = self.active_listen_session {
-            if sess.last_tick.is_none() {
-                sess.last_tick = Some(Instant::now());
-            }
+            sess.resume();
         }
     }
 
@@ -265,109 +197,53 @@ impl BackendEngine {
         if self.playback.paused || self.playback.loading_track {
             return;
         }
-        let delta = match self.active_listen_session.as_mut() {
-            Some(sess) if sess.play_seq == self.play_seq => {
-                let now = Instant::now();
-                let delta = sess
-                    .last_tick
-                    .map(|prev| {
-                        now.saturating_duration_since(prev)
-                            .as_secs_f64()
-                            .clamp(0.0, 2.0)
-                    })
-                    .unwrap_or(0.0);
-                sess.last_tick = Some(now);
-                sess.accumulated_secs += delta;
-                delta
-            }
-            _ => return,
+        let Some(delta) = self
+            .active_listen_session
+            .as_mut()
+            .and_then(|sess| sess.advance(self.play_seq))
+        else {
+            return;
         };
 
         if let Some(tracker) = self.scrobble_tracker.as_mut() {
             if let Some((strack, started_at)) = tracker.advance(delta) {
-                if self.scrobble_config.any_configured() {
-                    let client = self.scrobble_client.clone();
-                    let cfg = self.scrobble_config.clone();
-                    let track_owned = strack.clone();
-                    let int_tx = self.int_tx.clone();
-                    tokio::spawn(async move {
-                        match client.scrobble(&cfg, &track_owned, Some(started_at)).await {
-                            Ok(()) => {
-                                let _ = int_tx.send(InternalEvent::ScrobbleError(None));
-                            }
-                            Err(err) => {
-                                let safe = sensitive_text(&err.to_string());
-                                tracing::debug!(client = "desktop", error = %safe, "scrobble submit failed");
-                                let _ = int_tx.send(InternalEvent::ScrobbleError(Some(safe)));
-                            }
-                        }
-                    });
-                }
+                let int_tx = self.int_tx.clone();
+                spawn_scrobble_submit(
+                    self.scrobble_client.clone(),
+                    self.scrobble_config.clone(),
+                    strack.clone(),
+                    started_at,
+                    "desktop",
+                    move |err| {
+                        let _ = int_tx.send(InternalEvent::ScrobbleError(err));
+                    },
+                );
             }
         }
     }
 
     pub(super) fn finalize_listen_stats(&mut self) {
-        self.pause_listen_tracking();
-        let Some(ref mut sess) = self.active_listen_session else {
+        let Some(finalized) = self
+            .active_listen_session
+            .as_mut()
+            .and_then(ActiveListenSession::finalize_if_eligible)
+        else {
             return;
         };
-        if sess.stats_recorded {
-            return;
-        }
-        let played_secs = sess.accumulated_secs.round() as u64;
-        let duration_secs = sess.track.duration_secs.unwrap_or(0);
-        if !should_scrobble(sess.track.duration_secs, played_secs) {
-            return;
-        }
-        sess.stats_recorded = true;
-        let ytm_watchtime_track = (!self.config.personal_only_mode
-            && self.ytm.is_authenticated()
-            && !sess.track.id.is_empty()
-            && !sess.track.id.starts_with("local:")
-            && !sess.track.is_jiosaavn()
-            && !sess.track.is_self_hosted())
-        .then(|| {
-            (
-                self.ytm.clone(),
-                sess.track.id.clone(),
-                sess.track.duration_secs,
-            )
-        });
-        if let Some((ytm, vid, dur)) = ytm_watchtime_track {
-            tokio::spawn(async move {
-                let _ = ytm.report_watchtime(&vid, played_secs, dur).await;
-            });
-        }
-        let Some(db) = self.stats_db.clone() else {
-            return;
-        };
-        let track = sess.track.clone();
-        let started_at = sess.started_at_unix;
-        let source_tag = track_source_tag(&track).to_string();
         let refresh_window =
             (self.active_nav == super::types::NavTarget::Stats).then_some(self.stats_window);
         let int_tx = self.int_tx.clone();
-        tokio::task::spawn_blocking(move || {
-            if let Err(err) = db.record_play(
-                &track.id,
-                &track.title,
-                &track.artist,
-                &track.album,
-                &source_tag,
-                duration_secs,
-                played_secs,
-                started_at,
-            ) {
-                tracing::debug!(client = "desktop", error = %err, "failed to record listening stat");
-                return;
-            }
-            if let Some(window) = refresh_window {
-                if let Ok(summary) = db.query_summary(window) {
-                    let _ = int_tx.send(InternalEvent::StatsLoaded { window, summary });
-                }
-            }
-        });
+        spawn_record_finalized_listen(
+            finalized,
+            self.config.personal_only_mode,
+            &self.ytm,
+            self.stats_db.clone(),
+            refresh_window,
+            "desktop",
+            move |window, summary| {
+                let _ = int_tx.send(InternalEvent::StatsLoaded { window, summary });
+            },
+        );
     }
 
     pub(super) async fn handle_session_event(&mut self, event: SessionEvent) {
@@ -582,7 +458,7 @@ impl BackendEngine {
                                 }
                             });
                         }
-                    } else if !track.is_jiosaavn()
+                    } else if track.is_ytm_native()
                         && !self.config.personal_only_mode
                         && self.ytm.is_authenticated()
                     {
@@ -987,59 +863,39 @@ impl BackendEngine {
     }
 
     pub(super) fn refresh_lyrics_transforms(&mut self) {
-        if !self.config.lyrics_translate && !self.config.lyrics_romanize {
-            return;
-        }
-        let Some(track) = self.playback.current_track().cloned() else {
+        let Some(track_id) = self.playback.current_track().map(|t| t.id.clone()) else {
             return;
         };
-        if !matches!(
-            self.lyrics,
-            LyricsState::Synced(ref lines) if !lines.is_empty()
-        ) && !matches!(
-            self.lyrics,
-            LyricsState::Plain(ref lines) if !lines.is_empty()
-        ) {
-            return;
-        }
-        let play_seq = self.play_seq;
-        let lyrics_state = self.lyrics.clone();
-        let http = self.http.clone();
-        let paths = self.paths.clone();
-        let int_tx = self.int_tx.clone();
-
-        if self.config.lyrics_translate && self.translated_lyrics.is_none() {
-            let target_lang = self.config.language.code().to_string();
-            let track_id = track.id.clone();
-            let http_t = http.clone();
-            let paths_t = paths.clone();
-            let state_t = lyrics_state.clone();
-            let tx_t = int_tx.clone();
-            self.media_tasks.spawn(async move {
-                let res =
-                    translate_lyrics_state(&http_t, &paths_t, &track_id, &state_t, &target_lang)
-                        .await;
-                let lines = res.unwrap_or(None);
+        let translate_lang = (self.config.lyrics_translate && self.translated_lyrics.is_none())
+            .then(|| self.config.language.code().to_string());
+        let run_romanize = self.config.lyrics_romanize && self.romanized_lyrics.is_none();
+        let tx_t = self.int_tx.clone();
+        let tx_r = self.int_tx.clone();
+        spawn_lyrics_transforms(
+            &mut self.media_tasks,
+            self.play_seq,
+            track_id,
+            &self.lyrics,
+            &self.http,
+            &self.paths,
+            translate_lang,
+            run_romanize,
+            move |play_seq, track_id, target_lang, lines| {
                 let _ = tx_t.send(InternalEvent::LyricsTranslated {
                     play_seq,
                     track_id,
                     target_lang,
                     lines,
                 });
-            });
-        }
-        if self.config.lyrics_romanize && self.romanized_lyrics.is_none() {
-            let track_id = track.id;
-            self.media_tasks.spawn(async move {
-                let res = romanize_lyrics_state(&http, &paths, &track_id, &lyrics_state).await;
-                let lines = res.unwrap_or(None);
-                let _ = int_tx.send(InternalEvent::LyricsRomanized {
+            },
+            move |play_seq, track_id, lines| {
+                let _ = tx_r.send(InternalEvent::LyricsRomanized {
                     play_seq,
                     track_id,
                     lines,
                 });
-            });
-        }
+            },
+        );
     }
 
     pub(super) async fn set_video_mode_enabled(&mut self, enabled: bool) {
@@ -1276,12 +1132,7 @@ impl BackendEngine {
     }
 
     pub(super) fn endless_autoplay_seeds(&self) -> Vec<String> {
-        let is_ytm_seed = |t: &Track| {
-            !t.id.is_empty()
-                && !t.id.starts_with("local:")
-                && !t.is_jiosaavn()
-                && !t.is_self_hosted()
-        };
+        let is_ytm_seed = |t: &Track| t.is_ytm_native();
         let mut seeds: Vec<String> = Vec::new();
         // Anchor endless radio to the user's original session seed (queue head) plus the
         // currently playing track rather than the lowest-scored tail of previous autoplay batches.
@@ -1479,10 +1330,7 @@ impl BackendEngine {
             return;
         }
 
-        if !self.config.personal_only_mode
-            && !track.id.trim().is_empty()
-            && !sonata_core::playlists::is_personal_track_id(&track.id)
-        {
+        if !self.config.personal_only_mode && track.is_ytm_native() {
             let mv_ytm = self.ytm.clone();
             let mv_track = track.clone();
             let mv_tx = self.int_tx.clone();
@@ -1709,7 +1557,7 @@ impl BackendEngine {
         } else {
             track.duration_secs.unwrap_or(0) as f64
         };
-        let info = discord_track_info(track, dur);
+        let info = discord_track_info(track, Some(dur));
         let state = if self.playback.paused || self.playback.loading_track {
             DiscordPlaybackState::paused(Some(info), pos, self.playback_speed)
         } else {
@@ -1785,14 +1633,12 @@ impl BackendEngine {
         })
         .with_audio(Some(audio_telemetry.clone()));
 
-        let lyrics_key = format!(
-            "{track_id}|{}|{}|{:?}|{}|{}|{}",
-            export.lyrics.state,
-            export.lyrics.line_count,
-            export.lyrics.active_index,
+        let lyrics_key = media::build_lyrics_export_key(
+            &track_id,
+            &export,
             self.translated_lyrics.is_some(),
             self.romanized_lyrics.is_some(),
-            self.lyrics_offset_ms,
+            i64::from(self.lyrics_offset_ms),
         );
         if self.last_lyrics_export_key.as_ref() != Some(&lyrics_key) {
             self.last_lyrics_export_key = Some(lyrics_key);
@@ -1807,25 +1653,18 @@ impl BackendEngine {
             media::write_lyrics_export(&full_lyrics);
         }
 
-        let fingerprint = ExportFingerprint {
+        let fingerprint = ExportFingerprint::from_export(
             track_id,
-            status: status.to_string(),
-            lyric: export.lyric.clone(),
-            lyric_index: export.lyrics.active_index,
-            lyric_word_index: export
-                .lyrics
-                .current
-                .as_ref()
-                .and_then(|c| c.active_word.as_ref().map(|w| w.index)),
-            lyrics_state: export.lyrics.state.clone(),
-            has_translation: self.translated_lyrics.is_some(),
-            has_romanization: self.romanized_lyrics.is_some(),
-            art_path: art_path_str,
-            motion_art_path: motion_art_path_str,
+            status,
+            &export,
+            self.translated_lyrics.is_some(),
+            self.romanized_lyrics.is_some(),
+            art_path_str,
+            motion_art_path_str,
             pos_secs,
             dur_secs,
-            audio: Some(audio_telemetry),
-        };
+            Some(audio_telemetry),
+        );
         if self.last_exported_state.as_ref() == Some(&fingerprint) {
             return;
         }
@@ -1838,6 +1677,7 @@ impl BackendEngine {
 mod tests {
     use super::*;
     use sonata_core::providers::ProviderSource;
+    use sonata_runtime::config::AppConfig;
 
     #[test]
     fn discord_track_info_clears_ytm_links_for_self_hosted_tracks() {
@@ -1855,7 +1695,7 @@ mod tests {
             set_video_id: None,
             audio_badge: Some("FLAC".to_string()),
         };
-        let info = discord_track_info(&track, 215.0);
+        let info = discord_track_info(&track, Some(215.0));
         assert!(info.listen_url.is_none());
         assert!(info.buttons.is_empty());
         assert!(info.artwork_url.is_none());

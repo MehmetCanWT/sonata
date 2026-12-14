@@ -7,16 +7,12 @@ const MAX_MOTION_BLOB_CACHE = 2;
 const MAX_MOTION_BLOB_BYTES = 64 * 1024 * 1024;
 const motionBlobCache = new Map<string, string>();
 
-export function evictInactiveMotionBlobs(keepKey?: string) {
+function evictInactiveMotionBlobs(keepKey?: string) {
   for (const [key, blobUrl] of motionBlobCache.entries()) {
     if (key === keepKey) continue;
     motionBlobCache.delete(key);
     URL.revokeObjectURL(blobUrl);
   }
-}
-
-export function getMotionBlobCacheSizeForTest(): number {
-  return motionBlobCache.size;
 }
 
 function getCachedMotionBlob(key: string): string | undefined {

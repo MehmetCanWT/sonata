@@ -836,6 +836,15 @@ class PlaybackOrchestrationController(
             if (!nextTrack(isAutoAdvance = true) && snapshot.autoplayEnabled && snapshot.activeTrack != null) {
                 val seed = snapshot.activeTrack
                 val gen = snapshot.generation
+                val seedAllowedForRadio = seed.id.startsWith("tidal:", ignoreCase = true) ||
+                    seed.id.startsWith("qobuz:", ignoreCase = true) ||
+                    seed.id.startsWith("deezer:", ignoreCase = true) ||
+                    (seed.id.length == 11 && seed.id.all { it.isLetterOrDigit() || it == '-' || it == '_' })
+                if (!seedAllowedForRadio) {
+                    endedGuard.clear()
+                    _state.update { it.copy(isPlaying = false) }
+                    return effective
+                }
                 autoplayJob?.cancel()
                 autoplayJob = scope.launch(ioDispatcher) {
                     val radio = runSuspendCatching { gateway.fetchRadioQueue(seed.id) }
@@ -853,21 +862,5 @@ class PlaybackOrchestrationController(
             _state.update { it.copy(isPlaying = false) }
         }
         return effective
-    }
-
-    fun teardown() {
-        playJob?.cancel()
-        playJob = null
-        upgradeJob?.cancel()
-        upgradeJob = null
-        recoveryJob?.cancel()
-        recoveryJob = null
-        lyricsJob?.cancel()
-        lyricsJob = null
-        searchJob?.cancel()
-        searchJob = null
-        autoplayJob?.cancel()
-        autoplayJob = null
-        endedGuard.clear()
     }
 }

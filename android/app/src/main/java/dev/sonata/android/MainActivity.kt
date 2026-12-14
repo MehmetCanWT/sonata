@@ -55,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -119,7 +120,6 @@ import dev.sonata.android.ui.rememberSafeTopInset
 import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.SonataThumbnailInterceptor
-import dev.sonata.android.data.ThemeMode
 import dev.sonata.android.ui.components.AddToPlaylistSheet
 import dev.sonata.android.ui.components.HeldContextMenu
 import dev.sonata.android.ui.components.HeldContextTarget
@@ -140,6 +140,7 @@ import dev.sonata.android.ui.screens.ArtistSimilarItem
 import dev.sonata.android.ui.screens.ArtistTrackItem
 import dev.sonata.android.ui.screens.ConnectSheet
 import dev.sonata.android.ui.screens.DownloadsManagerSheet
+import dev.sonata.android.ui.screens.FollowedArtistsScreen
 import dev.sonata.android.ui.screens.MoodCategoryScreen
 import dev.sonata.android.ui.screens.RadioMixesScreen
 import dev.sonata.android.ui.screens.ServersScreen
@@ -148,6 +149,7 @@ import dev.sonata.android.ui.screens.StatsScreen
 import dev.sonata.android.ui.wear.SonataWearApp
 import dev.sonata.android.ui.wear.isWatchDevice
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -257,6 +259,25 @@ class MainActivity : ComponentActivity() {
 }
 
 
+private class StateFlowSlice<T>(
+    val flow: Flow<T>,
+    val initial: T,
+)
+
+private fun <S, T> StateFlow<S>.slice(selector: (S) -> T): StateFlowSlice<T> =
+    StateFlowSlice(
+        flow = map(selector).distinctUntilChanged(),
+        initial = selector(value),
+    )
+
+@Composable
+private fun <S, T> StateFlow<S>.collectSliceAsStateWithLifecycle(
+    selector: (S) -> T,
+): State<T> {
+    val sliced = remember(this) { slice(selector) }
+    return sliced.flow.collectAsStateWithLifecycle(initialValue = sliced.initial)
+}
+
 @Composable
 fun SonataApp(
     vm: SonataViewModel = viewModel(),
@@ -269,21 +290,14 @@ fun SonataApp(
         return
     }
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val supports120Hz by remember(vm) {
-        vm.ecosystemState.map { it.supports120Hz }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.ecosystemState.value.supports120Hz)
+    val supports120Hz by vm.ecosystemState.collectSliceAsStateWithLifecycle { it.supports120Hz }
 
     LaunchedEffect(settings.fpsLimit, supports120Hz) {
         val activity = context as? ComponentActivity ?: return@LaunchedEffect
         runCatching {
             val window = activity.window
             val params = window.attributes
-            val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                activity.display
-            } else {
-                @Suppress("DEPRECATION")
-                window.windowManager?.defaultDisplay
-            }
+            val currentDisplay = activity.display
             val currentMode = currentDisplay?.mode
             val modes = currentDisplay?.supportedModes
             val sameResModes = if (currentMode != null && modes != null) {
@@ -393,27 +407,13 @@ private fun SonataAppContent(
     val context = LocalContext.current
     val strings = LocalSonataStrings.current
     val navState by vm.navigationState.collectAsStateWithLifecycle()
-    val collectionBrowseId by remember(vm) {
-        vm.collectionDetailState.map { it.collectionBrowseId }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.collectionDetailState.value.collectionBrowseId)
-    val collectionOpen by remember(vm) {
-        vm.collectionDetailState.map { it.collectionTitle != null }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.collectionDetailState.value.collectionTitle != null)
-    val moodCategoryOpen by remember(vm) {
-        vm.homeExploreState.map { it.moodCategoryTitle != null }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.homeExploreState.value.moodCategoryTitle != null)
-    val artistOpen by remember(vm) {
-        vm.collectionDetailState.map { it.artistPage != null || it.artistLoading }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.collectionDetailState.value.artistPage != null || vm.collectionDetailState.value.artistLoading)
-    val hasActiveTrack by remember(vm) {
-        vm.playbackState.map { it.activeTrack != null }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.activeTrack != null)
-    val hasAddToPlaylistTargets by remember(vm) {
-        vm.libraryState.map { it.addToPlaylistTargets.isNotEmpty() }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.libraryState.value.addToPlaylistTargets.isNotEmpty())
-    val hasActiveConnectPeer by remember(vm) {
-        vm.connectState.map { it.activePeer != null }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.connectState.value.activePeer != null)
+    val collectionBrowseId by vm.collectionDetailState.collectSliceAsStateWithLifecycle { it.collectionBrowseId }
+    val collectionOpen by vm.collectionDetailState.collectSliceAsStateWithLifecycle { it.collectionTitle != null }
+    val moodCategoryOpen by vm.homeExploreState.collectSliceAsStateWithLifecycle { it.moodCategoryTitle != null }
+    val artistOpen by vm.collectionDetailState.collectSliceAsStateWithLifecycle { it.artistPage != null || it.artistLoading }
+    val hasActiveTrack by vm.playbackState.collectSliceAsStateWithLifecycle { it.activeTrack != null }
+    val hasAddToPlaylistTargets by vm.libraryState.collectSliceAsStateWithLifecycle { it.addToPlaylistTargets.isNotEmpty() }
+    val hasActiveConnectPeer by vm.connectState.collectSliceAsStateWithLifecycle { it.activePeer != null }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     val pendingWidgetLaunch by widgetLaunchFlow.collectAsStateWithLifecycle()
     LaunchedEffect(pendingWidgetLaunch, hasActiveTrack) {
@@ -425,6 +425,7 @@ private fun SonataAppContent(
     }
     var showAllMoods by remember { mutableStateOf(false) }
     var showListeningHistory by rememberSaveable { mutableStateOf(false) }
+    var showFollowedArtists by rememberSaveable { mutableStateOf(false) }
     var showUserMenu by remember { mutableStateOf(false) }
     var showWatchSyncDialog by remember { mutableStateOf(false) }
     var showDownloadsSheet by remember { mutableStateOf(false) }
@@ -434,6 +435,7 @@ private fun SonataAppContent(
     var showSleepTimer by remember { mutableStateOf(false) }
     var showAudioControls by remember { mutableStateOf(false) }
     var showEditPlaylistDialog by remember { mutableStateOf(false) }
+    var pendingDeletePlaylist by remember { mutableStateOf<HeldContextTarget.AlbumOrPlaylistCard?>(null) }
     var isReorderingCollection by remember(collectionBrowseId) { mutableStateOf(false) }
     var detailSearchActive by remember(collectionBrowseId) { mutableStateOf(false) }
     var detailSearchQuery by remember(collectionBrowseId) { mutableStateOf("") }
@@ -554,6 +556,7 @@ private fun SonataAppContent(
 
     val hasOverlayOpen = showNowPlaying ||
         showUserMenu ||
+        showFollowedArtists ||
         showDownloadsSheet ||
         showAudioOutputSheet ||
         showAudioPipeline ||
@@ -564,6 +567,7 @@ private fun SonataAppContent(
         heldContextTarget != null ||
         hasAddToPlaylistTargets ||
         navState.showSettingsSheet ||
+        navState.showProviderSignInPicker ||
         navState.showStatsScreen ||
         navState.showConnectSheet ||
         artistOpen
@@ -612,6 +616,13 @@ private fun SonataAppContent(
         BackHandler { showUserMenu = false }
     }
 
+    if (navState.showProviderSignInPicker &&
+        !showNowPlaying &&
+        !navState.showLoginSheet
+    ) {
+        BackHandler { vm.dismissProviderSignInPicker() }
+    }
+
     SonataBackHandlerHost(
         vm = vm,
         hasOverlayOpen = hasOverlayOpen,
@@ -644,12 +655,34 @@ private fun SonataAppContent(
         dev.sonata.android.ui.screens.OnboardingScreen(
             initialDisplayName = settings.userDisplayName,
             onCompleteWithSignIn = { displayName ->
-                vm.updateSettings { it.copy(userDisplayName = displayName.trim()) }
+                vm.updateSettings { it.copy(userDisplayName = displayName.trim(), personalOnlyMode = false) }
                 if (onboardingAuthState.signedIn) {
                     vm.updateSettings { it.copy(onboardingCompleted = true) }
                 } else {
                     onboardingPendingSignIn = true
-                    vm.openLoginSheet()
+                    vm.openLoginSheet(uniffi.sonata_android.AndroidCatalogProvider.YOU_TUBE_MUSIC)
+                }
+            },
+            onCompleteWithLocalMode = { displayName ->
+                vm.updateSettings {
+                    it.copy(
+                        userDisplayName = displayName.trim(),
+                        personalOnlyMode = true,
+                        onboardingCompleted = true,
+                    )
+                }
+            },
+            onCompleteWithProviderSignIn = { displayName, provider ->
+                vm.updateSettings { it.copy(userDisplayName = displayName.trim(), personalOnlyMode = false) }
+                val alreadyConnected = onboardingAuthState.providerAccounts.any {
+                    it.provider == provider && it.signedIn
+                }
+                if (alreadyConnected) {
+                    vm.switchActiveProvider(provider)
+                    vm.updateSettings { it.copy(onboardingCompleted = true) }
+                } else {
+                    onboardingPendingSignIn = true
+                    vm.openLoginSheet(provider)
                 }
             },
             onSkipSignIn = { displayName ->
@@ -758,9 +791,7 @@ private fun SonataAppContent(
     }
 
     if (showEqualizerStudio) {
-        val eqPlaying by remember(vm) {
-            vm.playbackState.map { it.isPlaying }.distinctUntilChanged()
-        }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.isPlaying)
+        val eqPlaying by vm.playbackState.collectSliceAsStateWithLifecycle { it.isPlaying }
         EqualizerStudioSheet(
             settings = settings,
             isPlaying = eqPlaying,
@@ -779,6 +810,41 @@ private fun SonataAppContent(
         EditPlaylistDialogHost(
             vm = vm,
             onDismiss = { showEditPlaylistDialog = false },
+        )
+    }
+
+    pendingDeletePlaylist?.let { deleteTarget ->
+        val dialogTokens = LocalLunariaColors.current
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingDeletePlaylist = null },
+            containerColor = dialogTokens.eclipseSurface,
+            title = {
+                Text(
+                    text = strings.deletePlaylistConfirmTitle,
+                    color = dialogTokens.onSurfacePrimary,
+                )
+            },
+            text = {
+                Text(
+                    text = strings.deletePlaylistConfirmMessage(deleteTarget.title),
+                    color = dialogTokens.onSurfaceSecondary,
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        vm.deletePlaylist(deleteTarget.browseId, deleteTarget.title)
+                        pendingDeletePlaylist = null
+                    },
+                ) {
+                    Text(strings.deleteAction, color = dialogTokens.destructive)
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { pendingDeletePlaylist = null }) {
+                    Text(strings.cancel, color = dialogTokens.onSurfaceSecondary)
+                }
+            },
         )
     }
 
@@ -1040,6 +1106,7 @@ private fun SonataAppContent(
                     showAudioControls ||
                     collectionOpen,
                 onShareTarget = { target -> shareTarget = target },
+                onStatusMessage = { msg -> visiblePlaylistStatus = msg },
                 onAvatarClick = { showUserMenu = true },
                 onTrackOptions = { track, bounds -> trackOptionsTarget = TrackMenuRequest(track, bounds) },
                 onTrackLongClick = { track, trackNum, bounds -> openTrackHeldMenu(track, trackNum, bounds) },
@@ -1195,6 +1262,7 @@ private fun SonataAppContent(
             backdrop = activeOverlayBackdrop,
             onToggleReordering = { isReorderingCollection = !isReorderingCollection },
             onEditPlaylist = { showEditPlaylistDialog = true },
+            onDeletePlaylist = { col -> pendingDeletePlaylist = col },
             onDismiss = { heldContextTarget = null },
             onShare = { shareTarget = it },
             onShowAudioPipeline = { showAudioPipeline = true },
@@ -1206,7 +1274,6 @@ private fun SonataAppContent(
         UserMenuHost(
             vm = vm,
             visible = showUserMenu,
-            settings = settings,
             backdrop = activeOverlayBackdrop,
             onDismiss = { showUserMenu = false },
             onOpenDownloads = { showDownloadsSheet = true },
@@ -1216,8 +1283,49 @@ private fun SonataAppContent(
                 vm.refreshListeningHistory()
                 showListeningHistory = true
             },
-            onOpenAudioPipeline = { showAudioPipeline = true },
+            onOpenFollowedArtists = {
+                showAllMoods = false
+                showListeningHistory = false
+                vm.closeMoodCategory()
+                vm.closeCollection()
+                vm.closeArtist()
+                vm.refreshFollowedArtists()
+                showFollowedArtists = true
+            },
         )
+
+        // Floating Platform Sign-In Picker (Deezer, TIDAL, Qobuz, YouTube Music)
+        ProviderSignInPickerHost(
+            vm = vm,
+            visible = navState.showProviderSignInPicker,
+            backdrop = activeOverlayBackdrop,
+            onDismiss = vm::dismissProviderSignInPicker,
+        )
+
+        // Full-screen Followed Artists manager (yields smoothly when opening an artist or album)
+        AnimatedVisibility(
+            visible = showFollowedArtists && !artistOpen && !collectionOpen,
+            enter = slideInVertically(tween(240)) { it / 8 } + fadeIn(tween(180)),
+            exit = slideOutVertically(tween(200)) { it / 8 } + fadeOut(tween(150)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            FollowedArtistsHost(
+                vm = vm,
+                hasBlockingOverlay = showNowPlaying ||
+                    navState.showSettingsSheet ||
+                    navState.showStatsScreen ||
+                    navState.showConnectSheet ||
+                    showUserMenu ||
+                    showDownloadsSheet ||
+                    showAudioOutputSheet ||
+                    showAudioPipeline ||
+                    showEqualizerStudio ||
+                    showSleepTimer ||
+                    showAudioControls,
+                onBack = { showFollowedArtists = false },
+                onStatusMessage = { msg -> visiblePlaylistStatus = msg },
+            )
+        }
 
         if (showWatchSyncDialog) {
             WatchSessionSyncDialog(
@@ -1250,6 +1358,7 @@ private fun SonataAppContent(
                 onRequestLocalPermission = requestLocalAudioPermission,
                 onAddLocalMusicFolder = { addLocalFolderLauncher.launch(null) },
                 onOpenEqualizerStudio = { showEqualizerStudio = true },
+                onOpenAudioPipeline = { showAudioPipeline = true },
                 onOpenWatchSync = { showWatchSyncDialog = true },
             )
         }
@@ -1374,9 +1483,7 @@ private fun PendingAddToPlaylistEffect(
     onShowPlaylistStatus: (String) -> Unit,
 ) {
     val detailState by vm.collectionDetailState.collectAsStateWithLifecycle()
-    val addToPlaylistStatus by remember(vm) {
-        vm.libraryState.map { it.addToPlaylistStatus }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.libraryState.value.addToPlaylistStatus)
+    val addToPlaylistStatus by vm.libraryState.collectSliceAsStateWithLifecycle { it.addToPlaylistStatus }
 
     LaunchedEffect(detailState.loading, detailState.collectionTracks, pendingAddToPlaylistBrowseId) {
         val pendingId = pendingAddToPlaylistBrowseId
@@ -1412,9 +1519,7 @@ private fun SonataBackHandlerHost(
     onCloseListeningHistory: () -> Unit,
     onCloseAllMoods: () -> Unit,
 ) {
-    val hasSearchQuery by remember(vm) {
-        vm.searchState.map { it.query.isNotEmpty() }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.searchState.value.query.isNotEmpty())
+    val hasSearchQuery by vm.searchState.collectSliceAsStateWithLifecycle { it.query.isNotEmpty() }
     val canStepBackFromSearch = activeTab == AndroidTab.Search && hasSearchQuery
     if (!hasOverlayOpen && (collectionOpen || moodCategoryOpen || showAllMoods || showListeningHistory || canStepBackFromSearch || activeTab != AndroidTab.Home)) {
         BackHandler {
@@ -1438,13 +1543,45 @@ private fun SonataBackHandlerHost(
 private fun LoginScreenHost(vm: SonataViewModel) {
     val authState by vm.authState.collectAsStateWithLifecycle()
     BackHandler { if (!authState.loginSubmitting) vm.dismissLoginSheet() }
-    YtMusicLoginScreen(
-        onCaptured = vm::completeLogin,
-        onDismiss = vm::dismissLoginSheet,
-        freshSignIn = true,
-        submitting = authState.loginSubmitting,
-        submissionError = authState.loginError,
-    )
+    when (authState.loginSheetProvider) {
+        uniffi.sonata_android.AndroidCatalogProvider.YOU_TUBE_MUSIC -> {
+            YtMusicLoginScreen(
+                onCaptured = vm::completeLogin,
+                onDismiss = vm::dismissLoginSheet,
+                freshSignIn = false,
+                submitting = authState.loginSubmitting,
+                submissionError = authState.loginError,
+            )
+        }
+        uniffi.sonata_android.AndroidCatalogProvider.TIDAL -> {
+            dev.sonata.android.ui.screens.TidalLoginScreen(
+                submitting = authState.loginSubmitting,
+                errorMessage = authState.loginError,
+                onStartPkce = vm::startTidalPkceAuth,
+                onCompletePkce = vm::completeTidalPkceAuth,
+                onStartDeviceAuth = vm::startTidalDeviceAuth,
+                onPollDeviceAuthOnce = vm::pollTidalDeviceAuthOnce,
+                onDismiss = vm::dismissLoginSheet,
+            )
+        }
+        uniffi.sonata_android.AndroidCatalogProvider.QOBUZ -> {
+            dev.sonata.android.ui.screens.QobuzLoginScreen(
+                submitting = authState.loginSubmitting,
+                errorMessage = authState.loginError,
+                onSubmitCredentials = vm::signInQobuzCredentials,
+                onSubmitToken = vm::signInQobuzToken,
+                onDismiss = vm::dismissLoginSheet,
+            )
+        }
+        uniffi.sonata_android.AndroidCatalogProvider.DEEZER -> {
+            dev.sonata.android.ui.screens.DeezerLoginScreen(
+                submitting = authState.loginSubmitting,
+                errorMessage = authState.loginError,
+                onSubmitArl = vm::signInDeezerArl,
+                onDismiss = vm::dismissLoginSheet,
+            )
+        }
+    }
 }
 
 @Composable
@@ -1512,7 +1649,9 @@ private fun ExtensionVerificationDialogHost(vm: SonataViewModel) {
             networkRevision = active.networkRevision,
             onGrantCaptured = { vm.completeExtensionVerification(active.extensionId, active.authUrl, it) },
             onDismiss = vm::dismissExtensionVerification,
+            onOpenInteractive = vm::openInteractiveExtensionVerification,
             trySilently = active.trySilently,
+            userInitiated = active.userInitiated,
         )
     }
 }
@@ -1534,12 +1673,9 @@ private fun DetailScreenHost(
 ) {
     val strings = LocalSonataStrings.current
     val detailState by vm.collectionDetailState.collectAsStateWithLifecycle()
-    val activeTrackId by remember(vm) {
-        vm.playbackState.map { it.activeTrack?.id }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.activeTrack?.id)
-    val isPlaying by remember(vm) {
-        vm.playbackState.map { it.isPlaying }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.isPlaying)
+    val libraryState by vm.libraryState.collectAsStateWithLifecycle()
+    val activeTrackId by vm.playbackState.collectSliceAsStateWithLifecycle { it.activeTrack?.id }
+    val isPlaying by vm.playbackState.collectSliceAsStateWithLifecycle { it.isPlaying }
     val detailDownloads by vm.downloads.collectAsStateWithLifecycle()
     val detailSyncedCollections by vm.syncedCollectionIds.collectAsStateWithLifecycle()
     val detailActiveDownloadCollections by vm.activeDownloadCollectionIds.collectAsStateWithLifecycle()
@@ -1565,6 +1701,20 @@ private fun DetailScreenHost(
             detailTrackIds.all { it in downloadedIds }
         }
     }
+    val detailBrowseId = detailState.collectionBrowseId
+    val detailCanSave = !detailBrowseId.isNullOrBlank() &&
+        dev.sonata.android.ui.components.isSaveableExternalCollection(
+            browseId = detailBrowseId,
+            isOwned = vm.isOwnedEditablePlaylist(detailBrowseId),
+        )
+    val detailIsSaved = remember(
+        detailBrowseId,
+        libraryState.savedAlbums,
+        libraryState.savedExternalPlaylistIds,
+        libraryState.playlists,
+    ) {
+        !detailBrowseId.isNullOrBlank() && vm.isPlaylistSavedToLibrary(detailBrowseId)
+    }
     val canSyncDetailCollection = detailState.collectionBrowseId != SonataViewModel.DOWNLOADS_PLAYLIST_ID &&
         detailState.collectionBrowseId?.startsWith("local:album:") != true
     DetailScreen(
@@ -1577,6 +1727,7 @@ private fun DetailScreenHost(
         isDownloading = detailIsDownloading,
         isSynced = detailIsSynced,
         allDownloaded = detailAllDownloaded,
+        isSavedInLibrary = detailIsSaved,
         isPlaylistShuffleEnabled = vm.isPlaylistShuffleEnabled(detailState.collectionBrowseId),
         isReordering = isReorderingCollection,
         fullScreenDetailCover = settings.fullScreenDetailCover,
@@ -1593,6 +1744,19 @@ private fun DetailScreenHost(
         },
         onTogglePlaylistShuffle = {
             vm.togglePlaylistShuffle(detailState.collectionBrowseId)
+        },
+        onToggleSaveToLibrary = if (detailCanSave) {
+            {
+                vm.toggleSaveExternalPlaylist(
+                    id = detailBrowseId.orEmpty(),
+                    title = detailState.collectionTitle.orEmpty(),
+                    subtitle = detailState.collectionSubtitle.orEmpty(),
+                    coverUrl = detailState.collectionCoverUrl,
+                    kindLabel = detailState.collectionKindLabel.orEmpty(),
+                )
+            }
+        } else {
+            null
         },
         onDownloadAll = if (canSyncDetailCollection) {
             {
@@ -1643,12 +1807,8 @@ private fun MoodCategoryHost(
     onOpenVideoNowPlaying: () -> Unit = {},
 ) {
     val homeState by vm.homeExploreState.collectAsStateWithLifecycle()
-    val activeTrackId by remember(vm) {
-        vm.playbackState.map { it.activeTrack?.id }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.activeTrack?.id)
-    val isPlaying by remember(vm) {
-        vm.playbackState.map { it.isPlaying }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.isPlaying)
+    val activeTrackId by vm.playbackState.collectSliceAsStateWithLifecycle { it.activeTrack?.id }
+    val isPlaying by vm.playbackState.collectSliceAsStateWithLifecycle { it.isPlaying }
     MoodCategoryScreen(
         title = homeState.moodCategoryTitle.orEmpty(),
         shelves = homeState.moodCategoryShelves,
@@ -1679,9 +1839,7 @@ private fun AllMoodsHost(
     navBarScroll: dev.sonata.android.floatingtabbar.FloatingTabBarScrollConnection,
     onCloseAllMoods: () -> Unit,
 ) {
-    val moodCategories by remember(vm) {
-        vm.homeExploreState.map { it.moodCategories }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.homeExploreState.value.moodCategories)
+    val moodCategories by vm.homeExploreState.collectSliceAsStateWithLifecycle { it.moodCategories }
     AllMoodsScreen(
         contentPadding = contentPadding,
         modifier = Modifier.nestedScroll(navBarScroll),
@@ -1706,15 +1864,9 @@ private fun ListeningHistoryHost(
     onTrackOptions: (AndroidTrack, Rect?) -> Unit,
     onTrackLongClick: (AndroidTrack, Int, Rect?) -> Unit,
 ) {
-    val lastPlayedTracks by remember(vm) {
-        vm.libraryState.map { it.lastPlayedTracks }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.libraryState.value.lastPlayedTracks)
-    val activeTrackId by remember(vm) {
-        vm.playbackState.map { it.activeTrack?.id }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.activeTrack?.id)
-    val isPlaying by remember(vm) {
-        vm.playbackState.map { it.isPlaying }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.isPlaying)
+    val lastPlayedTracks by vm.libraryState.collectSliceAsStateWithLifecycle { it.lastPlayedTracks }
+    val activeTrackId by vm.playbackState.collectSliceAsStateWithLifecycle { it.activeTrack?.id }
+    val isPlaying by vm.playbackState.collectSliceAsStateWithLifecycle { it.isPlaying }
     ListeningHistoryScreen(
         tracks = lastPlayedTracks,
         activeTrackId = activeTrackId,
@@ -1748,12 +1900,8 @@ private fun HomeTabHost(
     val libraryState by vm.libraryState.collectAsStateWithLifecycle()
     val authState by vm.authState.collectAsStateWithLifecycle()
     val serversState by vm.serversState.collectAsStateWithLifecycle()
-    val activeTrackId by remember(vm) {
-        vm.playbackState.map { it.activeTrack?.id }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.activeTrack?.id)
-    val isPlaying by remember(vm) {
-        vm.playbackState.map { it.isPlaying }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.isPlaying)
+    val activeTrackId by vm.playbackState.collectSliceAsStateWithLifecycle { it.activeTrack?.id }
+    val isPlaying by vm.playbackState.collectSliceAsStateWithLifecycle { it.isPlaying }
     HomeTabContent(
         homeState = homeState,
         libraryState = libraryState,
@@ -1766,7 +1914,7 @@ private fun HomeTabHost(
         contentPadding = contentPadding,
         modifier = Modifier.nestedScroll(navBarScroll),
         onRefresh = vm::loadHome,
-        onSignIn = vm::openLoginSheet,
+        onSignIn = { vm.openProviderSignInPicker() },
         onPlayTrack = { track, queue -> vm.playTrack(track, queue) },
         onTrackOptions = onTrackOptions,
         onTrackLongClick = onTrackLongClick,
@@ -1805,25 +1953,13 @@ private fun ExploreTabHost(
     onOpenVideoNowPlaying: () -> Unit = {},
 ) {
     val homeState by vm.homeExploreState.collectAsStateWithLifecycle()
-    val playlists by remember(vm) {
-        vm.libraryState.map { it.playlists }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.libraryState.value.playlists)
-    val likedTrackIds by remember(vm) {
-        vm.libraryState.map { it.likedTrackIds }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.libraryState.value.likedTrackIds)
-    val lastPlayedTracks by remember(vm) {
-        vm.libraryState.map { it.lastPlayedTracks }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.libraryState.value.lastPlayedTracks)
-    val personalOnlyMode by remember(vm) {
-        vm.serversState.map { it.personalOnlyMode }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.serversState.value.personalOnlyMode)
-    val activeTrack by remember(vm) {
-        vm.playbackState.map { it.activeTrack }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.activeTrack)
+    val playlists by vm.libraryState.collectSliceAsStateWithLifecycle { it.playlists }
+    val likedTrackIds by vm.libraryState.collectSliceAsStateWithLifecycle { it.likedTrackIds }
+    val lastPlayedTracks by vm.libraryState.collectSliceAsStateWithLifecycle { it.lastPlayedTracks }
+    val personalOnlyMode by vm.serversState.collectSliceAsStateWithLifecycle { it.personalOnlyMode }
+    val activeTrack by vm.playbackState.collectSliceAsStateWithLifecycle { it.activeTrack }
     val activeTrackId = activeTrack?.id
-    val isPlaying by remember(vm) {
-        vm.playbackState.map { it.isPlaying }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.isPlaying)
+    val isPlaying by vm.playbackState.collectSliceAsStateWithLifecycle { it.isPlaying }
     ExploreTabContent(
         homeState = homeState,
         playlists = playlists,
@@ -1868,15 +2004,9 @@ private fun RadioTabHost(
     onCardLongClick: (AndroidHomeCard, Rect?) -> Unit,
 ) {
     val homeState by vm.homeExploreState.collectAsStateWithLifecycle()
-    val lastPlayedTracks by remember(vm) {
-        vm.libraryState.map { it.lastPlayedTracks }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.libraryState.value.lastPlayedTracks)
-    val activeTrack by remember(vm) {
-        vm.playbackState.map { it.activeTrack }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.activeTrack)
-    val personalOnlyMode by remember(vm) {
-        vm.serversState.map { it.personalOnlyMode }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.serversState.value.personalOnlyMode)
+    val lastPlayedTracks by vm.libraryState.collectSliceAsStateWithLifecycle { it.lastPlayedTracks }
+    val activeTrack by vm.playbackState.collectSliceAsStateWithLifecycle { it.activeTrack }
+    val personalOnlyMode by vm.serversState.collectSliceAsStateWithLifecycle { it.personalOnlyMode }
     RadioMixesScreen(
         homeShelves = homeState.shelves,
         radioMixShelves = homeState.radioMixShelves,
@@ -1915,27 +2045,13 @@ private fun LibraryTabHost(
     val libraryState by vm.libraryState.collectAsStateWithLifecycle()
     val authState by vm.authState.collectAsStateWithLifecycle()
     val serversState by vm.serversState.collectAsStateWithLifecycle()
-    val homeShelves by remember(vm) {
-        vm.homeExploreState.map { it.shelves }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.homeExploreState.value.shelves)
-    val homeTracks by remember(vm) {
-        vm.homeExploreState.map { it.tracks }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.homeExploreState.value.tracks)
-    val statsSummary by remember(vm) {
-        vm.ecosystemState.map { it.statsSummary }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.ecosystemState.value.statsSummary)
-    val connectDeviceLabel by remember(vm) {
-        vm.connectState.map { it.activePeer?.deviceName }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.connectState.value.activePeer?.deviceName)
-    val activeTrackId by remember(vm) {
-        vm.playbackState.map { it.activeTrack?.id }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.activeTrack?.id)
-    val activeTrackTitle by remember(vm) {
-        vm.playbackState.map { it.activeTrack?.title }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.activeTrack?.title)
-    val isPlaying by remember(vm) {
-        vm.playbackState.map { it.isPlaying }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.isPlaying)
+    val homeShelves by vm.homeExploreState.collectSliceAsStateWithLifecycle { it.shelves }
+    val homeTracks by vm.homeExploreState.collectSliceAsStateWithLifecycle { it.tracks }
+    val statsSummary by vm.ecosystemState.collectSliceAsStateWithLifecycle { it.statsSummary }
+    val connectDeviceLabel by vm.connectState.collectSliceAsStateWithLifecycle { it.activePeer?.deviceName }
+    val activeTrackId by vm.playbackState.collectSliceAsStateWithLifecycle { it.activeTrack?.id }
+    val activeTrackTitle by vm.playbackState.collectSliceAsStateWithLifecycle { it.activeTrack?.title }
+    val isPlaying by vm.playbackState.collectSliceAsStateWithLifecycle { it.isPlaying }
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val latestDownloadCoverUrl = remember(downloads) {
         downloads.maxByOrNull { it.downloadedAtMs }?.coverUrl?.takeIf { it.isNotBlank() }
@@ -1957,7 +2073,7 @@ private fun LibraryTabHost(
         modifier = Modifier.nestedScroll(navBarScroll),
         appLanguage = settings.appLanguage,
         localMusicEnabled = settings.localMusicEnabled,
-        onSignIn = vm::openLoginSheet,
+        onSignIn = { vm.openProviderSignInPicker() },
         onOpenPlaylist = vm::openPlaylist,
         onPlaylistLongClick = onPlaylistLongClick,
         onPlayTrack = { track, queue -> vm.playTrack(track, queue) },
@@ -2001,12 +2117,8 @@ private fun SearchTabHost(
     val homeState by vm.homeExploreState.collectAsStateWithLifecycle()
     val libraryState by vm.libraryState.collectAsStateWithLifecycle()
     val serversState by vm.serversState.collectAsStateWithLifecycle()
-    val activeTrackId by remember(vm) {
-        vm.playbackState.map { it.activeTrack?.id }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.activeTrack?.id)
-    val isPlaying by remember(vm) {
-        vm.playbackState.map { it.isPlaying }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.isPlaying)
+    val activeTrackId by vm.playbackState.collectSliceAsStateWithLifecycle { it.activeTrack?.id }
+    val isPlaying by vm.playbackState.collectSliceAsStateWithLifecycle { it.isPlaying }
     LaunchedEffect(vm) {
         vm.refreshSearchExtensionProviders()
     }
@@ -2090,28 +2202,31 @@ private fun ArtistScreenHost(
     navBarScroll: dev.sonata.android.floatingtabbar.FloatingTabBarScrollConnection,
     hasBlockingOverlay: Boolean,
     onShareTarget: (SonataShareTarget) -> Unit,
+    onStatusMessage: (String) -> Unit,
     onAvatarClick: () -> Unit,
     onTrackOptions: (AndroidTrack, Rect?) -> Unit,
     onTrackLongClick: (AndroidTrack, Int, Rect?) -> Unit,
     onReleaseLongClick: (ArtistReleaseItem, Rect?) -> Unit,
 ) {
-    val context = LocalContext.current
     val strings = LocalSonataStrings.current
     val detailState by vm.collectionDetailState.collectAsStateWithLifecycle()
     val libraryState by vm.libraryState.collectAsStateWithLifecycle()
     val authState by vm.authState.collectAsStateWithLifecycle()
-    val activeTrackId by remember(vm) {
-        vm.playbackState.map { it.activeTrack?.id }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.activeTrack?.id)
+    val activeTrackId by vm.playbackState.collectSliceAsStateWithLifecycle { it.activeTrack?.id }
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val downloadedIds = remember(downloads) { downloads.map { it.videoId }.toSet() }
     val savedCollectionIds = remember(
+        libraryState.savedAlbums,
         libraryState.savedExternalPlaylistIds,
         libraryState.ownedPlaylistIds,
         libraryState.playlists,
     ) {
         buildSet {
             addAll(libraryState.savedExternalPlaylistIds)
+            for (alb in libraryState.savedAlbums) {
+                val norm = normalizeCollectionId(alb.id)
+                if (norm.isNotBlank()) add(norm)
+            }
             for (pl in libraryState.playlists) {
                 val norm = normalizeCollectionId(pl.id)
                 if (norm.isNotBlank() && norm !in libraryState.ownedPlaylistIds) {
@@ -2171,11 +2286,9 @@ private fun ArtistScreenHost(
                 channelId = detailState.artistPage?.channelId,
                 artistName = data.name,
             )
-            android.widget.Toast.makeText(
-                context,
-                if (data.isSubscribed) strings.removedArtistToast(data.name) else strings.addedArtistToast(data.name),
-                android.widget.Toast.LENGTH_SHORT,
-            ).show()
+            onStatusMessage(
+                if (data.isSubscribed) strings.unfollowedArtistStatus(data.name) else strings.followedArtistStatus(data.name),
+            )
         },
         onOpenRelease = { release ->
             vm.openAlbumOrPlaylist(
@@ -2234,12 +2347,8 @@ private fun FloatingTopChromeHost(
     val strings = LocalSonataStrings.current
     val navState by vm.navigationState.collectAsStateWithLifecycle()
     val detailState by vm.collectionDetailState.collectAsStateWithLifecycle()
-    val moodCategoryTitle by remember(vm) {
-        vm.homeExploreState.map { it.moodCategoryTitle }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.homeExploreState.value.moodCategoryTitle)
-    val query by remember(vm) {
-        vm.searchState.map { it.query }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.searchState.value.query)
+    val moodCategoryTitle by vm.homeExploreState.collectSliceAsStateWithLifecycle { it.moodCategoryTitle }
+    val query by vm.searchState.collectSliceAsStateWithLifecycle { it.query }
     val authState by vm.authState.collectAsStateWithLifecycle()
     FloatingTopChrome(
         navigationState = navState,
@@ -2308,9 +2417,7 @@ private fun BottomNavAndConnectHost(
 ) {
     val navState by vm.navigationState.collectAsStateWithLifecycle()
     val playbackState by vm.playbackState.collectAsStateWithLifecycle()
-    val activeConnectPeer by remember(vm) {
-        vm.connectState.map { it.activePeer }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.connectState.value.activePeer)
+    val activeConnectPeer by vm.connectState.collectSliceAsStateWithLifecycle { it.activePeer }
     val eco = remember(appLanguage) { ecosystemStrings(appLanguage) }
     Column(
         modifier = modifier,
@@ -2431,6 +2538,7 @@ private fun HeldContextMenuHost(
     backdrop: LayerBackdrop,
     onToggleReordering: () -> Unit,
     onEditPlaylist: () -> Unit,
+    onDeletePlaylist: (HeldContextTarget.AlbumOrPlaylistCard) -> Unit,
     onDismiss: () -> Unit,
     onShare: (SonataShareTarget) -> Unit,
     onShowAudioPipeline: () -> Unit,
@@ -2459,6 +2567,7 @@ private fun HeldContextMenuHost(
     val targetIsSaved = targetColId?.let { vm.isPlaylistSavedToLibrary(it) } == true
     val targetIsActiveCollection = targetColId != null && targetColId == detailState.collectionBrowseId
     val targetCanEdit = targetIsActiveCollection && vm.isOwnedEditablePlaylist(targetColId)
+    val targetCanDelete = targetColId != null && vm.isDeletablePlaylist(targetColId)
     val targetCanReorder = targetIsActiveCollection && detailState.collectionTracks.size > 1
     val targetCanDeduplicate = targetColId?.startsWith(dev.sonata.android.ui.components.PERSONAL_PLAYLIST_ID_PREFIX) == true
     HeldContextMenu(
@@ -2496,6 +2605,7 @@ private fun HeldContextMenuHost(
         onDeduplicateCollection = targetColId?.takeIf { targetCanDeduplicate }?.let { bid ->
             { vm.deduplicatePersonalPlaylist(bid) }
         },
+        onDeleteCollection = if (targetCanDelete) { { col -> onDeletePlaylist(col) } } else null,
         backdrop = backdrop,
         onDismiss = onDismiss,
         onToggleLike = { t -> vm.toggleStarTrack(t.id) },
@@ -2612,46 +2722,98 @@ private fun HeldContextMenuHost(
 private fun UserMenuHost(
     vm: SonataViewModel,
     visible: Boolean,
-    settings: SonataSettingsState,
     backdrop: LayerBackdrop,
     onDismiss: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenHistory: () -> Unit,
-    onOpenAudioPipeline: () -> Unit,
+    onOpenFollowedArtists: () -> Unit,
 ) {
     val authState by vm.authState.collectAsStateWithLifecycle()
     val userMenuDownloads by vm.downloads.collectAsStateWithLifecycle()
+    val followedArtistsCount by vm.libraryState.collectSliceAsStateWithLifecycle { it.followedArtists.size }
     UserMenuSheet(
         visible = visible,
         signedIn = authState.signedIn,
         accountProfile = authState.accountProfile,
-        settings = settings,
         downloadedCount = userMenuDownloads.size,
+        followedArtistsCount = followedArtistsCount,
         backdrop = backdrop,
         onDismiss = onDismiss,
-        onSignIn = vm::openLoginSheet,
+        onSignIn = { vm.openProviderSignInPicker() },
         onSignOut = vm::signOut,
         onOpenDownloads = onOpenDownloads,
         onOpenHistory = onOpenHistory,
-        onOpenAudioPipeline = onOpenAudioPipeline,
+        onOpenFollowedArtists = onOpenFollowedArtists,
         onOpenSettings = vm::openSettingsSheet,
-        onToggleLiquidGlass = { vm.updateSettings { it.copy(liquidGlassEnabled = !it.liquidGlassEnabled) } },
-        onToggleAnimatedArt = { vm.updateSettings { it.copy(animatedArtwork = !it.animatedArtwork) } },
-        onCycleThemeMode = {
-            val modes = listOf(
-                ThemeMode.SYSTEM,
-                ThemeMode.LIGHT,
-                ThemeMode.DARK,
-            )
-            val next = modes[(modes.indexOf(settings.themeMode).coerceAtLeast(-1) + 1) % modes.size]
-            vm.updateSettings {
-                it.copy(themeMode = next)
+        activeProvider = authState.activeProvider,
+        onSignInProvider = { provider -> vm.openLoginSheet(provider) },
+        onSignOutProvider = vm::signOutProvider,
+    )
+}
+
+@Composable
+private fun ProviderSignInPickerHost(
+    vm: SonataViewModel,
+    visible: Boolean,
+    backdrop: LayerBackdrop,
+    onDismiss: () -> Unit,
+) {
+    val authState by vm.authState.collectAsStateWithLifecycle()
+    dev.sonata.android.ui.components.ProviderSignInPickerSheet(
+        visible = visible,
+        providerAccounts = authState.providerAccounts,
+        backdrop = backdrop,
+        onSelectProvider = { provider, alreadySignedIn ->
+            if (alreadySignedIn) {
+                vm.switchActiveProvider(provider)
+            } else {
+                vm.openLoginSheet(provider)
             }
         },
-        onSelectDesignTheme = { chosen ->
-            vm.updateSettings { it.copy(designTheme = chosen) }
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+private fun FollowedArtistsHost(
+    vm: SonataViewModel,
+    hasBlockingOverlay: Boolean,
+    onBack: () -> Unit,
+    onStatusMessage: (String) -> Unit,
+) {
+    BackHandler(enabled = !hasBlockingOverlay) { onBack() }
+    val strings = LocalSonataStrings.current
+    val libraryState by vm.libraryState.collectAsStateWithLifecycle()
+    val authState by vm.authState.collectAsStateWithLifecycle()
+    LaunchedEffect(authState.signedIn, authState.activeProvider) {
+        if (authState.signedIn) {
+            vm.refreshFollowedArtists()
+        }
+    }
+    FollowedArtistsScreen(
+        artists = libraryState.followedArtists,
+        subscribedArtistIds = libraryState.subscribedArtistIds,
+        signedIn = authState.signedIn,
+        activeProvider = authState.activeProvider,
+        onBack = onBack,
+        onRefresh = vm::refreshFollowedArtists,
+        onSignIn = { vm.openProviderSignInPicker() },
+        onOpenArtist = { artistId, artistName -> vm.openArtist(artistId, artistName) },
+        onToggleFollow = { card ->
+            val key = dev.sonata.android.viewmodel.canonicalArtistSubscriptionKey(card.id)
+            val wasFollowed = key in libraryState.subscribedArtistIds ||
+                libraryState.followedArtists.any { it.id == card.id }
+            vm.toggleArtistSubscription(
+                artistId = card.id,
+                channelId = card.id,
+                artistName = card.title,
+                thumbnailUrl = card.thumbnailUrl,
+                subtitle = card.subtitle,
+            )
+            onStatusMessage(
+                if (wasFollowed) strings.unfollowedArtistStatus(card.title) else strings.followedArtistStatus(card.title),
+            )
         },
-        onRefreshLibrary = vm::loadHome,
     )
 }
 
@@ -2662,6 +2824,7 @@ private fun SettingsSheetHost(
     onRequestLocalPermission: () -> Unit,
     onAddLocalMusicFolder: () -> Unit,
     onOpenEqualizerStudio: () -> Unit,
+    onOpenAudioPipeline: () -> Unit,
     onOpenWatchSync: () -> Unit,
 ) {
     BackHandler { vm.dismissSettingsSheet() }
@@ -2707,6 +2870,7 @@ private fun SettingsSheetHost(
     val discordStatus by vm.discordStatus.collectAsStateWithLifecycle()
     val activeOutputDevice by PlaybackAudioBridge.activeOutputDevice.collectAsStateWithLifecycle()
     val smartSyncStatus by vm.smartSyncStatus.collectAsStateWithLifecycle()
+    val losslessUpgradeStatus by vm.losslessUpgradeStatus.collectAsStateWithLifecycle()
     SonataSettingsScreen(
         settings = settings,
         signedIn = authState.signedIn,
@@ -2718,8 +2882,13 @@ private fun SettingsSheetHost(
         installedVersionName = updateState.installedVersionName,
         downloadStorageStats = downloadStorageStats,
         onUpdateSettings = vm::updateSettings,
-        onSignIn = vm::openLoginSheet,
+        onSignIn = { vm.openProviderSignInPicker() },
         onSignOut = vm::signOut,
+        activeProvider = authState.activeProvider,
+        providerAccounts = authState.providerAccounts,
+        onSelectProvider = vm::switchActiveProvider,
+        onSignInProvider = { provider -> vm.openLoginSheet(provider) },
+        onSignOutProvider = vm::signOutProvider,
         onClearMediaCache = vm::clearMediaCache,
         onClearImageCache = vm::clearImageCache,
         onClearAllDownloads = vm::clearAllDownloads,
@@ -2760,10 +2929,13 @@ private fun SettingsSheetHost(
         smartSyncStatus = smartSyncStatus,
         onTriggerSmartSync = { vm.triggerSmartOfflineSync(manual = true) },
         onCancelSmartSync = vm::cancelSmartOfflineSync,
+        losslessUpgradeStatus = losslessUpgradeStatus,
+        onUpdateDownloadsToFlac = vm::triggerLosslessDownloadsUpgrade,
         automixModelsStatus = ecosystemState.automixModelsStatus,
         onDownloadAutomixModels = vm::downloadAutomixModels,
         onDeleteAutomixModels = vm::deleteAutomixModels,
         onOpenEqualizerStudio = onOpenEqualizerStudio,
+        onOpenAudioPipeline = onOpenAudioPipeline,
         extensionGateway = vm.currentEngineGateway(),
         onExtensionVerificationRequested = vm::requestExtensionVerification,
         onToggleLocalMusicFolder = { folder ->
@@ -2816,9 +2988,7 @@ private fun ConnectSheetHost(
     appLanguage: dev.sonata.android.data.AppLanguage,
 ) {
     val connectState by vm.connectState.collectAsStateWithLifecycle()
-    val hasLocalQueue by remember(vm) {
-        vm.playbackState.map { it.queue.isNotEmpty() }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.queue.isNotEmpty())
+    val hasLocalQueue by vm.playbackState.collectSliceAsStateWithLifecycle { it.queue.isNotEmpty() }
     ConnectSheet(
         connectState = connectState,
         hasLocalQueue = hasLocalQueue,
@@ -2845,12 +3015,8 @@ private fun ServersScreenHost(
 ) {
     val serversState by vm.serversState.collectAsStateWithLifecycle()
     val serverBrowserState by vm.serverBrowserState.collectAsStateWithLifecycle()
-    val activeTrackId by remember(vm) {
-        vm.playbackState.map { it.activeTrack?.id }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.activeTrack?.id)
-    val isPlaying by remember(vm) {
-        vm.playbackState.map { it.isPlaying }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.playbackState.value.isPlaying)
+    val activeTrackId by vm.playbackState.collectSliceAsStateWithLifecycle { it.activeTrack?.id }
+    val isPlaying by vm.playbackState.collectSliceAsStateWithLifecycle { it.isPlaying }
     ServersScreen(
         servers = serversState.servers,
         browserState = serverBrowserState,
@@ -2899,9 +3065,7 @@ private fun NowPlayingHost(
     val playbackState by vm.playbackState.collectAsStateWithLifecycle()
     val lyricsState by vm.lyricsState.collectAsStateWithLifecycle()
     val videoState by vm.videoState.collectAsStateWithLifecycle()
-    val likedTrackIds by remember(vm) {
-        vm.libraryState.map { it.likedTrackIds }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = vm.libraryState.value.likedTrackIds)
+    val likedTrackIds by vm.libraryState.collectSliceAsStateWithLifecycle { it.likedTrackIds }
     val connectState by vm.connectState.collectAsStateWithLifecycle()
     val track = playbackState.activeTrack ?: return
     BackHandler(enabled = showNowPlaying && !showConnectSheet) { onDismiss() }

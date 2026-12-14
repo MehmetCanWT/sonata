@@ -19,7 +19,7 @@ use sonata_runtime::hyprland;
 /// Typed identifiers for every row rendered in the TUI settings modal (`0..40`).
 #[repr(usize)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SettingsRow {
+pub(crate) enum SettingsRow {
     PersonalOnlyMode = 0,
     JioSaavn = 1,
     AttributePersonalToYtm = 2,
@@ -64,9 +64,9 @@ pub enum SettingsRow {
 }
 
 impl SettingsRow {
-    pub const COUNT: usize = 41;
+    pub(crate) const COUNT: usize = 41;
 
-    pub const fn from_index(idx: usize) -> Option<Self> {
+    pub(crate) const fn from_index(idx: usize) -> Option<Self> {
         match idx {
             0 => Some(Self::PersonalOnlyMode),
             1 => Some(Self::JioSaavn),
@@ -115,12 +115,12 @@ impl SettingsRow {
 }
 
 #[cfg(test)]
-pub fn settings_popup_rect(area: Rect, row_count: usize) -> Rect {
+pub(crate) fn settings_popup_rect(area: Rect, row_count: usize) -> Rect {
     let target_h = (row_count as u16 + 5).min(area.height);
     sized_popup(40, 84, target_h, area)
 }
 
-pub fn settings_label_width(row_width: u16) -> u16 {
+pub(crate) fn settings_label_width(row_width: u16) -> u16 {
     32.min(row_width.saturating_sub(16))
 }
 

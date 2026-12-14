@@ -26,6 +26,7 @@ import dev.sonata.android.data.DownloadResumeScheduler
 import dev.sonata.android.data.DownloadRuntimeBridge
 import dev.sonata.android.data.DownloadedTrackInput
 import dev.sonata.android.data.DownloadedTrackRecord
+import dev.sonata.android.data.LosslessUpgradeStatus
 import dev.sonata.android.data.MANUAL_DOWNLOAD_OWNER
 import dev.sonata.android.data.SmbClient
 import dev.sonata.android.data.SmbProfileRegistry
@@ -47,8 +48,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
@@ -57,6 +60,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import uniffi.sonata_android.AndroidMusicVideoCandidate
 import uniffi.sonata_android.AndroidResolvedMusicVideo
 import uniffi.sonata_android.AndroidResolvedStream
@@ -98,6 +102,10 @@ internal class DownloadsController(
     val downloadsTotalBytes: StateFlow<Long> = downloadManager.totalBytes
     val syncedCollectionIds: StateFlow<Set<String>> = downloadManager.syncedCollectionIds
     val smartSyncStatus: StateFlow<SmartSyncStatus> = SmartOfflineSyncCoordinator.status
+
+    private val _losslessUpgradeStatus = MutableStateFlow(LosslessUpgradeStatus())
+    val losslessUpgradeStatus: StateFlow<LosslessUpgradeStatus> = _losslessUpgradeStatus.asStateFlow()
+    private val losslessUpgradeMutex = Mutex()
 
     private val workerScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val queueCoordinator = DownloadQueueCoordinator(
@@ -161,57 +169,215 @@ internal class DownloadsController(
                     DownloadRuntimeBridge.writePersistedPendingQueue(application, emptyList())
                 }
             }
-            startLosslessRepairMonitor()
+            startLosslessUpgradeMonitor()
         }
     }
 
     fun retryLosslessRepairs() {
-        repairRequests.update { it + 1 }
+        workerScope.launch {
+            downloadManager.resetLosslessMissHistory()
+            repairRequests.update { it + 1 }
+        }
     }
 
-    private fun startLosslessRepairMonitor() {
+    fun triggerLosslessDownloadsUpgrade() {
         scope.launch(ioDispatcher) {
-            var lastEpoch: Pair<DownloadQualityTier, Long>? = null
-            val attempted = HashSet<String>()
-            combine(
-                preferences.state.map { it.downloadQuality }.distinctUntilChanged(),
-                downloadManager.downloads,
-                repairRequests,
-            ) { quality, records, revision -> Triple(quality, records, revision) }
-                .collect { (quality, records, revision) ->
-                    val epoch = quality to revision
-                    if (epoch != lastEpoch) { attempted.clear(); lastEpoch = epoch }
-                    if (quality != DownloadQualityTier.LOSSLESS_FLAC) return@collect
-                    val byOwner = mutableMapOf<String, MutableList<AndroidTrack>>()
-                    for (record in records) {
-                        if (!isActive || preferences.state.value.downloadQuality != quality) return@collect
-                        if (record.videoId in attempted || isLocalTrackId(record.videoId)) continue
-                        if (!downloadManager.needsAudioDownload(record.videoId, quality)) continue
-                        attempted.add(record.videoId)
-                        val owners = buildSet {
-                            if (record.manualDownload) add(MANUAL_DOWNLOAD_OWNER)
-                            addAll(record.syncedCollectionIds.filter(downloadManager::isCollectionSynced))
-                            record.collectionId?.takeIf(downloadManager::isCollectionSynced)?.let(::add)
-                        }
-                        val track = downloadedRecordToAndroidTrack(record)
-                        for (owner in owners) byOwner.getOrPut(owner) { mutableListOf() }.add(track)
-                    }
-                    val added = byOwner.entries.sumOf { (owner, tracks) ->
-                        queueCoordinator.enqueueTracks(
-                            tracks, owner,
-                            needsAudioPredicate = { downloadManager.isDownloaded(it) &&
-                                downloadManager.needsAudioDownload(it, quality) },
-                            needsVideoPredicate = { false },
-                        ).newlyQueuedCount
-                    }
-                    if (added > 0) { downloadNotifications.onBatchEnqueued(added); ensureWorkerRunning() }
-                }
+            scanAndUpgradeLossyDownloads(manual = true)
         }
+    }
+
+    private fun startLosslessUpgradeMonitor() {
         scope.launch(ioDispatcher) {
             while (isActive) {
-                delay(15L * 60L * 1_000L)
-                retryLosslessRepairs()
+                delay(LOSSLESS_UPGRADE_INTERVAL_MS)
+                val cur = preferences.state.value
+                if (cur.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC && cur.autoUpgradeDownloadsToFlac) {
+                    scanAndUpgradeLossyDownloads(manual = false)
+                }
             }
+        }
+        scope.launch(ioDispatcher) {
+            var initialized = false
+            combine(
+                preferences.state.map { it.downloadQuality to it.autoUpgradeDownloadsToFlac }.distinctUntilChanged(),
+                repairRequests,
+            ) { (quality, autoUpgrade), revision -> Triple(quality, autoUpgrade, revision) }
+                .collect { (quality, autoUpgrade, revision) ->
+                    if (!initialized) {
+                        initialized = true
+                        if (revision == 0L) return@collect
+                    }
+                    if (quality == DownloadQualityTier.LOSSLESS_FLAC && autoUpgrade) {
+                        scanAndUpgradeLossyDownloads(manual = false)
+                    }
+                }
+        }
+    }
+
+    internal suspend fun scanAndUpgradeLossyDownloads(manual: Boolean) {
+        val s = stringsProvider()
+        if (!losslessUpgradeMutex.tryLock()) {
+            if (manual) {
+                val snap = _losslessUpgradeStatus.value
+                emitDownloadStatus(
+                    s.updateDownloadsScanning(snap.totalCandidates.coerceAtLeast(1)),
+                    s.updateDownloadsScanning(snap.totalCandidates.coerceAtLeast(1)),
+                )
+            }
+            return
+        }
+        var checked = 0
+        var upgraded = 0
+        var totalCandidates = 0
+        var abortedMessage: String? = null
+        try {
+            val settings = preferences.state.value
+            val netState = downloadManager.evaluateNetworkState(settings.wifiOnlyDownloads)
+            if (netState != DownloadNetworkState.AVAILABLE) {
+                if (manual) {
+                    abortedMessage = if (netState == DownloadNetworkState.WAITING_FOR_WIFI) {
+                        s.wifiOnlyDownloadBlocked
+                    } else {
+                        s.downloadNotifWaitingNetwork
+                    }
+                }
+                return
+            }
+
+            val engine = resolveEngineWithRetry()
+            if (engine == null) {
+                if (manual) abortedMessage = engineUnavailableMessage()
+                return
+            }
+
+            // Ensure persisted records are loaded before scanning.
+            downloadManager.isDownloaded("")
+            val nowMs = System.currentTimeMillis()
+            val candidates = downloadManager.downloads.value.filter { rec ->
+                !isLocalTrackId(rec.videoId) &&
+                    !isSelfHostedId(rec.videoId) &&
+                    !rec.videoId.startsWith("jiosaavn:") &&
+                    !rec.videoId.startsWith("smb:") &&
+                    downloadManager.isLossyDownload(rec) &&
+                    (manual || DownloadQualityPolicy.shouldAutoCheckLossless(rec, nowMs))
+            }
+            totalCandidates = candidates.size
+            if (candidates.isEmpty()) {
+                if (manual) {
+                    emitDownloadStatus(s.updateDownloadsAlreadyFlac, s.updateDownloadsAlreadyFlac)
+                }
+                return
+            }
+
+            val prevLastRun = _losslessUpgradeStatus.value.lastRunAtMs
+            _losslessUpgradeStatus.value = LosslessUpgradeStatus(
+                isRunning = true,
+                checkedCount = 0,
+                totalCandidates = totalCandidates,
+                upgradedCount = 0,
+                lastRunAtMs = prevLastRun,
+            )
+            if (manual) {
+                val startMsg = s.updateDownloadsScanning(totalCandidates)
+                emitDownloadStatus(startMsg, startMsg)
+            }
+
+            val signedIn = signedInProvider()
+            for (record in candidates) {
+                currentCoroutineContext().ensureActive()
+                val liveSettings = preferences.state.value
+                val liveNet = downloadManager.evaluateNetworkState(liveSettings.wifiOnlyDownloads)
+                if (liveNet != DownloadNetworkState.AVAILABLE) {
+                    if (manual) {
+                        abortedMessage = if (liveNet == DownloadNetworkState.WAITING_FOR_WIFI) {
+                            s.wifiOnlyDownloadBlocked
+                        } else {
+                            s.downloadNotifWaitingNetwork
+                        }
+                    }
+                    break
+                }
+
+                val track = downloadedRecordToAndroidTrack(record)
+                val losslessSettings = liveSettings.copy(downloadQuality = DownloadQualityTier.LOSSLESS_FLAC)
+                var stream = dev.sonata.android.data.resolveDownloadStream(
+                    engine = engine,
+                    track = track,
+                    settings = losslessSettings,
+                    signedIn = signedIn,
+                    cached = null,
+                    allowOpus = false,
+                )
+                if (stream == null && manual) {
+                    stream = recoverDownloadAfterVerification(
+                        engine = engine,
+                        track = track,
+                        allowed = true,
+                        allowOpus = false,
+                    )
+                }
+                if (stream != null && DownloadQualityPolicy.isLossless(stream.badge)) {
+                    val input = DownloadedTrackInput(
+                        videoId = track.id,
+                        title = track.title,
+                        artist = track.artist,
+                        album = track.album.ifBlank { null },
+                        durationSecs = track.durationSecs?.toLong() ?: 0L,
+                        coverUrl = resolvedDownloadCoverUrl(track),
+                        codec = stream.badge.ifBlank { null },
+                    )
+                    val res = downloadManager.downloadTrack(
+                        track = input,
+                        streamUrl = SonataViewModel.stripRangeQueryParam(stream.url),
+                        exportToMusic = liveSettings.usesExternalDownloadStorage(),
+                        collectionId = record.collectionId,
+                        wifiOnly = liveSettings.wifiOnlyDownloads,
+                        headers = stream.headers.associate { it.name to it.value },
+                        verifySelectedCodec = true,
+                    )
+                    if (res.isSuccess) {
+                        upgraded++
+                        putCachedStream(track.id, stream)
+                        evictPlaybackCaches(track.id)
+                        onRefreshOpenDownloadsDetail()
+                    } else if (res.exceptionOrNull() is SonataDownloadManager.WifiOnlyNetworkException) {
+                        if (manual) abortedMessage = s.wifiOnlyDownloadBlocked
+                        break
+                    }
+                } else {
+                    if (dev.sonata.android.data.hasPendingExtensionVerification(engine)) {
+                        if (!manual) break
+                    } else if (downloadManager.evaluateNetworkState(liveSettings.wifiOnlyDownloads) == DownloadNetworkState.AVAILABLE) {
+                        downloadManager.recordLosslessMiss(record.videoId)
+                    }
+                }
+                checked++
+                _losslessUpgradeStatus.update {
+                    it.copy(
+                        checkedCount = checked,
+                        upgradedCount = upgraded,
+                    )
+                }
+            }
+        } finally {
+            _losslessUpgradeStatus.value = LosslessUpgradeStatus(
+                isRunning = false,
+                checkedCount = checked,
+                totalCandidates = totalCandidates,
+                upgradedCount = upgraded,
+                lastRunAtMs = System.currentTimeMillis(),
+            )
+            losslessUpgradeMutex.unlock()
+        }
+        if (abortedMessage != null) {
+            emitDownloadStatus(abortedMessage, abortedMessage)
+        } else if (manual && totalCandidates > 0) {
+            val doneMsg = if (upgraded > 0) {
+                s.updateDownloadsUpgraded(upgraded)
+            } else {
+                s.updateDownloadsNoFlacFound(checked)
+            }
+            emitDownloadStatus(doneMsg, doneMsg)
         }
     }
 
@@ -769,6 +935,11 @@ internal class DownloadsController(
                                     if (attempt <= MAX_TRANSIENT_RETRIES) {
                                         retryCounts[track.id] = attempt
                                         removeCachedStream(track.id)
+                                        // On the last retry of a fresh download, permit YouTube Music fallback
+                                        // if the lossless transfer itself keeps failing.
+                                        if (attempt == MAX_TRANSIENT_RETRIES && !alreadyHasAudio) {
+                                            losslessTransfers.remove(track.id)
+                                        }
                                         requeuedForRetryOrNetwork = queueCoordinator.requeueActiveAtFront(track.id)
                                         if (requeuedForRetryOrNetwork) {
                                             delay(attempt * RETRY_BACKOFF_BASE_MS)
@@ -857,7 +1028,7 @@ internal class DownloadsController(
                             onRefreshOpenDownloadsDetail()
                             if (trackCompleted) {
                                 downloadNotifications.onTrackCompleted()
-                            } else if (validFinalOwners.isEmpty()) {
+                            } else if (validFinalOwners.isEmpty() || (needsAudio && alreadyHasAudio)) {
                                 downloadNotifications.onRemainingCancelled(1)
                             } else if (needsAudio && !alreadyHasAudio) {
                                 downloadNotifications.onTrackFailed()
@@ -885,9 +1056,11 @@ internal class DownloadsController(
             } else if (queueCoordinator.totalQueuedCount() > 0 && workerScope.isActive) {
                 // Only stop service if we intentionally broke out (e.g. engine unavailable); otherwise keep running.
                 DownloadForegroundService.stop(application)
+                downloadNotifications.onQueueIdle()
             } else {
                 DownloadResumeScheduler.cancel(application)
                 DownloadForegroundService.stop(application)
+                downloadNotifications.onQueueIdle()
             }
         }
     }
@@ -1063,5 +1236,6 @@ internal class DownloadsController(
     private companion object {
         const val MAX_TRANSIENT_RETRIES = 3
         const val RETRY_BACKOFF_BASE_MS = 2_500L
+        const val LOSSLESS_UPGRADE_INTERVAL_MS = 30L * 60L * 1_000L
     }
 }

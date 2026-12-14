@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 use tauri::State;
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiBrowserOptionDto {
+pub(crate) struct UiBrowserOptionDto {
     pub id: String,
     pub label: String,
     pub detected: bool,
@@ -45,7 +45,7 @@ impl From<&BrowserOption> for UiBrowserOptionDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiYtAccountProfileDto {
+pub(crate) struct UiYtAccountProfileDto {
     pub name: Option<String>,
     pub handle: Option<String>,
     pub avatar_url: Option<String>,
@@ -62,7 +62,7 @@ impl From<&YtAccountProfile> for UiYtAccountProfileDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiScrobbleStatusDto {
+pub(crate) struct UiScrobbleStatusDto {
     pub lastfm_enabled: bool,
     pub lastfm_configured: bool,
     pub lastfm_username: String,
@@ -74,7 +74,7 @@ pub struct UiScrobbleStatusDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiStatsTopTrackDto {
+pub(crate) struct UiStatsTopTrackDto {
     pub title: String,
     pub artist: String,
     pub play_count: u64,
@@ -82,14 +82,14 @@ pub struct UiStatsTopTrackDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiStatsTopArtistDto {
+pub(crate) struct UiStatsTopArtistDto {
     pub artist: String,
     pub play_count: u64,
     pub total_secs: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiStatsSummaryDto {
+pub(crate) struct UiStatsSummaryDto {
     pub total_plays: u64,
     pub total_listening_secs: u64,
     pub unique_tracks: u64,
@@ -129,7 +129,7 @@ impl From<&StatsSummary> for UiStatsSummaryDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiUpdateCheckDto {
+pub(crate) struct UiUpdateCheckDto {
     pub current_version: String,
     pub latest_version: String,
     pub update_available: bool,
@@ -150,7 +150,7 @@ impl From<&UpdateCheckResult> for UiUpdateCheckDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct CustomEqPresetDto {
+pub(crate) struct CustomEqPresetDto {
     pub name: String,
     pub bands_db: [f32; EQ_BAND_COUNT],
 }
@@ -165,7 +165,7 @@ impl From<&CustomEqPreset> for CustomEqPresetDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiConfigDto {
+pub(crate) struct UiConfigDto {
     pub language: AppLanguage,
     pub volume: u8,
     pub shuffle: bool,
@@ -286,7 +286,7 @@ pub(crate) fn format_discord_status(status: &DiscordRpcStatus, lang: AppLanguage
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiStatusSliceDto {
+pub(crate) struct UiStatusSliceDto {
     pub active_nav: NavTargetDto,
     pub status_line: String,
     pub spotify_notice: Option<String>,
@@ -309,7 +309,7 @@ impl From<&DesktopSnapshot> for UiStatusSliceDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiAuthSliceDto {
+pub(crate) struct UiAuthSliceDto {
     pub available_browsers: Vec<UiBrowserOptionDto>,
     pub signed_in_browser: Option<String>,
     pub user_profile: Option<UiYtAccountProfileDto>,
@@ -339,7 +339,7 @@ impl From<&DesktopSnapshot> for UiAuthSliceDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiStatsSliceDto {
+pub(crate) struct UiStatsSliceDto {
     pub scrobble_status: UiScrobbleStatusDto,
     pub stats_window: StatsWindow,
     pub stats_summary: UiStatsSummaryDto,
@@ -367,7 +367,7 @@ impl From<&DesktopSnapshot> for UiStatsSliceDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiConnectSliceDto {
+pub(crate) struct UiConnectSliceDto {
     pub connect_running: bool,
     pub connect_http_port: Option<u16>,
     pub connect_pin: Option<String>,
@@ -398,12 +398,12 @@ impl From<&DesktopSnapshot> for UiConnectSliceDto {
 }
 
 #[tauri::command]
-pub fn get_desktop_settings(state: State<'_, AppState>) -> DesktopSettings {
+pub(crate) fn get_desktop_settings(state: State<'_, AppState>) -> DesktopSettings {
     state.settings.lock().map(|s| s.clone()).unwrap_or_default()
 }
 
 #[tauri::command]
-pub fn update_desktop_settings(
+pub(crate) fn update_desktop_settings(
     state: State<'_, AppState>,
     mut settings: DesktopSettings,
 ) -> Result<(), String> {

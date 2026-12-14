@@ -95,14 +95,7 @@ pub(crate) fn initial_audio_pipeline(config: &AppConfig) -> AudioPipelineTelemet
     }
 }
 
-pub(super) struct ActiveListenSession {
-    pub(super) play_seq: u64,
-    pub(super) track: Track,
-    pub(super) started_at_unix: u64,
-    pub(super) accumulated_secs: f64,
-    pub(super) last_tick: Option<Instant>,
-    pub(super) stats_recorded: bool,
-}
+pub(super) use sonata_runtime::player::ActiveListenSession;
 
 pub(super) struct BackendEngine {
     pub(super) config: AppConfig,

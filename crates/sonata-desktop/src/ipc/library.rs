@@ -19,7 +19,7 @@ use sonata_runtime::downloads::{DownloadedCollection, DownloadedTrack};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind")]
-pub enum NavTargetDto {
+pub(crate) enum NavTargetDto {
     Home,
     Explore,
     Radio,
@@ -247,7 +247,7 @@ impl From<UiMoodChipDto> for MoodChip {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiMoodCategoryTileDto {
+pub(crate) struct UiMoodCategoryTileDto {
     pub title: String,
     pub browse_id: String,
     pub params: String,
@@ -267,7 +267,7 @@ impl From<&MoodCategoryTile> for UiMoodCategoryTileDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiAlbumDetailDto {
+pub(crate) struct UiAlbumDetailDto {
     pub id: String,
     pub title: String,
     pub artist: String,
@@ -303,7 +303,7 @@ impl From<&AlbumDetail> for UiAlbumDetailDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiArtistPageDto {
+pub(crate) struct UiArtistPageDto {
     pub id: String,
     pub name: String,
     pub description: Option<String>,
@@ -359,7 +359,7 @@ impl From<&ArtistPage> for UiArtistPageDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiRichSearchResultDto {
+pub(crate) struct UiRichSearchResultDto {
     pub top_result: Option<UiHomeCardDto>,
     pub top_track: Option<Track>,
     pub songs: Vec<Track>,
@@ -386,7 +386,7 @@ impl From<&RichSearchResult> for UiRichSearchResultDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiPlaylistsSliceDto {
+pub(crate) struct UiPlaylistsSliceDto {
     pub ytm_playlists: Vec<Playlist>,
     pub library_albums: Vec<UiHomeCardDto>,
     pub library_artists: Vec<UiHomeCardDto>,
@@ -407,7 +407,7 @@ impl From<&DesktopSnapshot> for UiPlaylistsSliceDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiHomeSliceDto {
+pub(crate) struct UiHomeSliceDto {
     pub home_chips: Vec<UiMoodChipDto>,
     pub active_home_chip: Option<UiMoodChipDto>,
     pub home_shelves: Vec<UiHomeShelfDto>,
@@ -428,7 +428,7 @@ impl From<&DesktopSnapshot> for UiHomeSliceDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiExploreSliceDto {
+pub(crate) struct UiExploreSliceDto {
     pub explore_shelves: Vec<UiHomeShelfDto>,
     pub mood_tiles: Vec<UiMoodCategoryTileDto>,
     pub explore_loading: bool,
@@ -461,7 +461,7 @@ impl From<&DesktopSnapshot> for UiExploreSliceDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiRadioSliceDto {
+pub(crate) struct UiRadioSliceDto {
     pub radio_shelves: Vec<UiHomeShelfDto>,
     pub radio_loading: bool,
 }
@@ -476,7 +476,7 @@ impl From<&DesktopSnapshot> for UiRadioSliceDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiHistorySliceDto {
+pub(crate) struct UiHistorySliceDto {
     pub history_tracks: Vec<Track>,
     pub history_loading: bool,
     pub last_played_tracks: Vec<Track>,
@@ -495,7 +495,7 @@ impl From<&DesktopSnapshot> for UiHistorySliceDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiSearchSliceDto {
+pub(crate) struct UiSearchSliceDto {
     pub search_suggestions: Vec<String>,
     pub search_query: String,
     pub search_results: Vec<Track>,
@@ -516,7 +516,7 @@ impl From<&DesktopSnapshot> for UiSearchSliceDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiDetailSliceDto {
+pub(crate) struct UiDetailSliceDto {
     pub playlist_id: Option<String>,
     pub playlist_heading: String,
     pub playlist_subtitle: String,
@@ -555,7 +555,7 @@ impl From<&DesktopSnapshot> for UiDetailSliceDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiLikedSliceDto {
+pub(crate) struct UiLikedSliceDto {
     pub liked_track_ids: Vec<String>,
 }
 
@@ -568,7 +568,7 @@ impl From<&DesktopSnapshot> for UiLikedSliceDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiDownloadsSliceDto {
+pub(crate) struct UiDownloadsSliceDto {
     pub downloaded_tracks: Vec<DownloadedTrack>,
     pub downloaded_collections: Vec<DownloadedCollection>,
     pub synced_collection_ids: Vec<String>,
@@ -591,7 +591,7 @@ impl From<&DesktopSnapshot> for UiDownloadsSliceDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiLocalSliceDto {
+pub(crate) struct UiLocalSliceDto {
     pub local_tracks: Vec<Track>,
     pub local_scanning: bool,
 }
@@ -606,7 +606,7 @@ impl From<&DesktopSnapshot> for UiLocalSliceDto {
 }
 
 #[tauri::command]
-pub fn format_playlist_export(
+pub(crate) fn format_playlist_export(
     name: String,
     tracks: Vec<Track>,
     format: String,

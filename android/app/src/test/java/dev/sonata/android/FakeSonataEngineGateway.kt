@@ -8,11 +8,14 @@ import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.sonata_android.AndroidAccountProfile
+import uniffi.sonata_android.AndroidActiveProviderState
 import uniffi.sonata_android.AndroidAlbumStat
 import uniffi.sonata_android.AndroidArtistPage
 import uniffi.sonata_android.AndroidArtistStat
+import uniffi.sonata_android.AndroidAudioQualityTier
 import uniffi.sonata_android.AndroidAutomixModelsStatus
 import uniffi.sonata_android.AndroidBeatThisMel
+import uniffi.sonata_android.AndroidCatalogProvider
 import uniffi.sonata_android.AndroidDecodedBeats
 import uniffi.sonata_android.AndroidDeduplicateResult
 import uniffi.sonata_android.AndroidExploreFeed
@@ -24,12 +27,15 @@ import uniffi.sonata_android.AndroidJsCipherSolver
 import uniffi.sonata_android.AndroidLastFmConfig
 import uniffi.sonata_android.AndroidListenBrainzConfig
 import uniffi.sonata_android.AndroidLyricLine
+import uniffi.sonata_android.AndroidLyricsProviderResult
 import uniffi.sonata_android.AndroidMoodCategory
 import uniffi.sonata_android.AndroidMoodChip
 import uniffi.sonata_android.AndroidMotionMedia
 import uniffi.sonata_android.AndroidMusicVideoCandidate
 import uniffi.sonata_android.AndroidPersonalPlaylist
 import uniffi.sonata_android.AndroidPlaylist
+import uniffi.sonata_android.AndroidProviderAccountStatus
+import uniffi.sonata_android.AndroidProviderCapabilities
 import uniffi.sonata_android.AndroidResolvedMusicVideo
 import uniffi.sonata_android.AndroidResolvedStream
 import uniffi.sonata_android.AndroidScrobbleConfig
@@ -43,6 +49,9 @@ import uniffi.sonata_android.AndroidServerSpeedTestReport
 import uniffi.sonata_android.AndroidSourceStat
 import uniffi.sonata_android.AndroidStatsSummary
 import uniffi.sonata_android.AndroidStatsWindow
+import uniffi.sonata_android.AndroidTidalDeviceAuthPollOutcome
+import uniffi.sonata_android.AndroidTidalDeviceAuthSession
+import uniffi.sonata_android.AndroidTidalPkceAuthStart
 import uniffi.sonata_android.AndroidTrack
 import uniffi.sonata_android.AndroidTrackAnalysis
 import uniffi.sonata_android.AndroidTrackStat
@@ -58,7 +67,13 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class FakeSonataEngineGateway : SonataEngineGateway {
     var signedIn: Boolean = false
+    var activeProvider: AndroidCatalogProvider = AndroidCatalogProvider.YOU_TUBE_MUSIC
+    var tidalSignedIn: Boolean = false
+    var qobuzSignedIn: Boolean = false
+    var deezerSignedIn: Boolean = false
     var cipherSolver: AndroidJsCipherSolver? = null
+    val reportPlaybackLog = mutableListOf<String>()
+    val musicVideoProbeLog = mutableListOf<String>()
 
     val cancelledSearchCount = AtomicInteger(0)
     val cancelledLyricsCount = AtomicInteger(0)
@@ -75,6 +90,7 @@ class FakeSonataEngineGateway : SonataEngineGateway {
     var jioSaavnUpgradeHandler: suspend (AndroidTrack, UInt) -> AndroidJioSaavnStream? = { _, _ -> null }
     var motionMediaHandler: suspend (AndroidTrack, String?, String?) -> AndroidMotionMedia? = { _, _, _ -> null }
     var lyricsHandler: suspend (AndroidTrack) -> List<AndroidLyricLine> = { emptyList() }
+    var allLyricsHandler: (suspend (AndroidTrack) -> List<AndroidLyricsProviderResult>)? = null
     var resolveStreamHandler: suspend (AndroidTrack) -> AndroidResolvedStream = { track ->
         AndroidResolvedStream(
             url = "https://stream.test/${track.id}",
@@ -90,6 +106,8 @@ class FakeSonataEngineGateway : SonataEngineGateway {
         )
     }
     var resolveLosslessDownloadHandler: suspend (AndroidTrack, Boolean) -> AndroidResolvedStream? = { _, _ -> null }
+    var pendingVerificationJson: String? = null
+    override suspend fun extensionsPendingVerificationJson(extId: String?): String = pendingVerificationJson ?: "null"
     var resolveHifiUpgradeHandler: suspend (AndroidTrack, AndroidResolvedStream) -> AndroidResolvedStream? =
         { _, _ -> null }
     var resolveExplicitCounterpartHandler: suspend (AndroidTrack) -> AndroidTrack? = { null }
@@ -101,13 +119,113 @@ class FakeSonataEngineGateway : SonataEngineGateway {
     var homeMoodChipsHandler: suspend () -> List<AndroidMoodChip> = { emptyList() }
     var homeMoodFeedHandler: suspend (String?) -> List<AndroidHomeShelf> = { emptyList() }
     var playlistsHandler: suspend () -> List<AndroidPlaylist> = { emptyList() }
+    var savedAlbumsHandler: suspend () -> List<AndroidHomeCard> = { emptyList() }
+    var followedArtistsHandler: suspend () -> List<AndroidHomeCard> = { emptyList() }
     var lastLanguageCode: String? = null
+    var lastAudioQualityTier: AndroidAudioQualityTier? = null
 
     override fun setJsCipherSolver(solver: AndroidJsCipherSolver) {
         cipherSolver = solver
     }
 
-    override fun isSignedIn(): Boolean = signedIn
+    override fun isSignedIn(): Boolean = when (activeProvider) {
+        AndroidCatalogProvider.YOU_TUBE_MUSIC -> signedIn
+        AndroidCatalogProvider.TIDAL -> tidalSignedIn
+        AndroidCatalogProvider.QOBUZ -> qobuzSignedIn
+        AndroidCatalogProvider.DEEZER -> deezerSignedIn
+    }
+
+    override fun getActiveProviderState(): AndroidActiveProviderState {
+        val isYtm = activeProvider == AndroidCatalogProvider.YOU_TUBE_MUSIC
+        return AndroidActiveProviderState(
+            activeProvider = activeProvider,
+            capabilities = AndroidProviderCapabilities(
+                supportsMusicVideo = isYtm,
+                supportsRemoteHistory = isYtm || activeProvider == AndroidCatalogProvider.DEEZER,
+                supportsDislikes = isYtm,
+                supportsPlaylistCoverUpload = isYtm,
+                supportsExplicitSwitch = isYtm,
+                supportsMoodChips = true,
+                supportsRadioMixes = true,
+            ),
+            accounts = listOf(
+                AndroidProviderAccountStatus(AndroidCatalogProvider.YOU_TUBE_MUSIC, signedIn, null),
+                AndroidProviderAccountStatus(AndroidCatalogProvider.TIDAL, tidalSignedIn, null),
+                AndroidProviderAccountStatus(AndroidCatalogProvider.QOBUZ, qobuzSignedIn, null),
+                AndroidProviderAccountStatus(AndroidCatalogProvider.DEEZER, deezerSignedIn, null),
+            ),
+        )
+    }
+
+    override fun startTidalPkceAuth(): AndroidTidalPkceAuthStart = AndroidTidalPkceAuthStart(
+        authorizeUrl = "https://login.tidal.com/authorize?fake=1",
+        codeVerifier = "fake_verifier",
+        redirectUri = "https://tidal.com/android/login/auth",
+        clientUniqueKey = "deadbeef",
+    )
+
+    override suspend fun setActiveProvider(
+        provider: AndroidCatalogProvider,
+    ): AndroidActiveProviderState {
+        activeProvider = provider
+        return getActiveProviderState()
+    }
+
+    override suspend fun signOutProvider(
+        provider: AndroidCatalogProvider,
+    ): AndroidActiveProviderState {
+        when (provider) {
+            AndroidCatalogProvider.YOU_TUBE_MUSIC -> signedIn = false
+            AndroidCatalogProvider.TIDAL -> tidalSignedIn = false
+            AndroidCatalogProvider.QOBUZ -> qobuzSignedIn = false
+            AndroidCatalogProvider.DEEZER -> deezerSignedIn = false
+        }
+        return getActiveProviderState()
+    }
+
+    override suspend fun completeTidalPkceAuth(
+        redirectUrlOrCode: String,
+        codeVerifier: String,
+        clientUniqueKey: String,
+    ): AndroidAccountProfile {
+        tidalSignedIn = true
+        activeProvider = AndroidCatalogProvider.TIDAL
+        return AndroidAccountProfile("Tidal User", null, "@tidal", null)
+    }
+
+    override suspend fun startTidalDeviceAuth(): AndroidTidalDeviceAuthSession =
+        AndroidTidalDeviceAuthSession(
+            deviceCode = "dev_code",
+            userCode = "ABCDE",
+            verificationUri = "https://link.tidal.com",
+            verificationUriComplete = "https://link.tidal.com/ABCDE",
+            expiresInSecs = 300uL,
+            intervalSecs = 2uL,
+        )
+
+    override suspend fun pollTidalDeviceAuth(deviceCode: String): AndroidTidalDeviceAuthPollOutcome =
+        AndroidTidalDeviceAuthPollOutcome.Pending
+
+    override suspend fun signInQobuzCredentials(
+        emailOrUsername: String,
+        password: String,
+    ): AndroidAccountProfile {
+        qobuzSignedIn = true
+        activeProvider = AndroidCatalogProvider.QOBUZ
+        return AndroidAccountProfile("Qobuz User", emailOrUsername, "Qobuz Studio", null)
+    }
+
+    override suspend fun signInQobuzToken(userAuthToken: String): AndroidAccountProfile {
+        qobuzSignedIn = true
+        activeProvider = AndroidCatalogProvider.QOBUZ
+        return AndroidAccountProfile("Qobuz User", null, "Qobuz Studio", null)
+    }
+
+    override suspend fun signInDeezerArl(arl: String): AndroidAccountProfile {
+        deezerSignedIn = true
+        activeProvider = AndroidCatalogProvider.DEEZER
+        return AndroidAccountProfile("Deezer User", null, "Deezer HiFi", null)
+    }
 
     override suspend fun warmCipherSolver(): Boolean = true
 
@@ -128,10 +246,18 @@ class FakeSonataEngineGateway : SonataEngineGateway {
 
     override suspend fun fetchLibraryPlaylists(): List<AndroidPlaylist> = playlistsHandler()
 
+    override suspend fun fetchSavedAlbums(): List<AndroidHomeCard> = savedAlbumsHandler()
+
+    override suspend fun fetchFollowedArtists(): List<AndroidHomeCard> = followedArtistsHandler()
+
     override suspend fun fetchHomeFeed(): List<AndroidHomeShelf> = homeFeedHandler()
 
     override suspend fun setLanguage(languageCode: String) {
         lastLanguageCode = languageCode
+    }
+
+    override suspend fun setAudioQuality(tier: AndroidAudioQualityTier) {
+        lastAudioQualityTier = tier
     }
 
     override suspend fun fetchExploreFeed(): AndroidExploreFeed = exploreFeedHandler()
@@ -222,10 +348,13 @@ class FakeSonataEngineGateway : SonataEngineGateway {
         videoId: String,
         playlistId: String?,
         durationSecs: ULong?,
-    ) = Unit
+    ) {
+        reportPlaybackLog.add(videoId)
+    }
 
     val ytmPlaylistAddsLog = mutableListOf<Pair<String, List<String>>>()
     val ytmPlaylistCreatesLog = mutableListOf<Pair<String, List<String>>>()
+    val deletedPlaylistsLog = mutableListOf<String>()
     val ytmAttributionLog = mutableListOf<AndroidTrack>()
 
     override suspend fun addTracksToPlaylist(playlistId: String, videoIds: List<String>) {
@@ -259,6 +388,10 @@ class FakeSonataEngineGateway : SonataEngineGateway {
         description: String?,
         privacy: String?,
     ) = Unit
+
+    override suspend fun deletePlaylist(playlistId: String) {
+        deletedPlaylistsLog.add(playlistId)
+    }
 
     override suspend fun uploadPlaylistCover(
         playlistId: String,
@@ -295,6 +428,13 @@ class FakeSonataEngineGateway : SonataEngineGateway {
 
     override suspend fun fetchLyrics(track: AndroidTrack): List<AndroidLyricLine> = try {
         lyricsHandler(track)
+    } catch (ce: CancellationException) {
+        cancelledLyricsCount.incrementAndGet()
+        throw ce
+    }
+
+    override suspend fun fetchAllLyrics(track: AndroidTrack): List<AndroidLyricsProviderResult> = try {
+        allLyricsHandler?.invoke(track) ?: emptyList()
     } catch (ce: CancellationException) {
         cancelledLyricsCount.incrementAndGet()
         throw ce
@@ -364,7 +504,10 @@ class FakeSonataEngineGateway : SonataEngineGateway {
 
     override suspend fun resolveMusicVideoCandidate(
         track: AndroidTrack,
-    ): AndroidMusicVideoCandidate? = musicVideoCandidateHandler(track)
+    ): AndroidMusicVideoCandidate? {
+        musicVideoProbeLog.add(track.id)
+        return musicVideoCandidateHandler(track)
+    }
 
     override suspend fun resolveMusicVideoStreams(
         videoId: String,

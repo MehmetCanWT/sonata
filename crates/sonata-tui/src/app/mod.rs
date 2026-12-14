@@ -4,11 +4,11 @@
 //! 2. **App Container**: `App` owns UI state, provider clients, cache database, the shared `PlaybackSessionHandle`, and client-local media tasks.
 //! 3. **Lifecycle & Events**: `App::new`, `start_background_init`, `handle_app_event`, `handle_session_event`, `tick_playback`, and `shutdown_playback_tasks` drive the TUI loop.
 
-pub mod library;
-pub mod playback;
-pub mod state;
+pub(crate) mod library;
+pub(crate) mod playback;
+pub(crate) mod state;
 
-pub use state::*;
+pub(crate) use state::*;
 
 use crate::theme::Theme;
 use crate::theme_tui::TuiTheme;
@@ -78,7 +78,7 @@ fn linux_resolver_profile(config: &AppConfig) -> ResolverProfile {
     }
 }
 
-pub struct App {
+pub(crate) struct App {
     pub config: AppConfig,
     pub themes: Vec<Theme>,
     pub base_theme: Theme,
@@ -252,16 +252,9 @@ impl Drop for App {
     }
 }
 
-pub struct TuiListenSession {
-    pub play_seq: u64,
-    pub track: Track,
-    pub started_at_unix: u64,
-    pub accumulated_secs: f64,
-    pub last_tick: Option<Instant>,
-    pub stats_recorded: bool,
-}
+pub(crate) use sonata_runtime::player::ActiveListenSession as TuiListenSession;
 
-pub async fn recv_connect_cmd(
+pub(crate) async fn recv_connect_cmd(
     rx: &mut Option<mpsc::Receiver<ConnectCommand>>,
 ) -> Option<ConnectCommand> {
     match rx {
@@ -270,7 +263,7 @@ pub async fn recv_connect_cmd(
     }
 }
 
-pub async fn recv_connect_pair_change(
+pub(crate) async fn recv_connect_pair_change(
     rx: &mut Option<watch::Receiver<Vec<PendingPairRequest>>>,
 ) -> Result<(), watch::error::RecvError> {
     match rx {
@@ -280,7 +273,7 @@ pub async fn recv_connect_pair_change(
 }
 
 impl App {
-    pub fn new(
+    pub(crate) fn new(
         config: AppConfig,
         picker: Picker,
         tx: mpsc::UnboundedSender<AppEvent>,
@@ -693,7 +686,7 @@ impl App {
     }
 
     /// Delivers all queued transport commands to [`PlaybackSession`] in strict FIFO order without dropping.
-    pub async fn flush_session_commands(&mut self) {
+    pub(crate) async fn flush_session_commands(&mut self) {
         while let Some(cmd) = self.pending_session_cmds.pop_front() {
             if self.session.send(cmd).await.is_err() {
                 self.pending_session_cmds.clear();
@@ -702,7 +695,7 @@ impl App {
         }
     }
 
-    pub fn start_background_init(&mut self) {
+    pub(crate) fn start_background_init(&mut self) {
         if self.media_cache_maintenance_handle.is_none() {
             self.media_cache_maintenance_handle = Some(start_media_cache_maintenance(
                 self.paths.clone(),
@@ -788,7 +781,7 @@ impl App {
         });
     }
 
-    pub fn handle_app_event(&mut self, ev: AppEvent) {
+    pub(crate) fn handle_app_event(&mut self, ev: AppEvent) {
         match ev {
             AppEvent::AuthReady {
                 cookies,
@@ -1725,7 +1718,7 @@ impl App {
         }
     }
 
-    pub fn save_config_async(&self) {
+    pub(crate) fn save_config_async(&self) {
         #[cfg(test)]
         {
             self.config_save_count.fetch_add(1, Ordering::Relaxed);
@@ -1745,7 +1738,7 @@ impl App {
         }
     }
 
-    pub fn persist_playback_session_async(&mut self) {
+    pub(crate) fn persist_playback_session_async(&mut self) {
         #[cfg(test)]
         if self.suppress_config_save {
             return;
@@ -1776,7 +1769,7 @@ impl App {
         }
     }
 
-    pub fn check_for_updates(&mut self) {
+    pub(crate) fn check_for_updates(&mut self) {
         if self
             .update_info
             .as_ref()
@@ -1846,7 +1839,7 @@ impl App {
         });
     }
 
-    pub fn cycle_language(&mut self, forward: bool) {
+    pub(crate) fn cycle_language(&mut self, forward: bool) {
         self.config.language = if forward {
             self.config.language.next()
         } else {
@@ -1874,13 +1867,13 @@ impl App {
         );
     }
 
-    pub fn is_lyrics_scrolling(&self) -> bool {
+    pub(crate) fn is_lyrics_scrolling(&self) -> bool {
         self.lyrics_scroll_init
             && ((self.lyrics_scroll_row - self.lyrics_scroll_target).abs() > 0.015
                 || self.lyrics_scroll_vel.abs() > 0.08)
     }
 
-    pub fn tick_playback(&mut self) -> bool {
+    pub(crate) fn tick_playback(&mut self) -> bool {
         if self.playback.paused
             || self.playback.loading_track
             || self.playback.current_track().is_none()
@@ -1911,7 +1904,7 @@ impl App {
         true
     }
 
-    pub async fn shutdown_playback_tasks(&mut self) {
+    pub(crate) async fn shutdown_playback_tasks(&mut self) {
         self.media_cache_maintenance_handle = None;
         self.finalize_listen_stats();
         if let Some(handle) = self.connect_handle.take() {
@@ -1952,7 +1945,7 @@ impl App {
         self.discord_rpc.shutdown().await;
     }
 
-    pub fn refresh_listening_stats(&mut self, window: StatsWindow) {
+    pub(crate) fn refresh_listening_stats(&mut self, window: StatsWindow) {
         self.stats_window = window;
         let Some(db) = self.stats_db.clone() else {
             self.stats_loading = false;
@@ -1966,7 +1959,7 @@ impl App {
         });
     }
 
-    pub fn save_lastfm_form(&mut self, form: &LastFmFormState) {
+    pub(crate) fn save_lastfm_form(&mut self, form: &LastFmFormState) {
         self.scrobble_config.lastfm.enabled = form.enabled;
         self.scrobble_config.lastfm.username = form.username.trim().to_string();
         self.scrobble_config.lastfm.api_key = form.api_key.trim().to_string();
@@ -1976,7 +1969,7 @@ impl App {
         self.persist_scrobble_config(s.lastfm_saved);
     }
 
-    pub fn save_listenbrainz_form(&mut self, form: &ListenBrainzFormState) {
+    pub(crate) fn save_listenbrainz_form(&mut self, form: &ListenBrainzFormState) {
         self.scrobble_config.listenbrainz.enabled = form.enabled;
         self.scrobble_config.listenbrainz.username = form.username.trim().to_string();
         self.scrobble_config.listenbrainz.token = form.token.trim().to_string();
@@ -1984,7 +1977,7 @@ impl App {
         self.persist_scrobble_config(s.listenbrainz_saved);
     }
 
-    pub fn toggle_lastfm_enabled(&mut self) {
+    pub(crate) fn toggle_lastfm_enabled(&mut self) {
         self.scrobble_config.lastfm.enabled = !self.scrobble_config.lastfm.enabled;
         let s = sonata_runtime::i18n::strings(self.config.language);
         let msg = format!(
@@ -1999,7 +1992,7 @@ impl App {
         self.persist_scrobble_config(&msg);
     }
 
-    pub fn toggle_listenbrainz_enabled(&mut self) {
+    pub(crate) fn toggle_listenbrainz_enabled(&mut self) {
         self.scrobble_config.listenbrainz.enabled = !self.scrobble_config.listenbrainz.enabled;
         let s = sonata_runtime::i18n::strings(self.config.language);
         let msg = format!(
@@ -2048,7 +2041,7 @@ impl App {
         });
     }
 
-    pub fn toggle_connect(&mut self) {
+    pub(crate) fn toggle_connect(&mut self) {
         self.config.connect_enabled = !self.config.connect_enabled;
         self.save_config_async();
         self.connect_sync_needed = true;
@@ -2064,7 +2057,7 @@ impl App {
         );
     }
 
-    pub fn set_connect_device_name(&mut self, name: &str) {
+    pub(crate) fn set_connect_device_name(&mut self, name: &str) {
         let trimmed = name.trim();
         self.config.connect_device_name = if trimmed.is_empty() {
             sonata_runtime::config::DEFAULT_CONNECT_DEVICE_NAME.to_string()
@@ -2086,7 +2079,7 @@ impl App {
         );
     }
 
-    pub fn regenerate_connect_pin(&mut self) {
+    pub(crate) fn regenerate_connect_pin(&mut self) {
         if let Some(ref handle) = self.connect_handle {
             self.connect_pin = Some(handle.regenerate_pin());
             let s = sonata_runtime::i18n::strings(self.config.language);
@@ -2094,7 +2087,7 @@ impl App {
         }
     }
 
-    pub fn unpair_connect_device(&mut self, device_id: &str) {
+    pub(crate) fn unpair_connect_device(&mut self, device_id: &str) {
         if let Some(ref handle) = self.connect_handle {
             let task = handle.unpair_device_task(device_id);
             let tx = self.tx.clone();
@@ -2105,7 +2098,7 @@ impl App {
         }
     }
 
-    pub fn approve_connect_pair(&mut self) {
+    pub(crate) fn approve_connect_pair(&mut self) {
         let Some(pending) = self.connect_pending_pair.clone() else {
             return;
         };
@@ -2119,7 +2112,7 @@ impl App {
         }
     }
 
-    pub fn reject_connect_pair(&mut self) {
+    pub(crate) fn reject_connect_pair(&mut self) {
         let Some(pending) = self.connect_pending_pair.clone() else {
             return;
         };
@@ -2132,7 +2125,7 @@ impl App {
         }
     }
 
-    pub fn refresh_connect_pair_state(&mut self) {
+    pub(crate) fn refresh_connect_pair_state(&mut self) {
         if let Some(ref mut rx) = self.connect_pair_rx {
             let pending = rx.borrow_and_update().clone();
             self.connect_pending_pair = pending.into_iter().next();
@@ -2142,7 +2135,7 @@ impl App {
         }
     }
 
-    pub async fn sync_connect_server(&mut self) {
+    pub(crate) async fn sync_connect_server(&mut self) {
         self.connect_sync_needed = false;
         if self.config.connect_enabled {
             if let Some(ref handle) = self.connect_handle {
@@ -2189,7 +2182,7 @@ impl App {
         }
     }
 
-    pub fn publish_connect_snapshot(&mut self) {
+    pub(crate) fn publish_connect_snapshot(&mut self) {
         let Some(ref handle) = self.connect_handle else {
             return;
         };
@@ -2201,7 +2194,7 @@ impl App {
         handle.update_state(snapshot);
     }
 
-    pub fn handle_connect_command(&mut self, cmd: ConnectCommand) {
+    pub(crate) fn handle_connect_command(&mut self, cmd: ConnectCommand) {
         match cmd {
             ConnectCommand::Play => {
                 self.enqueue_session_cmd(SessionCommand::SetPaused(false));

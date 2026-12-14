@@ -3,15 +3,17 @@
  *
  * Home layout follows the asymmetric gothic editorial showcase:
  * - Framed square hero pager with Serif title, uppercase type label & crimson Play circle
- * - Rose filigree divider
+ * - Hairline section divider
  * - 3-column Mixes / Stations triptych with subtle crimson frames
- * - Diamond filigree divider
+ * - Hairline section divider
  * - Recently Played vertical list + framed gallery shelves
  *
  * Explore integrates Radio & Mixes seamlessly via a top segmented bar.
  */
 package dev.sonata.android.ui.themes.crimson
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -73,7 +76,6 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.sonata.android.HomeShelfLayout
 import dev.sonata.android.PinnedCollectionEntry
-import dev.sonata.android.SignInBanner
 import dev.sonata.android.TrackScrollActivity
 import dev.sonata.android.VideoShelfCard
 import dev.sonata.android.classifyHomeShelfLayout
@@ -229,15 +231,6 @@ internal fun CrimsonHomeScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = effectivePadding,
             ) {
-                if (!authState.signedIn && !serversState.personalOnlyMode) {
-                    item(key = "crimson_signin", contentType = "signin") {
-                        SignInBanner(
-                            onSignIn = onSignIn,
-                            modifier = Modifier.padding(bottom = 12.dp),
-                        )
-                    }
-                }
-
                 // 1. Asymmetric Hero Pager (matching crimson-reliquary-home-v1.png)
                 if (heroItems.isNotEmpty() && !settings.hideTopPicks) {
                     item(key = "crimson_hero_pager", contentType = "hero_pager") {
@@ -532,7 +525,7 @@ internal fun CrimsonHomeScreen(
                                             onClick = { onOpenCard(dispatchCard, shelf.tracks) },
                                             onLongClick = { bounds ->
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                onCardLongClick(dispatchCard, "VIDEO", false, bounds)
+                                                onCardLongClick(dispatchCard, strings.videos.uppercase(), false, bounds)
                                             },
                                             squareThumbnails = settings.squareVideoThumbnails,
                                         )
@@ -678,11 +671,15 @@ private fun CrimsonAsymmetricHeroCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
+                        .size(48.dp)
                         .shadow(10.dp, CircleShape, clip = false, ambientColor = tokens.activeGlowColor, spotColor = tokens.activeGlowColor)
                         .clip(CircleShape)
                         .background(tokens.petalLavender)
-                        .clickable(onClick = onPlay),
+                        .border(0.75.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPlay()
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -694,17 +691,21 @@ private fun CrimsonAsymmetricHeroCard(
                 }
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
+                        .background(tokens.eclipseCard.copy(alpha = 0.72f))
                         .border(0.75.dp, tokens.cardStroke, CircleShape)
-                        .clickable { onLongClick(cardBounds.boundsInRoot()) },
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onLongClick(cardBounds.boundsInRoot())
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = SonataIcons.MoreVert,
                         contentDescription = strings.options,
                         tint = tokens.onSurfaceSecondary,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -795,13 +796,18 @@ private fun CrimsonQuickStationChip(
     onClick: () -> Unit,
 ) {
     val tokens = LocalLunariaColors.current
+    val haptics = LocalHapticFeedback.current
     Row(
         modifier = Modifier
+            .heightIn(min = 40.dp)
             .clip(CircleShape)
             .background(tokens.eclipseCard)
-            .border(0.75.dp, tokens.petalLavender.copy(alpha = 0.40f), CircleShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .border(0.75.dp, tokens.petalLavender.copy(alpha = 0.42f), CircleShape)
+            .clickable {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -840,6 +846,7 @@ internal fun CrimsonGalleryCard(
     Column(
         modifier = modifier
             .onGloballyPositioned { bounds.coordinates = it }
+            .clip(CrimsonCardShape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick?.let { cb ->
@@ -1135,6 +1142,7 @@ private fun CrimsonExploreTopBar(
 ) {
     val tokens = LocalLunariaColors.current
     val strings = LocalSonataStrings.current
+    val haptics = LocalHapticFeedback.current
     val segments = listOf(strings.exploreSegmentExplore, strings.exploreSegmentRadio)
     Row(
         modifier = modifier
@@ -1148,12 +1156,28 @@ private fun CrimsonExploreTopBar(
     ) {
         segments.forEachIndexed { idx, label ->
             val selected = idx == selectedSegment
+            val pillBg by animateColorAsState(
+                targetValue = if (selected) tokens.petalLavender else Color.Transparent,
+                animationSpec = tween(180),
+                label = "crimsonExploreSegBg",
+            )
+            val textColor by animateColorAsState(
+                targetValue = if (selected) Color.White else tokens.onSurfaceSecondary,
+                animationSpec = tween(180),
+                label = "crimsonExploreSegText",
+            )
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 38.dp)
                     .clip(CircleShape)
-                    .background(if (selected) tokens.petalLavender else Color.Transparent)
-                    .clickable { onSelectSegment(idx) }
+                    .background(pillBg)
+                    .clickable {
+                        if (!selected) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectSegment(idx)
+                        }
+                    }
                     .padding(vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1162,7 +1186,7 @@ private fun CrimsonExploreTopBar(
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     ),
-                    color = if (selected) Color.White else tokens.onSurfaceSecondary,
+                    color = textColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

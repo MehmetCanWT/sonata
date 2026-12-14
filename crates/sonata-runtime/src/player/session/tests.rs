@@ -1,26 +1,35 @@
 //! Deterministic unit tests for [`PlaybackSession`] audio quality, transport controls,
-//! sleep-timer fades, and crossfade ramps.
+//! sleep-timer fades, crossfade ramps, automix cueing, and queue/restore lifecycle.
 //!
-//! 1. **Test Doubles**: `RecordingDriver` and `StaticSource` isolate actor transitions without
-//!    spawning live `mpv` or `yt-dlp` subprocesses.
-//! 2. **Coverage**: verifies FLAC bitrate measurement, speed/silence/video-mode switching, sleep
-//!    timer fade/restore, and crossfade ramp + video-mode bypass behavior.
+//! 1. **Test Doubles & Harness**: `RecordingDriver`, `StaticSource`, `UpgradeableSource`, and
+//!    `SessionHarness` isolate actor transitions without spawning live `mpv` or `yt-dlp` subprocesses.
+//! 2. **Automix Fixtures**: Shared `make_automix_service`, `make_vocal_profile`, and
+//!    `make_test_analysis` builders feed deterministic beat/vocal maps into `AutomixService`.
+//! 3. **Coverage**: Exercises FLAC/VBR telemetry, speed/silence/video-mode switching, sleep-timer
+//!    fades, single- and dual-deck crossfade ramps, automix beat-sync/tempo-ramp/LoopMix,
+//!    equalizer/normalization/audio-device fallback, queue reorder/like sync, and cold restore.
 
 use super::{
     clamp_crossfade_secs, compute_crossfade_entry_volume, compute_crossfade_exit_volume,
     AudioPipelineTelemetry, PlaybackAudioDriver, PlaybackSession, PlaybackSessionConfig,
     PlaybackStreamSource, SessionCommand, SessionEvent, SessionPolicy,
 };
+use crate::automix::AutomixService;
+use crate::config::NormalizationMode;
 use crate::downloads::test_support::TempTestDir;
 use crate::player::mpv::{AudioOutputDevice, MpvAudioParams, MpvEvent};
+use sonata_core::automix::{TrackAnalysis, AUTOMIX_ANALYSIS_VERSION};
+use sonata_core::cache::CacheDb;
 use sonata_core::player::RepeatMode;
 use sonata_core::providers::hifi::ResolvedStream;
 use sonata_core::providers::{ProviderSource, Track};
 use std::future::Future;
+use std::ops::Range;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 
 #[derive(Debug, Clone, PartialEq)]
 enum TestDriverCall {
@@ -39,7 +48,7 @@ enum TestDriverCall {
         bands_db: [f32; 10],
         preamp_db: f32,
     },
-    NormalizationMode(crate::config::NormalizationMode),
+    NormalizationMode(NormalizationMode),
     AudioDevice(String),
     AudioExclusive(bool),
     RefreshAudioDevices,
@@ -81,6 +90,10 @@ impl RecordingDriver {
         }
     }
 
+    fn record(&self, call: TestDriverCall) {
+        self.calls.lock().expect("driver lock").push(call);
+    }
+
     fn calls(&self) -> Vec<TestDriverCall> {
         self.calls.lock().expect("driver lock").clone()
     }
@@ -88,116 +101,111 @@ impl RecordingDriver {
     fn clear_calls(&self) {
         self.calls.lock().expect("driver lock").clear();
     }
+
+    fn volumes(&self) -> Vec<u8> {
+        self.calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                TestDriverCall::Volume(v) => Some(v),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn outgoing_volumes(&self) -> Vec<u8> {
+        self.calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                TestDriverCall::OutgoingVolume(v) => Some(v),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn speeds(&self) -> Vec<f64> {
+        self.calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                TestDriverCall::Speed(s) => Some(s),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn active_speeds(&self) -> Vec<f64> {
+        self.calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                TestDriverCall::ActiveSpeed(s) => Some(s),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 impl PlaybackAudioDriver for RecordingDriver {
     fn load_stream(&self, stream: &ResolvedStream) {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::Load(stream.url.clone()));
+        self.record(TestDriverCall::Load(stream.url.clone()));
     }
 
     fn load_stream_at(&self, stream: &ResolvedStream, start_secs: f64) {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::LoadAt(stream.url.clone(), start_secs));
+        self.record(TestDriverCall::LoadAt(stream.url.clone(), start_secs));
     }
 
     fn stop(&self) {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::Stop);
+        self.record(TestDriverCall::Stop);
     }
 
     fn set_paused(&self, paused: bool) {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::Paused(paused));
+        self.record(TestDriverCall::Paused(paused));
     }
 
     fn seek_absolute(&self, secs: f64) {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::Seek(secs));
+        self.record(TestDriverCall::Seek(secs));
     }
 
     fn set_volume(&self, volume: u8) {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::Volume(volume));
+        self.record(TestDriverCall::Volume(volume));
     }
 
     fn set_speed(&self, speed: f64) {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::Speed(speed));
+        self.record(TestDriverCall::Speed(speed));
     }
 
     fn set_active_speed(&self, speed: f64) {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::ActiveSpeed(speed));
+        self.record(TestDriverCall::ActiveSpeed(speed));
     }
 
     fn set_skip_silence(&self, enabled: bool) {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::SkipSilence(enabled));
+        self.record(TestDriverCall::SkipSilence(enabled));
     }
 
     fn set_gapless(&self, enabled: bool) {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::Gapless(enabled));
+        self.record(TestDriverCall::Gapless(enabled));
     }
 
     fn set_equalizer(&self, enabled: bool, bands_db: [f32; 10], preamp_db: f32) {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::Equalizer {
-                enabled,
-                bands_db,
-                preamp_db,
-            });
+        self.record(TestDriverCall::Equalizer {
+            enabled,
+            bands_db,
+            preamp_db,
+        });
     }
 
-    fn set_normalization_mode(&self, mode: crate::config::NormalizationMode) {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::NormalizationMode(mode));
+    fn set_normalization_mode(&self, mode: NormalizationMode) {
+        self.record(TestDriverCall::NormalizationMode(mode));
     }
 
     fn set_audio_device(&self, device: &str) {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::AudioDevice(device.to_string()));
+        self.record(TestDriverCall::AudioDevice(device.to_string()));
     }
 
     fn set_audio_exclusive(&self, enabled: bool) {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::AudioExclusive(enabled));
+        self.record(TestDriverCall::AudioExclusive(enabled));
     }
 
     fn refresh_audio_devices(&self) {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::RefreshAudioDevices);
+        self.record(TestDriverCall::RefreshAudioDevices);
     }
 
     fn set_video_mode(
@@ -207,15 +215,12 @@ impl PlaybackAudioDriver for RecordingDriver {
         headers: Vec<(String, String)>,
         seek_secs: Option<f64>,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::VideoMode {
-                enabled,
-                url,
-                headers,
-                seek_secs,
-            });
+        self.record(TestDriverCall::VideoMode {
+            enabled,
+            url,
+            headers,
+            seek_secs,
+        });
         Box::pin(async { Ok(()) })
     }
 
@@ -226,18 +231,12 @@ impl PlaybackAudioDriver for RecordingDriver {
     fn prepare_secondary_deck(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::PrepareSecondaryDeck);
+        self.record(TestDriverCall::PrepareSecondaryDeck);
         Box::pin(async { Ok(()) })
     }
 
     fn teardown_secondary_deck(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::TeardownSecondaryDeck);
+        self.record(TestDriverCall::TeardownSecondaryDeck);
         Box::pin(async {})
     }
 
@@ -246,13 +245,10 @@ impl PlaybackAudioDriver for RecordingDriver {
         stream: &ResolvedStream,
         initial_volume: u8,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::StartOverlapNext {
-                url: stream.url.clone(),
-                initial_volume,
-            });
+        self.record(TestDriverCall::StartOverlapNext {
+            url: stream.url.clone(),
+            initial_volume,
+        });
         Box::pin(async { Ok(()) })
     }
 
@@ -262,15 +258,14 @@ impl PlaybackAudioDriver for RecordingDriver {
         initial_volume: u8,
         start_secs: f64,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
-        let mut calls = self.calls.lock().expect("driver lock");
         if start_secs.is_finite() && start_secs >= 0.05 {
-            calls.push(TestDriverCall::StartOverlapNextAt {
+            self.record(TestDriverCall::StartOverlapNextAt {
                 url: stream.url.clone(),
                 initial_volume,
                 start_secs,
             });
         } else {
-            calls.push(TestDriverCall::StartOverlapNext {
+            self.record(TestDriverCall::StartOverlapNext {
                 url: stream.url.clone(),
                 initial_volume,
             });
@@ -279,44 +274,55 @@ impl PlaybackAudioDriver for RecordingDriver {
     }
 
     fn set_outgoing_volume(&self, volume: u8) {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::OutgoingVolume(volume));
+        self.record(TestDriverCall::OutgoingVolume(volume));
     }
 
     fn set_outgoing_paused(&self, paused: bool) {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::OutgoingPaused(paused));
+        self.record(TestDriverCall::OutgoingPaused(paused));
     }
 
     fn set_outgoing_ab_loop(&self, start_secs: Option<f64>, end_secs: Option<f64>) {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::OutgoingAbLoop(start_secs, end_secs));
+        self.record(TestDriverCall::OutgoingAbLoop(start_secs, end_secs));
     }
 
     fn stop_outgoing(&self) {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::StopOutgoing);
+        self.record(TestDriverCall::StopOutgoing);
     }
 
     fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        self.calls
-            .lock()
-            .expect("driver lock")
-            .push(TestDriverCall::Shutdown);
+        self.record(TestDriverCall::Shutdown);
         Box::pin(async {})
     }
 }
 
 struct StaticSource {
     stream: ResolvedStream,
+}
+
+impl StaticSource {
+    fn new(url: impl Into<String>, badge: impl Into<String>) -> Arc<Self> {
+        Arc::new(Self {
+            stream: ResolvedStream {
+                url: url.into(),
+                badge: badge.into(),
+                headers: Vec::new(),
+            },
+        })
+    }
+
+    fn with_headers(
+        url: impl Into<String>,
+        badge: impl Into<String>,
+        headers: Vec<(String, String)>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            stream: ResolvedStream {
+                url: url.into(),
+                badge: badge.into(),
+                headers,
+            },
+        })
+    }
 }
 
 impl PlaybackStreamSource for StaticSource {
@@ -343,6 +349,107 @@ impl PlaybackStreamSource for StaticSource {
         _allow_hifi: bool,
     ) -> Pin<Box<dyn Future<Output = Option<ResolvedStream>> + Send>> {
         Box::pin(async { None })
+    }
+
+    fn precache_hifi_audio(
+        &self,
+        _track: Track,
+        _allow_hifi: bool,
+    ) -> Pin<Box<dyn Future<Output = Option<ResolvedStream>> + Send>> {
+        Box::pin(async { None })
+    }
+}
+
+struct UpgradeableSource {
+    base: ResolvedStream,
+    upgraded: ResolvedStream,
+    upgrade_calls: Arc<AtomicUsize>,
+    gate: Option<Arc<Notify>>,
+}
+
+impl UpgradeableSource {
+    fn new(
+        base_url: &str,
+        base_badge: &str,
+        upgraded_url: &str,
+        upgraded_badge: &str,
+    ) -> (Arc<Self>, Arc<AtomicUsize>) {
+        let upgrade_calls = Arc::new(AtomicUsize::new(0));
+        let src = Arc::new(Self {
+            base: ResolvedStream {
+                url: base_url.to_string(),
+                badge: base_badge.to_string(),
+                headers: Vec::new(),
+            },
+            upgraded: ResolvedStream {
+                url: upgraded_url.to_string(),
+                badge: upgraded_badge.to_string(),
+                headers: Vec::new(),
+            },
+            upgrade_calls: Arc::clone(&upgrade_calls),
+            gate: None,
+        });
+        (src, upgrade_calls)
+    }
+
+    fn gated(
+        base_url: &str,
+        base_badge: &str,
+        upgraded_url: &str,
+        upgraded_badge: &str,
+    ) -> (Arc<Self>, Arc<Notify>) {
+        let gate = Arc::new(Notify::new());
+        let src = Arc::new(Self {
+            base: ResolvedStream {
+                url: base_url.to_string(),
+                badge: base_badge.to_string(),
+                headers: Vec::new(),
+            },
+            upgraded: ResolvedStream {
+                url: upgraded_url.to_string(),
+                badge: upgraded_badge.to_string(),
+                headers: Vec::new(),
+            },
+            upgrade_calls: Arc::new(AtomicUsize::new(0)),
+            gate: Some(Arc::clone(&gate)),
+        });
+        (src, gate)
+    }
+}
+
+impl PlaybackStreamSource for UpgradeableSource {
+    fn resolve_fast(
+        &self,
+        _track: Track,
+    ) -> Pin<Box<dyn Future<Output = Result<ResolvedStream, String>> + Send>> {
+        let s = self.base.clone();
+        Box::pin(async move { Ok(s) })
+    }
+
+    fn resolve_recovery(
+        &self,
+        _track: Track,
+    ) -> Pin<Box<dyn Future<Output = Result<ResolvedStream, String>> + Send>> {
+        let s = self.base.clone();
+        Box::pin(async move { Ok(s) })
+    }
+
+    fn resolve_hifi_upgrade(
+        &self,
+        _track: Track,
+        _current: ResolvedStream,
+        _allow_hifi: bool,
+    ) -> Pin<Box<dyn Future<Output = Option<ResolvedStream>> + Send>> {
+        let calls = Arc::clone(&self.upgrade_calls);
+        let gate = self.gate.clone();
+        let u = self.upgraded.clone();
+        Box::pin(async move {
+            if let Some(g) = gate {
+                g.notified().await;
+            }
+            calls.fetch_add(1, Ordering::SeqCst);
+            Some(u)
+        })
     }
 
     fn precache_hifi_audio(
@@ -389,7 +496,7 @@ fn fast_test_config() -> PlaybackSessionConfig {
         initial_eq_enabled: false,
         initial_eq_bands_db: [0.0; 10],
         initial_eq_preamp_db: 0.0,
-        initial_normalization_mode: crate::config::NormalizationMode::Off,
+        initial_normalization_mode: NormalizationMode::Off,
         initial_audio_device: crate::config::DEFAULT_AUDIO_DEVICE.to_string(),
         initial_audio_exclusive: false,
         policy: SessionPolicy {
@@ -404,23 +511,181 @@ fn fast_test_config() -> PlaybackSessionConfig {
     }
 }
 
-async fn recv_event_matching<F>(
-    events: &mut mpsc::Receiver<SessionEvent>,
-    mut pred: F,
-) -> SessionEvent
-where
-    F: FnMut(&SessionEvent) -> bool,
-{
-    tokio::time::timeout(Duration::from_secs(4), async {
-        while let Some(ev) = events.recv().await {
-            if pred(&ev) {
-                return ev;
-            }
+fn make_automix_service(label: &str) -> (TempTestDir, AutomixService) {
+    let tmp = TempTestDir::new(label);
+    let db = CacheDb::open_at(&tmp.path().join("cache.db")).expect("open cache db");
+    let automix = AutomixService::new(tmp.path().join("models"), Some(db));
+    (tmp, automix)
+}
+
+fn make_vocal_profile(default_level: f32, ranges: &[(Range<usize>, f32)]) -> Vec<f32> {
+    let mut profile = vec![default_level; 180];
+    for (range, level) in ranges {
+        for v in &mut profile[range.clone()] {
+            *v = *level;
         }
-        panic!("session event channel closed before matching event arrived");
-    })
-    .await
-    .expect("timed out waiting for SessionEvent")
+    }
+    profile
+}
+
+fn make_test_analysis(
+    id: &str,
+    bpm: f64,
+    vocal_activity: Vec<f32>,
+    outro: Option<f64>,
+) -> TrackAnalysis {
+    let step = 60.0 / bpm;
+    let count = (180.0 / step).floor() as usize;
+    let mut beats = Vec::with_capacity(count);
+    let mut downbeats = Vec::new();
+    for i in 0..count {
+        let t = (i as f64) * step;
+        beats.push(t);
+        if i % 4 == 0 {
+            downbeats.push(t);
+        }
+    }
+    TrackAnalysis {
+        track_id: id.to_string(),
+        analysis_version: AUTOMIX_ANALYSIS_VERSION,
+        duration_secs: 180.0,
+        bpm: Some(bpm),
+        beats,
+        downbeats,
+        vocal_activity,
+        intro_end_secs: Some(16.0),
+        outro_start_secs: outro,
+        loudness_rms_db: -12.0,
+        analyzed_at: 1_700_000_000,
+    }
+}
+
+struct SessionHarness {
+    driver: Arc<RecordingDriver>,
+    mpv_tx: mpsc::Sender<MpvEvent>,
+    session: PlaybackSession,
+}
+
+impl SessionHarness {
+    fn spawn_with(
+        cfg: PlaybackSessionConfig,
+        driver: Arc<RecordingDriver>,
+        source: Arc<dyn PlaybackStreamSource>,
+        mpv_cap: usize,
+    ) -> Self {
+        let (mpv_tx, mpv_rx) = mpsc::channel(mpv_cap);
+        let session = PlaybackSession::spawn(
+            cfg,
+            Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
+            source,
+            mpv_rx,
+        );
+        Self {
+            driver,
+            mpv_tx,
+            session,
+        }
+    }
+
+    fn spawn_static(url: &str, badge: &str) -> Self {
+        Self::spawn_with(
+            fast_test_config(),
+            Arc::new(RecordingDriver::default()),
+            StaticSource::new(url, badge),
+            32,
+        )
+    }
+
+    fn spawn_dual_deck(cfg: PlaybackSessionConfig, url: &str, badge: &str) -> Self {
+        Self::spawn_with(
+            cfg,
+            Arc::new(RecordingDriver::dual_deck()),
+            StaticSource::new(url, badge),
+            64,
+        )
+    }
+
+    async fn send(&self, cmd: SessionCommand) {
+        self.session.handle.send(cmd).await.unwrap();
+    }
+
+    async fn send_mpv(&self, ev: MpvEvent) {
+        self.mpv_tx.send(ev).await.unwrap();
+    }
+
+    async fn play_queue(&self, tracks: Vec<Track>) {
+        self.send(SessionCommand::PlayQueue {
+            tracks,
+            start_index: 0,
+            push_history: false,
+        })
+        .await;
+    }
+
+    async fn recv_matching<F>(&mut self, mut pred: F) -> SessionEvent
+    where
+        F: FnMut(&SessionEvent) -> bool,
+    {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while let Some(ev) = self.session.events.recv().await {
+                if pred(&ev) {
+                    return ev;
+                }
+            }
+            panic!("session event channel closed before matching event arrived");
+        })
+        .await
+        .expect("timed out waiting for SessionEvent")
+    }
+
+    async fn wait_any_loaded(&mut self) -> SessionEvent {
+        self.recv_matching(|e| matches!(e, SessionEvent::StreamLoaded { .. }))
+            .await
+    }
+
+    async fn wait_loaded(&mut self, expected_id: &str) -> SessionEvent {
+        self.recv_matching(
+            |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == expected_id),
+        )
+        .await
+    }
+
+    async fn wait_paused(&mut self, expected: bool) {
+        self.recv_matching(
+            |e| matches!(e, SessionEvent::PausedChanged { paused, .. } if *paused == expected),
+        )
+        .await;
+    }
+
+    async fn wait_video_mode(&mut self, expected: bool) {
+        self.recv_matching(|e| {
+            matches!(
+                e,
+                SessionEvent::PlaybackOptionsChanged { video_mode, .. } if *video_mode == expected
+            )
+        })
+        .await;
+    }
+
+    async fn start_automix_queue(
+        &mut self,
+        crossfade_secs: u8,
+        tracks: Vec<Track>,
+        first_id: &str,
+        duration_secs: f64,
+    ) {
+        self.send(SessionCommand::SetCrossfade(crossfade_secs))
+            .await;
+        self.send(SessionCommand::SetAutomix(true)).await;
+        self.play_queue(tracks).await;
+        self.wait_loaded(first_id).await;
+        self.send_mpv(MpvEvent::PlaybackStarted).await;
+        self.send_mpv(MpvEvent::Duration(duration_secs)).await;
+    }
+
+    async fn shutdown(self) {
+        self.session.handle.shutdown().await;
+    }
 }
 
 #[tokio::test]
@@ -430,61 +695,31 @@ async fn emits_measured_audio_quality_for_live_and_local_flac_streams() {
     // 198_000 bytes over 1.8s -> 880 kbps exact
     std::fs::write(&flac_path, vec![0u8; 198_000]).expect("write test flac");
 
-    let driver = Arc::new(RecordingDriver::default());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: flac_path.to_string_lossy().into_owned(),
-            badge: "FLAC · Local".to_string(),
-            headers: Vec::new(),
-        },
-    });
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
-    let mut session = PlaybackSession::spawn(
-        fast_test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
-    );
+    let mut h = SessionHarness::spawn_static(&flac_path.to_string_lossy(), "FLAC · Local");
+    h.play_queue(vec![make_track("local-flac", 2)]).await;
+    h.wait_any_loaded().await;
 
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![make_track("local-flac", 2)],
-            start_index: 0,
-            push_history: false,
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.send_mpv(MpvEvent::Duration(1.8)).await;
+    h.send_mpv(MpvEvent::AudioCodec(Some("flac".to_string())))
+        .await;
+    h.send_mpv(MpvEvent::AudioParams(Some(MpvAudioParams {
+        sample_rate_hz: Some(44100),
+        bit_depth: Some(16),
+        format: Some("s16".to_string()),
+        channels: Some(2),
+    })))
+    .await;
+
+    let local_ev = h
+        .recv_matching(|e| {
+            matches!(
+                e,
+                SessionEvent::AudioQualityUpdated { badge, .. }
+                    if badge == "FLAC · 880 kbps · 16-bit/44.1kHz"
+            )
         })
-        .await
-        .expect("play queue");
-
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::StreamLoaded { .. })
-    })
-    .await;
-
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    mpv_tx.send(MpvEvent::Duration(1.8)).await.unwrap();
-    mpv_tx
-        .send(MpvEvent::AudioCodec(Some("flac".to_string())))
-        .await
-        .unwrap();
-    mpv_tx
-        .send(MpvEvent::AudioParams(Some(MpvAudioParams {
-            sample_rate_hz: Some(44100),
-            bit_depth: Some(16),
-            format: Some("s16".to_string()),
-            channels: Some(2),
-        })))
-        .await
-        .unwrap();
-
-    let local_ev = recv_event_matching(&mut session.events, |e| {
-        matches!(
-            e,
-            SessionEvent::AudioQualityUpdated { badge, .. }
-                if badge == "FLAC · 880 kbps · 16-bit/44.1kHz"
-        )
-    })
-    .await;
+        .await;
     assert!(matches!(
         local_ev,
         SessionEvent::AudioQualityUpdated {
@@ -496,21 +731,16 @@ async fn emits_measured_audio_quality_for_live_and_local_flac_streams() {
     ));
 
     // Live audio-bitrate overrides file-size calculation when present (e.g., 24-bit/96kHz stream)
-    mpv_tx
-        .send(MpvEvent::AudioBitrate(Some(2_450_000)))
-        .await
-        .unwrap();
-    mpv_tx
-        .send(MpvEvent::AudioParams(Some(MpvAudioParams {
-            sample_rate_hz: Some(96000),
-            bit_depth: Some(24),
-            format: Some("s24".to_string()),
-            channels: Some(2),
-        })))
-        .await
-        .unwrap();
+    h.send_mpv(MpvEvent::AudioBitrate(Some(2_450_000))).await;
+    h.send_mpv(MpvEvent::AudioParams(Some(MpvAudioParams {
+        sample_rate_hz: Some(96000),
+        bit_depth: Some(24),
+        format: Some("s24".to_string()),
+        channels: Some(2),
+    })))
+    .await;
 
-    recv_event_matching(&mut session.events, |e| {
+    h.recv_matching(|e| {
         matches!(
             e,
             SessionEvent::AudioQualityUpdated { badge, .. }
@@ -519,56 +749,27 @@ async fn emits_measured_audio_quality_for_live_and_local_flac_streams() {
     })
     .await;
 
-    session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn stabilizes_vbr_audio_bitrate_without_badge_flicker() {
-    let driver = Arc::new(RecordingDriver::default());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: "https://cdn.example.com/audio.m4a".to_string(),
-            badge: "AAC 320kbps · JioSaavn".to_string(),
-            headers: Vec::new(),
-        },
-    });
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
-    let mut session = PlaybackSession::spawn(
-        fast_test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
+    let mut h = SessionHarness::spawn_static(
+        "https://cdn.example.com/audio.m4a",
+        "AAC 320kbps · JioSaavn",
     );
+    h.play_queue(vec![make_track("vbr-1", 180)]).await;
+    h.wait_any_loaded().await;
 
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![make_track("vbr-1", 180)],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .expect("play queue");
-
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::StreamLoaded { .. })
-    })
-    .await;
-
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    mpv_tx
-        .send(MpvEvent::AudioCodec(Some("aac".to_string())))
-        .await
-        .unwrap();
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.send_mpv(MpvEvent::AudioCodec(Some("aac".to_string())))
+        .await;
 
     for bps in [321_000_u64, 314_000, 328_000, 309_000] {
-        mpv_tx
-            .send(MpvEvent::AudioBitrate(Some(bps)))
-            .await
-            .unwrap();
+        h.send_mpv(MpvEvent::AudioBitrate(Some(bps))).await;
     }
 
-    recv_event_matching(&mut session.events, |e| {
+    h.recv_matching(|e| {
         matches!(
             e,
             SessionEvent::AudioQualityUpdated { badge, bitrate_kbps: Some(320), .. }
@@ -579,57 +780,37 @@ async fn stabilizes_vbr_audio_bitrate_without_badge_flicker() {
 
     // Drain briefly to verify no 321/314/328/309 kbps jitter badges were emitted.
     while let Ok(Some(ev)) =
-        tokio::time::timeout(Duration::from_millis(60), session.events.recv()).await
+        tokio::time::timeout(Duration::from_millis(60), h.session.events.recv()).await
     {
         if let SessionEvent::AudioQualityUpdated { badge, .. } = ev {
             assert_eq!(badge, "AAC · 320 kbps");
         }
     }
 
-    session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn handles_speed_skip_silence_and_video_mode_switch() {
-    let driver = Arc::new(RecordingDriver::default());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: "https://example.com/audio.webm".to_string(),
-            badge: "OPUS 256kbps · Extreme".to_string(),
-            headers: vec![("User-Agent".to_string(), "SonataTest/1.0".to_string())],
-        },
-    });
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
-    let mut session = PlaybackSession::spawn(
+    let mut h = SessionHarness::spawn_with(
         fast_test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
+        Arc::new(RecordingDriver::default()),
+        StaticSource::with_headers(
+            "https://example.com/audio.webm",
+            "OPUS 256kbps · Extreme",
+            vec![("User-Agent".to_string(), "SonataTest/1.0".to_string())],
+        ),
+        32,
     );
 
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![make_track("vid-1", 180)],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::StreamLoaded { .. })
-    })
-    .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    mpv_tx.send(MpvEvent::Position(42.5)).await.unwrap();
+    h.play_queue(vec![make_track("vid-1", 180)]).await;
+    h.wait_any_loaded().await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.send_mpv(MpvEvent::Position(42.5)).await;
 
     // Speed clamping
-    session
-        .handle
-        .send(SessionCommand::SetPlaybackSpeed(4.0))
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
+    h.send(SessionCommand::SetPlaybackSpeed(4.0)).await;
+    h.recv_matching(|e| {
         matches!(
             e,
             SessionEvent::PlaybackOptionsChanged { playback_speed, .. }
@@ -639,12 +820,8 @@ async fn handles_speed_skip_silence_and_video_mode_switch() {
     .await;
 
     // Enable skip silence in audio mode
-    session
-        .handle
-        .send(SessionCommand::SetSkipSilence(true))
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
+    h.send(SessionCommand::SetSkipSilence(true)).await;
+    h.recv_matching(|e| {
         matches!(
             e,
             SessionEvent::PlaybackOptionsChanged {
@@ -657,20 +834,17 @@ async fn handles_speed_skip_silence_and_video_mode_switch() {
     .await;
 
     // Switch to video mode: skip_silence auto-disables and preserves headers & position
-    session
-        .handle
-        .send(SessionCommand::SetVideoMode {
-            enabled: true,
-            url: Some("https://example.com/video720.mp4".to_string()),
-            headers: vec![(
-                "Referer".to_string(),
-                "https://music.youtube.com/".to_string(),
-            )],
-            seek_secs: Some(42.5),
-        })
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
+    h.send(SessionCommand::SetVideoMode {
+        enabled: true,
+        url: Some("https://example.com/video720.mp4".to_string()),
+        headers: vec![(
+            "Referer".to_string(),
+            "https://music.youtube.com/".to_string(),
+        )],
+        seek_secs: Some(42.5),
+    })
+    .await;
+    h.recv_matching(|e| {
         matches!(
             e,
             SessionEvent::PlaybackOptionsChanged {
@@ -683,17 +857,14 @@ async fn handles_speed_skip_silence_and_video_mode_switch() {
     .await;
 
     // Exit video mode: skip_silence preference resumes
-    session
-        .handle
-        .send(SessionCommand::SetVideoMode {
-            enabled: false,
-            url: None,
-            headers: Vec::new(),
-            seek_secs: Some(50.0),
-        })
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
+    h.send(SessionCommand::SetVideoMode {
+        enabled: false,
+        url: None,
+        headers: Vec::new(),
+        seek_secs: Some(50.0),
+    })
+    .await;
+    h.recv_matching(|e| {
         matches!(
             e,
             SessionEvent::PlaybackOptionsChanged {
@@ -705,7 +876,7 @@ async fn handles_speed_skip_silence_and_video_mode_switch() {
     })
     .await;
 
-    let calls = driver.calls();
+    let calls = h.driver.calls();
     assert!(calls.contains(&TestDriverCall::Speed(2.0)));
     assert!(calls.contains(&TestDriverCall::SkipSilence(true)));
     assert!(calls.contains(&TestDriverCall::SkipSilence(false)));
@@ -721,54 +892,20 @@ async fn handles_speed_skip_silence_and_video_mode_switch() {
             && (*pos - 42.5).abs() < 1e-6
     )));
 
-    session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn sleep_timer_fades_volume_pauses_and_restores_volume() {
-    let driver = Arc::new(RecordingDriver::default());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: "https://example.com/audio.webm".to_string(),
-            badge: "AAC · 320 kbps".to_string(),
-            headers: Vec::new(),
-        },
-    });
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
-    let mut session = PlaybackSession::spawn(
-        fast_test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
-    );
-
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![make_track("sleep-1", 300)],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::StreamLoaded { .. })
-    })
-    .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    let mut h = SessionHarness::spawn_static("https://example.com/audio.webm", "AAC · 320 kbps");
+    h.play_queue(vec![make_track("sleep-1", 300)]).await;
+    h.wait_any_loaded().await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
 
     // 1-second sleep timer enters fade immediately (min(5s, 1s) = 1s fade) and pauses + restores 80
-    session
-        .handle
-        .send(SessionCommand::SetSleepTimer(Some(1)))
-        .await
-        .unwrap();
-
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::PausedChanged { paused: true, .. })
-    })
-    .await;
-    recv_event_matching(&mut session.events, |e| {
+    h.send(SessionCommand::SetSleepTimer(Some(1))).await;
+    h.wait_paused(true).await;
+    h.recv_matching(|e| {
         matches!(
             e,
             SessionEvent::PlaybackOptionsChanged {
@@ -779,14 +916,7 @@ async fn sleep_timer_fades_volume_pauses_and_restores_volume() {
     })
     .await;
 
-    let volumes: Vec<u8> = driver
-        .calls()
-        .into_iter()
-        .filter_map(|c| match c {
-            TestDriverCall::Volume(v) => Some(v),
-            _ => None,
-        })
-        .collect();
+    let volumes = h.driver.volumes();
     assert!(
         volumes.iter().any(|&v| v < 80),
         "expected smooth fade volumes below 80, got {volumes:?}"
@@ -797,7 +927,7 @@ async fn sleep_timer_fades_volume_pauses_and_restores_volume() {
         "expected volume restored to 80 after pause, got {volumes:?}"
     );
 
-    session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
@@ -810,373 +940,166 @@ async fn handles_gapless_and_crossfade_ramp_bypassed_in_video_mode() {
     assert_eq!(compute_crossfade_entry_volume(80, 1.0, 4.0), 20);
     assert_eq!(compute_crossfade_entry_volume(80, 4.0, 4.0), 80);
 
-    let driver = Arc::new(RecordingDriver::default());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: "https://example.com/audio.webm".to_string(),
-            badge: "OPUS 256kbps".to_string(),
-            headers: Vec::new(),
-        },
-    });
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
-    let mut session = PlaybackSession::spawn(
-        fast_test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
-    );
+    let mut h = SessionHarness::spawn_static("https://example.com/audio.webm", "OPUS 256kbps");
 
-    session
-        .handle
-        .send(SessionCommand::SetGapless(false))
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::SetCrossfade(15))
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![
-                make_track_with_album("cf-1", "Album A", 20),
-                make_track_with_album("cf-2", "Album B", 20),
-            ],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::StreamLoaded { .. })
-    })
+    h.send(SessionCommand::SetGapless(false)).await;
+    h.send(SessionCommand::SetCrossfade(15)).await;
+    h.play_queue(vec![
+        make_track_with_album("cf-1", "Album A", 20),
+        make_track_with_album("cf-2", "Album B", 20),
+    ])
     .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    mpv_tx.send(MpvEvent::Duration(20.0)).await.unwrap();
+    h.wait_any_loaded().await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.send_mpv(MpvEvent::Duration(20.0)).await;
 
     // Advance into the final 8s (capped at 40% of 20s = 8s) so exit ramp lowers volume below 80.
-    mpv_tx.send(MpvEvent::Position(16.0)).await.unwrap();
+    h.send_mpv(MpvEvent::Position(16.0)).await;
     tokio::time::sleep(Duration::from_millis(120)).await;
 
-    let exit_vols: Vec<u8> = driver
-        .calls()
-        .into_iter()
-        .filter_map(|c| match c {
-            TestDriverCall::Volume(v) => Some(v),
-            _ => None,
-        })
-        .collect();
+    let exit_vols = h.driver.volumes();
     assert!(
         exit_vols.iter().any(|&v| v < 80),
         "expected crossfade exit volume ramp below 80, got {exit_vols:?}"
     );
 
     // Video mode automatically bypasses crossfade and restores configured volume 80.
-    session
-        .handle
-        .send(SessionCommand::SetVideoMode {
-            enabled: true,
-            url: Some("https://example.com/vid.mp4".to_string()),
-            headers: Vec::new(),
-            seek_secs: Some(16.0),
-        })
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(
-            e,
-            SessionEvent::PlaybackOptionsChanged {
-                video_mode: true,
-                ..
-            }
-        )
+    h.send(SessionCommand::SetVideoMode {
+        enabled: true,
+        url: Some("https://example.com/vid.mp4".to_string()),
+        headers: Vec::new(),
+        seek_secs: Some(16.0),
     })
     .await;
-
-    let after_video_vols: Vec<u8> = driver
-        .calls()
-        .into_iter()
-        .filter_map(|c| match c {
-            TestDriverCall::Volume(v) => Some(v),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(after_video_vols.last().copied(), Some(80));
+    h.wait_video_mode(true).await;
+    assert_eq!(h.driver.volumes().last().copied(), Some(80));
 
     // Exit video mode and trigger natural track end -> next track fades in from 0.
-    session
-        .handle
-        .send(SessionCommand::SetVideoMode {
-            enabled: false,
-            url: None,
-            headers: Vec::new(),
-            seek_secs: Some(18.0),
-        })
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(
-            e,
-            SessionEvent::PlaybackOptionsChanged {
-                video_mode: false,
-                ..
-            }
-        )
+    h.send(SessionCommand::SetVideoMode {
+        enabled: false,
+        url: None,
+        headers: Vec::new(),
+        seek_secs: Some(18.0),
     })
     .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    mpv_tx.send(MpvEvent::Position(18.5)).await.unwrap();
+    h.wait_video_mode(false).await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.send_mpv(MpvEvent::Position(18.5)).await;
     tokio::time::sleep(Duration::from_millis(90)).await;
-    mpv_tx.send(MpvEvent::TrackEnded).await.unwrap();
-    recv_event_matching(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "cf-2"),
-    )
-    .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    h.send_mpv(MpvEvent::TrackEnded).await;
+    h.wait_loaded("cf-2").await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
     tokio::time::sleep(Duration::from_millis(120)).await;
 
-    let calls = driver.calls();
+    let calls = h.driver.calls();
     assert!(calls.contains(&TestDriverCall::Gapless(false)));
     assert!(
         calls.contains(&TestDriverCall::Volume(0)),
         "expected entry fade-in starting from 0, got {calls:?}"
     );
 
-    session.handle.shutdown().await;
-}
-
-struct UpgradeableSource {
-    base: ResolvedStream,
-    upgraded: ResolvedStream,
-    upgrade_calls: Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl PlaybackStreamSource for UpgradeableSource {
-    fn resolve_fast(
-        &self,
-        _track: Track,
-    ) -> Pin<Box<dyn Future<Output = Result<ResolvedStream, String>> + Send>> {
-        let s = self.base.clone();
-        Box::pin(async move { Ok(s) })
-    }
-
-    fn resolve_recovery(
-        &self,
-        _track: Track,
-    ) -> Pin<Box<dyn Future<Output = Result<ResolvedStream, String>> + Send>> {
-        let s = self.base.clone();
-        Box::pin(async move { Ok(s) })
-    }
-
-    fn resolve_hifi_upgrade(
-        &self,
-        _track: Track,
-        _current: ResolvedStream,
-        _allow_hifi: bool,
-    ) -> Pin<Box<dyn Future<Output = Option<ResolvedStream>> + Send>> {
-        let calls = Arc::clone(&self.upgrade_calls);
-        let u = self.upgraded.clone();
-        Box::pin(async move {
-            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Some(u)
-        })
-    }
-
-    fn precache_hifi_audio(
-        &self,
-        _track: Track,
-        _allow_hifi: bool,
-    ) -> Pin<Box<dyn Future<Output = Option<ResolvedStream>> + Send>> {
-        Box::pin(async { None })
-    }
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn video_mode_blocks_hifi_upgrade_tracks_video_errors_and_preserves_paused_state() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    let driver = Arc::new(RecordingDriver::default());
-    let upgrade_calls = Arc::new(AtomicUsize::new(0));
-    let source = Arc::new(UpgradeableSource {
-        base: ResolvedStream {
-            url: "https://example.com/audio-base.webm".to_string(),
-            badge: "OPUS 128kbps".to_string(),
-            headers: Vec::new(),
-        },
-        upgraded: ResolvedStream {
-            url: "https://example.com/audio-hifi.flac".to_string(),
-            badge: "FLAC · 900 kbps".to_string(),
-            headers: Vec::new(),
-        },
-        upgrade_calls: Arc::clone(&upgrade_calls),
-    });
+    let (source, upgrade_calls) = UpgradeableSource::new(
+        "https://example.com/audio-base.webm",
+        "OPUS 128kbps",
+        "https://example.com/audio-hifi.flac",
+        "FLAC · 900 kbps",
+    );
     let mut cfg = fast_test_config();
     cfg.policy.hifi_substitution = true;
     cfg.initial_gapless = false;
     cfg.initial_muted = true;
 
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
-    let mut session = PlaybackSession::spawn(
-        cfg,
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
-    );
+    let mut h = SessionHarness::spawn_with(cfg, Arc::new(RecordingDriver::default()), source, 32);
 
     // Initial gapless and muted flags are pushed to driver on startup.
     tokio::time::sleep(Duration::from_millis(30)).await;
-    let startup_calls = driver.calls();
+    let startup_calls = h.driver.calls();
     assert!(startup_calls.contains(&TestDriverCall::Gapless(false)));
     assert!(startup_calls.contains(&TestDriverCall::Volume(0)));
 
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![make_track("v-err-1", 180)],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::StreamLoaded { .. })
-    })
-    .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::PlaybackStarted { .. })
-    })
-    .await;
+    h.play_queue(vec![make_track("v-err-1", 180)]).await;
+    h.wait_any_loaded().await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.recv_matching(|e| matches!(e, SessionEvent::PlaybackStarted { .. }))
+        .await;
 
     // Pause before switching to video mode; transient PlaybackStarted/Paused(false) must keep paused.
-    session
-        .handle
-        .send(SessionCommand::SetPaused(true))
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::PausedChanged { paused: true, .. })
-    })
-    .await;
+    h.send(SessionCommand::SetPaused(true)).await;
+    h.wait_paused(true).await;
 
     let upgrades_before_video = upgrade_calls.load(Ordering::SeqCst);
-    session
-        .handle
-        .send(SessionCommand::SetVideoMode {
-            enabled: true,
-            url: Some("https://example.com/video720.mp4".to_string()),
-            headers: Vec::new(),
-            seek_secs: Some(15.0),
-        })
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(
-            e,
-            SessionEvent::PlaybackOptionsChanged {
-                video_mode: true,
-                ..
-            }
-        )
+    h.send(SessionCommand::SetVideoMode {
+        enabled: true,
+        url: Some("https://example.com/video720.mp4".to_string()),
+        headers: Vec::new(),
+        seek_secs: Some(15.0),
     })
     .await;
+    h.wait_video_mode(true).await;
 
-    mpv_tx.send(MpvEvent::Paused(false)).await.unwrap();
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    h.send_mpv(MpvEvent::Paused(false)).await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
     tokio::time::sleep(Duration::from_millis(40)).await;
-    assert!(session.handle.progress().paused);
+    assert!(h.session.handle.progress().paused);
 
     // Triggering policy update while in video mode must NOT fire Hi-Fi audio upgrade.
-    session
-        .handle
-        .send(SessionCommand::UpdatePolicy {
-            policy: SessionPolicy {
-                hifi_substitution: true,
-                jiosaavn_enabled: false,
-                cache_enabled: true,
-            },
-            trigger_upgrade: true,
-        })
-        .await
-        .unwrap();
+    h.send(SessionCommand::UpdatePolicy {
+        policy: SessionPolicy {
+            hifi_substitution: true,
+            jiosaavn_enabled: false,
+            cache_enabled: true,
+        },
+        trigger_upgrade: true,
+    })
+    .await;
     tokio::time::sleep(Duration::from_millis(40)).await;
     assert_eq!(upgrade_calls.load(Ordering::SeqCst), upgrades_before_video);
 
     // Video stream PlaybackError must NOT be dropped as stale.
     tokio::time::sleep(Duration::from_millis(60)).await;
-    mpv_tx
-        .send(MpvEvent::PlaybackError {
-            error: "video 403".to_string(),
-            file: Some("https://example.com/video720.mp4".to_string()),
-        })
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::RecoveryStarted { .. })
+    h.send_mpv(MpvEvent::PlaybackError {
+        error: "video 403".to_string(),
+        file: Some("https://example.com/video720.mp4".to_string()),
     })
     .await;
+    h.recv_matching(|e| matches!(e, SessionEvent::RecoveryStarted { .. }))
+        .await;
 
-    session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn stream_upgrade_preserves_paused_state_and_non_recoverable_eof_unfreezes() {
-    let driver = Arc::new(RecordingDriver::default());
-    let source = Arc::new(UpgradeableSource {
-        base: ResolvedStream {
-            url: "/tmp/local_unknown_dur.mp3".to_string(),
-            badge: "MP3 · Local".to_string(),
-            headers: Vec::new(),
-        },
-        upgraded: ResolvedStream {
-            url: "https://example.com/upgraded.flac".to_string(),
-            badge: "FLAC · 900 kbps".to_string(),
-            headers: Vec::new(),
-        },
-        upgrade_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-    });
+    let (source, _) = UpgradeableSource::new(
+        "/tmp/local_unknown_dur.mp3",
+        "MP3 · Local",
+        "https://example.com/upgraded.flac",
+        "FLAC · 900 kbps",
+    );
     let mut cfg = fast_test_config();
     cfg.policy.hifi_substitution = true;
-
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
-    let mut session = PlaybackSession::spawn(
-        cfg,
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
-    );
+    let mut h = SessionHarness::spawn_with(cfg, Arc::new(RecordingDriver::default()), source, 32);
 
     let mut t1 = make_track("eof-1", 0);
     t1.duration_secs = None;
     let t2 = make_track("eof-2", 120);
 
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![t1, t2],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    recv_event_matching(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "eof-1"),
-    )
-    .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::StreamUpgraded { .. })
-    })
-    .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    h.play_queue(vec![t1, t2]).await;
+    h.wait_loaded("eof-1").await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.recv_matching(|e| matches!(e, SessionEvent::StreamUpgraded { .. }))
+        .await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
 
     // Wait past stale_error_grace, then emit TrackEnded with duration_secs == 0.0 -> must advance to eof-2.
     tokio::time::sleep(Duration::from_millis(70)).await;
-    mpv_tx.send(MpvEvent::TrackEnded).await.unwrap();
-    recv_event_matching(&mut session.events, |e| {
+    h.send_mpv(MpvEvent::TrackEnded).await;
+    h.recv_matching(|e| {
         matches!(
             e,
             SessionEvent::TrackEnded {
@@ -1187,263 +1110,95 @@ async fn stream_upgrade_preserves_paused_state_and_non_recoverable_eof_unfreezes
         )
     })
     .await;
-    recv_event_matching(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "eof-2"),
-    )
-    .await;
+    h.wait_loaded("eof-2").await;
+    h.shutdown().await;
 
     // Also verify paused state survives StreamUpgrade when paused while upgrade is in flight.
-    struct GatedUpgradeSource {
-        base: ResolvedStream,
-        upgraded: ResolvedStream,
-        gate: Arc<tokio::sync::Notify>,
-    }
-    impl PlaybackStreamSource for GatedUpgradeSource {
-        fn resolve_fast(
-            &self,
-            _track: Track,
-        ) -> Pin<Box<dyn Future<Output = Result<ResolvedStream, String>> + Send>> {
-            let s = self.base.clone();
-            Box::pin(async move { Ok(s) })
-        }
-        fn resolve_recovery(
-            &self,
-            _track: Track,
-        ) -> Pin<Box<dyn Future<Output = Result<ResolvedStream, String>> + Send>> {
-            let s = self.base.clone();
-            Box::pin(async move { Ok(s) })
-        }
-        fn resolve_hifi_upgrade(
-            &self,
-            _track: Track,
-            _current: ResolvedStream,
-            _allow_hifi: bool,
-        ) -> Pin<Box<dyn Future<Output = Option<ResolvedStream>> + Send>> {
-            let gate = Arc::clone(&self.gate);
-            let u = self.upgraded.clone();
-            Box::pin(async move {
-                gate.notified().await;
-                Some(u)
-            })
-        }
-        fn precache_hifi_audio(
-            &self,
-            _track: Track,
-            _allow_hifi: bool,
-        ) -> Pin<Box<dyn Future<Output = Option<ResolvedStream>> + Send>> {
-            Box::pin(async { None })
-        }
-    }
-
-    session.handle.shutdown().await;
-
-    let gate = Arc::new(tokio::sync::Notify::new());
-    let gated_driver = Arc::new(RecordingDriver::default());
-    let gated_source = Arc::new(GatedUpgradeSource {
-        base: ResolvedStream {
-            url: "https://example.com/base.webm".to_string(),
-            badge: "OPUS 128kbps".to_string(),
-            headers: Vec::new(),
-        },
-        upgraded: ResolvedStream {
-            url: "https://example.com/hifi.flac".to_string(),
-            badge: "FLAC · 900 kbps".to_string(),
-            headers: Vec::new(),
-        },
-        gate: Arc::clone(&gate),
-    });
+    let (gated_source, gate) = UpgradeableSource::gated(
+        "https://example.com/base.webm",
+        "OPUS 128kbps",
+        "https://example.com/hifi.flac",
+        "FLAC · 900 kbps",
+    );
     let mut gated_cfg = fast_test_config();
     gated_cfg.policy.hifi_substitution = true;
-    let (mpv_tx2, mpv_rx2) = mpsc::channel(32);
-    let mut gated_session = PlaybackSession::spawn(
+    let mut gated = SessionHarness::spawn_with(
         gated_cfg,
-        Arc::clone(&gated_driver) as Arc<dyn PlaybackAudioDriver>,
+        Arc::new(RecordingDriver::default()),
         gated_source,
-        mpv_rx2,
+        32,
     );
-    gated_session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![make_track("upg-pause-1", 180)],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    recv_event_matching(&mut gated_session.events, |e| {
-        matches!(e, SessionEvent::StreamLoaded { .. })
-    })
-    .await;
-    mpv_tx2.send(MpvEvent::PlaybackStarted).await.unwrap();
-    recv_event_matching(&mut gated_session.events, |e| {
-        matches!(e, SessionEvent::UpgradeStarted { .. })
-    })
-    .await;
+    gated.play_queue(vec![make_track("upg-pause-1", 180)]).await;
+    gated.wait_any_loaded().await;
+    gated.send_mpv(MpvEvent::PlaybackStarted).await;
+    gated
+        .recv_matching(|e| matches!(e, SessionEvent::UpgradeStarted { .. }))
+        .await;
 
     // Pause before the upgrade completes, then release the upgrade.
-    gated_session
-        .handle
-        .send(SessionCommand::SetPaused(true))
-        .await
-        .unwrap();
-    recv_event_matching(&mut gated_session.events, |e| {
-        matches!(e, SessionEvent::PausedChanged { paused: true, .. })
-    })
-    .await;
+    gated.send(SessionCommand::SetPaused(true)).await;
+    gated.wait_paused(true).await;
     gate.notify_one();
-    recv_event_matching(&mut gated_session.events, |e| {
-        matches!(e, SessionEvent::StreamUpgraded { .. })
-    })
-    .await;
-    mpv_tx2.send(MpvEvent::Paused(false)).await.unwrap();
-    mpv_tx2.send(MpvEvent::PlaybackStarted).await.unwrap();
+    gated
+        .recv_matching(|e| matches!(e, SessionEvent::StreamUpgraded { .. }))
+        .await;
+    gated.send_mpv(MpvEvent::Paused(false)).await;
+    gated.send_mpv(MpvEvent::PlaybackStarted).await;
     tokio::time::sleep(Duration::from_millis(40)).await;
-    assert!(gated_session.handle.progress().paused);
+    assert!(gated.session.handle.progress().paused);
 
-    gated_session.handle.shutdown().await;
+    gated.shutdown().await;
 }
 
 #[tokio::test]
 async fn crossfade_exit_restores_volume_on_backward_seek_and_next_track_removal() {
-    let driver = Arc::new(RecordingDriver::default());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: "https://example.com/audio.webm".to_string(),
-            badge: "OPUS 256kbps".to_string(),
-            headers: Vec::new(),
-        },
-    });
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
-    let mut session = PlaybackSession::spawn(
-        fast_test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
-    );
+    let mut h = SessionHarness::spawn_static("https://example.com/audio.webm", "OPUS 256kbps");
 
-    session
-        .handle
-        .send(SessionCommand::SetCrossfade(8))
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![
-                make_track_with_album("cf-seek-1", "Album A", 20),
-                make_track_with_album("cf-seek-2", "Album B", 20),
-            ],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::StreamLoaded { .. })
-    })
+    h.send(SessionCommand::SetCrossfade(8)).await;
+    h.play_queue(vec![
+        make_track_with_album("cf-seek-1", "Album A", 20),
+        make_track_with_album("cf-seek-2", "Album B", 20),
+    ])
     .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    mpv_tx.send(MpvEvent::Duration(20.0)).await.unwrap();
+    h.wait_any_loaded().await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.send_mpv(MpvEvent::Duration(20.0)).await;
 
     // Enter fade window (final 8s).
-    mpv_tx.send(MpvEvent::Position(16.0)).await.unwrap();
+    h.send_mpv(MpvEvent::Position(16.0)).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let last_vol = driver
-        .calls()
-        .into_iter()
-        .filter_map(|c| match c {
-            TestDriverCall::Volume(v) => Some(v),
-            _ => None,
-        })
-        .next_back()
-        .unwrap();
+    let last_vol = h.driver.volumes().into_iter().next_back().unwrap();
     assert!(last_vol < 80, "expected attenuated volume, got {last_vol}");
 
     // Seek backward out of fade window -> volume immediately restores to 80.
-    session
-        .handle
-        .send(SessionCommand::SeekAbsolute(4.0))
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::Seeked { .. })
-    })
-    .await;
-    let vol_after_seek = driver
-        .calls()
-        .into_iter()
-        .filter_map(|c| match c {
-            TestDriverCall::Volume(v) => Some(v),
-            _ => None,
-        })
-        .next_back();
-    assert_eq!(vol_after_seek, Some(80));
+    h.send(SessionCommand::SeekAbsolute(4.0)).await;
+    h.recv_matching(|e| matches!(e, SessionEvent::Seeked { .. }))
+        .await;
+    assert_eq!(h.driver.volumes().into_iter().next_back(), Some(80));
 
     // Re-enter fade window, then remove next track -> volume restores to 80.
-    mpv_tx.send(MpvEvent::Position(16.0)).await.unwrap();
+    h.send_mpv(MpvEvent::Position(16.0)).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    session
-        .handle
-        .send(SessionCommand::RemoveFromQueue(1))
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::QueueChanged { .. })
-    })
-    .await;
-    let vol_after_remove = driver
-        .calls()
-        .into_iter()
-        .filter_map(|c| match c {
-            TestDriverCall::Volume(v) => Some(v),
-            _ => None,
-        })
-        .next_back();
-    assert_eq!(vol_after_remove, Some(80));
+    h.send(SessionCommand::RemoveFromQueue(1)).await;
+    h.recv_matching(|e| matches!(e, SessionEvent::QueueChanged { .. }))
+        .await;
+    assert_eq!(h.driver.volumes().into_iter().next_back(), Some(80));
 
-    session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn full_event_channel_does_not_stall_session_actor() {
-    let driver = Arc::new(RecordingDriver::default());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: "https://example.com/audio.webm".to_string(),
-            badge: "OPUS 256kbps".to_string(),
-            headers: Vec::new(),
-        },
-    });
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
-    let session = PlaybackSession::spawn(
-        fast_test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
-    );
-
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![make_track("stall-1", 300)],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    let h = SessionHarness::spawn_static("https://example.com/audio.webm", "OPUS 256kbps");
+    h.play_queue(vec![make_track("stall-1", 300)]).await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
 
     // Intentionally never drain `session.events` while overflowing SESSION_EVENT_CAPACITY (128).
     for i in 0..160u32 {
-        session
-            .handle
-            .send(SessionCommand::SeekAbsolute(f64::from(i)))
-            .await
-            .unwrap();
+        h.send(SessionCommand::SeekAbsolute(f64::from(i))).await;
     }
 
-    let report = tokio::time::timeout(Duration::from_secs(2), session.handle.shutdown())
+    let report = tokio::time::timeout(Duration::from_secs(2), h.session.handle.shutdown())
         .await
         .expect("session actor must shut down without stalling on full event channel");
     assert!(report.tasks_joined_cleanly);
@@ -1451,31 +1206,20 @@ async fn full_event_channel_does_not_stall_session_actor() {
 
 #[tokio::test]
 async fn pushes_initial_and_updated_equalizer_and_normalization_to_driver() {
-    use crate::config::NormalizationMode;
-
-    let driver = Arc::new(RecordingDriver::default());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: "https://example.com/audio.webm".to_string(),
-            badge: "OPUS 256kbps".to_string(),
-            headers: Vec::new(),
-        },
-    });
     let mut cfg = fast_test_config();
     cfg.initial_eq_enabled = true;
     cfg.initial_eq_bands_db = [15.0, 2.5, 0.0, -20.0, f32::NAN, 1.0, 0.0, -1.5, 0.0, 2.0];
     cfg.initial_normalization_mode = NormalizationMode::ReplayGainTrack;
 
-    let (_mpv_tx, mpv_rx) = mpsc::channel(16);
-    let session = PlaybackSession::spawn(
+    let h = SessionHarness::spawn_with(
         cfg,
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
+        Arc::new(RecordingDriver::default()),
+        StaticSource::new("https://example.com/audio.webm", "OPUS 256kbps"),
+        16,
     );
 
     tokio::time::sleep(Duration::from_millis(30)).await;
-    let startup_calls = driver.calls();
+    let startup_calls = h.driver.calls();
     assert!(startup_calls.contains(&TestDriverCall::Equalizer {
         enabled: true,
         bands_db: [12.0, 2.5, 0.0, -12.0, 0.0, 1.0, 0.0, -1.5, 0.0, 2.0],
@@ -1485,23 +1229,18 @@ async fn pushes_initial_and_updated_equalizer_and_normalization_to_driver() {
         NormalizationMode::ReplayGainTrack
     )));
 
-    session
-        .handle
-        .send(SessionCommand::SetEqualizer {
-            enabled: true,
-            bands_db: [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
-        })
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::SetNormalizationMode(
-            NormalizationMode::Dynamic,
-        ))
-        .await
-        .unwrap();
+    h.send(SessionCommand::SetEqualizer {
+        enabled: true,
+        bands_db: [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
+    })
+    .await;
+    h.send(SessionCommand::SetNormalizationMode(
+        NormalizationMode::Dynamic,
+    ))
+    .await;
 
-    session.handle.shutdown().await;
+    let driver = Arc::clone(&h.driver);
+    h.shutdown().await;
 
     let calls = driver.calls();
     assert!(calls.contains(&TestDriverCall::Equalizer {
@@ -1520,28 +1259,19 @@ async fn tracks_audio_devices_fallback_exclusive_and_pipeline_telemetry() {
     let cached_path = dir.path().join("track-1.v3.audio");
     std::fs::write(&cached_path, vec![0u8; 32_768]).expect("write cached audio");
 
-    let driver = Arc::new(RecordingDriver::default());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: cached_path.to_string_lossy().into_owned(),
-            badge: "FLAC · Cached".to_string(),
-            headers: Vec::new(),
-        },
-    });
     let mut cfg = fast_test_config();
     cfg.initial_audio_device = "alsa/hw:CARD=USB_DAC,DEV=0".to_string();
     cfg.initial_audio_exclusive = true;
 
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
-    let mut session = PlaybackSession::spawn(
+    let mut h = SessionHarness::spawn_with(
         cfg,
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
+        Arc::new(RecordingDriver::default()),
+        StaticSource::new(cached_path.to_string_lossy(), "FLAC · Cached"),
+        32,
     );
 
     tokio::time::sleep(Duration::from_millis(30)).await;
-    let startup_calls = driver.calls();
+    let startup_calls = h.driver.calls();
     assert!(startup_calls.contains(&TestDriverCall::AudioDevice(
         "alsa/hw:CARD=USB_DAC,DEV=0".to_string()
     )));
@@ -1558,16 +1288,11 @@ async fn tracks_audio_devices_fallback_exclusive_and_pipeline_telemetry() {
             description: "Built-in Audio".to_string(),
         },
     ];
-    mpv_tx
-        .send(MpvEvent::AudioDevices(partial_devices.clone()))
-        .await
-        .unwrap();
-    mpv_tx
-        .send(MpvEvent::CurrentAo(Some("pipewire".to_string())))
-        .await
-        .unwrap();
+    h.send_mpv(MpvEvent::AudioDevices(partial_devices)).await;
+    h.send_mpv(MpvEvent::CurrentAo(Some("pipewire".to_string())))
+        .await;
 
-    recv_event_matching(&mut session.events, |e| {
+    h.recv_matching(|e| {
         matches!(
             e,
             SessionEvent::AudioDevicesUpdated {
@@ -1579,17 +1304,18 @@ async fn tracks_audio_devices_fallback_exclusive_and_pipeline_telemetry() {
     })
     .await;
 
-    let fallback_pipeline = recv_event_matching(&mut session.events, |e| {
-        matches!(
-            e,
-            SessionEvent::AudioPipelineUpdated(AudioPipelineTelemetry {
-                device_fallback_active: true,
-                exclusive_supported: false,
-                ..
-            })
-        )
-    })
-    .await;
+    let fallback_pipeline = h
+        .recv_matching(|e| {
+            matches!(
+                e,
+                SessionEvent::AudioPipelineUpdated(AudioPipelineTelemetry {
+                    device_fallback_active: true,
+                    exclusive_supported: false,
+                    ..
+                })
+            )
+        })
+        .await;
     if let SessionEvent::AudioPipelineUpdated(p) = fallback_pipeline {
         assert_eq!(p.configured_device, "alsa/hw:CARD=USB_DAC,DEV=0");
         assert_eq!(p.active_device, "auto");
@@ -1598,11 +1324,7 @@ async fn tracks_audio_devices_fallback_exclusive_and_pipeline_telemetry() {
     }
 
     // 2. Refresh devices and plug USB DAC back in -> restores configured device automatically
-    session
-        .handle
-        .send(SessionCommand::RefreshAudioDevices)
-        .await
-        .unwrap();
+    h.send(SessionCommand::RefreshAudioDevices).await;
     let full_devices = vec![
         AudioOutputDevice {
             name: "auto".to_string(),
@@ -1617,16 +1339,11 @@ async fn tracks_audio_devices_fallback_exclusive_and_pipeline_telemetry() {
             description: "USB DAC".to_string(),
         },
     ];
-    mpv_tx
-        .send(MpvEvent::AudioDevices(full_devices.clone()))
-        .await
-        .unwrap();
-    mpv_tx
-        .send(MpvEvent::CurrentAo(Some("alsa".to_string())))
-        .await
-        .unwrap();
+    h.send_mpv(MpvEvent::AudioDevices(full_devices)).await;
+    h.send_mpv(MpvEvent::CurrentAo(Some("alsa".to_string())))
+        .await;
 
-    recv_event_matching(&mut session.events, |e| {
+    h.recv_matching(|e| {
         matches!(
             e,
             SessionEvent::AudioDevicesUpdated {
@@ -1639,58 +1356,39 @@ async fn tracks_audio_devices_fallback_exclusive_and_pipeline_telemetry() {
     .await;
 
     // 3. Play track and check cached delivery + resampled detection (44.1 kHz -> 48 kHz vs 44.1 kHz -> 44.1 kHz)
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![make_track("pipe-1", 120)],
-            start_index: 0,
-            push_history: false,
+    h.play_queue(vec![make_track("pipe-1", 120)]).await;
+    h.wait_any_loaded().await;
+
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.send_mpv(MpvEvent::AudioCodec(Some("flac".to_string())))
+        .await;
+    h.send_mpv(MpvEvent::AudioBitrate(Some(880_000))).await;
+    h.send_mpv(MpvEvent::AudioParams(Some(MpvAudioParams {
+        sample_rate_hz: Some(44100),
+        bit_depth: Some(16),
+        format: Some("s16".to_string()),
+        channels: Some(2),
+    })))
+    .await;
+    h.send_mpv(MpvEvent::AudioOutParams(Some(MpvAudioParams {
+        sample_rate_hz: Some(48000),
+        bit_depth: Some(32),
+        format: Some("s32".to_string()),
+        channels: Some(2),
+    })))
+    .await;
+
+    let resampled_ev = h
+        .recv_matching(|e| {
+            matches!(
+                e,
+                SessionEvent::AudioPipelineUpdated(p)
+                    if p.resampled
+                        && p.input_sample_rate_hz == Some(44100)
+                        && p.output_sample_rate_hz == Some(48000)
+            )
         })
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::StreamLoaded { .. })
-    })
-    .await;
-
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    mpv_tx
-        .send(MpvEvent::AudioCodec(Some("flac".to_string())))
-        .await
-        .unwrap();
-    mpv_tx
-        .send(MpvEvent::AudioBitrate(Some(880_000)))
-        .await
-        .unwrap();
-    mpv_tx
-        .send(MpvEvent::AudioParams(Some(MpvAudioParams {
-            sample_rate_hz: Some(44100),
-            bit_depth: Some(16),
-            format: Some("s16".to_string()),
-            channels: Some(2),
-        })))
-        .await
-        .unwrap();
-    mpv_tx
-        .send(MpvEvent::AudioOutParams(Some(MpvAudioParams {
-            sample_rate_hz: Some(48000),
-            bit_depth: Some(32),
-            format: Some("s32".to_string()),
-            channels: Some(2),
-        })))
-        .await
-        .unwrap();
-
-    let resampled_ev = recv_event_matching(&mut session.events, |e| {
-        matches!(
-            e,
-            SessionEvent::AudioPipelineUpdated(p)
-                if p.resampled
-                    && p.input_sample_rate_hz == Some(44100)
-                    && p.output_sample_rate_hz == Some(48000)
-        )
-    })
-    .await;
+        .await;
     if let SessionEvent::AudioPipelineUpdated(p) = resampled_ev {
         assert_eq!(p.source_label, "YouTube Music");
         assert_eq!(p.delivery, "cached");
@@ -1704,16 +1402,14 @@ async fn tracks_audio_devices_fallback_exclusive_and_pipeline_telemetry() {
     }
 
     // Matching output rate clears resampled flag
-    mpv_tx
-        .send(MpvEvent::AudioOutParams(Some(MpvAudioParams {
-            sample_rate_hz: Some(44100),
-            bit_depth: Some(24),
-            format: Some("s24".to_string()),
-            channels: Some(2),
-        })))
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
+    h.send_mpv(MpvEvent::AudioOutParams(Some(MpvAudioParams {
+        sample_rate_hz: Some(44100),
+        bit_depth: Some(24),
+        format: Some("s24".to_string()),
+        channels: Some(2),
+    })))
+    .await;
+    h.recv_matching(|e| {
         matches!(
             e,
             SessionEvent::AudioPipelineUpdated(p)
@@ -1725,17 +1421,10 @@ async fn tracks_audio_devices_fallback_exclusive_and_pipeline_telemetry() {
     .await;
 
     // 4. Switch device and toggle exclusive via SessionCommand
-    session
-        .handle
-        .send(SessionCommand::SetAudioDevice("pipewire".to_string()))
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::SetAudioExclusive(false))
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
+    h.send(SessionCommand::SetAudioDevice("pipewire".to_string()))
+        .await;
+    h.send(SessionCommand::SetAudioExclusive(false)).await;
+    h.recv_matching(|e| {
         matches!(
             e,
             SessionEvent::AudioPipelineUpdated(p)
@@ -1744,7 +1433,8 @@ async fn tracks_audio_devices_fallback_exclusive_and_pipeline_telemetry() {
     })
     .await;
 
-    session.handle.shutdown().await;
+    let driver = Arc::clone(&h.driver);
+    h.shutdown().await;
 
     let calls = driver.calls();
     assert!(calls.contains(&TestDriverCall::RefreshAudioDevices));
@@ -1755,64 +1445,36 @@ async fn tracks_audio_devices_fallback_exclusive_and_pipeline_telemetry() {
 
 #[tokio::test]
 async fn dual_deck_crossfade_overlaps_equal_power_and_stops_outgoing() {
-    let driver = Arc::new(RecordingDriver::dual_deck());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: "https://example.com/audio.webm".to_string(),
-            badge: "OPUS 256kbps".to_string(),
-            headers: Vec::new(),
-        },
-    });
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
-    let mut session = PlaybackSession::spawn(
+    let mut h = SessionHarness::spawn_dual_deck(
         fast_test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
+        "https://example.com/audio.webm",
+        "OPUS 256kbps",
     );
 
-    session
-        .handle
-        .send(SessionCommand::SetCrossfade(2))
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![
-                make_track_with_album("dd-1", "Album A", 25),
-                make_track_with_album("dd-2", "Album B", 25),
-            ],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    recv_event_matching(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "dd-1"),
-    )
+    h.send(SessionCommand::SetCrossfade(2)).await;
+    h.play_queue(vec![
+        make_track_with_album("dd-1", "Album A", 25),
+        make_track_with_album("dd-2", "Album B", 25),
+    ])
     .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    mpv_tx.send(MpvEvent::Duration(25.0)).await.unwrap();
-    driver.clear_calls();
+    h.wait_loaded("dd-1").await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.send_mpv(MpvEvent::Duration(25.0)).await;
+    h.driver.clear_calls();
 
     // Enter 20s lookahead window -> prepares secondary deck and pre-resolves dd-2.
-    mpv_tx.send(MpvEvent::Position(10.0)).await.unwrap();
+    h.send_mpv(MpvEvent::Position(10.0)).await;
     tokio::time::sleep(Duration::from_millis(80)).await;
-    assert!(driver
+    assert!(h
+        .driver
         .calls()
         .contains(&TestDriverCall::PrepareSecondaryDeck));
 
     // Enter 2s crossfade window -> overlaps dd-2 without stopping outgoing deck.
-    mpv_tx.send(MpvEvent::Position(23.5)).await.unwrap();
-    recv_event_matching(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "dd-2"),
-    )
-    .await;
+    h.send_mpv(MpvEvent::Position(23.5)).await;
+    h.wait_loaded("dd-2").await;
 
-    let pre_start_calls = driver.calls();
+    let pre_start_calls = h.driver.calls();
     assert!(
         !pre_start_calls.contains(&TestDriverCall::Stop),
         "outgoing deck must not be stopped during dual-deck transition: {pre_start_calls:?}"
@@ -1825,31 +1487,15 @@ async fn dual_deck_crossfade_overlaps_equal_power_and_stops_outgoing() {
     // While waiting for PlaybackStarted on incoming deck, outgoing remains at full volume.
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert!(
-        !driver
-            .calls()
-            .iter()
-            .any(|c| matches!(c, TestDriverCall::OutgoingVolume(_))),
+        h.driver.outgoing_volumes().is_empty(),
         "outgoing volume must stay full while waiting for PlaybackStarted"
     );
 
     // Incoming playback starts -> equal-power ramp runs on 50ms ticks and completes within ~1.6s.
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
     tokio::time::sleep(Duration::from_millis(450)).await;
-    let mid_calls = driver.calls();
-    let out_vols: Vec<u8> = mid_calls
-        .iter()
-        .filter_map(|c| match c {
-            TestDriverCall::OutgoingVolume(v) => Some(*v),
-            _ => None,
-        })
-        .collect();
-    let in_vols: Vec<u8> = mid_calls
-        .iter()
-        .filter_map(|c| match c {
-            TestDriverCall::Volume(v) => Some(*v),
-            _ => None,
-        })
-        .collect();
+    let out_vols = h.driver.outgoing_volumes();
+    let in_vols = h.driver.volumes();
     assert!(
         out_vols.iter().any(|&v| v < 80 && v > 0),
         "expected equal-power fade-out on outgoing deck, got {out_vols:?}"
@@ -1860,260 +1506,146 @@ async fn dual_deck_crossfade_overlaps_equal_power_and_stops_outgoing() {
     );
 
     tokio::time::sleep(Duration::from_millis(1300)).await;
-    let end_calls = driver.calls();
-    assert!(end_calls.contains(&TestDriverCall::StopOutgoing));
-    assert_eq!(
-        end_calls
-            .iter()
-            .filter_map(|c| match c {
-                TestDriverCall::Volume(v) => Some(*v),
-                _ => None,
-            })
-            .next_back(),
-        Some(80)
-    );
+    assert!(h.driver.calls().contains(&TestDriverCall::StopOutgoing));
+    assert_eq!(h.driver.volumes().into_iter().next_back(), Some(80));
 
-    session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn dual_deck_crossfade_pause_resume_lockstep_and_cancel_on_seek_and_skip() {
-    let driver = Arc::new(RecordingDriver::dual_deck());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: "https://example.com/audio.webm".to_string(),
-            badge: "OPUS 256kbps".to_string(),
-            headers: Vec::new(),
-        },
-    });
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
-    let mut session = PlaybackSession::spawn(
+    let mut h = SessionHarness::spawn_dual_deck(
         fast_test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
+        "https://example.com/audio.webm",
+        "OPUS 256kbps",
     );
 
-    session
-        .handle
-        .send(SessionCommand::SetCrossfade(4))
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![
-                make_track_with_album("lock-1", "Album A", 25),
-                make_track_with_album("lock-2", "Album B", 25),
-                make_track_with_album("lock-3", "Album C", 25),
-            ],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    recv_event_matching(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "lock-1"),
-    )
+    h.send(SessionCommand::SetCrossfade(4)).await;
+    h.play_queue(vec![
+        make_track_with_album("lock-1", "Album A", 25),
+        make_track_with_album("lock-2", "Album B", 25),
+        make_track_with_album("lock-3", "Album C", 25),
+    ])
     .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    mpv_tx.send(MpvEvent::Duration(25.0)).await.unwrap();
-    mpv_tx.send(MpvEvent::Position(10.0)).await.unwrap();
+    h.wait_loaded("lock-1").await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.send_mpv(MpvEvent::Duration(25.0)).await;
+    h.send_mpv(MpvEvent::Position(10.0)).await;
     tokio::time::sleep(Duration::from_millis(80)).await;
-    mpv_tx.send(MpvEvent::Position(21.5)).await.unwrap();
-    recv_event_matching(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "lock-2"),
-    )
-    .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    h.send_mpv(MpvEvent::Position(21.5)).await;
+    h.wait_loaded("lock-2").await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
     tokio::time::sleep(Duration::from_millis(120)).await;
 
     // Pause during active overlap pauses both active and outgoing decks in lockstep.
-    driver.clear_calls();
-    session
-        .handle
-        .send(SessionCommand::SetPaused(true))
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::PausedChanged { paused: true, .. })
-    })
-    .await;
-    let pause_calls = driver.calls();
+    h.driver.clear_calls();
+    h.send(SessionCommand::SetPaused(true)).await;
+    h.wait_paused(true).await;
+    let pause_calls = h.driver.calls();
     assert!(pause_calls.contains(&TestDriverCall::Paused(true)));
     assert!(pause_calls.contains(&TestDriverCall::OutgoingPaused(true)));
     assert!(!pause_calls.contains(&TestDriverCall::StopOutgoing));
 
     // Resume restarts overlap cleanly without dropping outgoing deck.
-    driver.clear_calls();
-    session
-        .handle
-        .send(SessionCommand::SetPaused(false))
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::PausedChanged { paused: false, .. })
-    })
-    .await;
-    let resume_calls = driver.calls();
+    h.driver.clear_calls();
+    h.send(SessionCommand::SetPaused(false)).await;
+    h.wait_paused(false).await;
+    let resume_calls = h.driver.calls();
     assert!(resume_calls.contains(&TestDriverCall::Paused(false)));
     assert!(resume_calls.contains(&TestDriverCall::OutgoingPaused(false)));
 
     // Seek cancels active overlap immediately, stops outgoing, and restores volume.
-    driver.clear_calls();
-    session
-        .handle
-        .send(SessionCommand::SeekAbsolute(5.0))
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::Seeked { .. })
-    })
-    .await;
-    let seek_calls = driver.calls();
+    h.driver.clear_calls();
+    h.send(SessionCommand::SeekAbsolute(5.0)).await;
+    h.recv_matching(|e| matches!(e, SessionEvent::Seeked { .. }))
+        .await;
+    let seek_calls = h.driver.calls();
     assert!(seek_calls.contains(&TestDriverCall::StopOutgoing));
     assert!(seek_calls.contains(&TestDriverCall::Volume(80)));
 
     // Trigger overlap to lock-3, then skip via Next -> cancels overlap immediately.
-    mpv_tx.send(MpvEvent::Duration(25.0)).await.unwrap();
-    mpv_tx.send(MpvEvent::Position(10.0)).await.unwrap();
+    h.send_mpv(MpvEvent::Duration(25.0)).await;
+    h.send_mpv(MpvEvent::Position(10.0)).await;
     tokio::time::sleep(Duration::from_millis(80)).await;
-    mpv_tx.send(MpvEvent::Position(21.5)).await.unwrap();
-    recv_event_matching(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "lock-3"),
-    )
-    .await;
-    driver.clear_calls();
-    session.handle.send(SessionCommand::Next).await.unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::PausedChanged { paused: true, .. })
-    })
-    .await;
-    let skip_calls = driver.calls();
+    h.send_mpv(MpvEvent::Position(21.5)).await;
+    h.wait_loaded("lock-3").await;
+    h.driver.clear_calls();
+    h.send(SessionCommand::Next).await;
+    h.wait_paused(true).await;
+    let skip_calls = h.driver.calls();
     assert!(skip_calls.contains(&TestDriverCall::StopOutgoing));
     assert!(skip_calls.contains(&TestDriverCall::Volume(80)));
 
-    session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn crossfade_policy_bypasses_exclusive_video_repeat_one_and_same_album() {
-    let driver = Arc::new(RecordingDriver::dual_deck());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: "https://example.com/audio.webm".to_string(),
-            badge: "OPUS 256kbps".to_string(),
-            headers: Vec::new(),
-        },
-    });
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
-    let mut session = PlaybackSession::spawn(
+    let mut h = SessionHarness::spawn_dual_deck(
         fast_test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
+        "https://example.com/audio.webm",
+        "OPUS 256kbps",
     );
 
-    session
-        .handle
-        .send(SessionCommand::SetCrossfade(6))
-        .await
-        .unwrap();
+    h.send(SessionCommand::SetCrossfade(6)).await;
 
     // 1. Consecutive tracks from the same album bypass crossfade when unshuffled.
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![
-                make_track_with_album("alb-1", "Shared Album", 20),
-                make_track_with_album("alb-2", "Shared Album", 20),
-                make_track_with_album("alb-3", "Different Album", 20),
-            ],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    recv_event_matching(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "alb-1"),
-    )
+    h.play_queue(vec![
+        make_track_with_album("alb-1", "Shared Album", 20),
+        make_track_with_album("alb-2", "Shared Album", 20),
+        make_track_with_album("alb-3", "Different Album", 20),
+    ])
     .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    mpv_tx.send(MpvEvent::Duration(20.0)).await.unwrap();
-    driver.clear_calls();
-    mpv_tx.send(MpvEvent::Position(16.0)).await.unwrap();
+    h.wait_loaded("alb-1").await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.send_mpv(MpvEvent::Duration(20.0)).await;
+    h.driver.clear_calls();
+    h.send_mpv(MpvEvent::Position(16.0)).await;
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert!(
-        !driver.calls().iter().any(|c| matches!(
+        !h.driver.calls().iter().any(|c| matches!(
             c,
             TestDriverCall::PrepareSecondaryDeck
                 | TestDriverCall::StartOverlapNext { .. }
                 | TestDriverCall::Volume(_)
         )),
         "expected consecutive same-album tracks to bypass crossfade: {:?}",
-        driver.calls()
+        h.driver.calls()
     );
 
     // 2. Exclusive mode tears down secondary deck and bypasses crossfade even across albums.
-    session
-        .handle
-        .send(SessionCommand::PlayIndex {
-            index: 1,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    recv_event_matching(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "alb-2"),
-    )
-    .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    mpv_tx.send(MpvEvent::Duration(20.0)).await.unwrap();
-
-    driver.clear_calls();
-    session
-        .handle
-        .send(SessionCommand::SetAudioExclusive(true))
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(
-            e,
-            SessionEvent::AudioPipelineUpdated(p) if p.audio_exclusive
-        )
+    h.send(SessionCommand::PlayIndex {
+        index: 1,
+        push_history: false,
     })
     .await;
-    assert!(driver
+    h.wait_loaded("alb-2").await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.send_mpv(MpvEvent::Duration(20.0)).await;
+
+    h.driver.clear_calls();
+    h.send(SessionCommand::SetAudioExclusive(true)).await;
+    h.recv_matching(|e| matches!(e, SessionEvent::AudioPipelineUpdated(p) if p.audio_exclusive))
+        .await;
+    assert!(h
+        .driver
         .calls()
         .contains(&TestDriverCall::TeardownSecondaryDeck));
-    mpv_tx.send(MpvEvent::Position(16.0)).await.unwrap();
+    h.send_mpv(MpvEvent::Position(16.0)).await;
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert!(
-        !driver.calls().iter().any(|c| matches!(
+        !h.driver.calls().iter().any(|c| matches!(
             c,
             TestDriverCall::PrepareSecondaryDeck | TestDriverCall::StartOverlapNext { .. }
         )),
         "expected Exclusive Mode to bypass crossfade: {:?}",
-        driver.calls()
+        h.driver.calls()
     );
 
     // 3. Repeat One bypasses crossfade even when Exclusive Mode is turned off.
-    session
-        .handle
-        .send(SessionCommand::SetAudioExclusive(false))
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::SetRepeat(RepeatMode::One))
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
+    h.send(SessionCommand::SetAudioExclusive(false)).await;
+    h.send(SessionCommand::SetRepeat(RepeatMode::One)).await;
+    h.recv_matching(|e| {
         matches!(
             e,
             SessionEvent::ModeChanged {
@@ -2123,174 +1655,91 @@ async fn crossfade_policy_bypasses_exclusive_video_repeat_one_and_same_album() {
         )
     })
     .await;
-    driver.clear_calls();
-    mpv_tx.send(MpvEvent::Position(16.0)).await.unwrap();
+    h.driver.clear_calls();
+    h.send_mpv(MpvEvent::Position(16.0)).await;
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert!(
-        !driver.calls().iter().any(|c| matches!(
+        !h.driver.calls().iter().any(|c| matches!(
             c,
             TestDriverCall::PrepareSecondaryDeck | TestDriverCall::StartOverlapNext { .. }
         )),
         "expected Repeat One to bypass crossfade: {:?}",
-        driver.calls()
+        h.driver.calls()
     );
 
     // 4. Video Mode tears down secondary deck and bypasses crossfade.
-    session
-        .handle
-        .send(SessionCommand::SetRepeat(RepeatMode::Off))
-        .await
-        .unwrap();
-    driver.clear_calls();
-    session
-        .handle
-        .send(SessionCommand::SetVideoMode {
-            enabled: true,
-            url: Some("https://example.com/vid.mp4".to_string()),
-            headers: Vec::new(),
-            seek_secs: Some(16.0),
-        })
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(
-            e,
-            SessionEvent::PlaybackOptionsChanged {
-                video_mode: true,
-                ..
-            }
-        )
+    h.send(SessionCommand::SetRepeat(RepeatMode::Off)).await;
+    h.driver.clear_calls();
+    h.send(SessionCommand::SetVideoMode {
+        enabled: true,
+        url: Some("https://example.com/vid.mp4".to_string()),
+        headers: Vec::new(),
+        seek_secs: Some(16.0),
     })
     .await;
-    assert!(driver
+    h.wait_video_mode(true).await;
+    assert!(h
+        .driver
         .calls()
         .contains(&TestDriverCall::TeardownSecondaryDeck));
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    mpv_tx.send(MpvEvent::Position(16.5)).await.unwrap();
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.send_mpv(MpvEvent::Position(16.5)).await;
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert!(
-        !driver.calls().iter().any(|c| matches!(
+        !h.driver.calls().iter().any(|c| matches!(
             c,
             TestDriverCall::PrepareSecondaryDeck | TestDriverCall::StartOverlapNext { .. }
         )),
         "expected Video Mode to bypass crossfade: {:?}",
-        driver.calls()
+        h.driver.calls()
     );
 
-    session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn automix_beat_aligned_cueing_and_plain_crossfade_fallback() {
-    use crate::automix::AutomixService;
-    use sonata_core::automix::{TrackAnalysis, AUTOMIX_ANALYSIS_VERSION};
-    use sonata_core::cache::CacheDb;
-
-    let tmp = TempTestDir::new("session_automix_cue");
-    let db = CacheDb::open_at(&tmp.path().join("cache.db")).expect("open cache db");
-    let automix = AutomixService::new(tmp.path().join("models"), Some(db));
+    let (_tmp, automix) = make_automix_service("session_automix_cue");
 
     // Outgoing 180s @ 120 BPM: heavy vocals 10..160s, clean outro 160..180s.
-    let mut out_vocals = vec![0.05f32; 180];
-    for v in &mut out_vocals[10..160] {
-        *v = 0.85;
-    }
+    let out_vocals = make_vocal_profile(0.05, &[(10..160, 0.85)]);
     // Incoming 180s @ 120 BPM: vocals 0..4s (forces in_cue >= 4.0s!), clean 4..16s, vocals 16..170s.
-    let mut in_vocals = vec![0.85f32; 180];
-    for v in &mut in_vocals[4..16] {
-        *v = 0.05;
-    }
-
-    let make_analysis = |id: &str, vocal_activity: Vec<f32>, outro: Option<f64>| {
-        let mut beats = Vec::new();
-        let mut downbeats = Vec::new();
-        for i in 0..360 {
-            let t = (i as f64) * 0.5;
-            beats.push(t);
-            if i % 4 == 0 {
-                downbeats.push(t);
-            }
-        }
-        TrackAnalysis {
-            track_id: id.to_string(),
-            analysis_version: AUTOMIX_ANALYSIS_VERSION,
-            duration_secs: 180.0,
-            bpm: Some(120.0),
-            beats,
-            downbeats,
-            vocal_activity,
-            intro_end_secs: Some(16.0),
-            outro_start_secs: outro,
-            loudness_rms_db: -12.0,
-            analyzed_at: 1_700_000_000,
-        }
-    };
+    let in_vocals = make_vocal_profile(0.85, &[(4..16, 0.05)]);
 
     automix
-        .save_analysis(make_analysis("amx-1", out_vocals, Some(160.0)))
+        .save_analysis(make_test_analysis("amx-1", 120.0, out_vocals, Some(160.0)))
         .await;
     automix
-        .save_analysis(make_analysis("amx-2", in_vocals, Some(170.0)))
+        .save_analysis(make_test_analysis("amx-2", 120.0, in_vocals, Some(170.0)))
         .await;
 
-    let driver = Arc::new(RecordingDriver::dual_deck());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: "https://example.com/automix.webm".to_string(),
-            badge: "OPUS 256kbps".to_string(),
-            headers: Vec::new(),
-        },
-    });
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
-    let cfg = fast_test_config().with_automix_service(automix);
-    let mut session = PlaybackSession::spawn(
-        cfg,
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
+    let mut h = SessionHarness::spawn_dual_deck(
+        fast_test_config().with_automix_service(automix),
+        "https://example.com/automix.webm",
+        "OPUS 256kbps",
     );
-
-    session
-        .handle
-        .send(SessionCommand::SetCrossfade(6))
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::SetAutomix(true))
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![
-                make_track_with_album("amx-1", "Album A", 180),
-                make_track_with_album("amx-2", "Album B", 180),
-                make_track_with_album("amx-3", "Album C", 180),
-            ],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-
-    recv_event_matching(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "amx-1"),
+    h.start_automix_queue(
+        6,
+        vec![
+            make_track_with_album("amx-1", "Album A", 180),
+            make_track_with_album("amx-2", "Album B", 180),
+            make_track_with_album("amx-3", "Album C", 180),
+        ],
+        "amx-1",
+        180.0,
     )
     .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    mpv_tx.send(MpvEvent::Duration(180.0)).await.unwrap();
-    driver.clear_calls();
+    h.driver.clear_calls();
 
     // Enter 48s Automix lookahead window -> prepares secondary deck and plans BeatAlignedCrossfade.
-    mpv_tx.send(MpvEvent::Position(140.0)).await.unwrap();
+    h.send_mpv(MpvEvent::Position(140.0)).await;
     tokio::time::sleep(Duration::from_millis(120)).await;
-    assert!(driver
+    assert!(h
+        .driver
         .calls()
         .contains(&TestDriverCall::PrepareSecondaryDeck));
     assert!(
-        !driver.calls().iter().any(|c| matches!(
+        !h.driver.calls().iter().any(|c| matches!(
             c,
             TestDriverCall::StartOverlapNext { .. } | TestDriverCall::StartOverlapNextAt { .. }
         )),
@@ -2299,56 +1748,40 @@ async fn automix_beat_aligned_cueing_and_plain_crossfade_fallback() {
 
     // Reach clean outro downbeat (around 160s, well before plain 174s crossfade point) ->
     // triggers dual-deck overlap with non-zero in_cue_secs (>= 4.0s).
-    mpv_tx.send(MpvEvent::Position(162.5)).await.unwrap();
-    let loaded_ev = recv_event_matching(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "amx-2"),
-    )
-    .await;
-    if let SessionEvent::StreamLoaded { resume_at, .. } = loaded_ev {
+    h.send_mpv(MpvEvent::Position(162.5)).await;
+    if let SessionEvent::StreamLoaded { resume_at, .. } = h.wait_loaded("amx-2").await {
         assert!(
             resume_at >= 4.0,
             "expected beat-aligned incoming cue >= 4.0s to skip intro vocals, got {resume_at}"
         );
     }
-    assert!(driver.calls().iter().any(|c| matches!(
+    assert!(h.driver.calls().iter().any(|c| matches!(
         c,
         TestDriverCall::StartOverlapNextAt { start_secs, .. } if *start_secs >= 4.0
     )));
 
     // Complete overlap to amx-2, then test fallback when amx-3 has no cached analysis.
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    mpv_tx.send(MpvEvent::Duration(180.0)).await.unwrap();
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.send_mpv(MpvEvent::Duration(180.0)).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    session
-        .handle
-        .send(SessionCommand::SeekAbsolute(10.0))
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::Seeked { .. })
-    })
-    .await;
-    driver.clear_calls();
+    h.send(SessionCommand::SeekAbsolute(10.0)).await;
+    h.recv_matching(|e| matches!(e, SessionEvent::Seeked { .. }))
+        .await;
+    h.driver.clear_calls();
 
     // Enter lookahead for unanalyzed amx-3 -> falls back to C1 plain crossfade at remaining <= 6s.
-    mpv_tx.send(MpvEvent::Position(145.0)).await.unwrap();
+    h.send_mpv(MpvEvent::Position(145.0)).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(!driver.calls().iter().any(|c| matches!(
+    assert!(!h.driver.calls().iter().any(|c| matches!(
         c,
         TestDriverCall::StartOverlapNext { .. } | TestDriverCall::StartOverlapNextAt { .. }
     )));
 
-    mpv_tx.send(MpvEvent::Position(175.0)).await.unwrap();
-    let fallback_ev = recv_event_matching(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "amx-3"),
-    )
-    .await;
-    if let SessionEvent::StreamLoaded { resume_at, .. } = fallback_ev {
+    h.send_mpv(MpvEvent::Position(175.0)).await;
+    if let SessionEvent::StreamLoaded { resume_at, .. } = h.wait_loaded("amx-3").await {
         assert_eq!(resume_at, 0.0);
     }
-    assert!(driver.calls().iter().any(|c| matches!(
+    assert!(h.driver.calls().iter().any(|c| matches!(
         c,
         TestDriverCall::StartOverlapNext {
             url,
@@ -2356,130 +1789,58 @@ async fn automix_beat_aligned_cueing_and_plain_crossfade_fallback() {
         } if url == "https://example.com/automix.webm"
     )));
 
-    session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn automix_tempo_ramp_glides_speed_and_restores_on_completion_and_cancel() {
-    use crate::automix::AutomixService;
-    use sonata_core::automix::{TrackAnalysis, AUTOMIX_ANALYSIS_VERSION};
-    use sonata_core::cache::CacheDb;
-
-    let tmp = TempTestDir::new("session_automix_tempo_ramp");
-    let db = CacheDb::open_at(&tmp.path().join("cache.db")).expect("open cache db");
-    let automix = AutomixService::new(tmp.path().join("models"), Some(db));
+    let (_tmp, automix) = make_automix_service("session_automix_tempo_ramp");
 
     // Outgoing 180s @ 120 BPM (clean outro 176..180s -> 4s overlap); Incoming @ 126 BPM -> ratio ~0.9524.
-    let mut out_vocals = vec![0.05f32; 180];
-    for v in &mut out_vocals[10..176] {
-        *v = 0.85;
-    }
-    let mut in_vocals = vec![0.05f32; 180];
-    for v in &mut in_vocals[16..170] {
-        *v = 0.85;
-    }
-
-    let make_analysis = |id: &str, bpm: f64, vocal_activity: Vec<f32>, outro: Option<f64>| {
-        let step = 60.0 / bpm;
-        let count = (180.0 / step).floor() as usize;
-        let mut beats = Vec::with_capacity(count);
-        let mut downbeats = Vec::new();
-        for i in 0..count {
-            let t = (i as f64) * step;
-            beats.push(t);
-            if i % 4 == 0 {
-                downbeats.push(t);
-            }
-        }
-        TrackAnalysis {
-            track_id: id.to_string(),
-            analysis_version: AUTOMIX_ANALYSIS_VERSION,
-            duration_secs: 180.0,
-            bpm: Some(bpm),
-            beats,
-            downbeats,
-            vocal_activity,
-            intro_end_secs: Some(16.0),
-            outro_start_secs: outro,
-            loudness_rms_db: -12.0,
-            analyzed_at: 1_700_000_000,
-        }
-    };
+    let out_vocals = make_vocal_profile(0.05, &[(10..176, 0.85)]);
+    let in_vocals = make_vocal_profile(0.05, &[(16..170, 0.85)]);
 
     automix
-        .save_analysis(make_analysis(
-            "tr-1",
-            120.0,
-            out_vocals.clone(),
-            Some(176.0),
+        .save_analysis(make_test_analysis("tr-1", 120.0, out_vocals, Some(176.0)))
+        .await;
+    automix
+        .save_analysis(make_test_analysis(
+            "tr-2",
+            126.0,
+            in_vocals.clone(),
+            Some(170.0),
         ))
         .await;
     automix
-        .save_analysis(make_analysis("tr-2", 126.0, in_vocals.clone(), Some(170.0)))
-        .await;
-    automix
-        .save_analysis(make_analysis("tr-3", 120.0, in_vocals, Some(170.0)))
+        .save_analysis(make_test_analysis("tr-3", 120.0, in_vocals, Some(170.0)))
         .await;
 
-    let driver = Arc::new(RecordingDriver::dual_deck());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: "https://example.com/tempo.webm".to_string(),
-            badge: "OPUS 256kbps".to_string(),
-            headers: Vec::new(),
-        },
-    });
-    let (mpv_tx, mpv_rx) = mpsc::channel(64);
-    let cfg = fast_test_config().with_automix_service(automix);
-    let mut session = PlaybackSession::spawn(
-        cfg,
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
+    let mut h = SessionHarness::spawn_dual_deck(
+        fast_test_config().with_automix_service(automix),
+        "https://example.com/tempo.webm",
+        "OPUS 256kbps",
     );
-
-    session
-        .handle
-        .send(SessionCommand::SetCrossfade(3))
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::SetAutomix(true))
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![
-                make_track_with_album("tr-1", "Album A", 180),
-                make_track_with_album("tr-2", "Album B", 180),
-                make_track_with_album("tr-3", "Album C", 180),
-            ],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-
-    recv_event_matching(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "tr-1"),
+    h.start_automix_queue(
+        3,
+        vec![
+            make_track_with_album("tr-1", "Album A", 180),
+            make_track_with_album("tr-2", "Album B", 180),
+            make_track_with_album("tr-3", "Album C", 180),
+        ],
+        "tr-1",
+        180.0,
     )
     .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    mpv_tx.send(MpvEvent::Duration(180.0)).await.unwrap();
-    driver.clear_calls();
+    h.driver.clear_calls();
 
     // Enter lookahead -> trigger overlap at 176.5s.
-    mpv_tx.send(MpvEvent::Position(160.0)).await.unwrap();
+    h.send_mpv(MpvEvent::Position(160.0)).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    mpv_tx.send(MpvEvent::Position(176.5)).await.unwrap();
+    h.send_mpv(MpvEvent::Position(176.5)).await;
 
-    let mixing_start = recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::MixingStateChanged(Some(_)))
-    })
-    .await;
+    let mixing_start = h
+        .recv_matching(|e| matches!(e, SessionEvent::MixingStateChanged(Some(_))))
+        .await;
     if let SessionEvent::MixingStateChanged(Some(ms)) = mixing_start {
         assert!(ms.active);
         assert_eq!(ms.kind, "beat_sync");
@@ -2490,33 +1851,18 @@ async fn automix_tempo_ramp_glides_speed_and_restores_on_completion_and_cancel()
         panic!("expected MixingStateChanged(Some)");
     }
 
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    let mixing_end = recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::MixingStateChanged(None))
-    })
-    .await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    let mixing_end = h
+        .recv_matching(|e| matches!(e, SessionEvent::MixingStateChanged(None)))
+        .await;
     assert!(matches!(mixing_end, SessionEvent::MixingStateChanged(None)));
 
-    let active_speeds: Vec<f64> = driver
-        .calls()
-        .iter()
-        .filter_map(|c| match c {
-            TestDriverCall::ActiveSpeed(s) => Some(*s),
-            _ => None,
-        })
-        .collect();
+    let active_speeds = h.driver.active_speeds();
     assert!(
         active_speeds.iter().any(|&s| s < 0.97),
         "expected ramped active-deck tempo speed < 0.97 during overlap, got {active_speeds:?}"
     );
-    let both_deck_speeds: Vec<f64> = driver
-        .calls()
-        .iter()
-        .filter_map(|c| match c {
-            TestDriverCall::Speed(s) => Some(*s),
-            _ => None,
-        })
-        .collect();
+    let both_deck_speeds = h.driver.speeds();
     assert!(
         both_deck_speeds.iter().all(|&s| (s - 1.0).abs() < 1e-6),
         "tempo ramp must not call set_speed on both decks during overlap; got {both_deck_speeds:?}"
@@ -2524,160 +1870,65 @@ async fn automix_tempo_ramp_glides_speed_and_restores_on_completion_and_cancel()
     assert_eq!(both_deck_speeds.last().copied(), Some(1.0));
 
     // Verify cancellation during overlap restores user's custom playback_speed and emits MixingStateChanged(None).
-    session
-        .handle
-        .send(SessionCommand::SetPlaybackSpeed(1.25))
-        .await
-        .unwrap();
-    mpv_tx.send(MpvEvent::Duration(180.0)).await.unwrap();
-    mpv_tx.send(MpvEvent::Position(160.0)).await.unwrap();
+    h.send(SessionCommand::SetPlaybackSpeed(1.25)).await;
+    h.send_mpv(MpvEvent::Duration(180.0)).await;
+    h.send_mpv(MpvEvent::Position(160.0)).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    driver.clear_calls();
+    h.driver.clear_calls();
 
-    mpv_tx.send(MpvEvent::Position(177.2)).await.unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::MixingStateChanged(Some(_)))
-    })
-    .await;
-    session
-        .handle
-        .send(SessionCommand::SeekAbsolute(15.0))
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::MixingStateChanged(None))
-    })
-    .await;
-    let cancel_calls = driver.calls();
-    assert!(cancel_calls.contains(&TestDriverCall::StopOutgoing));
-    assert_eq!(
-        cancel_calls
-            .iter()
-            .filter_map(|c| match c {
-                TestDriverCall::Speed(s) => Some(*s),
-                _ => None,
-            })
-            .next_back(),
-        Some(1.25)
-    );
+    h.send_mpv(MpvEvent::Position(177.2)).await;
+    h.recv_matching(|e| matches!(e, SessionEvent::MixingStateChanged(Some(_))))
+        .await;
+    h.send(SessionCommand::SeekAbsolute(15.0)).await;
+    h.recv_matching(|e| matches!(e, SessionEvent::MixingStateChanged(None)))
+        .await;
+    assert!(h.driver.calls().contains(&TestDriverCall::StopOutgoing));
+    assert_eq!(h.driver.speeds().into_iter().next_back(), Some(1.25));
 
-    session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn automix_loopmix_engages_and_clears_outgoing_ab_loop() {
-    use crate::automix::AutomixService;
-    use sonata_core::automix::{TrackAnalysis, AUTOMIX_ANALYSIS_VERSION};
-    use sonata_core::cache::CacheDb;
-
-    let tmp = TempTestDir::new("session_automix_loopmix");
-    let db = CacheDb::open_at(&tmp.path().join("cache.db")).expect("open cache db");
-    let automix = AutomixService::new(tmp.path().join("models"), Some(db));
+    let (_tmp, automix) = make_automix_service("session_automix_loopmix");
 
     // Outgoing 180s @ 120 BPM: clean 2-bar instrumental bridge at 140..144s, heavy vocals elsewhere,
     // short 2s natural tail (< target 8s overlap) so TransitionPlanner picks TransitionKind::LoopMix.
-    let mut out_vocals = vec![0.85f32; 180];
-    for v in &mut out_vocals[140..144] {
-        *v = 0.05;
-    }
-    for v in &mut out_vocals[178..180] {
-        *v = 0.05;
-    }
-    let mut in_vocals = vec![0.05f32; 180];
-    for v in &mut in_vocals[16..170] {
-        *v = 0.85;
-    }
-
-    let make_analysis = |id: &str, vocal_activity: Vec<f32>, outro: Option<f64>| {
-        let mut beats = Vec::new();
-        let mut downbeats = Vec::new();
-        for i in 0..360 {
-            let t = (i as f64) * 0.5;
-            beats.push(t);
-            if i % 4 == 0 {
-                downbeats.push(t);
-            }
-        }
-        TrackAnalysis {
-            track_id: id.to_string(),
-            analysis_version: AUTOMIX_ANALYSIS_VERSION,
-            duration_secs: 180.0,
-            bpm: Some(120.0),
-            beats,
-            downbeats,
-            vocal_activity,
-            intro_end_secs: Some(16.0),
-            outro_start_secs: outro,
-            loudness_rms_db: -12.0,
-            analyzed_at: 1_700_000_000,
-        }
-    };
+    let out_vocals = make_vocal_profile(0.85, &[(140..144, 0.05), (178..180, 0.05)]);
+    let in_vocals = make_vocal_profile(0.05, &[(16..170, 0.85)]);
 
     automix
-        .save_analysis(make_analysis("lm-1", out_vocals, Some(178.0)))
+        .save_analysis(make_test_analysis("lm-1", 120.0, out_vocals, Some(178.0)))
         .await;
     automix
-        .save_analysis(make_analysis("lm-2", in_vocals, Some(170.0)))
+        .save_analysis(make_test_analysis("lm-2", 120.0, in_vocals, Some(170.0)))
         .await;
 
-    let driver = Arc::new(RecordingDriver::dual_deck());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: "https://example.com/loopmix.webm".to_string(),
-            badge: "OPUS 256kbps".to_string(),
-            headers: Vec::new(),
-        },
-    });
-    let (mpv_tx, mpv_rx) = mpsc::channel(64);
-    let cfg = fast_test_config().with_automix_service(automix);
-    let mut session = PlaybackSession::spawn(
-        cfg,
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
+    let mut h = SessionHarness::spawn_dual_deck(
+        fast_test_config().with_automix_service(automix),
+        "https://example.com/loopmix.webm",
+        "OPUS 256kbps",
     );
-
-    session
-        .handle
-        .send(SessionCommand::SetCrossfade(8))
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::SetAutomix(true))
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![
-                make_track_with_album("lm-1", "Album A", 180),
-                make_track_with_album("lm-2", "Album B", 180),
-            ],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-
-    recv_event_matching(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "lm-1"),
+    h.start_automix_queue(
+        8,
+        vec![
+            make_track_with_album("lm-1", "Album A", 180),
+            make_track_with_album("lm-2", "Album B", 180),
+        ],
+        "lm-1",
+        180.0,
     )
     .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    mpv_tx.send(MpvEvent::Duration(180.0)).await.unwrap();
-    driver.clear_calls();
+    h.driver.clear_calls();
 
     // Enter lookahead and reach the LoopMix out_cue_secs (140s).
-    mpv_tx.send(MpvEvent::Position(136.0)).await.unwrap();
+    h.send_mpv(MpvEvent::Position(136.0)).await;
     tokio::time::sleep(Duration::from_millis(120)).await;
-    mpv_tx.send(MpvEvent::Position(140.5)).await.unwrap();
+    h.send_mpv(MpvEvent::Position(140.5)).await;
 
-    let mixing_ev = recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::MixingStateChanged(Some(_)))
-    })
-    .await;
+    let mixing_ev = h
+        .recv_matching(|e| matches!(e, SessionEvent::MixingStateChanged(Some(_))))
+        .await;
     if let SessionEvent::MixingStateChanged(Some(ms)) = mixing_ev {
         assert_eq!(ms.kind, "loop_mix");
         assert!(ms.loop_bars.is_some());
@@ -2685,77 +1936,48 @@ async fn automix_loopmix_engages_and_clears_outgoing_ab_loop() {
         panic!("expected MixingStateChanged(Some) for LoopMix");
     }
 
-    assert!(driver.calls().iter().any(|c| matches!(
+    assert!(h.driver.calls().iter().any(|c| matches!(
         c,
         TestDriverCall::OutgoingAbLoop(Some(a), Some(b)) if *b > *a
     )));
 
     // Cancel via SeekAbsolute -> must clear A-B loop and stop outgoing.
-    session
-        .handle
-        .send(SessionCommand::SeekAbsolute(5.0))
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::MixingStateChanged(None))
-    })
-    .await;
-    let calls = driver.calls();
+    h.send(SessionCommand::SeekAbsolute(5.0)).await;
+    h.recv_matching(|e| matches!(e, SessionEvent::MixingStateChanged(None)))
+        .await;
+    let calls = h.driver.calls();
     assert!(calls.contains(&TestDriverCall::OutgoingAbLoop(None, None)));
     assert!(calls.contains(&TestDriverCall::StopOutgoing));
 
-    session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn move_queue_item_preserves_current_index_with_duplicate_track_ids() {
-    let driver = Arc::new(RecordingDriver::default());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: "https://example.com/dup.webm".to_string(),
-            badge: "OPUS 256kbps".to_string(),
-            headers: Vec::new(),
-        },
-    });
-    let (_mpv_tx, mpv_rx) = mpsc::channel(32);
-    let mut session = PlaybackSession::spawn(
-        fast_test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
-    );
+    let mut h = SessionHarness::spawn_static("https://example.com/dup.webm", "OPUS 256kbps");
 
     // Queue: [dup (0), other (1), dup (2) <- current, tail (3)]
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![
-                make_track_with_album("test-dup-1", "Album A", 180),
-                make_track_with_album("test-other-1", "Album B", 180),
-                make_track_with_album("test-dup-1", "Album A", 180),
-                make_track_with_album("test-tail-1", "Album C", 180),
-            ],
-            start_index: 2,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::TrackTransition { index: 2, .. })
+    h.send(SessionCommand::PlayQueue {
+        tracks: vec![
+            make_track_with_album("test-dup-1", "Album A", 180),
+            make_track_with_album("test-other-1", "Album B", 180),
+            make_track_with_album("test-dup-1", "Album A", 180),
+            make_track_with_album("test-tail-1", "Album C", 180),
+        ],
+        start_index: 2,
+        push_history: false,
     })
     .await;
+    h.recv_matching(|e| matches!(e, SessionEvent::TrackTransition { index: 2, .. }))
+        .await;
 
     // Move index 0 -> 3 (from < cur <= to): current must shift from 2 -> 1 (not snap to 0 or 3).
-    session
-        .handle
-        .send(SessionCommand::MoveQueueItem { from: 0, to: 3 })
+    h.send(SessionCommand::MoveQueueItem { from: 0, to: 3 })
+        .await;
+    match h
+        .recv_matching(|e| matches!(e, SessionEvent::QueueChanged { .. }))
         .await
-        .unwrap();
-    let ev = recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::QueueChanged { .. })
-    })
-    .await;
-    match ev {
+    {
         SessionEvent::QueueChanged {
             queue,
             current_index,
@@ -2769,15 +1991,11 @@ async fn move_queue_item_preserves_current_index_with_duplicate_track_ids() {
     }
 
     // Move index 3 -> 0 (to <= cur < from): current must shift from 1 -> 2.
-    session
-        .handle
-        .send(SessionCommand::MoveQueueItem { from: 3, to: 0 })
-        .await
-        .unwrap();
-    let ev = recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::QueueChanged { .. })
-    })
-    .await;
+    h.send(SessionCommand::MoveQueueItem { from: 3, to: 0 })
+        .await;
+    let ev = h
+        .recv_matching(|e| matches!(e, SessionEvent::QueueChanged { .. }))
+        .await;
     assert!(matches!(
         ev,
         SessionEvent::QueueChanged {
@@ -2787,15 +2005,11 @@ async fn move_queue_item_preserves_current_index_with_duplicate_track_ids() {
     ));
 
     // Move current index itself 2 -> 3 (cur == from): current must follow to 3.
-    session
-        .handle
-        .send(SessionCommand::MoveQueueItem { from: 2, to: 3 })
-        .await
-        .unwrap();
-    let ev = recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::QueueChanged { .. })
-    })
-    .await;
+    h.send(SessionCommand::MoveQueueItem { from: 2, to: 3 })
+        .await;
+    let ev = h
+        .recv_matching(|e| matches!(e, SessionEvent::QueueChanged { .. }))
+        .await;
     assert!(matches!(
         ev,
         SessionEvent::QueueChanged {
@@ -2804,71 +2018,37 @@ async fn move_queue_item_preserves_current_index_with_duplicate_track_ids() {
         }
     ));
 
-    session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn update_and_clear_track_likes_sync_session_queue() {
-    let driver = Arc::new(RecordingDriver::default());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: "https://example.com/like.webm".to_string(),
-            badge: "OPUS 256kbps".to_string(),
-            headers: Vec::new(),
-        },
-    });
-    let (_mpv_tx, mpv_rx) = mpsc::channel(16);
-    let mut session = PlaybackSession::spawn(
-        fast_test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
-    );
+    let mut h = SessionHarness::spawn_static("https://example.com/like.webm", "OPUS 256kbps");
 
     let mut t1 = make_track_with_album("test-track-1", "Album A", 180);
     t1.liked = true;
     let t2 = make_track_with_album("test-track-2", "Album B", 180);
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![t1, t2],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::QueueChanged { .. })
-    })
-    .await;
+    h.play_queue(vec![t1, t2]).await;
+    h.recv_matching(|e| matches!(e, SessionEvent::QueueChanged { .. }))
+        .await;
 
-    session
-        .handle
-        .send(SessionCommand::UpdateTrackLiked {
-            track_id: "test-track-1".to_string(),
-            liked: false,
-        })
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::UpdateTrackLiked {
-            track_id: "test-track-2".to_string(),
-            liked: true,
-        })
-        .await
-        .unwrap();
-    // Trigger QueueChanged via MoveQueueItem to inspect session-owned queue state.
-    session
-        .handle
-        .send(SessionCommand::MoveQueueItem { from: 0, to: 1 })
-        .await
-        .unwrap();
-    let ev = recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::QueueChanged { .. })
+    h.send(SessionCommand::UpdateTrackLiked {
+        track_id: "test-track-1".to_string(),
+        liked: false,
     })
     .await;
-    match ev {
+    h.send(SessionCommand::UpdateTrackLiked {
+        track_id: "test-track-2".to_string(),
+        liked: true,
+    })
+    .await;
+    // Trigger QueueChanged via MoveQueueItem to inspect session-owned queue state.
+    h.send(SessionCommand::MoveQueueItem { from: 0, to: 1 })
+        .await;
+    match h
+        .recv_matching(|e| matches!(e, SessionEvent::QueueChanged { .. }))
+        .await
+    {
         SessionEvent::QueueChanged { queue, .. } => {
             assert!(queue
                 .iter()
@@ -2882,257 +2062,117 @@ async fn update_and_clear_track_likes_sync_session_queue() {
         other => panic!("unexpected event: {other:?}"),
     }
 
-    session
-        .handle
-        .send(SessionCommand::ClearTrackLikes)
+    h.send(SessionCommand::ClearTrackLikes).await;
+    h.send(SessionCommand::MoveQueueItem { from: 0, to: 1 })
+        .await;
+    match h
+        .recv_matching(|e| matches!(e, SessionEvent::QueueChanged { .. }))
         .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::MoveQueueItem { from: 0, to: 1 })
-        .await
-        .unwrap();
-    let ev = recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::QueueChanged { .. })
-    })
-    .await;
-    match ev {
+    {
         SessionEvent::QueueChanged { queue, .. } => {
             assert!(queue.iter().all(|t| !t.liked));
         }
         other => panic!("unexpected event: {other:?}"),
     }
 
-    session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn sleep_timer_fade_cancels_active_loopmix_dual_overlap_and_stops_outgoing() {
-    use crate::automix::AutomixService;
-    use sonata_core::automix::{TrackAnalysis, AUTOMIX_ANALYSIS_VERSION};
-    use sonata_core::cache::CacheDb;
+    let (_tmp, automix) = make_automix_service("session_sleep_timer_loopmix");
 
-    let tmp = TempTestDir::new("session_sleep_timer_loopmix");
-    let db = CacheDb::open_at(&tmp.path().join("cache.db")).expect("open cache db");
-    let automix = AutomixService::new(tmp.path().join("models"), Some(db));
-
-    let mut out_vocals = vec![0.85f32; 180];
-    for v in &mut out_vocals[140..144] {
-        *v = 0.05;
-    }
-    for v in &mut out_vocals[178..180] {
-        *v = 0.05;
-    }
-    let mut in_vocals = vec![0.05f32; 180];
-    for v in &mut in_vocals[16..170] {
-        *v = 0.85;
-    }
-    let make_analysis = |id: &str, vocal_activity: Vec<f32>, outro: Option<f64>| {
-        let mut beats = Vec::new();
-        let mut downbeats = Vec::new();
-        for i in 0..360 {
-            let t = (i as f64) * 0.5;
-            beats.push(t);
-            if i % 4 == 0 {
-                downbeats.push(t);
-            }
-        }
-        TrackAnalysis {
-            track_id: id.to_string(),
-            analysis_version: AUTOMIX_ANALYSIS_VERSION,
-            duration_secs: 180.0,
-            bpm: Some(120.0),
-            beats,
-            downbeats,
-            vocal_activity,
-            intro_end_secs: Some(16.0),
-            outro_start_secs: outro,
-            loudness_rms_db: -12.0,
-            analyzed_at: 1_700_000_000,
-        }
-    };
+    let out_vocals = make_vocal_profile(0.85, &[(140..144, 0.05), (178..180, 0.05)]);
+    let in_vocals = make_vocal_profile(0.05, &[(16..170, 0.85)]);
     automix
-        .save_analysis(make_analysis("slm-1", out_vocals, Some(178.0)))
+        .save_analysis(make_test_analysis("slm-1", 120.0, out_vocals, Some(178.0)))
         .await;
     automix
-        .save_analysis(make_analysis("slm-2", in_vocals, Some(170.0)))
+        .save_analysis(make_test_analysis("slm-2", 120.0, in_vocals, Some(170.0)))
         .await;
 
-    let driver = Arc::new(RecordingDriver::dual_deck());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: "https://example.com/loopmix-sleep.webm".to_string(),
-            badge: "OPUS 256kbps".to_string(),
-            headers: Vec::new(),
-        },
-    });
-    let (mpv_tx, mpv_rx) = mpsc::channel(64);
-    let cfg = fast_test_config().with_automix_service(automix);
-    let mut session = PlaybackSession::spawn(
-        cfg,
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
+    let mut h = SessionHarness::spawn_dual_deck(
+        fast_test_config().with_automix_service(automix),
+        "https://example.com/loopmix-sleep.webm",
+        "OPUS 256kbps",
     );
-
-    session
-        .handle
-        .send(SessionCommand::SetCrossfade(8))
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::SetAutomix(true))
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![
-                make_track_with_album("slm-1", "Album A", 180),
-                make_track_with_album("slm-2", "Album B", 180),
-            ],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-
-    recv_event_matching(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "slm-1"),
+    h.start_automix_queue(
+        8,
+        vec![
+            make_track_with_album("slm-1", "Album A", 180),
+            make_track_with_album("slm-2", "Album B", 180),
+        ],
+        "slm-1",
+        180.0,
     )
     .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    mpv_tx.send(MpvEvent::Duration(180.0)).await.unwrap();
 
-    mpv_tx.send(MpvEvent::Position(136.0)).await.unwrap();
+    h.send_mpv(MpvEvent::Position(136.0)).await;
     tokio::time::sleep(Duration::from_millis(120)).await;
-    mpv_tx.send(MpvEvent::Position(140.5)).await.unwrap();
+    h.send_mpv(MpvEvent::Position(140.5)).await;
 
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::MixingStateChanged(Some(_)))
-    })
-    .await;
-    driver.clear_calls();
+    h.recv_matching(|e| matches!(e, SessionEvent::MixingStateChanged(Some(_))))
+        .await;
+    h.driver.clear_calls();
 
     // 1-second sleep timer enters fade immediately -> must cancel LoopMix overlap and stop outgoing deck.
-    session
-        .handle
-        .send(SessionCommand::SetSleepTimer(Some(1)))
-        .await
-        .unwrap();
+    h.send(SessionCommand::SetSleepTimer(Some(1))).await;
+    h.recv_matching(|e| matches!(e, SessionEvent::MixingStateChanged(None)))
+        .await;
+    h.wait_paused(true).await;
 
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::MixingStateChanged(None))
-    })
-    .await;
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::PausedChanged { paused: true, .. })
-    })
-    .await;
-
-    let calls = driver.calls();
+    let calls = h.driver.calls();
     assert!(calls.contains(&TestDriverCall::OutgoingAbLoop(None, None)));
     assert!(calls.contains(&TestDriverCall::StopOutgoing));
     assert!(calls.contains(&TestDriverCall::Paused(true)));
 
-    session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn non_finite_mpv_metrics_and_seeks_do_not_poison_playback() {
-    let driver = Arc::new(RecordingDriver::default());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: "https://example.com/audio.webm".to_string(),
-            badge: "OPUS 256kbps".to_string(),
-            headers: Vec::new(),
-        },
-    });
-    let (mpv_tx, mpv_rx) = mpsc::channel(16);
-    let mut session = PlaybackSession::spawn(
-        fast_test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
-    );
+    let mut h = SessionHarness::spawn_static("https://example.com/audio.webm", "OPUS 256kbps");
 
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![make_track("nan-guard-1", 180)],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-
-    recv_event_matching(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "nan-guard-1"),
-    )
-    .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    mpv_tx.send(MpvEvent::Duration(180.0)).await.unwrap();
-    mpv_tx.send(MpvEvent::Position(25.0)).await.unwrap();
+    h.play_queue(vec![make_track("nan-guard-1", 180)]).await;
+    h.wait_loaded("nan-guard-1").await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.send_mpv(MpvEvent::Duration(180.0)).await;
+    h.send_mpv(MpvEvent::Position(25.0)).await;
     tokio::time::sleep(Duration::from_millis(20)).await;
 
-    driver.clear_calls();
-    mpv_tx.send(MpvEvent::Duration(f64::NAN)).await.unwrap();
-    mpv_tx
-        .send(MpvEvent::Duration(f64::INFINITY))
-        .await
-        .unwrap();
-    mpv_tx.send(MpvEvent::Position(f64::NAN)).await.unwrap();
-    mpv_tx
-        .send(MpvEvent::Position(f64::NEG_INFINITY))
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::SeekAbsolute(f64::NAN))
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::SeekRelative(f64::INFINITY))
-        .await
-        .unwrap();
+    h.driver.clear_calls();
+    h.send_mpv(MpvEvent::Duration(f64::NAN)).await;
+    h.send_mpv(MpvEvent::Duration(f64::INFINITY)).await;
+    h.send_mpv(MpvEvent::Position(f64::NAN)).await;
+    h.send_mpv(MpvEvent::Position(f64::NEG_INFINITY)).await;
+    h.send(SessionCommand::SeekAbsolute(f64::NAN)).await;
+    h.send(SessionCommand::SeekRelative(f64::INFINITY)).await;
     tokio::time::sleep(Duration::from_millis(30)).await;
 
-    let progress = session.handle.progress();
+    let progress = h.session.handle.progress();
     assert!(progress.position_secs.is_finite());
     assert!(progress.duration_secs.is_finite());
     assert!((progress.duration_secs - 180.0).abs() < 1e-6);
     assert!(progress.position_secs >= 25.0);
-    assert!(!driver
+    assert!(!h
+        .driver
         .calls()
         .iter()
         .any(|c| matches!(c, TestDriverCall::Seek(_))));
 
-    session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn restore_queue_remains_paused_and_resumes_at_saved_position_on_play() {
-    let driver = Arc::new(RecordingDriver::default());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: "https://audio.example/restored.opus".to_string(),
-            badge: "OPUS 160".to_string(),
-            headers: Vec::new(),
-        },
-    });
-    let (mpv_tx, mpv_rx) = mpsc::channel(16);
     let mut cfg = fast_test_config();
     cfg.initial_shuffle = true;
     cfg.initial_repeat = RepeatMode::All;
-    let mut session = PlaybackSession::spawn(
+    let mut h = SessionHarness::spawn_with(
         cfg,
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
+        Arc::new(RecordingDriver::default()),
+        StaticSource::new("https://audio.example/restored.opus", "OPUS 160"),
+        16,
     );
 
     let tracks = vec![
@@ -3140,19 +2180,16 @@ async fn restore_queue_remains_paused_and_resumes_at_saved_position_on_play() {
         make_track("rest-2", 240),
         make_track("rest-3", 210),
     ];
-    session
-        .handle
-        .send(SessionCommand::RestoreQueue {
-            tracks: tracks.clone(),
-            current_index: Some(1),
-            history: vec![0],
-            position_secs: 74.5,
-            stream_badge: "OPUS 160".to_string(),
-        })
-        .await
-        .unwrap();
+    h.send(SessionCommand::RestoreQueue {
+        tracks,
+        current_index: Some(1),
+        history: vec![0],
+        position_secs: 74.5,
+        stream_badge: "OPUS 160".to_string(),
+    })
+    .await;
 
-    recv_event_matching(&mut session.events, |e| {
+    h.recv_matching(|e| {
         matches!(
             e,
             SessionEvent::SessionRestored {
@@ -3164,27 +2201,24 @@ async fn restore_queue_remains_paused_and_resumes_at_saved_position_on_play() {
     .await;
 
     // Restoring a cold session must not resolve or start playing automatically.
-    assert!(!driver
+    assert!(!h
+        .driver
         .calls()
         .iter()
         .any(|c| matches!(c, TestDriverCall::Load(_) | TestDriverCall::LoadAt(_, _))));
-    let progress = session.handle.progress();
+    let progress = h.session.handle.progress();
     assert!(progress.paused);
     assert!((progress.position_secs - 74.5).abs() < 1e-6);
 
     // Seeking while cold-restored updates the pending resume position.
-    session
-        .handle
-        .send(SessionCommand::SeekAbsolute(95.0))
-        .await
-        .unwrap();
-    recv_event_matching(
-        &mut session.events,
+    h.send(SessionCommand::SeekAbsolute(95.0)).await;
+    h.recv_matching(
         |e| matches!(e, SessionEvent::Seeked { position_secs, .. } if (*position_secs - 95.0).abs() < 1e-6),
     )
     .await;
 
-    let snap = session
+    let snap = h
+        .session
         .handle
         .snapshot_persistence()
         .await
@@ -3194,12 +2228,8 @@ async fn restore_queue_remains_paused_and_resumes_at_saved_position_on_play() {
     assert!((snap.position_secs - 95.0).abs() < 1e-6);
 
     // Pressing play starts track 1 at 95.0s and advances cleanly to track 2 (rest-3).
-    session
-        .handle
-        .send(SessionCommand::SetPaused(false))
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
+    h.send(SessionCommand::SetPaused(false)).await;
+    h.recv_matching(|e| {
         matches!(
             e,
             SessionEvent::StreamLoaded { track_id, resume_at, .. }
@@ -3207,69 +2237,57 @@ async fn restore_queue_remains_paused_and_resumes_at_saved_position_on_play() {
         )
     })
     .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
     tokio::time::sleep(Duration::from_millis(20)).await;
-    assert!(driver
+    assert!(h
+        .driver
         .calls()
         .iter()
         .any(|c| matches!(c, TestDriverCall::LoadAt(u, pos) if u.contains("restored.opus") && (*pos - 95.0).abs() < 1e-6)));
 
-    driver.clear_calls();
-    session.handle.send(SessionCommand::Next).await.unwrap();
-    recv_event_matching(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, resume_at, .. } if track_id == "rest-3" && *resume_at < 0.05),
-    )
+    h.driver.clear_calls();
+    h.send(SessionCommand::Next).await;
+    h.recv_matching(|e| {
+        matches!(
+            e,
+            SessionEvent::StreamLoaded { track_id, resume_at, .. }
+                if track_id == "rest-3" && *resume_at < 0.05
+        )
+    })
     .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
     tokio::time::sleep(Duration::from_millis(20)).await;
-    let snap_next = session.handle.snapshot_persistence().await.unwrap();
+    let snap_next = h.session.handle.snapshot_persistence().await.unwrap();
     assert_eq!(snap_next.current_index, Some(2));
     assert_eq!(snap_next.history, vec![0, 1]);
 
-    session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn restore_position_is_cleared_if_user_skips_before_resuming() {
-    let driver = Arc::new(RecordingDriver::default());
-    let source = Arc::new(StaticSource {
-        stream: ResolvedStream {
-            url: "https://audio.example/skip.opus".to_string(),
-            badge: "OPUS".to_string(),
-            headers: Vec::new(),
-        },
-    });
-    let (_mpv_tx, mpv_rx) = mpsc::channel(16);
-    let mut session = PlaybackSession::spawn(
-        fast_test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        source,
-        mpv_rx,
-    );
+    let mut h = SessionHarness::spawn_static("https://audio.example/skip.opus", "OPUS");
 
-    session
-        .handle
-        .send(SessionCommand::RestoreQueue {
-            tracks: vec![make_track("skip-1", 180), make_track("skip-2", 200)],
-            current_index: Some(0),
-            history: Vec::new(),
-            position_secs: 60.0,
-            stream_badge: "OPUS".to_string(),
-        })
-        .await
-        .unwrap();
-    recv_event_matching(&mut session.events, |e| {
-        matches!(e, SessionEvent::SessionRestored { .. })
+    h.send(SessionCommand::RestoreQueue {
+        tracks: vec![make_track("skip-1", 180), make_track("skip-2", 200)],
+        current_index: Some(0),
+        history: Vec::new(),
+        position_secs: 60.0,
+        stream_badge: "OPUS".to_string(),
+    })
+    .await;
+    h.recv_matching(|e| matches!(e, SessionEvent::SessionRestored { .. }))
+        .await;
+
+    h.send(SessionCommand::Next).await;
+    h.recv_matching(|e| {
+        matches!(
+            e,
+            SessionEvent::StreamLoaded { track_id, resume_at, .. }
+                if track_id == "skip-2" && *resume_at < 0.05
+        )
     })
     .await;
 
-    session.handle.send(SessionCommand::Next).await.unwrap();
-    recv_event_matching(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, resume_at, .. } if track_id == "skip-2" && *resume_at < 0.05),
-    )
-    .await;
-
-    session.handle.shutdown().await;
+    h.shutdown().await;
 }

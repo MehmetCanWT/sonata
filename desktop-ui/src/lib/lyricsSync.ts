@@ -10,9 +10,9 @@ export interface KaraokeToken {
  * Small perceptual lead so letter-by-letter illumination aligns with vocal onset
  * without jumping early or lagging behind.
  */
-export const LYRIC_LOOKAHEAD_MS = 35;
+const LYRIC_LOOKAHEAD_MS = 35;
 
-export function isParentheticalText(text: string): boolean {
+function isParentheticalText(text: string): boolean {
   const trimmed = text.trim();
   return trimmed.startsWith("(") && trimmed.endsWith(")") && trimmed.length > 2;
 }

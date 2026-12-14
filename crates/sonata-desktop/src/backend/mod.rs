@@ -13,7 +13,7 @@ mod commands;
 mod connect;
 mod events;
 mod library;
-pub mod playback;
+pub(crate) mod playback;
 mod snapshot;
 mod state;
 #[cfg(test)]
@@ -21,12 +21,12 @@ mod tests;
 mod types;
 
 pub(crate) use commands::{format_dedup_status, validate_save_queue_as_playlist};
-pub use sonata_core::providers::ytmusic::{
+pub(crate) use sonata_core::providers::ytmusic::{
     AlbumDetail, MoodCategoryTile, MoodChip, RichSearchResult,
 };
-pub use types::{
-    sanitize_external_art_fallback, BackendCmd, BackendHandle, DesktopSnapshot, NavTarget,
-    ScrobbleUiStatus, SnapshotRevisions, UiWindowCmd,
+pub(crate) use types::{
+    BackendCmd, BackendHandle, DesktopSnapshot, NavTarget, ScrobbleUiStatus, SnapshotRevisions,
+    UiWindowCmd,
 };
 
 use connect::{recv_connect_cmd, recv_connect_pair_change};
@@ -67,7 +67,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
-pub fn spawn_backend(win_tx: mpsc::UnboundedSender<UiWindowCmd>) -> anyhow::Result<BackendHandle> {
+pub(crate) fn spawn_backend(
+    win_tx: mpsc::UnboundedSender<UiWindowCmd>,
+) -> anyhow::Result<BackendHandle> {
     let mut config = AppConfig::load();
     config.eq_bands_db = sanitize_eq_bands(config.eq_bands_db);
     config.eq_preamp_db = sanitize_eq_preamp_db(config.eq_preamp_db);
@@ -285,11 +287,8 @@ pub fn spawn_backend(win_tx: mpsc::UnboundedSender<UiWindowCmd>) -> anyhow::Resu
     let mpris_tx = spawn_mpris(cmd_tx.clone(), win_tx.clone());
     let _ = mpris_tx.send(MprisUpdate::Sync(Box::new(MprisSnapshot {
         paused: true,
-        #[cfg(target_os = "linux")]
         volume: config.volume,
-        #[cfg(target_os = "linux")]
         shuffle: config.shuffle,
-        #[cfg(target_os = "linux")]
         repeat: config.repeat_mode,
         ..MprisSnapshot::default()
     })));

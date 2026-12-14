@@ -1,64 +1,19 @@
 //! Offline track and collection download management for the desktop backend.
 //!
 //! 1. **Store Operations**: `refresh_downloads`, `download_track`, `download_collection`, `remove_downloaded_*`, and `clear_all_downloads`.
-//! 2. **Shared Artwork Clients**: `shared_artwork_clients` reuses process-wide redirect-hardened `reqwest::Client` instances instead of constructing one per track.
-//! 3. **Bounded Streaming**: `stream_response_to_staging_file` and `read_bounded_bytes` enforce size caps and private `0o600` staging files.
+//! 2. **Shared Runtime Delegation**: Delegates HTTP streaming, private `0o600` staging, redirect-hardened artwork fetching, and Liked Music sync to `sonata_runtime::downloads`.
 
 use crate::backend::types::{InternalEvent, UiWindowCmd};
 use crate::backend::BackendEngine;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use sonata_core::providers::hifi::extract_badge_kbps;
 use sonata_core::providers::{ProviderSource, Track};
 use sonata_runtime::config::AppConfig;
 use sonata_runtime::downloads::{
-    normalize_collection_ownership_id, DownloadCollectionRef, DownloadStore, DownloadTrackInput,
+    download_track_into_store, fetch_liked_tracks_for_sync, normalize_collection_ownership_id,
+    sync_liked_tracks_into_store, DownloadCollectionRef, DownloadStore, DownloadTrackContext,
     LIKED_MUSIC_COLLECTION_ID,
 };
-use sonata_runtime::i18n::AppLanguage;
-use sonata_runtime::media;
-use sonata_runtime::process::LinuxStreamResolver;
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::OnceLock;
-
-const MAX_DOWNLOAD_AUDIO_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_DOWNLOAD_ARTWORK_BYTES: usize = 16 * 1024 * 1024;
-
-struct DownloadArtworkClients {
-    no_redirect: reqwest::Client,
-    safe_https: reqwest::Client,
-}
-
-fn shared_artwork_clients() -> Option<&'static DownloadArtworkClients> {
-    static CLIENTS: OnceLock<Option<DownloadArtworkClients>> = OnceLock::new();
-    CLIENTS
-        .get_or_init(|| {
-            let no_redirect = reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(std::time::Duration::from_secs(15))
-                .build()
-                .ok()?;
-            let policy = reqwest::redirect::Policy::custom(|attempt| {
-                if attempt.previous().len() >= 4
-                    || !sonata_core::motion::is_safe_public_https_url(attempt.url().as_str())
-                {
-                    attempt.stop()
-                } else {
-                    attempt.follow()
-                }
-            });
-            let safe_https = reqwest::Client::builder()
-                .redirect(policy)
-                .timeout(std::time::Duration::from_secs(15))
-                .build()
-                .ok()?;
-            Some(DownloadArtworkClients {
-                no_redirect,
-                safe_https,
-            })
-        })
-        .as_ref()
-}
 
 async fn emit_downloads_loaded(
     store: &DownloadStore,
@@ -126,19 +81,18 @@ impl BackendEngine {
         let limit_bytes = self.config.downloads_limit_bytes();
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
-            let result = download_one_track_into_store(
-                &store,
-                &resolver,
-                &http,
-                cache_db.as_ref(),
-                &track,
-                collection,
+            let ctx = DownloadTrackContext {
+                store: &store,
+                resolver: &resolver,
+                http: &http,
+                cache_db: cache_db.as_ref(),
                 hifi,
                 limit_bytes,
                 lang,
-            )
-            .await
-            .map_err(|err| err.to_string());
+            };
+            let result = download_track_into_store(&ctx, &track, collection)
+                .await
+                .map_err(|err| err.to_string());
             let _ = int_tx.send(InternalEvent::TrackDownloadFinished {
                 track_id,
                 title,
@@ -279,24 +233,23 @@ impl BackendEngine {
         let int_tx = self.int_tx.clone();
         let task_col_id = norm_id.clone();
         let handle = tokio::spawn(async move {
+            let ctx = DownloadTrackContext {
+                store: &store,
+                resolver: &resolver,
+                http: &http,
+                cache_db: cache_db.as_ref(),
+                hifi,
+                limit_bytes,
+                lang,
+            };
             let mut saved = 0usize;
             let mut errors = 0usize;
             for (track, col_ref) in to_download {
                 let track_id = track.id.clone();
                 let track_title = track.title.clone();
-                let res = download_one_track_into_store(
-                    &store,
-                    &resolver,
-                    &http,
-                    cache_db.as_ref(),
-                    &track,
-                    Some(col_ref),
-                    hifi,
-                    limit_bytes,
-                    lang,
-                )
-                .await
-                .map_err(|err| err.to_string());
+                let res = download_track_into_store(&ctx, &track, Some(col_ref))
+                    .await
+                    .map_err(|err| err.to_string());
                 match res {
                     Ok(()) => saved += 1,
                     Err(_) => errors += 1,
@@ -480,21 +433,37 @@ impl BackendEngine {
         let limit_bytes = self.config.downloads_limit_bytes();
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
-            sync_liked_tracks_into_store(
-                &store,
-                &resolver,
-                &http,
-                cache_db.as_ref(),
-                &int_tx,
-                title,
-                artwork_url,
-                tracks,
-                prune_removed,
+            let ctx = DownloadTrackContext {
+                store: &store,
+                resolver: &resolver,
+                http: &http,
+                cache_db: cache_db.as_ref(),
                 hifi,
                 limit_bytes,
                 lang,
+            };
+            let (saved, errors) = sync_liked_tracks_into_store(
+                &ctx,
+                &title,
+                artwork_url,
+                tracks,
+                prune_removed,
+                |track_id, track_title, result| {
+                    let _ = int_tx.send(InternalEvent::TrackDownloadFinished {
+                        track_id,
+                        title: track_title,
+                        result,
+                        refresh_after: false,
+                    });
+                },
             )
             .await;
+            let _ = int_tx.send(InternalEvent::CollectionDownloadFinished {
+                collection_id: Some(LIKED_MUSIC_COLLECTION_ID.to_string()),
+                title,
+                saved,
+                errors,
+            });
         });
     }
 
@@ -522,63 +491,43 @@ impl BackendEngine {
             .filter(|v| !v.is_empty());
 
         tokio::spawn(async move {
-            let mut fetched: Vec<Track> = Vec::new();
-            let live_ok = if ytm.is_authenticated() {
-                ytm.invalidate_cache(Some(LIKED_MUSIC_COLLECTION_ID)).await;
-                ytm.fetch_playlist_tracks_progressive(LIKED_MUSIC_COLLECTION_ID, |batch, _| {
-                    fetched.extend(batch);
-                })
-                .await
-                .is_ok()
-            } else {
-                false
-            };
-
-            let tracks = if live_ok && !fetched.is_empty() {
-                if let Some(db) = cache_db.clone() {
-                    let tracks_clone = fetched.clone();
-                    let title_clone = title.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        db.put_playlist("YTM:VLLM", &title_clone, &tracks_clone);
-                    })
-                    .await;
-                }
-                fetched
-            } else if let Some(cached) = match cache_db.clone() {
-                Some(db) => tokio::task::spawn_blocking(move || {
-                    db.get_playlist("YTM:VLLM").map(|(_, t, _)| t)
-                })
-                .await
-                .ok()
-                .flatten(),
-                None => None,
-            }
-            .filter(|v| !v.is_empty())
-            {
-                cached
-            } else {
-                in_memory_vllm.unwrap_or_default()
-            };
-
+            let (tracks, live_ok) =
+                fetch_liked_tracks_for_sync(&ytm, cache_db.clone(), &title, in_memory_vllm).await;
             if tracks.is_empty() {
                 return;
             }
             let artwork_url = tracks.first().and_then(|t| t.thumbnail_url.clone());
-            sync_liked_tracks_into_store(
-                &store,
-                &resolver,
-                &http,
-                cache_db.as_ref(),
-                &int_tx,
-                title,
-                artwork_url,
-                tracks,
-                live_ok,
+            let ctx = DownloadTrackContext {
+                store: &store,
+                resolver: &resolver,
+                http: &http,
+                cache_db: cache_db.as_ref(),
                 hifi,
                 limit_bytes,
                 lang,
+            };
+            let (saved, errors) = sync_liked_tracks_into_store(
+                &ctx,
+                &title,
+                artwork_url,
+                tracks,
+                live_ok,
+                |track_id, track_title, result| {
+                    let _ = int_tx.send(InternalEvent::TrackDownloadFinished {
+                        track_id,
+                        title: track_title,
+                        result,
+                        refresh_after: false,
+                    });
+                },
             )
             .await;
+            let _ = int_tx.send(InternalEvent::CollectionDownloadFinished {
+                collection_id: Some(LIKED_MUSIC_COLLECTION_ID.to_string()),
+                title,
+                saved,
+                errors,
+            });
         });
     }
 
@@ -670,414 +619,5 @@ impl BackendEngine {
                 self.config.downloads_limit_gb
             )
         );
-    }
-}
-
-fn infer_container(url: &str, content_type: Option<&str>, badge: &str) -> String {
-    if let Some(ct) = content_type {
-        let lower = ct.to_ascii_lowercase();
-        if lower.contains("flac") {
-            return "flac".to_string();
-        }
-        if lower.contains("opus") || lower.contains("ogg") {
-            return "opus".to_string();
-        }
-        if lower.contains("webm") {
-            return "webm".to_string();
-        }
-        if lower.contains("mpeg") || lower.contains("mp3") {
-            return "mp3".to_string();
-        }
-        if lower.contains("mp4") || lower.contains("aac") || lower.contains("m4a") {
-            return "m4a".to_string();
-        }
-        if lower.contains("wav") {
-            return "wav".to_string();
-        }
-    }
-    let path_part = url.split('?').next().unwrap_or(url);
-    if let Some(ext) = path_part.rsplit('.').next() {
-        let lower = ext.to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "flac" | "opus" | "ogg" | "webm" | "m4a" | "mp3" | "aac" | "wav"
-        ) {
-            return lower;
-        }
-    }
-    let badge_lower = badge.to_ascii_lowercase();
-    if badge_lower.contains("flac") {
-        "flac".to_string()
-    } else if badge_lower.contains("opus") {
-        "opus".to_string()
-    } else if badge_lower.contains("mp3") {
-        "mp3".to_string()
-    } else {
-        "m4a".to_string()
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn sync_liked_tracks_into_store(
-    store: &DownloadStore,
-    resolver: &LinuxStreamResolver,
-    http: &reqwest::Client,
-    cache_db: Option<&sonata_core::cache::CacheDb>,
-    int_tx: &tokio::sync::mpsc::UnboundedSender<InternalEvent>,
-    title: String,
-    artwork_url: Option<String>,
-    tracks: Vec<Track>,
-    prune_removed: bool,
-    hifi: bool,
-    limit_bytes: Option<u64>,
-    lang: AppLanguage,
-) {
-    let liked_ids: HashSet<String> = tracks.iter().map(|t| t.id.clone()).collect();
-    if prune_removed {
-        if let Ok(existing_ids) = store
-            .list_collection_track_ids_async(LIKED_MUSIC_COLLECTION_ID.to_string())
-            .await
-        {
-            for existing_id in existing_ids {
-                if !liked_ids.contains(&existing_id) {
-                    let _ = store
-                        .detach_collection_and_prune_if_orphaned_async(
-                            existing_id,
-                            LIKED_MUSIC_COLLECTION_ID.to_string(),
-                        )
-                        .await;
-                }
-            }
-        }
-    }
-
-    let mut saved = 0usize;
-    let mut errors = 0usize;
-    for (pos, track) in tracks.into_iter().enumerate() {
-        let col_ref = DownloadCollectionRef {
-            collection_id: LIKED_MUSIC_COLLECTION_ID.to_string(),
-            title: title.clone(),
-            source: ProviderSource::YouTubeMusic,
-            artwork_url: artwork_url.clone(),
-            position: pos,
-        };
-        let track_id = track.id.clone();
-        let track_title = track.title.clone();
-        let res = download_one_track_into_store(
-            store,
-            resolver,
-            http,
-            cache_db,
-            &track,
-            Some(col_ref),
-            hifi,
-            limit_bytes,
-            lang,
-        )
-        .await
-        .map_err(|err| err.to_string());
-        match res {
-            Ok(()) => saved += 1,
-            Err(_) => errors += 1,
-        }
-        let _ = int_tx.send(InternalEvent::TrackDownloadFinished {
-            track_id,
-            title: track_title,
-            result: res,
-            refresh_after: false,
-        });
-    }
-    let _ = int_tx.send(InternalEvent::CollectionDownloadFinished {
-        collection_id: Some(LIKED_MUSIC_COLLECTION_ID.to_string()),
-        title,
-        saved,
-        errors,
-    });
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn download_one_track_into_store(
-    store: &DownloadStore,
-    resolver: &LinuxStreamResolver,
-    http: &reqwest::Client,
-    cache_db: Option<&sonata_core::cache::CacheDb>,
-    track: &Track,
-    collection: Option<DownloadCollectionRef>,
-    hifi: bool,
-    limit_bytes: Option<u64>,
-    lang: AppLanguage,
-) -> anyhow::Result<()> {
-    if store.get_track_async(track.id.clone()).await?.is_some() {
-        if let Some(col) = collection {
-            store
-                .attach_track_to_collection_async(track.id.clone(), col)
-                .await?;
-        } else {
-            store.mark_manual_download_async(track.id.clone()).await?;
-        }
-        return Ok(());
-    }
-
-    let mut resolved = resolver.resolve_fast(track).await?;
-    if !track.is_self_hosted() && hifi {
-        if let Some(upgraded) = resolver.resolve_hifi_upgrade(track, &resolved, true).await {
-            resolved = upgraded;
-        }
-    }
-
-    let artwork_url = match track
-        .thumbnail_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|u| !u.is_empty())
-    {
-        Some(url) => Some(media::upscale_artwork_url(url)),
-        None => media::resolve_track_cover(http, cache_db, track)
-            .await
-            .map(|(url, _)| url),
-    };
-
-    let artwork_bytes = if let Some(ref art_url) = artwork_url {
-        let same_origin = urls_same_origin(art_url, &resolved.url);
-        let allowed_external = sonata_core::motion::is_safe_public_https_url(art_url);
-        if !same_origin && !allowed_external {
-            None
-        } else if same_origin && !resolved.headers.is_empty() {
-            match shared_artwork_clients() {
-                Some(clients) => {
-                    let mut req = clients.no_redirect.get(art_url);
-                    for (k, v) in &resolved.headers {
-                        if let (Ok(name), Ok(val)) = (
-                            HeaderName::from_bytes(k.as_bytes()),
-                            HeaderValue::from_str(v),
-                        ) {
-                            req = req.header(name, val);
-                        }
-                    }
-                    match req.send().await {
-                        Ok(resp) if resp.status().is_success() => {
-                            read_bounded_bytes(resp, MAX_DOWNLOAD_ARTWORK_BYTES).await
-                        }
-                        _ => None,
-                    }
-                }
-                None => None,
-            }
-        } else {
-            match shared_artwork_clients() {
-                Some(clients) => match clients.safe_https.get(art_url).send().await {
-                    Ok(resp) if resp.status().is_success() => {
-                        read_bounded_bytes(resp, MAX_DOWNLOAD_ARTWORK_BYTES).await
-                    }
-                    _ => None,
-                },
-                None => None,
-            }
-        }
-    } else {
-        None
-    };
-
-    let badge = if resolved.badge.trim().is_empty() {
-        track
-            .audio_badge
-            .clone()
-            .unwrap_or_else(|| sonata_runtime::i18n::strings(lang).badge_audio.to_string())
-    } else {
-        resolved.badge.clone()
-    };
-    let bitrate_kbps = extract_badge_kbps(&badge);
-
-    if resolved.url.starts_with("http://") || resolved.url.starts_with("https://") {
-        let mut header_map = HeaderMap::new();
-        for (k, v) in &resolved.headers {
-            if let (Ok(name), Ok(val)) = (
-                HeaderName::from_bytes(k.as_bytes()),
-                HeaderValue::from_str(v),
-            ) {
-                header_map.insert(name, val);
-            }
-        }
-        let resp = http
-            .get(&resolved.url)
-            .headers(header_map)
-            .timeout(std::time::Duration::from_secs(180))
-            .send()
-            .await?;
-        if !resp.status().is_success() {
-            anyhow::bail!("HTTP {}", resp.status().as_u16());
-        }
-        let content_type = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let container = infer_container(&resolved.url, content_type.as_deref(), &badge);
-        let staging_dir = store.root().join("audio");
-        let staged =
-            stream_response_to_staging_file(resp, &staging_dir, MAX_DOWNLOAD_AUDIO_BYTES).await?;
-        let input = DownloadTrackInput {
-            track: track.clone(),
-            audio_badge: badge,
-            bitrate_kbps,
-            container,
-            artwork_url,
-            collection,
-        };
-        store
-            .save_track_from_file_async(input, staged.0.clone(), artwork_bytes)
-            .await?;
-        drop(staged);
-    } else {
-        let source_path = PathBuf::from(&resolved.url);
-        let container = infer_container(&resolved.url, None, &badge);
-        let input = DownloadTrackInput {
-            track: track.clone(),
-            audio_badge: badge,
-            bitrate_kbps,
-            container,
-            artwork_url,
-            collection,
-        };
-        store
-            .save_track_from_file_async(input, source_path, artwork_bytes)
-            .await?;
-    }
-
-    if let Some(limit) = limit_bytes {
-        let _ = store.prune_to_limit_async(limit).await;
-    }
-    Ok(())
-}
-
-struct StagingFileGuard(PathBuf);
-
-impl Drop for StagingFileGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-async fn read_bounded_bytes(mut resp: reqwest::Response, max_bytes: usize) -> Option<Vec<u8>> {
-    if resp
-        .content_length()
-        .is_some_and(|len| len > max_bytes as u64)
-    {
-        return None;
-    }
-    let mut out = Vec::new();
-    while let Ok(Some(chunk)) = resp.chunk().await {
-        if out.len().saturating_add(chunk.len()) > max_bytes {
-            return None;
-        }
-        out.extend_from_slice(&chunk);
-    }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
-}
-
-async fn stream_response_to_staging_file(
-    mut resp: reqwest::Response,
-    staging_dir: &std::path::Path,
-    max_bytes: u64,
-) -> anyhow::Result<StagingFileGuard> {
-    use tokio::io::AsyncWriteExt as _;
-
-    if let Some(len) = resp.content_length() {
-        if len > max_bytes {
-            anyhow::bail!(
-                "download size ({len} bytes) exceeds {} MiB limit",
-                max_bytes / (1024 * 1024)
-            );
-        }
-    }
-
-    let dir_owned = staging_dir.to_path_buf();
-    tokio::task::spawn_blocking(move || sonata_core::auth::ensure_private_dir(&dir_owned))
-        .await
-        .map_err(|e| anyhow::anyhow!("staging dir task failed: {e}"))??;
-
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp_path = staging_dir.join(format!("stream.{}.{nanos}.{seq}.tmp", std::process::id()));
-    let guard = StagingFileGuard(tmp_path.clone());
-
-    let mut opts = tokio::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    opts.mode(0o600);
-    let mut file = opts.open(&tmp_path).await?;
-
-    let mut written: u64 = 0;
-    while let Some(chunk) = resp.chunk().await? {
-        written = written.saturating_add(chunk.len() as u64);
-        if written > max_bytes {
-            drop(file);
-            anyhow::bail!(
-                "download exceeded {} MiB safety limit",
-                max_bytes / (1024 * 1024)
-            );
-        }
-        file.write_all(&chunk).await?;
-    }
-    file.flush().await?;
-    drop(file);
-
-    if written == 0 {
-        anyhow::bail!("downloaded audio payload is empty");
-    }
-    Ok(guard)
-}
-
-pub(crate) fn urls_same_origin(a: &str, b: &str) -> bool {
-    let (Ok(ua), Ok(ub)) = (reqwest::Url::parse(a), reqwest::Url::parse(b)) else {
-        return false;
-    };
-    let (Some(ha), Some(hb)) = (ua.host_str(), ub.host_str()) else {
-        return false;
-    };
-    ua.scheme().eq_ignore_ascii_case(ub.scheme())
-        && ha.eq_ignore_ascii_case(hb)
-        && ua.port_or_known_default().is_some()
-        && ua.port_or_known_default() == ub.port_or_known_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::urls_same_origin;
-
-    #[test]
-    fn same_origin_matches_exact_scheme_host_and_effective_port() {
-        assert!(urls_same_origin(
-            "https://music.example.com/Items/1/Images/Primary",
-            "https://music.example.com:443/Audio/1/universal"
-        ));
-        assert!(urls_same_origin(
-            "http://NAS.local:8080/art.jpg",
-            "http://nas.local:8080/track.flac"
-        ));
-        assert!(!urls_same_origin(
-            "https://cdn-images.dzcdn.net/images/cover/abc/500x500.jpg",
-            "https://music.example.com/Audio/1/universal"
-        ));
-        assert!(!urls_same_origin(
-            "https://music.example.com/cover.jpg",
-            "https://music.example.com:8920/Audio/1/universal"
-        ));
-        assert!(!urls_same_origin(
-            "http://music.example.com/cover.jpg",
-            "https://music.example.com/Audio/1/universal"
-        ));
-        assert!(!urls_same_origin(
-            "https://music.example.com/cover.jpg",
-            "/home/user/Music/song.flac"
-        ));
     }
 }

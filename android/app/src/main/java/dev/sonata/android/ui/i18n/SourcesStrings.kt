@@ -258,7 +258,17 @@ val RussianSourcesStrings = SourcesStrings(
     localTracksTab = "Треки",
     localAlbumsTab = "Альбомы",
     localFoldersTab = "Папки",
-    localTracksCount = { count -> "$count треков" },
+    localTracksCount = { count ->
+        val mod100 = kotlin.math.abs(count) % 100
+        val mod10 = kotlin.math.abs(count) % 10
+        val word = when {
+            mod100 in 11..14 -> "треков"
+            mod10 == 1 -> "трек"
+            mod10 in 2..4 -> "трека"
+            else -> "треков"
+        }
+        "$count $word"
+    },
     emptyLocalMusic = "На этом устройстве не найдено локальных аудиофайлов",
     selfHostedServersTitle = "Свои серверы",
     selfHostedServersDescription = "Подключайте библиотеки Jellyfin, Subsonic, SMB и WebDAV",
@@ -311,7 +321,21 @@ val RussianSourcesStrings = SourcesStrings(
     scanAllFolders = "Сканировать все",
     noFoldersDiscovered = "Папки с музыкой ещё не найдены. Нажмите «Добавить папку».",
     rescanningSource = "Сканирование...",
-    rescanSummary = { tracks, albums -> "$tracks треков · $albums альбомов" },
+    rescanSummary = { tracks, albums ->
+        val tWord = when {
+            kotlin.math.abs(tracks) % 100 in 11..14 -> "треков"
+            kotlin.math.abs(tracks) % 10 == 1 -> "трек"
+            kotlin.math.abs(tracks) % 10 in 2..4 -> "трека"
+            else -> "треков"
+        }
+        val aWord = when {
+            kotlin.math.abs(albums) % 100 in 11..14 -> "альбомов"
+            kotlin.math.abs(albums) % 10 == 1 -> "альбом"
+            kotlin.math.abs(albums) % 10 in 2..4 -> "альбома"
+            else -> "альбомов"
+        }
+        "$tracks $tWord · $albums $aWord"
+    },
 )
 
 /**

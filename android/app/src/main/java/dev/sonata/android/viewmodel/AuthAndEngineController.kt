@@ -19,6 +19,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.sonata_android.AndroidAccountProfile
+import uniffi.sonata_android.AndroidActiveProviderState
+import uniffi.sonata_android.AndroidCatalogProvider
+import uniffi.sonata_android.AndroidTidalDeviceAuthPollOutcome
+import uniffi.sonata_android.AndroidTidalDeviceAuthSession
+import uniffi.sonata_android.AndroidTidalPkceAuthStart
 
 internal class AuthAndEngineController(
     private val scope: CoroutineScope,
@@ -30,6 +35,7 @@ internal class AuthAndEngineController(
     private val onSignedInClearedAndReady: suspend (engine: SonataEngineGateway, profile: AndroidAccountProfile?) -> Unit,
     private val onSignedOutClearedAndReady: suspend () -> Unit,
     private val onDismissLoginSheet: () -> Unit,
+    private val onActiveProviderChanged: suspend (engine: SonataEngineGateway, state: AndroidActiveProviderState) -> Unit = { _, _ -> },
 ) {
     private val engineLock = Any()
     @Volatile
@@ -101,13 +107,315 @@ internal class AuthAndEngineController(
     fun updateAuthInitialized(
         signedIn: Boolean,
         accountProfile: AndroidAccountProfile? = _authState.value.accountProfile,
+        providerState: AndroidActiveProviderState? = null,
     ) {
-        _authState.update {
-            it.copy(
+        _authState.update { state ->
+            val active = providerState?.activeProvider ?: state.activeProvider
+            val caps = providerState?.capabilities ?: defaultCapabilitiesFor(active)
+            val accounts = providerState?.accounts ?: state.providerAccounts
+            val activeProfile = accountProfile
+                ?: accounts.firstOrNull { it.provider == active }?.profile
+                ?: if (signedIn) state.accountProfile else null
+            state.copy(
                 authInitialized = true,
                 signedIn = signedIn,
-                accountProfile = accountProfile ?: it.accountProfile,
+                accountProfile = activeProfile,
+                activeProvider = active,
+                providerAccounts = accounts,
+                capabilities = caps,
             )
+        }
+    }
+
+    fun applyProviderState(providerState: AndroidActiveProviderState) {
+        val activeAccount = providerState.accounts.firstOrNull { it.provider == providerState.activeProvider }
+        _authState.update { state ->
+            state.copy(
+                authInitialized = true,
+                signedIn = activeAccount?.signedIn == true,
+                accountProfile = activeAccount?.profile ?: if (activeAccount?.signedIn == true) state.accountProfile else null,
+                activeProvider = providerState.activeProvider,
+                providerAccounts = providerState.accounts,
+                capabilities = providerState.capabilities,
+            )
+        }
+    }
+
+    fun setLoginSheetProvider(provider: AndroidCatalogProvider) {
+        _authState.update { it.copy(loginSheetProvider = provider, loginError = null) }
+    }
+
+    fun switchActiveProvider(provider: AndroidCatalogProvider) {
+        if (_authState.value.activeProvider == provider) return
+        onEnsureBootstrap()
+        scope.launch(ioDispatcher) {
+            val engine = requireEngineOrNull() ?: run {
+                statusEmitter(engineUnavailableMessage())
+                return@launch
+            }
+            runSuspendCatching { engine.setActiveProvider(provider) }
+                .onSuccess { nextState ->
+                    applyProviderState(nextState)
+                    statusEmitter(provider.displayName())
+                    onActiveProviderChanged(engine, nextState)
+                }
+                .onFailure { err ->
+                    statusEmitter(err.message?.takeIf { it.isNotBlank() } ?: engineUnavailableMessage())
+                }
+        }
+    }
+
+    fun startTidalPkceAuth(
+        onReady: (AndroidTidalPkceAuthStart) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        onEnsureBootstrap()
+        scope.launch(ioDispatcher) {
+            val engine = requireEngineOrNull() ?: run {
+                withContext(mainDispatcher) { onError(engineUnavailableMessage()) }
+                return@launch
+            }
+            runSuspendCatching { engine.startTidalPkceAuth() }
+                .onSuccess { start -> withContext(mainDispatcher) { onReady(start) } }
+                .onFailure { err ->
+                    withContext(mainDispatcher) {
+                        onError(err.message?.takeIf { it.isNotBlank() } ?: stringsProvider().providerAuthStartFailed("Tidal"))
+                    }
+                }
+        }
+    }
+
+    fun completeTidalPkceAuth(
+        redirectUrlOrCode: String,
+        codeVerifier: String,
+        clientUniqueKey: String,
+    ) {
+        if (_authState.value.loginSubmitting) return
+        onEnsureBootstrap()
+        _authState.update { it.copy(loginSubmitting = true, loginError = null) }
+        scope.launch(ioDispatcher) {
+            val s = stringsProvider()
+            val engine = requireEngineOrNull() ?: run {
+                val msg = engineUnavailableMessage()
+                _authState.update { it.copy(loginSubmitting = false, loginError = msg) }
+                statusEmitter(msg)
+                return@launch
+            }
+            runSuspendCatching {
+                val profile = engine.completeTidalPkceAuth(redirectUrlOrCode, codeVerifier, clientUniqueKey)
+                val state = engine.getActiveProviderState()
+                Triple(engine, profile, state)
+            }.onSuccess { (eng, profile, state) ->
+                onDismissLoginSheet()
+                applyProviderState(state)
+                _authState.update {
+                    it.copy(
+                        loginSubmitting = false,
+                        signedIn = true,
+                        accountProfile = profile,
+                    )
+                }
+                statusEmitter(s.signedInAsStatus(profile.name))
+                onSignedInClearedAndReady(eng, profile)
+            }.onFailure { err ->
+                val msg = err.message?.takeIf { it.isNotBlank() } ?: s.providerAuthFailed("Tidal")
+                _authState.update { it.copy(loginSubmitting = false, loginError = msg) }
+                statusEmitter(msg)
+            }
+        }
+    }
+
+    fun startTidalDeviceAuth(
+        onSession: (AndroidTidalDeviceAuthSession) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        onEnsureBootstrap()
+        scope.launch(ioDispatcher) {
+            val engine = requireEngineOrNull() ?: run {
+                withContext(mainDispatcher) { onError(engineUnavailableMessage()) }
+                return@launch
+            }
+            runSuspendCatching { engine.startTidalDeviceAuth() }
+                .onSuccess { session -> withContext(mainDispatcher) { onSession(session) } }
+                .onFailure { err ->
+                    withContext(mainDispatcher) {
+                        onError(err.message?.takeIf { it.isNotBlank() } ?: stringsProvider().providerAuthDeviceStartFailed("Tidal"))
+                    }
+                }
+        }
+    }
+
+    suspend fun pollTidalDeviceAuthOnce(deviceCode: String): AndroidTidalDeviceAuthPollOutcome? {
+        val engine = requireEngineOrNull() ?: return null
+        val outcome = runSuspendCatching { engine.pollTidalDeviceAuth(deviceCode) }.getOrNull() ?: return null
+        if (outcome is AndroidTidalDeviceAuthPollOutcome.Authorized) {
+            val state = runCatching { engine.getActiveProviderState() }.getOrNull()
+            onDismissLoginSheet()
+            if (state != null) {
+                applyProviderState(state)
+            }
+            _authState.update {
+                it.copy(
+                    loginSubmitting = false,
+                    authInitialized = true,
+                    signedIn = true,
+                    accountProfile = outcome.profile,
+                )
+            }
+            statusEmitter(stringsProvider().signedInAsStatus(outcome.profile.name))
+            onSignedInClearedAndReady(engine, outcome.profile)
+        }
+        return outcome
+    }
+
+    fun signInQobuzCredentials(emailOrUsername: String, password: String) {
+        if (_authState.value.loginSubmitting) return
+        onEnsureBootstrap()
+        _authState.update { it.copy(loginSubmitting = true, loginError = null) }
+        scope.launch(ioDispatcher) {
+            val s = stringsProvider()
+            val engine = requireEngineOrNull() ?: run {
+                val msg = engineUnavailableMessage()
+                _authState.update { it.copy(loginSubmitting = false, loginError = msg) }
+                statusEmitter(msg)
+                return@launch
+            }
+            runSuspendCatching {
+                val profile = engine.signInQobuzCredentials(emailOrUsername, password)
+                val state = engine.getActiveProviderState()
+                Triple(engine, profile, state)
+            }.onSuccess { (eng, profile, state) ->
+                onDismissLoginSheet()
+                applyProviderState(state)
+                _authState.update {
+                    it.copy(
+                        loginSubmitting = false,
+                        signedIn = true,
+                        accountProfile = profile,
+                    )
+                }
+                statusEmitter(s.signedInAsStatus(profile.name))
+                onSignedInClearedAndReady(eng, profile)
+            }.onFailure { err ->
+                val msg = err.message?.takeIf { it.isNotBlank() } ?: s.providerAuthFailed("Qobuz")
+                _authState.update { it.copy(loginSubmitting = false, loginError = msg) }
+                statusEmitter(msg)
+            }
+        }
+    }
+
+    fun signInQobuzToken(userAuthToken: String) {
+        if (_authState.value.loginSubmitting) return
+        onEnsureBootstrap()
+        _authState.update { it.copy(loginSubmitting = true, loginError = null) }
+        scope.launch(ioDispatcher) {
+            val s = stringsProvider()
+            val engine = requireEngineOrNull() ?: run {
+                val msg = engineUnavailableMessage()
+                _authState.update { it.copy(loginSubmitting = false, loginError = msg) }
+                statusEmitter(msg)
+                return@launch
+            }
+            runSuspendCatching {
+                val profile = engine.signInQobuzToken(userAuthToken)
+                val state = engine.getActiveProviderState()
+                Triple(engine, profile, state)
+            }.onSuccess { (eng, profile, state) ->
+                onDismissLoginSheet()
+                applyProviderState(state)
+                _authState.update {
+                    it.copy(
+                        loginSubmitting = false,
+                        signedIn = true,
+                        accountProfile = profile,
+                    )
+                }
+                statusEmitter(s.signedInAsStatus(profile.name))
+                onSignedInClearedAndReady(eng, profile)
+            }.onFailure { err ->
+                val msg = err.message?.takeIf { it.isNotBlank() } ?: s.providerAuthTokenFailed("Qobuz")
+                _authState.update { it.copy(loginSubmitting = false, loginError = msg) }
+                statusEmitter(msg)
+            }
+        }
+    }
+
+    fun signInDeezerArl(arl: String) {
+        if (_authState.value.loginSubmitting) return
+        onEnsureBootstrap()
+        _authState.update { it.copy(loginSubmitting = true, loginError = null) }
+        scope.launch(ioDispatcher) {
+            val s = stringsProvider()
+            val engine = requireEngineOrNull() ?: run {
+                val msg = engineUnavailableMessage()
+                _authState.update { it.copy(loginSubmitting = false, loginError = msg) }
+                statusEmitter(msg)
+                return@launch
+            }
+            runSuspendCatching {
+                val profile = engine.signInDeezerArl(arl)
+                val state = engine.getActiveProviderState()
+                Triple(engine, profile, state)
+            }.onSuccess { (eng, profile, state) ->
+                onDismissLoginSheet()
+                applyProviderState(state)
+                _authState.update {
+                    it.copy(
+                        loginSubmitting = false,
+                        signedIn = true,
+                        accountProfile = profile,
+                    )
+                }
+                statusEmitter(s.signedInAsStatus(profile.name))
+                onSignedInClearedAndReady(eng, profile)
+            }.onFailure { err ->
+                val msg = err.message?.takeIf { it.isNotBlank() } ?: s.providerAuthFailed("Deezer")
+                _authState.update { it.copy(loginSubmitting = false, loginError = msg) }
+                statusEmitter(msg)
+            }
+        }
+    }
+
+    fun signOutProvider(provider: AndroidCatalogProvider) {
+        scope.launch(ioDispatcher) {
+            val engine = requireEngineOrNull() ?: run {
+                statusEmitter(engineUnavailableMessage())
+                return@launch
+            }
+            val wasActive = _authState.value.activeProvider == provider
+            val nextState = runSuspendCatching { engine.signOutProvider(provider) }.getOrNull()
+            if (provider == AndroidCatalogProvider.YOU_TUBE_MUSIC) {
+                withContext(mainDispatcher) {
+                    runCatching {
+                        dev.sonata.android.clearYtMusicWebViewCookies()
+                    }
+                }
+            } else if (provider == AndroidCatalogProvider.DEEZER) {
+                withContext(mainDispatcher) {
+                    runCatching {
+                        dev.sonata.android.ui.screens.clearDeezerWebViewSession()
+                    }
+                }
+            } else if (provider == AndroidCatalogProvider.TIDAL) {
+                withContext(mainDispatcher) {
+                    runCatching {
+                        dev.sonata.android.ui.screens.clearTidalWebViewSession()
+                    }
+                }
+            } else if (provider == AndroidCatalogProvider.QOBUZ) {
+                withContext(mainDispatcher) {
+                    runCatching {
+                        dev.sonata.android.ui.screens.clearQobuzWebViewSession()
+                    }
+                }
+            }
+            if (nextState != null) {
+                applyProviderState(nextState)
+            }
+            statusEmitter(stringsProvider().signedOutStatus)
+            if (wasActive) {
+                onSignedOutClearedAndReady()
+            }
         }
     }
 
@@ -139,15 +447,18 @@ internal class AuthAndEngineController(
                 return@launch
             }
             runSuspendCatching {
-                engine to engine.setYtmCookieHeader(cookieHeader)
-            }.onSuccess { (eng, profile) ->
+                val profile = engine.setYtmCookieHeader(cookieHeader)
+                val state = engine.getActiveProviderState()
+                Triple(engine, profile, state)
+            }.onSuccess { (eng, profile, state) ->
                 onDismissLoginSheet()
+                applyProviderState(state)
                 _authState.update {
                     it.copy(
                         loginSubmitting = false,
                         authInitialized = true,
                         signedIn = true,
-                        accountProfile = profile,
+                        accountProfile = profile ?: it.accountProfile,
                     )
                 }
                 statusEmitter(profile?.let { p -> s.signedInAsStatus(p.name) } ?: s.signedInYtmStatus)
@@ -156,8 +467,12 @@ internal class AuthAndEngineController(
                     scope.launch(ioDispatcher) {
                         val fetched = runSuspendCatching { eng.getAccountProfile() }.getOrNull()
                         if (fetched != null) {
-                            _authState.update { state ->
-                                if (!state.signedIn) state else state.copy(accountProfile = fetched)
+                            val refreshedState = runCatching { eng.getActiveProviderState() }.getOrNull()
+                            _authState.update { current ->
+                                if (!current.signedIn) current else current.copy(
+                                    accountProfile = fetched,
+                                    providerAccounts = refreshedState?.accounts ?: current.providerAccounts,
+                                )
                             }
                             if (_authState.value.signedIn) {
                                 statusEmitter(stringsProvider().signedInAsStatus(fetched.name))
@@ -173,32 +488,6 @@ internal class AuthAndEngineController(
     }
 
     fun signOut() {
-        scope.launch(ioDispatcher) {
-            val engine = requireEngineOrNull() ?: run {
-                statusEmitter(engineUnavailableMessage())
-                return@launch
-            }
-            runSuspendCatching { engine.signOut() }
-            if (runCatching { engine.isSignedIn() }.getOrDefault(false)) {
-                statusEmitter(stringsProvider().ytmSignOutFailed)
-                return@launch
-            }
-            withContext(mainDispatcher) {
-                runCatching {
-                    val cm = CookieManager.getInstance()
-                    cm.removeAllCookies(null)
-                    cm.flush()
-                }
-            }
-            _authState.update {
-                it.copy(
-                    authInitialized = true,
-                    signedIn = false,
-                    accountProfile = null,
-                )
-            }
-            statusEmitter(stringsProvider().signedOutStatus)
-            onSignedOutClearedAndReady()
-        }
+        signOutProvider(_authState.value.activeProvider)
     }
 }

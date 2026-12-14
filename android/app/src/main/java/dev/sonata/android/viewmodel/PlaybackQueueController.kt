@@ -50,6 +50,7 @@ import dev.sonata.android.data.isPersonalTrackId
 import dev.sonata.android.data.mergeStreamBadgeWithMeasurement
 import dev.sonata.android.data.runSuspendCatching
 import dev.sonata.android.data.stripServerLabelsFromBadge
+import dev.sonata.android.data.toAndroidAudioQualityTier
 import dev.sonata.android.isSelfHostedId
 import dev.sonata.android.playback.AndroidAutomixEngine
 import dev.sonata.android.playback.CrossfadePolicy
@@ -89,6 +90,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.sonata_android.AndroidHomeShelf
+import uniffi.sonata_android.AndroidLyricLine
+import uniffi.sonata_android.AndroidLyricsProviderResult
+import uniffi.sonata_android.AndroidLyricsSyncKind
 import uniffi.sonata_android.AndroidResolvedStream
 import uniffi.sonata_android.AndroidServerProfile
 import uniffi.sonata_android.AndroidTrack
@@ -151,6 +155,7 @@ internal class PlaybackQueueController(
     private val onToggleLikeTrack: (String) -> Unit = {},
     private val onExtensionVerificationRequired: (String, String, AndroidTrack) -> Unit = { _, _, _ -> },
     private val onAutoDownloadFlacTrack: (AndroidTrack) -> Unit = {},
+    private val activeProviderKeyProvider: () -> String = { "ytm" },
 ) {
     internal val _playbackState = MutableStateFlow(PlaybackUiState())
     val playbackState: StateFlow<PlaybackUiState> = _playbackState.asStateFlow()
@@ -362,15 +367,6 @@ internal class PlaybackQueueController(
         }
     }
 
-    fun restoreSavedTrackIfQueueEmpty(restoredTrack: AndroidTrack?, savedBadge: String, personalOnly: Boolean) {
-        restoreSavedSessionIfQueueEmpty(
-            session = null,
-            fallbackTrack = restoredTrack,
-            savedBadge = savedBadge,
-            personalOnly = personalOnly,
-        )
-    }
-
     fun fetchLyricsIfRestored(restoredTrack: AndroidTrack?) {
         if (restoredTrack != null && lyricsFetchedForTrackId != restoredTrack.id) {
             fetchLyricsInBackground(restoredTrack)
@@ -432,8 +428,13 @@ internal class PlaybackQueueController(
                 )
             }
         }
-        if (controller?.repeatMode != prefsState.repeatMode) {
-            runCatching { controller?.repeatMode = prefsState.repeatMode }
+        scope.launch(mainDispatcher) {
+            runCatching {
+                val ctrl = controller ?: return@runCatching
+                if (ctrl.repeatMode != prefsState.repeatMode) {
+                    ctrl.repeatMode = prefsState.repeatMode
+                }
+            }
         }
         if (!prefsState.animatedArtwork) {
             canvasJob?.cancel()
@@ -441,27 +442,40 @@ internal class PlaybackQueueController(
         } else if (_currentCanvas.value == null) {
             _playbackState.value.activeTrack?.let { resolveCanvasForTrack(it) }
         }
-        if (previous != null && (
-                previous.audioQuality != prefsState.audioQuality ||
-                    previous.preferHighQuality != prefsState.preferHighQuality ||
-                    previous.jioSaavnEnabled != prefsState.jioSaavnEnabled
-                )
-        ) {
-            upgradedStreamQualityByTrackId.clear()
-            val curState = _playbackState.value
-            val adj = selectPrecacheTracks(
-                queue = curState.queue,
-                currentIndex = curState.queueIndex,
-                repeatMode = curState.repeatMode,
-                shuffleEnabled = curState.shuffleEnabled,
+        val qualityTierChanged = previous == null || previous.audioQuality != prefsState.audioQuality
+        val qualityPrefChanged = previous != null && (
+            previous.audioQuality != prefsState.audioQuality ||
+                previous.preferHighQuality != prefsState.preferHighQuality ||
+                previous.jioSaavnEnabled != prefsState.jioSaavnEnabled
             )
-            if (adj.isNotEmpty()) {
-                prefetchStreams(
-                    tracks = adj,
-                    delayMs = 250L,
-                    cancelPrevious = true,
-                    expectedGeneration = playbackGeneration.current,
-                )
+        if (qualityPrefChanged) {
+            upgradeJob?.cancel()
+            clearStreamCache()
+            cancelPrefetch()
+        }
+        if (qualityTierChanged || qualityPrefChanged) {
+            val targetTier = prefsState.audioQuality.toAndroidAudioQualityTier()
+            scope.launch(ioDispatcher) {
+                if (qualityTierChanged) {
+                    runSuspendCatching { engineProvider()?.setAudioQuality(targetTier) }
+                }
+                if (qualityPrefChanged) {
+                    val curState = _playbackState.value
+                    val adj = selectPrecacheTracks(
+                        queue = curState.queue,
+                        currentIndex = curState.queueIndex,
+                        repeatMode = curState.repeatMode,
+                        shuffleEnabled = curState.shuffleEnabled,
+                    )
+                    if (adj.isNotEmpty()) {
+                        prefetchStreams(
+                            tracks = adj,
+                            delayMs = 250L,
+                            cancelPrevious = true,
+                            expectedGeneration = playbackGeneration.current,
+                        )
+                    }
+                }
             }
         }
         if (previous == null ||
@@ -661,7 +675,14 @@ internal class PlaybackQueueController(
             )
         }
         if (!keepActiveTrack) {
-            _lyricsState.update { it.copy(lyrics = emptyList()) }
+            _lyricsState.update {
+                it.copy(
+                    lyrics = emptyList(),
+                    lyricsProviders = emptyList(),
+                    activeLyricsProviderId = null,
+                    isLoadingLyricsProviders = false,
+                )
+            }
             onClearVideoState()
         } else {
             onClearVideoCandidateOnPersonalOnly()
@@ -896,6 +917,38 @@ internal class PlaybackQueueController(
         }
     }
 
+    fun selectLyricsProvider(providerId: String) {
+        val current = _lyricsState.value
+        val target = current.lyricsProviders.firstOrNull {
+            it.providerId.equals(providerId.trim(), ignoreCase = true)
+        } ?: return
+        applySelectedLyricsProvider(target)
+    }
+
+    fun updateLyricsProviderOrder(newOrder: List<String>) {
+        val sanitized = SonataPreferences.sanitizeLyricsProviderOrder(newOrder)
+        preferences.update { it.copy(lyricsProviderOrder = sanitized) }
+        val current = _lyricsState.value
+        val best = selectLyricsProviderByOrder(current.lyricsProviders, sanitized)
+        if (best != null) {
+            applySelectedLyricsProvider(best)
+        }
+    }
+
+    private fun applySelectedLyricsProvider(target: LyricsProviderResult) {
+        _activeLyricsSource.value = target.providerName.ifBlank {
+            resolveLyricsSourceBadge(target.lines, stringsProvider())
+        }
+        _lyricsState.update { state ->
+            state.copy(
+                lyrics = target.lines,
+                activeLyricsProviderId = target.providerId,
+                lyricsUnavailable = target.lines.isEmpty(),
+            )
+        }
+        schedulePersistPlaybackSession()
+    }
+
     fun fetchLyricsInBackground(
         track: AndroidTrack,
         generation: Long = playbackGeneration.current,
@@ -903,63 +956,171 @@ internal class PlaybackQueueController(
         lyricsJob?.cancel()
         lyricsFetchedForTrackId = track.id
         lyricsJob = scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: return@launch
+            val engine = engineProvider() ?: run {
+                _lyricsState.update {
+                    if (isGenerationActive(generation, track.id)) {
+                        it.copy(lyricsLoading = false, isLoadingLyricsProviders = false)
+                    } else {
+                        it
+                    }
+                }
+                return@launch
+            }
             _lyricsState.update {
                 if (isGenerationActive(generation, track.id)) {
-                    it.copy(lyricsLoading = true, lyricsUnavailable = false)
+                    val sameTrack = it.trackId == track.id
+                    it.copy(
+                        trackId = track.id,
+                        lyricsLoading = true,
+                        isLoadingLyricsProviders = true,
+                        lyricsUnavailable = false,
+                        lyricsProviders = if (sameTrack) it.lyricsProviders else emptyList(),
+                        activeLyricsProviderId = if (sameTrack) it.activeLyricsProviderId else null,
+                    )
                 } else {
                     it
                 }
             }
-            val fetched = if (track.id.startsWith("smb:")) {
-                val parsed = SmbClient.parseTrackId(track.id)
-                val smbProfile = parsed?.let { (srvId, _) ->
-                    SmbProfileRegistry.get(srvId) ?: serversProvider().firstOrNull { it.id == srvId }
-                }
-                val serverLyrics = if (parsed != null && smbProfile != null) {
-                    runSuspendCatching { SmbClient.fetchLyrics(smbProfile, parsed.second) }.getOrDefault(emptyList())
-                } else {
-                    emptyList()
-                }
-                when {
-                    serverLyrics.isNotEmpty() -> serverLyrics
-                    preferences.state.value.personalOnlyMode -> emptyList()
-                    else -> runSuspendCatching { engine.fetchLyrics(track) }.getOrDefault(emptyList())
-                }
-            } else if (track.id.startsWith("webdav:") || track.id.startsWith("jellyfin:")) {
-                if (preferences.state.value.personalOnlyMode) {
-                    runSuspendCatching { engine.fetchServerLyrics(track) }.getOrDefault(emptyList())
-                } else {
-                    runSuspendCatching { engine.fetchLyrics(track) }.getOrDefault(emptyList())
-                }
-            } else if (preferences.state.value.personalOnlyMode && isPersonalTrackId(track.id)) {
-                emptyList()
-            } else {
-                runSuspendCatching { engine.fetchLyrics(track) }.getOrDefault(emptyList())
-            }
+            val s = stringsProvider()
+            val rawCandidates = fetchAllLyricsCandidates(engine, track, s)
+            val providers = normalizeLyricsProviderResults(rawCandidates)
+            val providerOrder = preferences.state.value.lyricsProviderOrder
+            val selected = selectLyricsProviderByOrder(providers, providerOrder)
+            val activeLines = selected?.lines.orEmpty()
             if (isActive && isGenerationActive(generation, track.id)) {
-                val isSynced = fetched.isNotEmpty() &&
-                    fetched.none { it.timeSecs < 0.0 } &&
-                    fetched.any { it.timeSecs > 0.0 || it.words.any { w -> w.startSecs > 0.0 } } &&
-                    (fetched.size < 2 || fetched.map { (it.timeSecs * 100.0).toLong() }.distinct().size >= 2)
-                val s = stringsProvider()
-                _activeLyricsSource.value = when {
-                    isSynced && fetched.any { it.words.isNotEmpty() } -> s.wordSynced
-                    isSynced -> s.syncedLabel
-                    fetched.isNotEmpty() -> s.lyrics
-                    else -> s.unavailableLabel
-                }
+                _activeLyricsSource.value = selected?.providerName?.takeIf { it.isNotBlank() }
+                    ?: resolveLyricsSourceBadge(activeLines, s)
                 _lyricsState.update {
                     it.copy(
-                        lyrics = fetched,
+                        lyrics = activeLines,
                         trackId = track.id,
                         lyricsLoading = false,
-                        lyricsUnavailable = fetched.isEmpty(),
+                        lyricsUnavailable = activeLines.isEmpty(),
+                        lyricsProviders = providers,
+                        activeLyricsProviderId = selected?.providerId,
+                        isLoadingLyricsProviders = false,
                     )
                 }
                 pendingRestoredResumePosition = null
                 schedulePersistPlaybackSession()
             }
+        }
+    }
+
+    private suspend fun fetchAllLyricsCandidates(
+        engine: SonataEngineGateway,
+        track: AndroidTrack,
+        strings: SonataStrings,
+    ): List<LyricsProviderResult> = coroutineScope {
+        val personalOnly = preferences.state.value.personalOnlyMode
+        if (track.id.startsWith("smb:")) {
+            val parsed = SmbClient.parseTrackId(track.id)
+            val smbProfile = parsed?.let { (srvId, _) ->
+                SmbProfileRegistry.get(srvId) ?: serversProvider().firstOrNull { it.id == srvId }
+            }
+            val smbDeferred = async {
+                if (parsed != null && smbProfile != null) {
+                    runSuspendCatching { SmbClient.fetchLyrics(smbProfile, parsed.second) }
+                        .getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+            }
+            val remoteDeferred = if (!personalOnly) {
+                async { fetchEngineMultiOrSingleLyrics(engine, track, strings) }
+            } else {
+                null
+            }
+            val smbLines = smbDeferred.await()
+            val remoteResults = remoteDeferred?.await().orEmpty()
+            buildList {
+                if (smbLines.isNotEmpty()) {
+                    add(
+                        LyricsProviderResult(
+                            providerId = "smb",
+                            providerName = smbProfile?.name?.ifBlank { "SMB" } ?: "SMB",
+                            lines = smbLines,
+                            isSynced = hasSyncedTimestamps(smbLines),
+                            isWordSynced = hasWordSyncTimestamps(smbLines),
+                        ),
+                    )
+                }
+                addAll(remoteResults)
+            }
+        } else if (track.id.startsWith("webdav:") || track.id.startsWith("jellyfin:")) {
+            if (personalOnly) {
+                val lines = runSuspendCatching { engine.fetchServerLyrics(track) }.getOrDefault(emptyList())
+                if (lines.isEmpty()) {
+                    emptyList()
+                } else {
+                    listOf(
+                        LyricsProviderResult(
+                            providerId = "server",
+                            providerName = resolveLyricsSourceBadge(lines, strings),
+                            lines = lines,
+                            isSynced = hasSyncedTimestamps(lines),
+                            isWordSynced = hasWordSyncTimestamps(lines),
+                        ),
+                    )
+                }
+            } else {
+                fetchEngineMultiOrSingleLyrics(engine, track, strings)
+            }
+        } else if (personalOnly && isPersonalTrackId(track.id)) {
+            emptyList()
+        } else {
+            fetchEngineMultiOrSingleLyrics(engine, track, strings)
+        }
+    }
+
+    private suspend fun fetchEngineMultiOrSingleLyrics(
+        engine: SonataEngineGateway,
+        track: AndroidTrack,
+        strings: SonataStrings,
+    ): List<LyricsProviderResult> {
+        val multi = runSuspendCatching { engine.fetchAllLyrics(track) }.getOrDefault(emptyList())
+        if (multi.isNotEmpty()) {
+            return multi.map { it.toProviderResult() }
+        }
+        val fallback = runSuspendCatching { engine.fetchLyrics(track) }.getOrDefault(emptyList())
+        if (fallback.isEmpty()) return emptyList()
+        return listOf(
+            LyricsProviderResult(
+                providerId = "default",
+                providerName = resolveLyricsSourceBadge(fallback, strings),
+                lines = fallback,
+                isSynced = hasSyncedTimestamps(fallback),
+                isWordSynced = hasWordSyncTimestamps(fallback),
+            ),
+        )
+    }
+
+    private fun AndroidLyricsProviderResult.toProviderResult(): LyricsProviderResult {
+        val resolvedLines = if (lines.isNotEmpty()) {
+            lines
+        } else {
+            plainLyrics.map { text ->
+                AndroidLyricLine(timeSecs = -1.0, text = text, words = emptyList(), isCounterVoice = false)
+            }
+        }
+        val synced = isSynced || syncKind != AndroidLyricsSyncKind.PLAIN || hasSyncedTimestamps(resolvedLines)
+        val wordSynced = isWordSynced || syncKind == AndroidLyricsSyncKind.WORD_SYNCED || hasWordSyncTimestamps(resolvedLines)
+        return LyricsProviderResult(
+            providerId = providerId,
+            providerName = providerName,
+            lines = resolvedLines,
+            isSynced = synced,
+            isWordSynced = wordSynced,
+        )
+    }
+
+    private fun resolveLyricsSourceBadge(lines: List<AndroidLyricLine>, strings: SonataStrings): String {
+        val isSynced = hasSyncedTimestamps(lines)
+        return when {
+            isSynced && lines.any { it.words.isNotEmpty() } -> strings.wordSynced
+            isSynced -> strings.syncedLabel
+            lines.isNotEmpty() -> strings.lyrics
+            else -> strings.unavailableLabel
         }
     }
 
@@ -1097,7 +1258,11 @@ internal class PlaybackQueueController(
         speculativePrefetchJob?.cancel()
         speculativePrefetchJob = scope.launch(prefetchDispatcher) {
             val engine = engineProvider() ?: return@launch
-            if (!cipherWarmupScheduled) {
+            val ytmActiveAndSignedIn = signedInProvider() &&
+                runCatching {
+                    engine.getActiveProviderState().activeProvider == uniffi.sonata_android.AndroidCatalogProvider.YOU_TUBE_MUSIC
+                }.getOrDefault(false)
+            if (!cipherWarmupScheduled && ytmActiveAndSignedIn) {
                 cipherWarmupScheduled = true
                 delay(300L)
                 runSuspendCatching { engine.warmCipherSolver() }
@@ -1582,7 +1747,7 @@ internal class PlaybackQueueController(
             AudioQualityTier.LOW -> 96
             AudioQualityTier.MEDIUM -> 160
             AudioQualityTier.HIGH -> 320
-            AudioQualityTier.LOSSLESS -> 2000
+            AudioQualityTier.LOSSLESS -> Int.MAX_VALUE
         }
         if (baselineKbps >= ceilingKbps) return null
 
@@ -1669,8 +1834,9 @@ internal class PlaybackQueueController(
                     !_playbackState.value.isPlaying
                 ) {
                     setBaseStreamBadge(track.id, baseStream.badge)
-                    saveActiveTrackToPrefs(track, baseStream.badge)
-                    _playbackState.update { it.copy(streamBadge = baseStream.badge) }
+                    val compactBadge = dev.sonata.android.data.formatCompactQualityBadge(baseStream.badge)
+                    saveActiveTrackToPrefs(track, compactBadge)
+                    _playbackState.update { it.copy(streamBadge = compactBadge) }
                 }
                 stageCrossfadeNextIfEligible()
             }
@@ -1752,22 +1918,33 @@ internal class PlaybackQueueController(
     private fun reportTrackPlaybackToYtm(track: AndroidTrack, playlistId: String?) {
         val currentSettings = preferences.state.value
         if (currentSettings.personalOnlyMode || track.id.isBlank()) return
-        if (isPersonalTrackId(track.id)) {
+        val activeProvider = activeProviderKeyProvider()
+        if (activeProvider == "deezer" && isDeezerTrackId(track.id)) {
             scope.launch(ioDispatcher) {
                 val engine = engineProvider() ?: return@launch
-                val signedIn = runCatching { engine.isSignedIn() }.getOrDefault(false)
-                if (!SonataViewModel.shouldAttributePersonalPlay(
-                        personalOnlyMode = currentSettings.personalOnlyMode,
-                        attributePersonalToYtm = currentSettings.attributePersonalToYtm,
-                        signedIn = signedIn,
-                        trackId = track.id,
+                if (!runCatching { engine.isSignedIn() }.getOrDefault(false)) return@launch
+                runSuspendCatching {
+                    engine.reportPlayback(
+                        videoId = track.id,
+                        playlistId = playlistId,
+                        durationSecs = track.durationSecs,
                     )
-                ) {
-                    return@launch
+                }.onFailure { err ->
+                    Log.w("SonataTelemetry", "Deezer playback report failed for '${track.id}': ${err.message}")
                 }
-                runSuspendCatching { engine.attributePersonalTrackToYtm(track) }
-                    .onFailure { err -> Log.w("SonataTelemetry", "Personal track YTM attribution failed: ${err.message}") }
+                delay(3_500L)
+                runSuspendCatching { engine.fetchListeningHistory() }
+                    .onSuccess { history -> onMergeYtmHistory(history) }
             }
+            return
+        }
+        // Hard isolation barrier: ONLY report to YouTube Music when YTM is active AND track is YTM-eligible.
+        if (activeProvider != "ytm") return
+        if (isTidalTrackId(track.id) || isQobuzTrackId(track.id) || isDeezerTrackId(track.id) || isExtensionTrackId(track.id)) {
+            return
+        }
+        // Local and personal tracks always stay strictly local and are never sent to YouTube Music.
+        if (isPersonalTrackId(track.id)) {
             return
         }
         scope.launch(ioDispatcher) {
@@ -1892,7 +2069,17 @@ internal class PlaybackQueueController(
                     streamBadge = peerName,
                 )
             }
-            _lyricsState.update { it.copy(lyrics = emptyList(), lyricsLoading = true, lyricsUnavailable = false) }
+            _lyricsState.update {
+                it.copy(
+                    lyrics = emptyList(),
+                    lyricsLoading = true,
+                    lyricsUnavailable = false,
+                    trackId = track.id,
+                    lyricsProviders = emptyList(),
+                    activeLyricsProviderId = null,
+                    isLoadingLyricsProviders = true,
+                )
+            }
             val remoteDurMs = (track.durationSecs?.toLong() ?: 0L) * 1000L
             playbackClock.resetForTrack(remoteDurMs)
             if (initialPositionMs > 0L) playbackClock.sync(positionMs = initialPositionMs, durationMs = remoteDurMs)
@@ -1916,7 +2103,17 @@ internal class PlaybackQueueController(
                 isUpgradingQuality = false,
             )
         }
-        _lyricsState.update { it.copy(lyrics = emptyList(), lyricsLoading = true, lyricsUnavailable = false) }
+        _lyricsState.update {
+            it.copy(
+                lyrics = emptyList(),
+                lyricsLoading = true,
+                lyricsUnavailable = false,
+                trackId = track.id,
+                lyricsProviders = emptyList(),
+                activeLyricsProviderId = null,
+                isLoadingLyricsProviders = true,
+            )
+        }
         val localDurMs = (track.durationSecs?.toLong() ?: 0L) * 1000L
         playbackClock.resetForTrack(localDurMs)
         val clampedInitialPos = initialPositionMs.coerceAtLeast(0L)
@@ -2001,7 +2198,8 @@ internal class PlaybackQueueController(
                         ?.let { "$offlineLabel · $it" } ?: offlineLabel
                 }
                 setBaseStreamBadge(track.id, offlineBadge)
-                saveActiveTrackToPrefs(track, offlineBadge)
+                val compactOfflineBadge = dev.sonata.android.data.formatCompactQualityBadge(offlineBadge)
+                saveActiveTrackToPrefs(track, compactOfflineBadge)
                 withContext(mainDispatcher) {
                     if (playbackGeneration.isCurrent(generation)) runCatching { controller?.pause() }
                 }
@@ -2011,13 +2209,23 @@ internal class PlaybackQueueController(
                         queue = updatedQueue,
                         queueIndex = updatedIndex,
                         activeTrack = track,
-                        streamBadge = offlineBadge,
+                        streamBadge = compactOfflineBadge,
                         isPlaying = false,
                         isBuffering = true,
                         isUpgradingQuality = false,
                     )
                 }
-                _lyricsState.update { it.copy(lyrics = emptyList(), lyricsLoading = true, lyricsUnavailable = false) }
+                _lyricsState.update {
+                    it.copy(
+                        lyrics = emptyList(),
+                        lyricsLoading = true,
+                        lyricsUnavailable = false,
+                        trackId = track.id,
+                        lyricsProviders = emptyList(),
+                        activeLyricsProviderId = null,
+                        isLoadingLyricsProviders = true,
+                    )
+                }
                 statusEmitter(stringsProvider().playingTrackOfflineStatus(track.title))
                 lyricsFetchedForTrackId = null
                 if ((track.durationSecs ?: 0uL) > 0uL) fetchLyricsInBackground(track, generation)
@@ -2058,9 +2266,12 @@ internal class PlaybackQueueController(
             }
             if (!isActive || !playbackGeneration.isCurrent(generation)) return@launch
             val cachedStream = getCachedStream(track.id)
+            val compactCachedBadge = cachedStream?.badge?.let {
+                dev.sonata.android.data.formatCompactQualityBadge(it)
+            }
             if (cachedStream != null) setBaseStreamBadge(track.id, cachedStream.badge)
             else baseStreamBadges.remove(track.id)
-            saveActiveTrackToPrefs(track, cachedStream?.badge.orEmpty())
+            saveActiveTrackToPrefs(track, compactCachedBadge.orEmpty())
             withContext(mainDispatcher) {
                 if (playbackGeneration.isCurrent(generation)) controller?.pause()
             }
@@ -2070,13 +2281,23 @@ internal class PlaybackQueueController(
                     queue = updatedQueue,
                     queueIndex = updatedIndex,
                     activeTrack = track,
-                    streamBadge = cachedStream?.badge ?: stringsProvider().resolving,
+                    streamBadge = compactCachedBadge ?: stringsProvider().resolving,
                     isPlaying = false,
                     isBuffering = true,
                     isUpgradingQuality = false,
                 )
             }
-            _lyricsState.update { it.copy(lyrics = emptyList(), lyricsLoading = true, lyricsUnavailable = false) }
+            _lyricsState.update {
+                it.copy(
+                    lyrics = emptyList(),
+                    lyricsLoading = true,
+                    lyricsUnavailable = false,
+                    trackId = track.id,
+                    lyricsProviders = emptyList(),
+                    activeLyricsProviderId = null,
+                    isLoadingLyricsProviders = true,
+                )
+            }
             statusEmitter(
                 if (cachedStream != null) stringsProvider().playingTrackStatus(track.title)
                 else stringsProvider().resolvingTrackStatus(track.title),
@@ -2585,10 +2806,22 @@ internal class PlaybackQueueController(
     private fun buildEndlessSeeds(queue: List<AndroidTrack>, currentIndex: Int): List<String> {
         val out = ArrayList<String>(3)
         val seenArtists = HashSet<String>()
-        fun isYtmSeed(t: AndroidTrack): Boolean =
-            t.id.isNotBlank() && !t.id.startsWith("local:") && !t.id.startsWith("jiosaavn:") && !isSelfHostedId(t.id)
+        val anchorTrack = queue.getOrNull(currentIndex.coerceIn(0, (queue.lastIndex).coerceAtLeast(0)))
+        val targetOrigin = when {
+            anchorTrack != null && isTidalTrackId(anchorTrack.id) -> "tidal"
+            anchorTrack != null && isQobuzTrackId(anchorTrack.id) -> "qobuz"
+            anchorTrack != null && isDeezerTrackId(anchorTrack.id) -> "deezer"
+            anchorTrack != null && isYtmNativeTrackId(anchorTrack.id) -> "ytm"
+            else -> "ytm"
+        }
+        fun isCompatibleSeed(t: AndroidTrack): Boolean = when (targetOrigin) {
+            "tidal" -> isTidalTrackId(t.id)
+            "qobuz" -> isQobuzTrackId(t.id)
+            "deezer" -> isDeezerTrackId(t.id)
+            else -> isYtmNativeTrackId(t.id)
+        }
         fun tryAdd(track: AndroidTrack, requireDistinctArtist: Boolean) {
-            if (out.size >= 3 || !isYtmSeed(track) || out.contains(track.id)) return
+            if (out.size >= 3 || !isCompatibleSeed(track) || out.contains(track.id)) return
             val artist = track.artist.trim().lowercase()
             if (requireDistinctArtist && artist.isNotEmpty() && artist in seenArtists) return
             out.add(track.id)
@@ -2610,7 +2843,7 @@ internal class PlaybackQueueController(
             }
         }
         if (out.isEmpty()) {
-            lastPlayedProvider().firstOrNull(::isYtmSeed)?.let { out.add(it.id) }
+            lastPlayedProvider().firstOrNull(::isCompatibleSeed)?.let { out.add(it.id) }
         }
         return out
     }
@@ -3283,7 +3516,17 @@ internal class PlaybackQueueController(
                     isUpgradingQuality = false,
                 )
             }
-            _lyricsState.update { it.copy(lyrics = emptyList(), lyricsLoading = true, lyricsUnavailable = false) }
+            _lyricsState.update {
+                it.copy(
+                    lyrics = emptyList(),
+                    lyricsLoading = true,
+                    lyricsUnavailable = false,
+                    trackId = committedTrack.id,
+                    lyricsProviders = emptyList(),
+                    activeLyricsProviderId = null,
+                    isLoadingLyricsProviders = true,
+                )
+            }
             statusEmitter(stringsProvider().playingTrackStatus(committedTrack.title))
 
             lyricsFetchedForTrackId = null
@@ -3582,6 +3825,7 @@ internal class PlaybackQueueController(
 
     companion object {
         private const val MAX_RECOVERY_ATTEMPTS = 2
+        private const val PREF_KEY_PREFERRED_LYRICS_PROVIDER = "preferred_lyrics_provider_id"
         private val ITAG_REGEX = Regex("[?&]itag=(\\d+)")
     }
 }

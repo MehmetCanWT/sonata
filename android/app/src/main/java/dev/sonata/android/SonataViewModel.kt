@@ -24,6 +24,7 @@ import dev.sonata.android.connect.ConnectCommand
 import dev.sonata.android.connect.ConnectUiState
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.ActiveDownload
+import dev.sonata.android.data.ActiveUserCounter
 import dev.sonata.android.data.AudioPipelineBus
 import dev.sonata.android.data.AudioPipelineInfo
 import dev.sonata.android.data.CanvasMedia
@@ -42,6 +43,7 @@ import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.VideoQualityPreference
 import dev.sonata.android.data.isPersonalTrackId
 import dev.sonata.android.data.runSuspendCatching
+import dev.sonata.android.data.toAndroidAudioQualityTier
 import dev.sonata.android.data.toEqualizerState
 import dev.sonata.android.data.withEqualizerState
 import dev.sonata.android.discord.DiscordRpcStatus
@@ -96,6 +98,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import dev.sonata.android.viewmodel.toKey
+import uniffi.sonata_android.AndroidCatalogProvider
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeShelf
 import uniffi.sonata_android.AndroidPlaylist
@@ -184,6 +188,25 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 searchExploreController.refreshRadioRateLimited(forceManual = true)
             },
             onDismissLoginSheet = { _navigationState.update { it.copy(showLoginSheet = false) } },
+            onActiveProviderChanged = { _, state ->
+                val activeKey = state.activeProvider.toKey()
+                val activeSignedIn = state.accounts.firstOrNull { it.provider == state.activeProvider }?.signedIn == true
+                libraryController.clearSessionCachesAndState(isSignOut = !activeSignedIn)
+                val restoredHistory = storageAndHistory.loadLocalLastPlayedHistory(activeSignedIn, activeKey)
+                libraryController._lastPlayedTracks.value = restoredHistory
+                libraryController._libraryState.update { it.copy(lastPlayedTracks = restoredHistory) }
+                searchExploreController.resetOnAuthChange()
+                searchExploreController.hydrateFromSwrCacheIfEmpty()
+                searchExploreController.refreshHomeAndExploreRateLimited(
+                    forceManual = true,
+                    showBlockingSpinner = true,
+                    forceBypassCooldown = true,
+                )
+                searchExploreController.refreshRadioRateLimited(forceManual = true)
+                if (activeSignedIn && state.capabilities.supportsRemoteHistory) {
+                    libraryController.refreshListeningHistory()
+                }
+            },
         )
     }
 
@@ -315,6 +338,9 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             onHomeHistoryFetched = { history ->
                 libraryController.mergeYtmListeningHistory(history)
             },
+            onHomeSavedAlbumsAndArtistsFetched = { albums, artists ->
+                libraryController.applyFetchedSavedAlbumsAndFollowedArtists(albums, artists)
+            },
             onHomeDisplayShelvesUpdated = { displayShelves ->
                 libraryController.refreshRecentArtistCardsForShelves(displayShelves)
             },
@@ -349,6 +375,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             signedInHintProvider = { prefs.getBoolean("last_ytm_signed_in", false) },
             signedInHintRecorder = { signedIn -> prefs.edit().putBoolean("last_ytm_signed_in", signedIn).apply() },
             languageCodeProvider = { resolveEffectiveLanguageCode(preferences.state.value.appLanguage) },
+            activeProviderKeyProvider = { authEngineController.authState.value.activeProvider.toKey() },
             onExtensionVerificationRequired = { extId, authUrl ->
                 offerExtensionVerification(PendingExtensionVerificationUi(extId, authUrl, null, retrySearch = true))
             },
@@ -429,6 +456,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             onFilterHomeShelvesDisliked = { dislikedIds -> searchExploreController.filterDislikedShelves(dislikedIds) },
             onRateLimitError = { searchExploreController.handleRateLimitIfNeeded(it) },
             cacheDirProvider = { getApplication<Application>().cacheDir },
+            activeProviderKeyProvider = { authEngineController.authState.value.activeProvider.toKey() },
         )
     }
 
@@ -479,6 +507,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             },
             ensureCanvasIfMissing = { track, gen -> playbackController.ensureCanvasIfMissing(track, gen) },
             onPlayTrack = { first, queue -> playbackController.playTrack(first, queue) },
+            supportsMusicVideoProvider = { authEngineController.authState.value.capabilities.supportsMusicVideo },
         )
     }
 
@@ -556,6 +585,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             onAutoDownloadFlacTrack = { track ->
                 downloadsController.downloadTrack(track)
             },
+            activeProviderKeyProvider = { authEngineController.authState.value.activeProvider.toKey() },
         )
     }
 
@@ -565,6 +595,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         val retryTrack: AndroidTrack?,
         val retrySearch: Boolean = false,
         val trySilently: Boolean = true,
+        val userInitiated: Boolean = false,
         val networkRevision: Long = 0L,
         val playbackGeneration: Long? = null,
     )
@@ -588,12 +619,29 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     fun requestExtensionVerification(extensionId: String, authUrl: String) {
         extensionVerificationPausedUntil = 0L
-        offerExtensionVerification(PendingExtensionVerificationUi(extensionId, authUrl, null, trySilently = false))
+        offerExtensionVerification(
+            PendingExtensionVerificationUi(
+                extensionId = extensionId,
+                authUrl = authUrl,
+                retryTrack = null,
+                trySilently = false,
+                userInitiated = true,
+            ),
+        )
+    }
+
+    fun openInteractiveExtensionVerification() {
+        extensionVerificationPausedUntil = 0L
+        _pendingExtensionVerification.update { current ->
+            current?.copy(trySilently = false, userInitiated = true)
+        }
     }
 
     private fun offerExtensionVerification(request: PendingExtensionVerificationUi) {
         synchronized(extensionVerificationLock) {
-            if (extensionGrantExchangeInFlight || SystemClock.elapsedRealtime() < extensionVerificationPausedUntil) return
+            if (!request.userInitiated &&
+                (extensionGrantExchangeInFlight || SystemClock.elapsedRealtime() < extensionVerificationPausedUntil)
+            ) return
             val current = _pendingExtensionVerification.value
             if (current == null) {
                 _pendingExtensionVerification.value = request
@@ -601,6 +649,8 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 _pendingExtensionVerification.value = current.copy(
                     retryTrack = request.retryTrack ?: current.retryTrack,
                     retrySearch = request.retrySearch || current.retrySearch,
+                    trySilently = if (request.userInitiated) false else current.trySilently,
+                    userInitiated = request.userInitiated || current.userInitiated,
                     playbackGeneration = request.playbackGeneration ?: current.playbackGeneration,
                 )
             }
@@ -608,7 +658,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun dismissExtensionVerification() {
-        extensionVerificationPausedUntil = SystemClock.elapsedRealtime() + 300_000L
+        extensionVerificationPausedUntil = SystemClock.elapsedRealtime() + 1_800_000L
         _pendingExtensionVerification.value = null
     }
 
@@ -698,9 +748,11 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         val engine = authEngineController.requireEngineOrNull() ?: return
         val snapshot = runSuspendCatching { engine.extensionsSnapshotJson() }.getOrNull() ?: return
         val installed = runCatching { org.json.JSONObject(snapshot).optJSONArray("installed") }.getOrNull() ?: return
+        var hasSignedSessionExtension = false
         for (i in 0 until installed.length()) {
             val extension = installed.optJSONObject(i) ?: continue
             if (!extension.optBoolean("enabled") || !extension.optBoolean("requiresSignedSession")) continue
+            hasSignedSessionExtension = true
             // Installation and explicit Reset Session require a user-initiated first verification.
             if (!extension.optBoolean("sessionPresent") && !extension.optBoolean("sessionAuthenticated") &&
                 extension.optString("pendingAuthUrl").let { it.isBlank() || it == "null" }
@@ -718,6 +770,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 offerExtensionVerification(PendingExtensionVerificationUi(id, url, null))
             }
         }
+        dev.sonata.android.data.ExtensionSessionKeepAliveScheduler.syncSchedule(
+            getApplication(),
+            enabled = hasSignedSessionExtension,
+        )
     }
 
     fun completeExtensionVerification(extensionId: String, authUrl: String, grantOrUrl: String) {
@@ -734,6 +790,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 runSuspendCatching { engine.extensionsCompleteGrantJson(current.extensionId, grantOrUrl) }
                     .onSuccess {
                         extensionVerificationPausedUntil = 0L
+                        dev.sonata.android.data.ExtensionSessionKeepAliveScheduler.syncSchedule(
+                            getApplication(),
+                            enabled = true,
+                        )
                         _statusMessage.value = uiStrings().extensionSessionVerified
                         playbackController.clearStreamCache()
                         if (current.retryTrack == null) {
@@ -797,6 +857,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     val queuedTrackIds: StateFlow<Set<String>> get() = downloadsController.queuedTrackIds
     val activeDownloadCollectionIds: StateFlow<Set<String>> get() = downloadsController.activeDownloadCollectionIds
     val smartSyncStatus: StateFlow<SmartSyncStatus> get() = downloadsController.smartSyncStatus
+    val losslessUpgradeStatus: StateFlow<dev.sonata.android.data.LosslessUpgradeStatus> get() = downloadsController.losslessUpgradeStatus
     val currentCanvas: StateFlow<CanvasMedia?> get() = playbackController.currentCanvas
     val audioPipelineInfo: StateFlow<AudioPipelineInfo> = AudioPipelineBus.info
     val mixingState: StateFlow<MixingVisualState> = PlaybackAudioBridge.mixingState
@@ -1070,6 +1131,21 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                         lastAutoEqDeviceId = null
                     }
                 }
+                if (previous != null && !previous.anonymousUsageStatsEnabled && prefsState.anonymousUsageStatsEnabled) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        ActiveUserCounter.pingIfEligible(getApplication(), enabled = true)
+                    }
+                }
+                if (previous != null && (
+                        previous.smartOfflineSyncEnabled != prefsState.smartOfflineSyncEnabled ||
+                            previous.smartSyncPinnedPlaylists != prefsState.smartSyncPinnedPlaylists ||
+                            previous.smartSyncLikedSongs != prefsState.smartSyncLikedSongs ||
+                            previous.smartSyncWifiOnly != prefsState.smartSyncWifiOnly ||
+                            previous.smartSyncIntervalHours != prefsState.smartSyncIntervalHours
+                        )
+                ) {
+                    SmartOfflineSyncScheduler.syncSchedule(getApplication(), prefsState)
+                }
                 prevPrefs = prefsState
 
                 val effectiveLang = resolveEffectiveLanguageCode(prefsState.appLanguage)
@@ -1116,7 +1192,9 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 runCatching { File(application.cacheDir, "sonata/android_home.json").delete() }
 
                 val loadedSettings = preferences.ensureLoadedState()
-                playbackController.syncPreferences(loadedSettings, null)
+                kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+                    playbackController.syncPreferences(loadedSettings, null)
+                }
                 val initialPersonalOnly = loadedSettings.personalOnlyMode
                 lastAppliedLanguageCode = resolveEffectiveLanguageCode(loadedSettings.appLanguage)
                 if (!initialPersonalOnly) {
@@ -1164,6 +1242,9 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 val initialLangCode = resolveEffectiveLanguageCode(loadedSettings.appLanguage)
                 lastAppliedLanguageCode = initialLangCode
                 runSuspendCatching { engine.setLanguage(initialLangCode) }
+                runSuspendCatching {
+                    engine.setAudioQuality(preferences.state.value.audioQuality.toAndroidAudioQualityTier())
+                }
                 CanvasResolver.attachGateway(engine)
                 authEngineController.markEngineReady(activeDeferred, engine)
                 ecosystemController.refreshAutomixModelsStatus()
@@ -1177,17 +1258,25 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 SmartOfflineSyncScheduler.syncSchedule(application, loadedSettings)
                 if (loadedSettings.smartOfflineSyncEnabled) {
                     val lastSyncMs = SmartOfflineSyncCoordinator.lastRunAtMs(application)
-                    if (System.currentTimeMillis() - lastSyncMs > 60L * 60L * 1000L) {
+                    val intervalMs = SmartOfflineSyncScheduler.intervalMsForHours(loadedSettings.smartSyncIntervalHours)
+                    if (System.currentTimeMillis() - lastSyncMs > intervalMs) {
                         triggerSmartOfflineSync(manual = false)
+                    }
+                }
+                if (loadedSettings.anonymousUsageStatsEnabled) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        ActiveUserCounter.pingIfEligible(application, enabled = true)
                     }
                 }
 
                 val installedVer = runCatching {
                     application.packageManager.getPackageInfo(application.packageName, 0).versionName.orEmpty()
                 }.getOrDefault("").ifBlank { "1.0.0" }
+                val providerState = runCatching { engine.getActiveProviderState() }.getOrNull()
+                val activeProviderKey = providerState?.activeProvider?.toKey() ?: "ytm"
                 val signedIn = runCatching { engine.isSignedIn() }.getOrDefault(false)
                 val cachedProfile = if (signedIn) runSuspendCatching { engine.getCachedAccountProfile() }.getOrNull() else null
-                libraryController.initPinnedAndSavedFromPrefs()
+                libraryController.initPinnedAndSavedFromPrefs(activeProviderKey)
                 libraryController.initDislikedTracksFromPrefs()
                 libraryController.initSubscribedArtistsFromPrefs()
                 libraryController.initLocalLikedIdsFromPrefs(signedIn = signedIn, personalOnlyMode = loadedSettings.personalOnlyMode)
@@ -1199,18 +1288,22 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 val personalList = runSuspendCatching { engine.listPersonalPlaylists() }.getOrDefault(emptyList())
                 val savedExternalIds = libraryController.libraryState.value.savedExternalPlaylistIds
                 val ownedIds = if (signedIn) libraryController.computeOwnedPlaylistIds(cachedPlaylists, savedExternalIds) else emptySet()
-                val mergedCachedPlaylists = libraryController.mergePlaylistsWithLocal(cachedPlaylists, personalList)
+                val mergedCachedPlaylists = libraryController.mergePlaylistsWithLocal(cachedPlaylists, personalList, activeProviderKey)
                 val initialServers = runSuspendCatching { engine.listServers() }.getOrDefault(emptyList())
                 SmbProfileRegistry.replaceAll(initialServers)
                 val initialScrobbleCfg = runSuspendCatching { engine.getScrobbleConfig() }.getOrNull()
                 val initialStatsSummary = runSuspendCatching {
                     engine.queryListeningStats(ecosystemController.ecosystemState.value.statsWindow)
                 }.getOrNull()
-                val savedHistory = storageAndHistory.loadLocalLastPlayedHistory(signedIn).let { hist ->
+                val savedHistory = storageAndHistory.loadLocalLastPlayedHistory(signedIn, activeProviderKey).let { hist ->
                     if (loadedSettings.personalOnlyMode) hist.filter { isPersonalTrackId(it.id) } else hist
                 }
 
-                authEngineController.updateAuthInitialized(signedIn = signedIn, accountProfile = cachedProfile)
+                authEngineController.updateAuthInitialized(
+                    signedIn = signedIn,
+                    accountProfile = cachedProfile,
+                    providerState = providerState,
+                )
                 libraryController.applyInitialBootstrapLibrary(
                     personalList = personalList,
                     mergedCachedPlaylists = mergedCachedPlaylists,
@@ -1269,9 +1362,23 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     fun closeCollection() = libraryController.closeCollection()
     fun closeArtist() = libraryController.closeArtist()
 
-    fun openLoginSheet() {
-        authEngineController.clearLoginError()
-        _navigationState.update { it.copy(showLoginSheet = true, showSettingsSheet = false) }
+    fun openProviderSignInPicker() {
+        _navigationState.update { it.copy(showProviderSignInPicker = true, showSettingsSheet = false) }
+    }
+
+    fun dismissProviderSignInPicker() {
+        _navigationState.update { it.copy(showProviderSignInPicker = false) }
+    }
+
+    fun openLoginSheet(provider: AndroidCatalogProvider = authEngineController.authState.value.activeProvider) {
+        authEngineController.setLoginSheetProvider(provider)
+        _navigationState.update {
+            it.copy(
+                showLoginSheet = true,
+                showProviderSignInPicker = false,
+                showSettingsSheet = false,
+            )
+        }
     }
 
     fun dismissLoginSheet() {
@@ -1286,9 +1393,29 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         _navigationState.update { it.copy(showSettingsSheet = false) }
     }
 
-    // Auth
+    // Auth & Multi-Provider Switching
     fun completeLogin(cookieHeader: String) = authEngineController.completeLogin(cookieHeader)
     fun signOut() = authEngineController.signOut()
+    fun switchActiveProvider(provider: AndroidCatalogProvider) = authEngineController.switchActiveProvider(provider)
+    fun signOutProvider(provider: AndroidCatalogProvider) = authEngineController.signOutProvider(provider)
+    fun startTidalPkceAuth(
+        onReady: (uniffi.sonata_android.AndroidTidalPkceAuthStart) -> Unit,
+        onError: (String) -> Unit,
+    ) = authEngineController.startTidalPkceAuth(onReady, onError)
+    fun completeTidalPkceAuth(redirectUrlOrCode: String, codeVerifier: String, clientUniqueKey: String) =
+        authEngineController.completeTidalPkceAuth(redirectUrlOrCode, codeVerifier, clientUniqueKey)
+    fun startTidalDeviceAuth(
+        onSession: (uniffi.sonata_android.AndroidTidalDeviceAuthSession) -> Unit,
+        onError: (String) -> Unit,
+    ) = authEngineController.startTidalDeviceAuth(onSession, onError)
+    suspend fun pollTidalDeviceAuthOnce(deviceCode: String) =
+        authEngineController.pollTidalDeviceAuthOnce(deviceCode)
+    fun signInQobuzCredentials(emailOrUsername: String, password: String) =
+        authEngineController.signInQobuzCredentials(emailOrUsername, password)
+    fun signInQobuzToken(userAuthToken: String) =
+        authEngineController.signInQobuzToken(userAuthToken)
+    fun signInDeezerArl(arl: String) =
+        authEngineController.signInDeezerArl(arl)
 
     // Servers & Sources
     fun openServersScreen(initialServerId: String? = null) = serversController.openServersScreen(initialServerId)
@@ -1374,33 +1501,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun togglePreferHighQuality() = updateSettings { it.copy(preferHighQuality = !it.preferHighQuality) }
-    fun toggleAnimatedArtwork() = updateSettings { it.copy(animatedArtwork = !it.animatedArtwork) }
-    fun toggleCrossfade() = updateSettings { it.copy(crossfadeEnabled = !it.crossfadeEnabled) }
-    fun toggleLiquidGlass() = updateSettings { it.copy(liquidGlassEnabled = !it.liquidGlassEnabled) }
     fun setSuppressVideoAudioWarning(suppress: Boolean) = updateSettings { it.copy(suppressVideoAudioQualityWarning = suppress) }
-
-    fun setFpsLimit(fps: Int) {
-        val resolved = if (fps >= 120 && ecosystemController.ecosystemState.value.supports120Hz) 120 else 60
-        updateSettings { it.copy(fpsLimit = resolved) }
-        viewModelScope.launch(Dispatchers.IO) { prefs.edit().putInt("fps_limit", resolved).apply() }
-    }
 
     fun getTrackLyricOffsetMs(videoId: String): Long = preferences.getTrackLyricOffsetMs(videoId)
     fun setTrackLyricOffsetMs(videoId: String, offsetMs: Long) {
         preferences.setTrackLyricOffsetMs(videoId, offsetMs)
         widgetLyricOffsetRevision.update { it + 1 }
-    }
-    fun exportSettingsBackup(): String = preferences.exportBackupJson()
-
-    fun importSettingsBackup(json: String): Boolean {
-        val ok = preferences.importBackupJson(json)
-        if (ok) {
-            val restored = preferences.state.value
-            playbackController.applyAudioSettings(restored)
-            SmartOfflineSyncScheduler.syncSchedule(getApplication(), restored)
-        }
-        return ok
     }
 
     // Downloads & Cache
@@ -1410,6 +1516,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleCollectionOfflineSync(tracks: List<AndroidTrack>, collectionId: String) = downloadsController.toggleCollectionOfflineSync(tracks, collectionId)
     fun triggerSmartOfflineSync(manual: Boolean = true) = downloadsController.triggerSmartOfflineSync(manual)
     fun cancelSmartOfflineSync() = downloadsController.cancelSmartOfflineSync()
+    fun triggerLosslessDownloadsUpgrade() = downloadsController.triggerLosslessDownloadsUpgrade()
     fun cancelDownload(videoId: String) = downloadsController.cancelDownload(videoId)
     fun removeDownload(videoId: String) = downloadsController.removeDownload(videoId)
     fun clearAllDownloads() = downloadsController.clearAllDownloads()
@@ -1455,6 +1562,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         libraryController.createPlaylistWithTracks(title, tracks, onComplete, forcePersonal = false)
     fun createPersonalPlaylist(name: String) = libraryController.createPlaylistWithTracks(title = name, tracks = emptyList(), forcePersonal = true)
     fun deletePersonalPlaylist(playlistId: String) = libraryController.deletePersonalPlaylist(playlistId)
+    fun deletePlaylist(playlistId: String, title: String = "") = libraryController.deletePlaylist(playlistId, title)
     fun removeTrackFromPersonalPlaylist(playlistId: String, trackId: String) = libraryController.removeTrackFromPersonalPlaylist(playlistId, trackId)
     suspend fun exportPlaylistContent(name: String, tracks: List<AndroidTrack>, format: String): Result<String> =
         libraryController.exportPlaylistContent(name, tracks, format)
@@ -1475,6 +1583,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     fun isCollectionPinned(browseId: String?): Boolean = libraryController.isCollectionPinned(browseId)
     fun isPlaylistSavedToLibrary(browseId: String?): Boolean = libraryController.isPlaylistSavedToLibrary(browseId)
     fun isOwnedEditablePlaylist(browseId: String?): Boolean = libraryController.isOwnedEditablePlaylist(browseId)
+    fun isDeletablePlaylist(browseId: String?): Boolean = libraryController.isDeletablePlaylist(browseId)
     fun togglePinCollection(id: String, title: String, subtitle: String = "", coverUrl: String? = null, kindLabel: String = "", isAlbum: Boolean = false) =
         libraryController.togglePinCollection(id, title, subtitle, coverUrl, kindLabel, isAlbum)
     fun toggleSaveExternalPlaylist(id: String, title: String, subtitle: String = "", coverUrl: String? = null, kindLabel: String = "") =
@@ -1487,8 +1596,14 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     fun openAlbum(albumId: String, albumTitle: String, artistName: String = "", coverUrl: String? = null, year: String? = null) =
         libraryController.openAlbum(albumId, albumTitle, artistName, coverUrl, year)
     fun openArtist(browseId: String, name: String = "") = libraryController.openArtist(browseId, name)
-    fun toggleArtistSubscription(artistId: String, channelId: String? = null, artistName: String = "") =
-        libraryController.toggleArtistSubscription(artistId, channelId, artistName)
+    fun toggleArtistSubscription(
+        artistId: String,
+        channelId: String? = null,
+        artistName: String = "",
+        thumbnailUrl: String? = null,
+        subtitle: String? = null,
+    ) = libraryController.toggleArtistSubscription(artistId, channelId, artistName, thumbnailUrl, subtitle)
+    fun refreshFollowedArtists() = libraryController.refreshFollowedArtists()
     fun openCard(card: AndroidHomeCard, shelfTracks: List<AndroidTrack> = emptyList()) = libraryController.openCard(card, shelfTracks)
 
     // Playback, Lyrics, Video & Radio
@@ -1506,6 +1621,8 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     fun seekTo(positionMs: Long) = playbackController.seekTo(positionMs)
     fun seekToFraction(fraction: Float) = playbackController.seekToFraction(fraction)
     fun toggleLyrics() = playbackController.toggleLyrics()
+    fun selectLyricsProvider(providerId: String) = playbackController.selectLyricsProvider(providerId)
+    fun updateLyricsProviderOrder(newOrder: List<String>) = playbackController.updateLyricsProviderOrder(newOrder)
     fun setSleepTimer(minutes: Int?) = playbackController.setSleepTimer(minutes)
 
     fun startQuickRadio(seedTrack: AndroidTrack? = playbackState.value.activeTrack) = videoRadioController.startQuickRadio(seedTrack)

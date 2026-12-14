@@ -3,6 +3,7 @@ package dev.sonata.android.playback
 import android.content.Context
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
 import android.os.Handler
 import dev.sonata.android.ui.i18n.SonataStrings
@@ -28,15 +29,20 @@ data class RawOutputDevice(
     val type: Int,
     val productName: String = "",
     val address: String = "",
+    val sampleRates: IntArray = IntArray(0),
+    val encodings: IntArray = IntArray(0),
 )
 
 /**
- * Classified active audio output device with a stable identifier for per-device EQ bindings.
+ * Classified active audio output device with a stable identifier for per-device EQ bindings
+ * and public transport/hardware profile telemetry for the Audio Pipeline view.
  */
 data class AudioOutputDeviceInfo(
     val id: String,
     val label: String,
     val kind: OutputDeviceKind,
+    val transportLabel: String = "",
+    val hardwareProfileLabel: String = "",
 )
 
 private val BLUETOOTH_OUTPUT_TYPES = setOf(
@@ -82,6 +88,42 @@ private fun sanitizeOutputDeviceSegment(raw: String): String {
     return normalized.ifEmpty { "default" }
 }
 
+private fun resolveTransportLabel(type: Int): String = when (type) {
+    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "Bluetooth A2DP"
+    AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER -> "Bluetooth LE Audio (LC3)"
+    AudioDeviceInfo.TYPE_HEARING_AID -> "Bluetooth ASHA"
+    AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_ACCESSORY -> "USB Audio / DAC"
+    AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "Wired 3.5mm"
+    AudioDeviceInfo.TYPE_LINE_ANALOG -> "Line Out (Analog)"
+    AudioDeviceInfo.TYPE_LINE_DIGITAL -> "Line Out (Digital)"
+    AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC, AudioDeviceInfo.TYPE_HDMI_EARC -> "HDMI"
+    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE -> "Speaker"
+    else -> "Audio Output"
+}
+
+private fun resolveHardwareProfileLabel(dev: RawOutputDevice): String {
+    val maxRateHz = dev.sampleRates.maxOrNull() ?: 0
+    val rateStr = when {
+        maxRateHz <= 0 -> ""
+        maxRateHz % 1000 == 0 -> "${maxRateHz / 1000} kHz"
+        else -> String.format(Locale.US, "%.1f kHz", maxRateHz / 1000.0)
+    }
+    val bitStr = when {
+        AudioFormat.ENCODING_PCM_32BIT in dev.encodings || AudioFormat.ENCODING_PCM_FLOAT in dev.encodings -> "32-bit"
+        AudioFormat.ENCODING_PCM_24BIT_PACKED in dev.encodings -> "24-bit"
+        AudioFormat.ENCODING_PCM_16BIT in dev.encodings -> "16-bit"
+        else -> ""
+    }
+    val codecHint = when (dev.type) {
+        AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER -> "LC3"
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "A2DP (System BT Codec)"
+        else -> ""
+    }
+    return listOf(codecHint, bitStr, rateStr)
+        .filter { it.isNotBlank() }
+        .joinToString(" · ")
+}
+
 /**
  * Classifies connected output devices in priority order:
  * Bluetooth A2DP/BLE > USB Headset/DAC > Wired Headset/Headphones > Built-in Speaker > default `"speaker"`.
@@ -99,6 +141,8 @@ fun classifyActiveOutputDevice(
             id = "bt:$idPart",
             label = label,
             kind = OutputDeviceKind.BLUETOOTH,
+            transportLabel = resolveTransportLabel(dev.type),
+            hardwareProfileLabel = resolveHardwareProfileLabel(dev),
         )
     }
 
@@ -111,6 +155,8 @@ fun classifyActiveOutputDevice(
             id = "usb:$idPart",
             label = label,
             kind = OutputDeviceKind.USB,
+            transportLabel = resolveTransportLabel(dev.type),
+            hardwareProfileLabel = resolveHardwareProfileLabel(dev),
         )
     }
 
@@ -121,6 +167,8 @@ fun classifyActiveOutputDevice(
             id = "wired",
             label = label,
             kind = OutputDeviceKind.WIRED,
+            transportLabel = resolveTransportLabel(dev.type),
+            hardwareProfileLabel = resolveHardwareProfileLabel(dev),
         )
     }
 
@@ -131,6 +179,8 @@ fun classifyActiveOutputDevice(
             id = "speaker",
             label = label,
             kind = OutputDeviceKind.SPEAKER,
+            transportLabel = resolveTransportLabel(dev.type),
+            hardwareProfileLabel = resolveHardwareProfileLabel(dev),
         )
     }
 
@@ -143,6 +193,8 @@ fun classifyActiveOutputDevice(
             id = "other:$idPart",
             label = label,
             kind = OutputDeviceKind.OTHER,
+            transportLabel = resolveTransportLabel(dev.type),
+            hardwareProfileLabel = resolveHardwareProfileLabel(dev),
         )
     }
 
@@ -150,6 +202,7 @@ fun classifyActiveOutputDevice(
         id = "speaker",
         label = strings.eqDeviceKindSpeaker,
         kind = OutputDeviceKind.SPEAKER,
+        transportLabel = "Speaker",
     )
 }
 
@@ -196,10 +249,20 @@ class AudioOutputDeviceRouter(
 
     private fun refresh(am: AudioManager) {
         val rawDevices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { device ->
+            val profileRates = runCatching {
+                device.audioProfiles.flatMap { it.sampleRates.toList() }.distinct().toIntArray()
+            }.getOrDefault(IntArray(0))
+            val profileFormats = runCatching {
+                device.audioProfiles.map { it.format }.distinct().toIntArray()
+            }.getOrDefault(IntArray(0))
+            val rates = if (profileRates.isNotEmpty()) profileRates else device.sampleRates
+            val encs = if (profileFormats.isNotEmpty()) profileFormats else device.encodings
             RawOutputDevice(
                 type = device.type,
                 productName = device.productName?.toString().orEmpty(),
                 address = device.address.orEmpty(),
+                sampleRates = rates,
+                encodings = encs,
             )
         }
         val strings = resolveAppSonataStrings(context)

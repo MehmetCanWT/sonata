@@ -6,7 +6,7 @@ import type { AppLanguage } from "@/types/sonata";
 
 export type { UiStrings } from "@/i18n/types";
 
-export const SUPPORTED_LANGUAGES: ReadonlyArray<{ code: AppLanguage; label: string }> = [
+const SUPPORTED_LANGUAGES: ReadonlyArray<{ code: AppLanguage; label: string }> = [
   { code: "en", label: "English" },
   { code: "tr", label: "Türkçe" },
   { code: "ru", label: "Русский" },

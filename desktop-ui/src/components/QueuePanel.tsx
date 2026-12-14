@@ -14,7 +14,7 @@ import {
 import { useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ArtworkImage } from "@/components/ArtworkImage";
-import { getIntlLocale, getStrings } from "@/lib/i18n";
+import { getIntlLocale, getStrings } from "@/i18n";
 import { cn, formatDuration, formatQueueEta } from "@/lib/utils";
 import { useInterpolatedPosition, useSonataStore } from "@/store/useSonataStore";
 

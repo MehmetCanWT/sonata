@@ -29,7 +29,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const MAX_GATEWAY_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_CALLBACK_URL: &str = "sonata://session-grant";
 const CHALLENGE_TTL_SECS: u64 = 180;
-const REFRESH_WINDOW_SECS: i64 = 3600;
+const REFRESH_WINDOW_SECS: i64 = 7200;
 
 /// Pending interactive verification challenge waiting for user completion in an in-app webview.
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,0 +1,1942 @@
+//! Unit tests for `sonata-android` UniFFI conversions, persistence, servers, and Automix helpers.
+//!
+//! 1. **DTO & Media Conversions**: JioSaavn, motion media, FLAC headers, lyrics, and server records.
+//! 2. **Persistence & State**: cookie lifecycle, cached profile/playlists, personal playlists, and stats.
+//! 3. **Automix & DSP**: model status, analysis caching, mel/STFT helpers, and transition planning.
+
+use super::*;
+use crate::domain_types::f32_slice_to_le_bytes;
+use sonata_core::automix::{self as core_automix, TransitionKind, TransitionPlan};
+use sonata_core::error::CoreError;
+use sonata_core::motion::{MotionMedia, MotionMediaKind};
+use sonata_core::providers::hifi::ResolvedStream;
+use sonata_core::providers::jiosaavn::ResolvedJioSaavnStream;
+use sonata_core::providers::servers::save_server_profiles;
+use sonata_core::providers::ytmusic::{
+    ArtistPage, HomeCard, HomeCardKind, HomeShelf, MoodCategoryTile, MoodChip,
+};
+use sonata_core::providers::{Playlist, ProviderSource, Track};
+
+#[test]
+fn converts_jiosaavn_stream_and_motion_media_records() {
+    let js = AndroidJioSaavnStream::from(ResolvedJioSaavnStream {
+        url: "https://aac.saavncdn.com/123/song_320.mp4".to_string(),
+        bitrate_kbps: 320,
+        badge: "AAC 320kbps · JioSaavn".to_string(),
+        title: "Starboy".to_string(),
+        artist: "The Weeknd".to_string(),
+        duration_secs: 230,
+    });
+    assert_eq!(js.bitrate_kbps, 320);
+    assert_eq!(js.badge, "AAC 320kbps · JioSaavn");
+
+    let motion = AndroidMotionMedia::from(MotionMedia {
+        url: "https://mvod.itunes.apple.com/square.m3u8".to_string(),
+        fallback_url: Some("https://mvod.itunes.apple.com/tall.m3u8".to_string()),
+        portrait_url: Some("https://mvod.itunes.apple.com/tall.m3u8".to_string()),
+        kind: MotionMediaKind::Hls,
+        source: sonata_core::motion::MotionMediaSource::AppleMusic,
+    });
+    assert!(motion.is_hls);
+    assert_eq!(motion.source, "Apple Music");
+    assert_eq!(
+        motion.portrait_url.as_deref(),
+        Some("https://mvod.itunes.apple.com/tall.m3u8")
+    );
+}
+
+#[test]
+fn disk_cache_roundtrip_permissions_and_removal() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "sonata_android_cache_test_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+
+    let profile = AndroidAccountProfile {
+        name: "Tester".to_string(),
+        email: Some("tester@example.com".to_string()),
+        handle: Some("@tester".to_string()),
+        avatar_url: Some("https://example.com/avatar.png".to_string()),
+    };
+    save_cached_json_in(&dir, CACHE_PROFILE_FILE, &profile);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir_mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        let file_mode = fs::metadata(dir.join(CACHE_PROFILE_FILE))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(file_mode, 0o600);
+    }
+
+    let loaded_profile: AndroidAccountProfile =
+        load_cached_json_from(&dir, CACHE_PROFILE_FILE).expect("profile should load");
+    assert_eq!(loaded_profile.name, profile.name);
+    assert_eq!(loaded_profile.email, profile.email);
+    assert_eq!(loaded_profile.handle, profile.handle);
+    assert_eq!(loaded_profile.avatar_url, profile.avatar_url);
+
+    // Simulate a legacy android_home.json left by an older build and confirm cleanup removes it.
+    let legacy_shelves = vec![AndroidHomeShelf {
+        title: "Quick picks".to_string(),
+        tracks: vec![],
+        cards: vec![AndroidHomeCard {
+            kind: AndroidHomeCardKind::Song,
+            id: "vid123".to_string(),
+            title: "Song".to_string(),
+            subtitle: "Artist".to_string(),
+            thumbnail_url: None,
+            track: None,
+        }],
+    }];
+    save_cached_json_in(&dir, CACHE_HOME_FILE, &legacy_shelves);
+    assert!(dir.join(CACHE_HOME_FILE).exists());
+    remove_cached_json_from(&dir, CACHE_HOME_FILE);
+    assert!(!dir.join(CACHE_HOME_FILE).exists());
+
+    let playlists = vec![AndroidPlaylist {
+        id: "PL123".to_string(),
+        name: "Favorites".to_string(),
+        thumbnail_url: None,
+        is_owned: true,
+    }];
+    save_cached_json_in(&dir, CACHE_PLAYLISTS_FILE, &playlists);
+    let loaded_playlists: Vec<AndroidPlaylist> =
+        load_cached_json_from(&dir, CACHE_PLAYLISTS_FILE).expect("playlists should load");
+    assert_eq!(loaded_playlists.len(), 1);
+    assert_eq!(loaded_playlists[0].id, "PL123");
+
+    remove_cached_json_from(&dir, CACHE_PROFILE_FILE);
+    assert!(load_cached_json_from::<AndroidAccountProfile>(&dir, CACHE_PROFILE_FILE).is_none());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn track_card_and_shelf_conversions_preserve_all_fields() {
+    let track = Track {
+        id: "vid_123".to_string(),
+        title: "Starboy".to_string(),
+        artist: "The Weeknd".to_string(),
+        album: "Starboy".to_string(),
+        duration_secs: Some(230),
+        thumbnail_url: Some("https://example.com/thumb.jpg".to_string()),
+        source: ProviderSource::YouTubeMusic,
+        audio_badge: Some("256kbps".to_string()),
+        set_video_id: Some("set_9".to_string()),
+        liked: true,
+        album_id: Some("MPREb_123".to_string()),
+        is_explicit: true,
+    };
+
+    let android_track = AndroidTrack::from(&track);
+    assert_eq!(android_track.id, "vid_123");
+    assert_eq!(android_track.title, "Starboy");
+    assert_eq!(android_track.artist, "The Weeknd");
+    assert_eq!(android_track.album, "Starboy");
+    assert_eq!(android_track.duration_secs, Some(230));
+    assert_eq!(
+        android_track.thumbnail_url.as_deref(),
+        Some("https://example.com/thumb.jpg")
+    );
+    assert!(android_track.liked);
+    assert_eq!(android_track.album_id.as_deref(), Some("MPREb_123"));
+    assert!(android_track.is_explicit);
+
+    let roundtrip_track = Track::from(android_track.clone());
+    assert_eq!(roundtrip_track.id, track.id);
+    assert_eq!(roundtrip_track.title, track.title);
+    assert_eq!(roundtrip_track.artist, track.artist);
+    assert_eq!(roundtrip_track.album, track.album);
+    assert_eq!(roundtrip_track.duration_secs, track.duration_secs);
+    assert_eq!(roundtrip_track.thumbnail_url, track.thumbnail_url);
+    assert_eq!(roundtrip_track.liked, track.liked);
+    assert_eq!(roundtrip_track.album_id, track.album_id);
+    assert_eq!(roundtrip_track.is_explicit, track.is_explicit);
+
+    let playlist = Playlist {
+        id: "PL_42".to_string(),
+        name: "Night Mix".to_string(),
+        source: ProviderSource::YouTubeMusic,
+        track_count: Some(12),
+        thumbnail_url: Some("https://example.com/pl.jpg".to_string()),
+        is_owned: true,
+    };
+    let android_pl = AndroidPlaylist::from(&playlist);
+    assert_eq!(android_pl.id, "PL_42");
+    assert_eq!(android_pl.name, "Night Mix");
+    assert!(android_pl.is_owned);
+    assert_eq!(
+        android_pl.thumbnail_url.as_deref(),
+        Some("https://example.com/pl.jpg")
+    );
+
+    assert_eq!(
+        AndroidHomeCardKind::from(HomeCardKind::Playlist),
+        AndroidHomeCardKind::Playlist
+    );
+    assert_eq!(
+        AndroidHomeCardKind::from(HomeCardKind::Album),
+        AndroidHomeCardKind::Album
+    );
+    assert_eq!(
+        AndroidHomeCardKind::from(HomeCardKind::Artist),
+        AndroidHomeCardKind::Artist
+    );
+    assert_eq!(
+        AndroidHomeCardKind::from(HomeCardKind::Song),
+        AndroidHomeCardKind::Song
+    );
+    assert_eq!(
+        AndroidHomeCardKind::from(HomeCardKind::Video),
+        AndroidHomeCardKind::Video
+    );
+    assert_eq!(
+        AndroidHomeCardKind::from(HomeCardKind::Mood),
+        AndroidHomeCardKind::Mood
+    );
+
+    let home_card = HomeCard {
+        kind: HomeCardKind::Song,
+        id: "vid_123".to_string(),
+        title: "Starboy".to_string(),
+        subtitle: "The Weeknd".to_string(),
+        thumbnail_url: Some("https://example.com/card.jpg".to_string()),
+        track: Some(track.clone()),
+    };
+    let shelf = HomeShelf {
+        title: "Quick picks".to_string(),
+        tracks: vec![track],
+        cards: vec![home_card],
+    };
+    let android_shelf = AndroidHomeShelf::from(&shelf);
+    assert_eq!(android_shelf.title, "Quick picks");
+    assert_eq!(android_shelf.tracks.len(), 1);
+    assert_eq!(android_shelf.cards.len(), 1);
+    assert_eq!(android_shelf.cards[0].kind, AndroidHomeCardKind::Song);
+    assert_eq!(
+        android_shelf.cards[0].track.as_ref().map(|t| t.id.as_str()),
+        Some("vid_123")
+    );
+}
+
+#[test]
+fn artist_page_stream_and_update_info_conversions() {
+    let artist_page = ArtistPage {
+        id: "UC12345".to_string(),
+        channel_id: Some("UC12345".to_string()),
+        is_subscribed: true,
+        name: "The Weeknd".to_string(),
+        subtitle: "Artist".to_string(),
+        description: Some("Bio".to_string()),
+        subscribers: Some("36M subscribers".to_string()),
+        monthly_listeners: Some("110M monthly listeners".to_string()),
+        thumbnail_url: Some("https://example.com/artist.jpg".to_string()),
+        shuffle_playlist_id: Some("RDAM_1".to_string()),
+        radio_playlist_id: Some("RD_1".to_string()),
+        latest_release: Some(HomeCard {
+            kind: HomeCardKind::Album,
+            id: "MPREb_1".to_string(),
+            title: "Hurry Up Tomorrow".to_string(),
+            subtitle: "2025".to_string(),
+            thumbnail_url: None,
+            track: None,
+        }),
+        popular_tracks: Vec::new(),
+        releases: Vec::new(),
+        related_artists: Vec::new(),
+    };
+    let android_artist = AndroidArtistPage::from(&artist_page);
+    assert_eq!(android_artist.id, "UC12345");
+    assert_eq!(android_artist.name, "The Weeknd");
+    assert_eq!(android_artist.description.as_deref(), Some("Bio"));
+    assert_eq!(
+        android_artist.monthly_listeners.as_deref(),
+        Some("110M monthly listeners")
+    );
+    assert_eq!(
+        android_artist
+            .latest_release
+            .as_ref()
+            .map(|c| c.title.as_str()),
+        Some("Hurry Up Tomorrow")
+    );
+
+    let stream = ResolvedStream {
+        url: "https://example.com/audio.webm".to_string(),
+        badge: "Opus 251 · Extreme".to_string(),
+        headers: vec![("User-Agent".to_string(), "SonataTest/1.0".to_string())],
+    };
+    let android_stream = AndroidResolvedStream::from(stream);
+    assert_eq!(android_stream.url, "https://example.com/audio.webm");
+    assert_eq!(android_stream.badge, "Opus 251 · Extreme");
+    assert_eq!(android_stream.headers.len(), 1);
+    assert_eq!(android_stream.headers[0].name, "User-Agent");
+    assert_eq!(android_stream.headers[0].value, "SonataTest/1.0");
+
+    let update = sonata_core::updater::UpdateCheckResult {
+        current_version: "1.0.1".to_string(),
+        latest_version: "1.0.2".to_string(),
+        update_available: true,
+        release_url: "https://github.com/MehmetCanWT/sonata/releases/tag/v1.0.2".to_string(),
+        apk_download_url: Some(
+            "https://github.com/MehmetCanWT/sonata/releases/download/v1.0.2/Sonata-v1.0.2-arm64.apk"
+                .to_string(),
+        ),
+        appimage_download_url: None,
+        release_notes: "## Highlights".to_string(),
+    };
+    let android_update = AndroidUpdateInfo::from(update);
+    assert!(android_update.update_available);
+    assert_eq!(android_update.current_version, "1.0.1");
+    assert_eq!(android_update.latest_version, "1.0.2");
+    assert!(android_update
+        .apk_download_url
+        .as_deref()
+        .unwrap()
+        .contains("Sonata-v1.0.2-arm64.apk"));
+
+    let err = SonataAndroidError::from(anyhow::anyhow!("boom"));
+    assert_eq!(err.to_string(), "boom");
+
+    let chip = AndroidMoodChip::from(MoodChip {
+        label: "Energize".to_string(),
+        params: "ggMPOg1uX1lMbVZ".to_string(),
+    });
+    assert_eq!(chip.label, "Energize");
+    assert_eq!(chip.params, "ggMPOg1uX1lMbVZ");
+
+    let mood = AndroidMoodCategory::from(MoodCategoryTile {
+        title: "Focus".to_string(),
+        browse_id: "FEmusic_moods_and_genres_category".to_string(),
+        params: "ggMPOg1uX1JOQWZ".to_string(),
+        accent_rgb: (0x12, 0x34, 0x56),
+    });
+    assert_eq!(mood.title, "Focus");
+    assert_eq!(mood.browse_id, "FEmusic_moods_and_genres_category");
+    assert_eq!(mood.params, "ggMPOg1uX1JOQWZ");
+    assert_eq!(mood.accent_color, 0xFF12_3456);
+}
+
+struct MockJsCipherSolver {
+    load_calls: std::sync::atomic::AtomicUsize,
+    fail_next_load: std::sync::atomic::AtomicBool,
+}
+
+impl AndroidJsCipherSolver for MockJsCipherSolver {
+    fn ensure_loaded(&self, _player_hash: String, _hooked_script: String) -> bool {
+        self.load_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        !self
+            .fail_next_load
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn solve(&self, player_hash: String, sig: String, n: String) -> Option<AndroidSolvedCipher> {
+        if player_hash == "hash_a" {
+            Some(AndroidSolvedCipher {
+                sig: Some(format!("decoded_{sig}")),
+                n: Some(format!("transformed_{n}")),
+            })
+        } else {
+            None
+        }
+    }
+}
+
+#[test]
+fn cipher_bridge_adapter_caches_loaded_hash_and_delegates_solve() {
+    let solver = Arc::new(MockJsCipherSolver {
+        load_calls: std::sync::atomic::AtomicUsize::new(0),
+        fail_next_load: std::sync::atomic::AtomicBool::new(true),
+    });
+
+    struct SharedSolver(Arc<MockJsCipherSolver>);
+    impl AndroidJsCipherSolver for SharedSolver {
+        fn ensure_loaded(&self, player_hash: String, hooked_script: String) -> bool {
+            self.0.ensure_loaded(player_hash, hooked_script)
+        }
+        fn solve(
+            &self,
+            player_hash: String,
+            sig: String,
+            n: String,
+        ) -> Option<AndroidSolvedCipher> {
+            self.0.solve(player_hash, sig, n)
+        }
+    }
+
+    let adapter = AndroidCipherBridgeAdapter {
+        solver: Box::new(SharedSolver(Arc::clone(&solver))),
+        loaded_hash: std::sync::Mutex::new(None),
+    };
+
+    // Failed load is not cached, so the second attempt invokes ensure_loaded again.
+    assert!(!adapter.ensure_loaded("hash_a", "script_a"));
+    assert!(adapter.ensure_loaded("hash_a", "script_a"));
+    // Subsequent call with the same loaded hash hits the cache without calling ensure_loaded.
+    assert!(adapter.ensure_loaded("hash_a", "script_a"));
+    assert_eq!(
+        solver.load_calls.load(std::sync::atomic::Ordering::SeqCst),
+        2
+    );
+
+    let solved = adapter
+        .solve("hash_a", "s1", "n1")
+        .expect("solve should return mapped pair");
+    assert_eq!(solved.sig.as_deref(), Some("decoded_s1"));
+    assert_eq!(solved.n.as_deref(), Some("transformed_n1"));
+
+    // Different player hash invalidates cache and triggers a fresh load.
+    assert!(adapter.ensure_loaded("hash_b", "script_b"));
+    assert_eq!(
+        solver.load_calls.load(std::sync::atomic::Ordering::SeqCst),
+        3
+    );
+    assert!(adapter.solve("hash_b", "s1", "n1").is_none());
+}
+
+#[tokio::test]
+async fn engine_lifecycle_auth_validation_and_sign_out() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let base_dir = std::env::temp_dir().join(format!(
+        "sonata_android_engine_test_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let cfg_dir = base_dir.join("config");
+    let cache_dir = base_dir.join("cache");
+    let legacy_home = cache_dir.join("sonata").join(CACHE_HOME_FILE);
+    fs::create_dir_all(legacy_home.parent().unwrap()).unwrap();
+    fs::write(&legacy_home, b"[]").unwrap();
+    assert!(legacy_home.exists());
+
+    let engine = SonataAndroidEngine::new(
+        cfg_dir.to_string_lossy().into_owned(),
+        cache_dir.to_string_lossy().into_owned(),
+    )
+    .expect("engine should initialize cleanly");
+
+    // Verify legacy home cache removal on init using the engine's isolated cache dir.
+    assert!(!engine.paths.cache_dir.join(CACHE_HOME_FILE).exists());
+    assert!(!engine.is_signed_in());
+    assert!(engine.get_cached_account_profile().await.is_none());
+    assert!(engine.get_cached_library_playlists().await.is_empty());
+
+    // Seed profile and playlists cache files directly into engine.paths.cache_dir and confirm sign_out purges them.
+    save_cached_json_in(
+        &engine.paths.cache_dir,
+        CACHE_PROFILE_FILE,
+        &AndroidAccountProfile {
+            name: "Cached".to_string(),
+            email: None,
+            handle: None,
+            avatar_url: None,
+        },
+    );
+    save_cached_json_in(
+        &engine.paths.cache_dir,
+        CACHE_PLAYLISTS_FILE,
+        &vec![AndroidPlaylist {
+            id: "PL1".to_string(),
+            name: "Mix".to_string(),
+            thumbnail_url: None,
+            is_owned: true,
+        }],
+    );
+    assert!(engine.paths.cache_dir.join(CACHE_PROFILE_FILE).exists());
+    assert!(engine.paths.cache_dir.join(CACHE_PLAYLISTS_FILE).exists());
+
+    let missing_auth = engine
+        .set_ytm_cookie_header("VISITOR_INFO1_LIVE=abc".to_string())
+        .await;
+    assert!(matches!(
+        missing_auth,
+        Err(SonataAndroidError::AuthRequired { .. })
+    ));
+
+    let session_path = engine.paths.ytm_session_cookie_path();
+    fs::create_dir_all(&session_path).unwrap();
+    let blocked_save = engine
+        .set_ytm_cookie_header("SAPISID=test".to_string())
+        .await;
+    assert!(matches!(blocked_save, Err(SonataAndroidError::Io { .. })));
+    assert!(!engine.is_signed_in());
+    fs::remove_dir(&session_path).unwrap();
+
+    engine
+        .set_ytm_cookie_header("__Secure-1PAPISID=test".to_string())
+        .await
+        .unwrap();
+    assert!(engine.is_signed_in());
+    drop(engine);
+    let engine = SonataAndroidEngine::new(
+        cfg_dir.to_string_lossy().into_owned(),
+        cache_dir.to_string_lossy().into_owned(),
+    )
+    .expect("engine should restore the saved session");
+    assert!(engine.is_signed_in());
+
+    engine.set_language("tr-TR".to_string()).await;
+    assert_eq!(engine.current_language(), "tr-TR");
+
+    engine.sign_out().await;
+    assert!(!session_path.exists());
+    assert!(!engine.is_signed_in());
+    assert_eq!(engine.current_language(), "tr-TR");
+    assert!(!engine.paths.cache_dir.join(CACHE_PROFILE_FILE).exists());
+    assert!(!engine.paths.cache_dir.join(CACHE_PLAYLISTS_FILE).exists());
+
+    let _ = fs::remove_dir_all(&base_dir);
+}
+
+#[test]
+fn maps_core_errors_into_typed_redacted_android_errors_and_builds_android_profile() {
+    let dirty =
+        "Cookie: SAPISID=secret-sapi; https://rr1.googlevideo.com/videoplayback?sig=secret-sig";
+    let rate_err = SonataAndroidError::from(CoreError::rate_limited(
+        Some(std::time::Duration::from_secs(45)),
+        dirty,
+    ));
+    assert!(matches!(
+        rate_err,
+        SonataAndroidError::RateLimited {
+            retry_after_secs: Some(45),
+            ..
+        }
+    ));
+    let rate_msg = rate_err.to_string();
+    assert!(!rate_msg.contains("secret-sapi"));
+    assert!(!rate_msg.contains("secret-sig"));
+
+    let auth_err = SonataAndroidError::from(CoreError::auth_required("HTTP 401"));
+    assert!(matches!(auth_err, SonataAndroidError::AuthRequired { .. }));
+    assert_eq!(auth_err.to_string(), "HTTP 401");
+
+    let offline_err = SonataAndroidError::from(CoreError::offline("dns failure"));
+    assert!(matches!(offline_err, SonataAndroidError::Offline { .. }));
+
+    let timeout_err = SonataAndroidError::from(CoreError::timeout("request timeout"));
+    assert!(matches!(timeout_err, SonataAndroidError::Timeout { .. }));
+
+    let cancel_err = SonataAndroidError::from(CoreError::cancelled("aborted"));
+    assert!(matches!(cancel_err, SonataAndroidError::Cancelled { .. }));
+
+    let not_found_err = SonataAndroidError::from(CoreError::not_found("missing track"));
+    assert!(matches!(not_found_err, SonataAndroidError::NotFound { .. }));
+
+    let profile = android_resolver_profile();
+    assert_eq!(profile.fast_start, FastStartMode::DirectUrl);
+    assert_eq!(
+        profile.upgrade_delivery,
+        UpgradeDelivery::ReturnRemoteStream
+    );
+    assert_eq!(
+        profile.bootstrap_timeout,
+        std::time::Duration::from_millis(8500)
+    );
+    assert!(!profile.jiosaavn_enabled);
+}
+
+#[tokio::test]
+async fn server_crud_redaction_and_stream_routing() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let base_dir = std::env::temp_dir().join(format!(
+        "sonata_android_servers_test_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let engine = SonataAndroidEngine::new(
+        base_dir.join("cfg").to_string_lossy().into_owned(),
+        base_dir.join("cache").to_string_lossy().into_owned(),
+    )
+    .expect("engine should initialize");
+
+    assert!(engine.list_servers().await.expect("list empty").is_empty());
+
+    let jf = AndroidServerProfile {
+        id: "jf-home".to_string(),
+        name: "Home Jellyfin".to_string(),
+        kind: AndroidServerKind::Jellyfin,
+        base_url: "https://jf.internal/".to_string(),
+        enabled: true,
+        username: Some("alice".to_string()),
+        password: Some("jf-secret-pw".to_string()),
+        api_key: Some("jf-secret-key".to_string()),
+        access_token: Some("jf-secret-tok".to_string()),
+        user_id: Some("uid-1".to_string()),
+        bearer_token: None,
+        library_ids: vec!["lib-1".to_string()],
+        share: None,
+        domain: None,
+        local_mount_path: None,
+        allow_insecure_lan_http: false,
+    };
+    let dav = AndroidServerProfile {
+        id: "".to_string(),
+        name: "NAS WebDAV".to_string(),
+        kind: AndroidServerKind::WebDav,
+        base_url: "https://dav.internal/music/".to_string(),
+        enabled: true,
+        username: Some("bob".to_string()),
+        password: Some("dav-secret-pw".to_string()),
+        api_key: None,
+        access_token: None,
+        user_id: None,
+        bearer_token: Some("dav-secret-bearer".to_string()),
+        library_ids: vec![],
+        share: None,
+        domain: None,
+        local_mount_path: None,
+        allow_insecure_lan_http: false,
+    };
+
+    // Credentialed http:// must be rejected by default without allow_insecure_lan_http.
+    let mut rejected_http = jf.clone();
+    rejected_http.base_url = "http://192.168.1.50:8096".to_string();
+    assert!(engine.upsert_server(rejected_http).await.is_err());
+
+    // Public http:// must remain rejected even when allow_insecure_lan_http is true.
+    let mut rejected_public = jf.clone();
+    rejected_public.base_url = "http://93.184.216.34:8096".to_string();
+    rejected_public.allow_insecure_lan_http = true;
+    assert!(engine.upsert_server(rejected_public).await.is_err());
+
+    let dbg_jf = format!("{jf:?}");
+    assert!(!dbg_jf.contains("jf-secret-pw"));
+    assert!(!dbg_jf.contains("jf-secret-key"));
+    assert!(!dbg_jf.contains("jf-secret-tok"));
+
+    let after_jf = engine.upsert_server(jf).await.expect("upsert jf");
+    assert_eq!(after_jf.len(), 1);
+    assert_eq!(after_jf[0].base_url, "https://jf.internal");
+
+    let after_dav = engine.upsert_server(dav).await.expect("upsert dav");
+    assert_eq!(after_dav.len(), 2);
+    let dav_id = after_dav[1].id.clone();
+    assert!(dav_id.starts_with("dav-"));
+
+    let toggled = engine
+        .set_server_enabled(dav_id.clone(), false)
+        .await
+        .expect("disable dav");
+    assert!(!toggled.iter().find(|s| s.id == dav_id).unwrap().enabled);
+
+    let jf_track = AndroidTrack {
+        id: "jellyfin:jf-home:item-99".to_string(),
+        title: "Track 1".to_string(),
+        artist: "Artist".to_string(),
+        album: "Album".to_string(),
+        duration_secs: Some(200),
+        thumbnail_url: None,
+        liked: false,
+        album_id: None,
+        is_explicit: false,
+    };
+    let resolved = engine
+        .resolve_stream(jf_track.clone())
+        .await
+        .expect("resolve jellyfin stream");
+    assert_eq!(
+        resolved.url,
+        "https://jf.internal/Audio/item-99/stream?static=true"
+    );
+    assert!(resolved
+        .headers
+        .iter()
+        .any(|h| h.name == "X-Emby-Token" && h.value == "jf-secret-tok"));
+
+    let dav_track = AndroidTrack {
+        id: format!("webdav:{dav_id}:/Music/song.flac"),
+        title: "Song".to_string(),
+        artist: "Bob".to_string(),
+        album: "Album".to_string(),
+        duration_secs: Some(180),
+        thumbnail_url: None,
+        liked: false,
+        album_id: None,
+        is_explicit: false,
+    };
+    let dav_resolved = engine
+        .resolve_stream(dav_track)
+        .await
+        .expect("resolve webdav stream");
+    assert_eq!(dav_resolved.url, "https://dav.internal/Music/song.flac");
+    assert!(dav_resolved
+        .headers
+        .iter()
+        .any(|h| h.name == "Authorization" && h.value == "Bearer dav-secret-bearer"));
+
+    let recovered = engine
+        .resolve_recovery(jf_track.clone())
+        .await
+        .expect("resolve_recovery");
+    assert_eq!(recovered.url, resolved.url);
+    assert!(engine
+        .resolve_hifi_upgrade(jf_track.clone(), resolved)
+        .await
+        .is_none());
+    assert!(engine
+        .resolve_explicit_counterpart(jf_track.clone())
+        .await
+        .is_none());
+    assert!(engine
+        .resolve_music_video_candidate(jf_track)
+        .await
+        .is_none());
+
+    let after_del = engine.delete_server(dav_id).await.expect("delete dav");
+    assert_eq!(after_del.len(), 1);
+    assert_eq!(after_del[0].id, "jf-home");
+
+    let _ = fs::remove_dir_all(&base_dir);
+}
+
+#[tokio::test]
+async fn smb_health_speed_test_personal_playlists_and_attribution() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let base_dir = std::env::temp_dir().join(format!(
+        "sonata_android_faz3_test_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let smb_mount = base_dir.join("smb_mount");
+    let album_dir = smb_mount.join("Artist").join("Album");
+    fs::create_dir_all(&album_dir).expect("create smb mount");
+    let sample_audio = album_dir.join("01 - Lossless.flac");
+    let payload = vec![0x66u8; 64 * 1024];
+    fs::write(&sample_audio, &payload).expect("write dummy flac");
+
+    let engine = SonataAndroidEngine::new(
+        base_dir.join("cfg").to_string_lossy().into_owned(),
+        base_dir.join("cache").to_string_lossy().into_owned(),
+    )
+    .expect("engine should initialize");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral tcp listener");
+    let port = listener.local_addr().expect("local addr").port();
+    let accept_task = tokio::spawn(async move {
+        for _ in 0..3 {
+            let _ = listener.accept().await;
+        }
+    });
+
+    let smb = AndroidServerProfile {
+        id: String::new(),
+        name: "Home NAS SMB".to_string(),
+        kind: AndroidServerKind::Smb,
+        base_url: format!("smb://127.0.0.1:{port}/Music"),
+        enabled: true,
+        username: Some("nasuser".to_string()),
+        password: Some("nas-secret".to_string()),
+        api_key: None,
+        access_token: None,
+        user_id: None,
+        bearer_token: None,
+        library_ids: Vec::new(),
+        share: Some("Music".to_string()),
+        domain: Some("WORKGROUP".to_string()),
+        local_mount_path: Some(smb_mount.to_string_lossy().into_owned()),
+        allow_insecure_lan_http: false,
+    };
+
+    let servers = engine.upsert_server(smb).await.expect("upsert smb");
+    assert_eq!(servers.len(), 1);
+    let smb_id = servers[0].id.clone();
+    assert!(smb_id.starts_with("smb-"));
+    assert_eq!(servers[0].kind, AndroidServerKind::Smb);
+    assert_eq!(servers[0].share.as_deref(), Some("Music"));
+    assert_eq!(servers[0].domain.as_deref(), Some("WORKGROUP"));
+
+    let health = engine
+        .probe_server_health(smb_id.clone())
+        .await
+        .expect("probe smb health");
+    assert!(health.alive, "expected SMB health alive: {health:?}");
+    assert!(health.latency_ms.is_some());
+
+    let speed = engine
+        .run_server_speed_test(smb_id.clone())
+        .await
+        .expect("run smb speed test");
+    assert!(speed.alive, "expected SMB speed test alive: {speed:?}");
+    assert_eq!(speed.bytes_tested, payload.len() as u64);
+    assert!(speed.download_mbps.is_some_and(|v| v > 0.0));
+
+    accept_task.abort();
+
+    // Personal playlists CRUD & track routing
+    assert!(engine
+        .list_personal_playlists()
+        .await
+        .expect("list empty personal playlists")
+        .is_empty());
+
+    let created = engine
+        .create_personal_playlist("FLAC Favorites".to_string())
+        .await
+        .expect("create personal playlist");
+    assert!(created.id.starts_with("personal:"));
+    assert_eq!(created.name, "FLAC Favorites");
+
+    let renamed = engine
+        .rename_personal_playlist(created.id.clone(), "Lossless Rotation".to_string())
+        .await
+        .expect("rename personal playlist");
+    assert_eq!(renamed.name, "Lossless Rotation");
+
+    let local_track = AndroidTrack {
+        id: "local:42".to_string(),
+        title: "Midnight Groove".to_string(),
+        artist: "Sonata Quartet".to_string(),
+        album: "Sessions".to_string(),
+        duration_secs: Some(215),
+        thumbnail_url: None,
+        liked: false,
+        album_id: None,
+        is_explicit: false,
+    };
+    let with_track = engine
+        .add_track_to_personal_playlist(created.id.clone(), local_track.clone())
+        .await
+        .expect("add track to personal playlist");
+    assert_eq!(with_track.tracks.len(), 1);
+    assert_eq!(with_track.tracks[0].id, "local:42");
+
+    let after_remove = engine
+        .remove_track_from_personal_playlist(created.id.clone(), "local:42".to_string())
+        .await
+        .expect("remove track from personal playlist");
+    assert!(after_remove.tracks.is_empty());
+
+    assert!(engine
+        .delete_personal_playlist(created.id.clone())
+        .await
+        .expect("delete personal playlist"));
+    assert!(engine
+        .list_personal_playlists()
+        .await
+        .expect("list after delete")
+        .is_empty());
+
+    // Unauthenticated YTM attribution returns Ok(None) cleanly without network calls.
+    let attributed = engine
+        .attribute_personal_track_to_ytm(local_track)
+        .await
+        .expect("attribute_personal_track_to_ytm");
+    assert!(attributed.is_none());
+
+    let _ = fs::remove_dir_all(&base_dir);
+}
+
+#[tokio::test]
+async fn scrobble_config_redaction_and_listening_stats_windows() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let base_dir = std::env::temp_dir().join(format!(
+        "sonata_android_faz4_test_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let engine = SonataAndroidEngine::new(
+        base_dir.join("cfg").to_string_lossy().into_owned(),
+        base_dir.join("cache").to_string_lossy().into_owned(),
+    )
+    .expect("engine should initialize");
+
+    // Default scrobble config is disabled/empty.
+    let initial_cfg = engine
+        .get_scrobble_config()
+        .await
+        .expect("get default scrobble config");
+    assert!(!initial_cfg.lastfm.enabled);
+    assert!(!initial_cfg.listenbrainz.enabled);
+
+    let scrobble_cfg = AndroidScrobbleConfig {
+        lastfm: AndroidLastFmConfig {
+            enabled: true,
+            api_key: "secret-lfm-key".to_string(),
+            api_secret: "secret-lfm-sec".to_string(),
+            session_key: "secret-lfm-sk".to_string(),
+            username: "alice".to_string(),
+        },
+        listenbrainz: AndroidListenBrainzConfig {
+            enabled: true,
+            token: "secret-lb-tok".to_string(),
+            username: "alice_lb".to_string(),
+        },
+    };
+    let dbg = format!("{scrobble_cfg:?}");
+    assert!(!dbg.contains("secret-lfm-key"));
+    assert!(!dbg.contains("secret-lfm-sec"));
+    assert!(!dbg.contains("secret-lfm-sk"));
+    assert!(!dbg.contains("secret-lb-tok"));
+    assert!(dbg.contains("alice"));
+    assert!(dbg.contains("[redacted]"));
+
+    let saved_cfg = engine
+        .save_scrobble_config(scrobble_cfg.clone())
+        .await
+        .expect("save scrobble config");
+    assert_eq!(saved_cfg, scrobble_cfg);
+    assert_eq!(
+        engine.get_scrobble_config().await.expect("reload scrobble"),
+        scrobble_cfg
+    );
+
+    // Unconfigured scrobble calls are no-ops without network.
+    let track = AndroidTrack {
+        id: "yt_faz4_1".to_string(),
+        title: "Midnight City".to_string(),
+        artist: "M83".to_string(),
+        album: "Hurry Up".to_string(),
+        duration_secs: Some(240),
+        thumbnail_url: None,
+        liked: true,
+        album_id: None,
+        is_explicit: false,
+    };
+    engine
+        .save_scrobble_config(AndroidScrobbleConfig::default())
+        .await
+        .expect("reset scrobble config");
+    engine
+        .scrobble_now_playing(track.clone())
+        .await
+        .expect("unconfigured now playing succeeds");
+    engine
+        .scrobble_submit(track.clone(), Some(1_700_000_000))
+        .await
+        .expect("unconfigured submit succeeds");
+
+    // Listening stats record + window queries.
+    let now = SonataAndroidEngine::current_unix_secs();
+    let day = 86_400u64;
+    engine
+        .record_listening_stat(track.clone(), String::new(), 240, Some(now - 60))
+        .await
+        .expect("record ytm stat");
+    engine
+        .record_listening_stat(
+            AndroidTrack {
+                id: "local:9".to_string(),
+                title: "Local Echo".to_string(),
+                artist: "Studio Artist".to_string(),
+                album: "Sessions".to_string(),
+                duration_secs: Some(180),
+                thumbnail_url: None,
+                liked: false,
+                album_id: None,
+                is_explicit: false,
+            },
+            String::new(),
+            180,
+            Some(now - 20 * day),
+        )
+        .await
+        .expect("record local stat");
+
+    let week = engine
+        .query_listening_stats(AndroidStatsWindow::Week)
+        .await
+        .expect("query week");
+    assert_eq!(week.total_plays, 1);
+    assert_eq!(week.total_minutes, 4);
+    assert_eq!(week.unique_tracks, 1);
+    assert_eq!(week.source_breakdown[0].source_tag, "YTM");
+
+    let month = engine
+        .query_listening_stats(AndroidStatsWindow::Month)
+        .await
+        .expect("query month");
+    assert_eq!(month.total_plays, 2);
+    assert_eq!(month.total_minutes, 7);
+    assert_eq!(month.unique_artists, 2);
+    assert!(month
+        .source_breakdown
+        .iter()
+        .any(|s| s.source_tag == "LOC" && s.plays == 1));
+
+    let all = engine
+        .query_listening_stats(AndroidStatsWindow::AllTime)
+        .await
+        .expect("query all time");
+    assert_eq!(all.total_plays, 2);
+
+    let _ = fs::remove_dir_all(&base_dir);
+}
+
+#[tokio::test]
+async fn reads_replaygain_tags_from_synthetic_flac_off_thread() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let base_dir = std::env::temp_dir().join(format!(
+        "sonata_android_rg_test_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    fs::create_dir_all(&base_dir).expect("create temp dir");
+    let engine = SonataAndroidEngine::new(
+        base_dir.join("cfg").to_string_lossy().into_owned(),
+        base_dir.join("cache").to_string_lossy().into_owned(),
+    )
+    .expect("engine should initialize");
+
+    // Build synthetic FLAC with STREAMINFO + VORBIS_COMMENT ReplayGain tags.
+    let mut flac = Vec::new();
+    flac.extend_from_slice(b"fLaC");
+    flac.push(0x00);
+    flac.extend_from_slice(&[0x00, 0x00, 34]);
+    flac.extend_from_slice(&[0u8; 34]);
+    let tags = [
+        "REPLAYGAIN_TRACK_GAIN=-5.25 dB",
+        "REPLAYGAIN_ALBUM_GAIN=-6.50 dB",
+        "REPLAYGAIN_TRACK_PEAK=0.92",
+        "REPLAYGAIN_ALBUM_PEAK=0.97",
+    ];
+    let mut vc = Vec::new();
+    vc.extend_from_slice(&6u32.to_le_bytes());
+    vc.extend_from_slice(b"Sonata");
+    vc.extend_from_slice(&(tags.len() as u32).to_le_bytes());
+    for tag in tags {
+        vc.extend_from_slice(&(tag.len() as u32).to_le_bytes());
+        vc.extend_from_slice(tag.as_bytes());
+    }
+    let vc_len = vc.len() as u32;
+    flac.push(0x84);
+    flac.push(((vc_len >> 16) & 0xFF) as u8);
+    flac.push(((vc_len >> 8) & 0xFF) as u8);
+    flac.push((vc_len & 0xFF) as u8);
+    flac.extend_from_slice(&vc);
+
+    let flac_path = base_dir.join("sample.flac");
+    fs::write(&flac_path, &flac).expect("write flac");
+
+    let rg = engine
+        .read_replaygain_tags(flac_path.to_string_lossy().into_owned())
+        .await
+        .expect("read replaygain tags");
+    assert!((rg.track_gain_db.unwrap() - (-5.25)).abs() < 1e-5);
+    assert!((rg.album_gain_db.unwrap() - (-6.50)).abs() < 1e-5);
+    assert!((rg.track_peak.unwrap() - 0.92).abs() < 1e-5);
+    assert!((rg.album_peak.unwrap() - 0.97).abs() < 1e-5);
+
+    assert!(engine
+        .read_replaygain_tags(base_dir.join("missing.flac").to_string_lossy().into_owned())
+        .await
+        .is_none());
+
+    let _ = fs::remove_dir_all(&base_dir);
+}
+
+#[tokio::test]
+async fn playlist_export_import_and_deduplicate_round_trip() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let base_dir = std::env::temp_dir().join(format!(
+        "sonata_android_playlist_io_test_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let engine = SonataAndroidEngine::new(
+        base_dir.join("cfg").to_string_lossy().into_owned(),
+        base_dir.join("cache").to_string_lossy().into_owned(),
+    )
+    .expect("engine should initialize");
+
+    let tracks = vec![
+        AndroidTrack {
+            id: "test-track-1".to_string(),
+            title: "Signal Path (Official Audio)".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            duration_secs: Some(200),
+            thumbnail_url: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        },
+        AndroidTrack {
+            id: "test-track-2".to_string(),
+            title: "Signal Path".to_string(),
+            artist: "test artist".to_string(),
+            album: "Test Album".to_string(),
+            duration_secs: Some(200),
+            thumbnail_url: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        },
+        AndroidTrack {
+            id: "local:%2Fmusic%2Fsong.flac".to_string(),
+            title: "Local Gem".to_string(),
+            artist: "Studio".to_string(),
+            album: "Sessions".to_string(),
+            duration_secs: Some(180),
+            thumbnail_url: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        },
+    ];
+
+    let m3u8 = engine
+        .export_playlist_m3u8("Exported Mix".to_string(), tracks.clone())
+        .await;
+    assert!(m3u8.contains("#EXTM3U"));
+    assert!(m3u8.contains("#PLAYLIST:Exported Mix"));
+    assert!(m3u8.contains("https://music.youtube.com/watch?v=test-track-1"));
+    assert!(m3u8.contains("/music/song.flac"));
+
+    let json = engine
+        .export_playlist_json("Exported Mix".to_string(), tracks)
+        .await
+        .expect("export json");
+    assert!(json.contains("\"version\": 1"));
+    assert!(json.contains("Exported Mix"));
+
+    let imported_m3u8 = engine
+        .import_personal_playlist(m3u8, "Fallback".to_string())
+        .await
+        .expect("import m3u8");
+    assert_eq!(imported_m3u8.name, "Exported Mix");
+    assert_eq!(imported_m3u8.tracks.len(), 3);
+
+    let imported_json = engine
+        .import_personal_playlist(json, "Fallback".to_string())
+        .await
+        .expect("import json");
+    assert_eq!(imported_json.name, "Exported Mix");
+    assert_eq!(imported_json.tracks.len(), 3);
+
+    let deduped = engine
+        .deduplicate_personal_playlist(imported_json.id.clone())
+        .await
+        .expect("deduplicate personal playlist");
+    assert_eq!(deduped.removed_count, 1);
+    assert_eq!(deduped.playlist.tracks.len(), 2);
+    assert_eq!(deduped.playlist.tracks[0].id, "test-track-1");
+    assert_eq!(deduped.playlist.tracks[1].id, "local:%2Fmusic%2Fsong.flac");
+
+    let _ = fs::remove_dir_all(&base_dir);
+}
+
+#[tokio::test]
+async fn reorder_personal_playlist_track_moves_persists_and_rejects_out_of_bounds() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let base_dir = std::env::temp_dir().join(format!(
+        "sonata_android_reorder_test_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let cfg_dir = base_dir.join("cfg");
+    let cache_dir = base_dir.join("cache");
+    let engine = SonataAndroidEngine::new(
+        cfg_dir.to_string_lossy().into_owned(),
+        cache_dir.to_string_lossy().into_owned(),
+    )
+    .expect("engine init");
+
+    let playlist = engine
+        .create_personal_playlist("Reorder Test".to_string())
+        .await
+        .expect("create playlist");
+    for n in 1..=3 {
+        engine
+            .add_track_to_personal_playlist(
+                playlist.id.clone(),
+                AndroidTrack {
+                    id: format!("test-track-{n}"),
+                    title: format!("Test Title {n}"),
+                    artist: "Test Artist".to_string(),
+                    album: "Test Album".to_string(),
+                    duration_secs: Some(180),
+                    thumbnail_url: None,
+                    liked: false,
+                    album_id: None,
+                    is_explicit: false,
+                },
+            )
+            .await
+            .expect("add track");
+    }
+
+    let moved = engine
+        .reorder_personal_playlist_track(playlist.id.clone(), 2, 0)
+        .await
+        .expect("reorder");
+    let ids: Vec<&str> = moved.tracks.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids, ["test-track-3", "test-track-1", "test-track-2"]);
+
+    let listed = engine.list_personal_playlists().await.expect("list");
+    let persisted = listed
+        .iter()
+        .find(|p| p.id == playlist.id)
+        .expect("persisted playlist");
+    let persisted_ids: Vec<&str> = persisted.tracks.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(persisted_ids, ids);
+
+    assert!(engine
+        .reorder_personal_playlist_track(playlist.id.clone(), 3, 0)
+        .await
+        .is_err());
+    assert!(engine
+        .reorder_personal_playlist_track(playlist.id.clone(), 0, u32::MAX)
+        .await
+        .is_err());
+    assert!(engine
+        .reorder_personal_playlist_track("missing-playlist".to_string(), 0, 1)
+        .await
+        .is_err());
+
+    let unchanged = engine
+        .list_personal_playlists()
+        .await
+        .expect("list after errors");
+    let unchanged_ids: Vec<&str> = unchanged
+        .iter()
+        .find(|p| p.id == playlist.id)
+        .expect("playlist")
+        .tracks
+        .iter()
+        .map(|t| t.id.as_str())
+        .collect();
+    assert_eq!(unchanged_ids, ids);
+
+    // Unauthenticated dislike & artist subscription calls fail locally without network calls.
+    assert!(engine
+        .set_dislike_status("test-track-1".to_string(), true)
+        .await
+        .is_err());
+    assert!(engine
+        .set_dislike_status("test-track-1".to_string(), false)
+        .await
+        .is_err());
+    assert!(engine
+        .set_artist_subscription("UCtestchannel1".to_string(), true)
+        .await
+        .is_err());
+    assert!(engine
+        .set_artist_subscription("UCtestchannel1".to_string(), false)
+        .await
+        .is_err());
+
+    let _ = fs::remove_dir_all(&base_dir);
+}
+
+#[tokio::test]
+async fn automix_specs_status_cache_dsp_and_transition_plan_roundtrip() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let base_dir = std::env::temp_dir().join(format!(
+        "sonata_android_automix_test_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let cfg_dir = base_dir.join("cfg");
+    let cache_dir = base_dir.join("cache");
+    let engine = SonataAndroidEngine::new(
+        cfg_dir.to_string_lossy().into_owned(),
+        cache_dir.to_string_lossy().into_owned(),
+    )
+    .expect("engine init");
+
+    let status = engine.automix_models_status().await;
+    assert!(!status.ready);
+    assert!(!status.downloading);
+    assert!(status.present_files.is_empty());
+
+    let analysis = AndroidTrackAnalysis {
+        track_id: "test-track-1".to_string(),
+        analysis_version: core_automix::AUTOMIX_ANALYSIS_VERSION,
+        duration_secs: 180.0,
+        bpm: Some(120.0),
+        beats_secs: (0..360).map(|i| (i as f64) * 0.5).collect(),
+        downbeats_secs: (0..90).map(|i| (i as f64) * 2.0).collect(),
+        vocal_activity: vec![0.1; 180],
+        intro_end_secs: Some(8.0),
+        outro_start_secs: Some(164.0),
+        loudness_rms_db: -11.5,
+        analyzed_at: 1_700_000_000,
+    };
+    engine
+        .save_track_analysis(analysis.clone())
+        .await
+        .expect("save analysis");
+    let loaded = engine
+        .get_cached_track_analysis("test-track-1".to_string())
+        .await
+        .expect("cached analysis exists");
+    assert_eq!(loaded, analysis);
+
+    let mono_le = f32_slice_to_le_bytes(&vec![0.2f32; 22_050]);
+    let mel = engine.compute_beat_this_mel(mono_le.clone()).await;
+    assert!(mel.frames > 0);
+    assert_eq!(mel.n_mels, 128);
+    assert_eq!(mel.data.len(), (mel.frames as usize) * 128 * 4);
+
+    let mut beat_logits = vec![-6.0f32; 200];
+    let mut downbeat_logits = vec![-6.0f32; 200];
+    for idx in (25..200).step_by(25) {
+        beat_logits[idx] = 6.0;
+        if (idx - 25) % 100 == 0 {
+            downbeat_logits[idx] = 6.0;
+        }
+    }
+    let decoded = engine
+        .decode_beat_this_activations(beat_logits, downbeat_logits)
+        .await;
+    assert!((decoded.bpm.unwrap() - 120.0).abs() < 1e-3);
+    assert!(!decoded.beats_secs.is_empty());
+
+    let stereo_le = f32_slice_to_le_bytes(&vec![0.1f32; 44_100 * 2]);
+    let stft = engine.compute_umxhq_stft_mag(stereo_le).await;
+    assert!(stft.frames > 0);
+    assert_eq!(stft.channels, 2);
+    assert_eq!(stft.freq_bins, 2049);
+    assert_eq!(stft.data.len(), (stft.frames as usize) * 2 * 2049 * 4);
+    let vocals_env = engine
+        .compute_vocal_activity_envelope(
+            stft.data.clone(),
+            stft.data,
+            stft.frames,
+            stft.channels,
+            stft.freq_bins,
+            1.0,
+        )
+        .await;
+    assert!(!vocals_env.is_empty());
+
+    let bounds = engine
+        .compute_intro_outro_and_rms(mono_le, vec![0.1; 10], 10.0)
+        .await;
+    assert!(bounds.loudness_rms_db > -20.0 && bounds.loudness_rms_db < 0.0);
+
+    let t1 = AndroidTrack {
+        id: "test-track-1".to_string(),
+        title: "Track One".to_string(),
+        artist: "Test Artist".to_string(),
+        album: "Album A".to_string(),
+        duration_secs: Some(180),
+        thumbnail_url: None,
+        liked: false,
+        album_id: None,
+        is_explicit: false,
+    };
+    let t2 = AndroidTrack {
+        id: "test-track-2".to_string(),
+        title: "Track Two".to_string(),
+        artist: "Test Artist".to_string(),
+        album: "Album B".to_string(),
+        duration_secs: Some(180),
+        thumbnail_url: None,
+        liked: false,
+        album_id: None,
+        is_explicit: false,
+    };
+
+    let fallback = engine
+        .plan_automix_transition(
+            false,
+            6,
+            false,
+            false,
+            0,
+            false,
+            Some(0),
+            Some(1),
+            Some(t1.clone()),
+            Some(t2.clone()),
+            180.0,
+            Some(180.0),
+            Some(analysis.clone()),
+            Some(analysis.clone()),
+        )
+        .await;
+    assert_eq!(fallback.kind, "plain_crossfade_fallback");
+
+    let beat_plan = engine
+        .plan_automix_transition(
+            true,
+            8,
+            false,
+            false,
+            0,
+            false,
+            Some(0),
+            Some(1),
+            Some(t1),
+            Some(t2),
+            180.0,
+            Some(180.0),
+            Some(analysis.clone()),
+            Some(analysis),
+        )
+        .await;
+    assert_eq!(beat_plan.kind, "beat_aligned_crossfade");
+    assert!(beat_plan.overlap_secs >= 2.0 && beat_plan.overlap_secs <= 12.0);
+    assert!((beat_plan.tempo_ramp_start_ratio - beat_plan.tempo_ratio).abs() < 1e-6);
+
+    let loop_plan = AndroidTransitionPlan::from(TransitionPlan {
+        kind: TransitionKind::LoopMix,
+        out_cue_secs: 164.0,
+        in_cue_secs: 4.0,
+        overlap_secs: 8.0,
+        tempo_ratio: 1.02,
+        tempo_ramp_start_ratio: 1.02,
+        vocal_clash_avoided: true,
+        out_bpm: Some(120.0),
+        in_bpm: Some(122.4),
+        loop_mix: Some(sonata_core::automix::LoopMixPlan {
+            bar_count: 2,
+            loop_start_secs: 164.0,
+            loop_end_secs: 168.0,
+            repeat_count: 2,
+            target_duration_secs: 8.0,
+            vocal_activity_avg: 0.08,
+        }),
+        reason: "loopmix_instrumental_outro".to_string(),
+    });
+    assert_eq!(loop_plan.kind, "loop_mix");
+    assert_eq!(loop_plan.loop_mix_bars, Some(2));
+    assert_eq!(loop_plan.loop_start_secs, Some(164.0));
+    assert_eq!(loop_plan.loop_end_secs, Some(168.0));
+    assert!((loop_plan.tempo_ramp_start_ratio - 1.02).abs() < 1e-6);
+
+    let deleted = engine
+        .delete_automix_models()
+        .await
+        .expect("delete automix models");
+    assert!(!deleted.ready);
+
+    let _ = fs::remove_dir_all(&base_dir);
+}
+
+#[tokio::test]
+async fn resolve_stream_enforces_post_dns_lan_http_validation() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let base_dir = std::env::temp_dir().join(format!(
+        "sonata_android_resolve_stream_lan_http_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let engine = SonataAndroidEngine::new(
+        base_dir.join("config").to_string_lossy().into_owned(),
+        base_dir.join("cache").to_string_lossy().into_owned(),
+    )
+    .expect("create android engine");
+
+    // Persist a credentialed cleartext HTTP profile whose hostname passes sync checks when
+    // allow_insecure_lan_http=true (simulating DNS rebinding after save) so resolve_stream
+    // must enforce async post-DNS validate_server_transport and reject it.
+    let invalid_http: ServerProfile = AndroidServerProfile {
+        id: "jf-invalid-http".to_string(),
+        kind: AndroidServerKind::Jellyfin,
+        name: "Invalid HTTP".to_string(),
+        base_url: "http://nonexistent.invalid:8096".to_string(),
+        enabled: true,
+        username: Some("test-user".to_string()),
+        password: None,
+        api_key: None,
+        access_token: Some("test-token-1".to_string()),
+        user_id: Some("test-user-1".to_string()),
+        bearer_token: None,
+        library_ids: vec![],
+        share: None,
+        domain: None,
+        local_mount_path: None,
+        allow_insecure_lan_http: true,
+    }
+    .into();
+    let lan_http: ServerProfile = AndroidServerProfile {
+        id: "jf-lan-http".to_string(),
+        kind: AndroidServerKind::Jellyfin,
+        name: "Loopback HTTP".to_string(),
+        base_url: "http://127.0.0.1:8096".to_string(),
+        enabled: true,
+        username: Some("test-user".to_string()),
+        password: None,
+        api_key: None,
+        access_token: Some("test-token-1".to_string()),
+        user_id: Some("test-user-1".to_string()),
+        bearer_token: None,
+        library_ids: vec![],
+        share: None,
+        domain: None,
+        local_mount_path: None,
+        allow_insecure_lan_http: true,
+    }
+    .into();
+    save_server_profiles(&engine.paths, &[invalid_http, lan_http])
+        .expect("persist server profiles");
+
+    let blocked_track = AndroidTrack {
+        id: "jellyfin:jf-invalid-http:test-track-1".to_string(),
+        title: "Test Track".to_string(),
+        artist: "Test Artist".to_string(),
+        album: "Test Album".to_string(),
+        duration_secs: Some(180),
+        thumbnail_url: None,
+        liked: false,
+        album_id: None,
+        is_explicit: false,
+    };
+    assert!(
+        engine.resolve_stream(blocked_track).await.is_err(),
+        "resolve_stream must reject cleartext HTTP host failing post-DNS LAN check"
+    );
+
+    let lan_track = AndroidTrack {
+        id: "jellyfin:jf-lan-http:test-track-1".to_string(),
+        title: "Test Track".to_string(),
+        artist: "Test Artist".to_string(),
+        album: "Test Album".to_string(),
+        duration_secs: Some(180),
+        thumbnail_url: None,
+        liked: false,
+        album_id: None,
+        is_explicit: false,
+    };
+    let resolved = engine
+        .resolve_stream(lan_track)
+        .await
+        .expect("loopback HTTP with opt-in should resolve");
+    assert!(resolved.url.starts_with("http://127.0.0.1:8096/"));
+
+    let _ = fs::remove_dir_all(&base_dir);
+}
+
+#[tokio::test]
+async fn save_cached_json_concurrent_writes_and_playlist_cache_invalidation() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let base_dir = std::env::temp_dir().join(format!(
+        "sonata_android_cached_json_concurrency_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let engine = SonataAndroidEngine::new(
+        base_dir.join("config").to_string_lossy().into_owned(),
+        base_dir.join("cache").to_string_lossy().into_owned(),
+    )
+    .expect("create android engine");
+
+    let dir = engine.paths.cache_dir.clone();
+    let handles: Vec<_> = (0..8)
+        .map(|i| {
+            let dir_clone = dir.clone();
+            std::thread::spawn(move || {
+                for j in 0..10 {
+                    let playlists = vec![AndroidPlaylist {
+                        id: format!("VLPL-{i}-{j}"),
+                        name: format!("Test Playlist {i}-{j}"),
+                        thumbnail_url: None,
+                        is_owned: true,
+                    }];
+                    save_cached_json_in(&dir_clone, CACHE_PLAYLISTS_FILE, &playlists);
+                }
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().expect("writer thread join");
+    }
+
+    let loaded: Vec<AndroidPlaylist> =
+        load_cached_json_from(&dir, CACHE_PLAYLISTS_FILE).expect("valid json after race");
+    assert_eq!(loaded.len(), 1);
+
+    // No leftover .tmp files should remain in cache_dir.
+    let leftover_tmps: Vec<_> = fs::read_dir(&dir)
+        .expect("read cache dir")
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(
+        leftover_tmps.is_empty(),
+        "expected zero leftover .tmp files, found: {leftover_tmps:?}"
+    );
+
+    engine.invalidate_cached_playlists().await;
+    assert!(
+        !dir.join(CACHE_PLAYLISTS_FILE).exists(),
+        "invalidate_cached_playlists must remove stale android_playlists.json"
+    );
+
+    engine
+        .set_ytm_cookie_header("SAPISID=test_sapisid_cookie".to_string())
+        .await
+        .unwrap();
+    assert!(engine.is_signed_in());
+    engine.sign_out().await;
+    assert!(!engine.is_signed_in());
+
+    let _ = fs::remove_dir_all(&base_dir);
+}
+
+#[test]
+fn ffi_flac_header_and_lyrics_parsers_delegate_to_core() {
+    let mut flac = Vec::new();
+    flac.extend_from_slice(b"fLaC");
+    // STREAMINFO (34 bytes, non-last): 44100 Hz, 2 ch, 16-bit, 8_820_000 samples (200s)
+    flac.extend_from_slice(&[0x00, 0x00, 0x00, 34]);
+    let mut streaminfo = [0u8; 34];
+    streaminfo[10] = 0x0A;
+    streaminfo[11] = 0xC4;
+    streaminfo[12] = 0x42;
+    streaminfo[13] = 0xF0;
+    let total_samples: u64 = 8_820_000;
+    streaminfo[14] = ((total_samples >> 24) & 0xFF) as u8;
+    streaminfo[15] = ((total_samples >> 16) & 0xFF) as u8;
+    streaminfo[16] = ((total_samples >> 8) & 0xFF) as u8;
+    streaminfo[17] = (total_samples & 0xFF) as u8;
+    flac.extend_from_slice(&streaminfo);
+
+    // VORBIS_COMMENT (non-last)
+    let mut vc = Vec::new();
+    vc.extend_from_slice(&4u32.to_le_bytes());
+    vc.extend_from_slice(b"Lavf");
+    let comments = [
+        "TITLE=Test Track",
+        "ARTIST=Test Artist",
+        "ALBUM=Test Album",
+        "LYRICS=[00:02.00] First line",
+    ];
+    vc.extend_from_slice(&(comments.len() as u32).to_le_bytes());
+    for c in comments {
+        vc.extend_from_slice(&(c.len() as u32).to_le_bytes());
+        vc.extend_from_slice(c.as_bytes());
+    }
+    flac.push(0x04);
+    flac.push(((vc.len() >> 16) & 0xFF) as u8);
+    flac.push(((vc.len() >> 8) & 0xFF) as u8);
+    flac.push((vc.len() & 0xFF) as u8);
+    flac.extend_from_slice(&vc);
+
+    // PICTURE (last)
+    let mut pic = Vec::new();
+    pic.extend_from_slice(&3u32.to_be_bytes());
+    pic.extend_from_slice(&9u32.to_be_bytes());
+    pic.extend_from_slice(b"image/png");
+    pic.extend_from_slice(&0u32.to_be_bytes()); // desc len
+    pic.extend_from_slice(&[0u8; 16]); // dimensions
+    let payload = [0x89u8, b'P', b'N', b'G'];
+    pic.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    pic.extend_from_slice(&payload);
+    flac.push(0x86);
+    flac.push(((pic.len() >> 16) & 0xFF) as u8);
+    flac.push(((pic.len() >> 8) & 0xFF) as u8);
+    flac.push((pic.len() & 0xFF) as u8);
+    flac.extend_from_slice(&pic);
+
+    let meta_no_pic = parse_flac_header(flac.clone(), false).expect("FLAC header without picture");
+    assert_eq!(meta_no_pic.title.as_deref(), Some("Test Track"));
+    assert_eq!(meta_no_pic.artist.as_deref(), Some("Test Artist"));
+    assert_eq!(meta_no_pic.album.as_deref(), Some("Test Album"));
+    assert_eq!(meta_no_pic.duration_secs, Some(200));
+    assert_eq!(meta_no_pic.sample_rate_hz, 44_100);
+    assert_eq!(meta_no_pic.channels, 2);
+    assert_eq!(meta_no_pic.bits_per_sample, 16);
+    assert_eq!(meta_no_pic.lyrics.as_deref(), Some("[00:02.00] First line"));
+    assert!(meta_no_pic.has_picture_block);
+    assert!(meta_no_pic.picture_bytes.is_none());
+
+    let meta_with_pic = parse_flac_header(flac, true).expect("FLAC header with picture");
+    assert_eq!(meta_with_pic.picture_mime.as_deref(), Some("image/png"));
+    assert_eq!(meta_with_pic.picture_bytes.as_deref(), Some(&payload[..]));
+
+    // LRC with [offset:500], multi-timestamp, and word tags
+    let synced = parse_lyrics_text(
+        "[ar:Test Artist]\n[offset:500]\n[00:02.50][01:00.00] Hello <00:03.00>world <00:03.50>now"
+            .to_string(),
+    );
+    assert_eq!(synced.len(), 2);
+    assert!((synced[0].time_secs - 2.0).abs() < 0.02);
+    assert_eq!(synced[0].text, "Hello world now");
+    assert_eq!(synced[0].words.len(), 2);
+    assert!((synced[1].time_secs - 59.5).abs() < 0.02);
+
+    // Inline background vocals split
+    let inline = parse_lyrics_text(
+        "[00:04.50] Main lyric (echo line)\n[00:08.50] Next line word(s)".to_string(),
+    );
+    assert_eq!(inline.len(), 3);
+    assert_eq!(inline[0].text, "Main lyric");
+    assert_eq!(inline[1].text, "(echo line)");
+    assert_eq!(inline[2].text, "Next line word(s)");
+
+    // Plain fallback
+    let plain = parse_lyrics_text("Line one\nLine two".to_string());
+    assert_eq!(plain.len(), 2);
+    assert_eq!(plain[0].time_secs, -1.0);
+    assert_eq!(plain[0].text, "Line one");
+
+    // TTML karaoke + x-bg + counter-voice
+    let ttml = r#"
+        <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+          <head><metadata>
+            <ttm:agent type="person" xml:id="v1"/>
+            <ttm:agent type="person" xml:id="v2"/>
+          </metadata></head>
+          <body><div>
+            <p begin="2.10" end="4.60" ttm:agent="v1">
+              <span begin="2.10" end="2.60">Hello</span> <span begin="2.60" end="4.60">world</span>
+              <span ttm:role="x-bg"><span begin="3.80" end="4.50">(echo)</span></span>
+            </p>
+            <p begin="5.00" end="6.50" ttm:agent="v2">
+              <span begin="5.00" end="6.50">Reply</span>
+            </p>
+          </div></body>
+        </tt>
+    "#;
+    let ttml_lines = parse_ttml_lyrics(ttml.to_string());
+    assert_eq!(ttml_lines.len(), 3);
+    assert_eq!(ttml_lines[0].text, "Hello world");
+    assert_eq!(ttml_lines[0].words.len(), 2);
+    assert!(!ttml_lines[0].is_counter_voice);
+    assert_eq!(ttml_lines[1].text, "(echo)");
+    assert_eq!(ttml_lines[2].text, "Reply");
+    assert!(ttml_lines[2].is_counter_voice);
+}
+
+#[tokio::test]
+async fn catalog_router_enforces_zero_ytm_leakage_when_tidal_or_qobuz_active() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("sonata_android_router_isolation_{nanos}"));
+    let cfg = dir.join("cfg").to_string_lossy().to_string();
+    let cache = dir.join("cache").to_string_lossy().to_string();
+    let engine = SonataAndroidEngine::new(cfg, cache).expect("engine init");
+
+    // Even if YTM cookies were previously set, switching active provider to Tidal or Qobuz
+    // MUST block all YTM discovery, radio, history, like, and music-video calls.
+    for provider in [AndroidCatalogProvider::Tidal, AndroidCatalogProvider::Qobuz] {
+        let state = engine
+            .set_active_provider(provider)
+            .await
+            .expect("switch active provider");
+        assert_eq!(state.active_provider, provider);
+        assert!(!state.capabilities.supports_music_video);
+        assert!(!state.capabilities.supports_remote_history);
+
+        assert!(matches!(
+            engine.fetch_home_feed().await,
+            Err(SonataAndroidError::AuthRequired { .. })
+        ));
+        assert!(matches!(
+            engine.fetch_explore_feed().await,
+            Err(SonataAndroidError::AuthRequired { .. })
+        ));
+        assert!(matches!(
+            engine.fetch_radio_mixes().await,
+            Err(SonataAndroidError::AuthRequired { .. })
+        ));
+        assert!(matches!(
+            engine.search_songs("daft punk".to_string()).await,
+            Err(SonataAndroidError::AuthRequired { .. })
+        ));
+        assert!(engine
+            .fetch_listening_history()
+            .await
+            .expect("non-ytm history is local-only")
+            .is_empty());
+        assert!(!engine
+            .remove_from_listening_history("dQw4w9WgXcQ".to_string())
+            .await
+            .expect("history removal blocked"));
+        engine
+            .report_playback("dQw4w9WgXcQ".to_string(), None, Some(180))
+            .await
+            .expect("playback telemetry no-ops when non-ytm active");
+        let ytm_track = AndroidTrack {
+            id: "dQw4w9WgXcQ".to_string(),
+            title: "Never Gonna Give You Up".to_string(),
+            artist: "Rick Astley".to_string(),
+            album: String::new(),
+            duration_secs: Some(213),
+            thumbnail_url: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        };
+        assert!(engine
+            .resolve_music_video_candidate(ytm_track.clone())
+            .await
+            .is_none());
+        assert!(engine
+            .resolve_explicit_counterpart(ytm_track)
+            .await
+            .is_none());
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn converts_multi_provider_lyrics_results_for_word_line_and_plain() {
+    use sonata_core::lyrics::{
+        LyricLine, LyricVoice, LyricWord, LyricsProviderResult, LyricsSyncKind,
+    };
+
+    let word_res = AndroidLyricsProviderResult::from(LyricsProviderResult {
+        provider_id: "lrcred".to_string(),
+        provider_name: "lrc.red".to_string(),
+        sync_kind: LyricsSyncKind::WordSynced,
+        lines: vec![LyricLine {
+            time_secs: 1.5,
+            text: "Hello world".to_string(),
+            words: vec![
+                LyricWord {
+                    start_secs: 1.5,
+                    end_secs: Some(2.0),
+                    text: "Hello".to_string(),
+                },
+                LyricWord {
+                    start_secs: 2.0,
+                    end_secs: Some(2.5),
+                    text: "world".to_string(),
+                },
+            ],
+            voice: LyricVoice::Lead,
+        }],
+        plain_lyrics: vec!["Hello world".to_string()],
+        score: 500,
+    });
+    assert_eq!(word_res.provider_id, "lrcred");
+    assert_eq!(word_res.sync_kind, AndroidLyricsSyncKind::WordSynced);
+    assert!(word_res.is_synced);
+    assert!(word_res.is_word_synced);
+    assert_eq!(word_res.lines.len(), 1);
+    assert_eq!(word_res.lines[0].words.len(), 2);
+
+    let plain_res = AndroidLyricsProviderResult::from(LyricsProviderResult {
+        provider_id: "lyricsovh".to_string(),
+        provider_name: "Lyrics.ovh".to_string(),
+        sync_kind: LyricsSyncKind::Plain,
+        lines: Vec::new(),
+        plain_lyrics: vec!["Line one".to_string(), "Line two".to_string()],
+        score: 20,
+    });
+    assert_eq!(plain_res.sync_kind, AndroidLyricsSyncKind::Plain);
+    assert!(!plain_res.is_synced);
+    assert!(!plain_res.is_word_synced);
+    assert_eq!(plain_res.lines.len(), 2);
+    assert!((plain_res.lines[0].time_secs - (-1.0)).abs() < 0.001);
+    assert_eq!(plain_res.plain_lyrics, vec!["Line one", "Line two"]);
+}
+
+#[tokio::test]
+async fn disabled_or_signed_out_providers_never_interact_with_ytm() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("sonata_android_strict_disable_{nanos}"));
+    let cfg = dir.join("cfg").to_string_lossy().to_string();
+    let cache = dir.join("cache").to_string_lossy().to_string();
+    let engine = SonataAndroidEngine::new(cfg, cache).expect("engine init");
+
+    // Default state: YouTube Music is NOT signed in -> every YTM endpoint must be disabled.
+    assert!(!engine.is_signed_in());
+    assert!(!engine.warm_cipher_solver().await);
+    assert!(matches!(
+        engine.fetch_home_feed().await,
+        Err(SonataAndroidError::AuthRequired { .. })
+    ));
+    assert!(matches!(
+        engine.fetch_explore_feed().await,
+        Err(SonataAndroidError::AuthRequired { .. })
+    ));
+    assert!(matches!(
+        engine.search_songs("daft punk".to_string()).await,
+        Err(SonataAndroidError::AuthRequired { .. })
+    ));
+    assert!(matches!(
+        engine.fetch_home_mood_chips().await,
+        Err(SonataAndroidError::AuthRequired { .. })
+    ));
+    let ytm_track = AndroidTrack {
+        id: "dQw4w9WgXcQ".to_string(),
+        title: "Never Gonna Give You Up".to_string(),
+        artist: "Rick Astley".to_string(),
+        album: String::new(),
+        duration_secs: Some(213),
+        thumbnail_url: None,
+        liked: false,
+        album_id: None,
+        is_explicit: false,
+    };
+    assert!(matches!(
+        engine.resolve_stream(ytm_track.clone()).await,
+        Err(SonataAndroidError::AuthRequired { .. })
+    ));
+    assert!(matches!(
+        engine.resolve_recovery(ytm_track.clone()).await,
+        Err(SonataAndroidError::AuthRequired { .. })
+    ));
+    assert!(engine
+        .resolve_lossless_download(ytm_track.clone(), true)
+        .await
+        .expect("lossless download returns None when YTM disabled")
+        .is_none());
+    assert!(matches!(
+        engine.set_playlist_saved("PL123".to_string(), true).await,
+        Err(SonataAndroidError::AuthRequired { .. })
+    ));
+    assert!(matches!(
+        engine.delete_playlist("PL123".to_string()).await,
+        Err(SonataAndroidError::AuthRequired { .. })
+    ));
+    assert!(engine.fetch_saved_albums().await.unwrap().is_empty());
+    assert!(engine.fetch_followed_artists().await.unwrap().is_empty());
+
+    // Even if YTM cookies exist, switching active provider to Deezer completely disables YTM.
+    engine
+        .set_ytm_cookie_header("SAPISID=test_cookie_value".to_string())
+        .await
+        .expect("set ytm cookie");
+    assert!(engine.is_signed_in());
+    engine
+        .set_active_provider(AndroidCatalogProvider::Deezer)
+        .await
+        .expect("switch to deezer");
+    assert!(!engine.warm_cipher_solver().await);
+    assert!(matches!(
+        engine.resolve_stream(ytm_track.clone()).await,
+        Err(SonataAndroidError::AuthRequired { .. })
+    ));
+    assert!(engine
+        .resolve_lossless_download(ytm_track, true)
+        .await
+        .expect("no YTM opus fallback when Deezer active")
+        .is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

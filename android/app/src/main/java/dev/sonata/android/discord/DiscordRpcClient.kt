@@ -170,17 +170,28 @@ class DiscordRpcClient(
     }
 
     /**
-     * Publishes an updated [track] state (or clears presence when null or paused).
+     * Publishes an updated [track] state (or clears presence when null or paused),
+     * automatically healing a disconnected Gateway socket when playback starts.
      */
     fun updatePresence(track: DiscordPresenceTrack?) {
         val shouldSend: Boolean
+        val shouldReconnect: Boolean
         synchronized(stateLock) {
             if (disposed) return
             currentTrack = track
-            shouldSend = isReady && webSocket != null && config.enabled && !token.isNullOrBlank()
+            val hasCreds = config.enabled && !token.isNullOrBlank()
+            shouldSend = isReady && webSocket != null && hasCreds
+            shouldReconnect = !shouldSend &&
+                hasCreds &&
+                track?.isPlaying == true &&
+                webSocket == null &&
+                reconnectJob == null &&
+                !authRejected
         }
         if (shouldSend) {
             pushCurrentPresence()
+        } else if (shouldReconnect) {
+            openSocketIfEligible()
         }
     }
 
@@ -515,6 +526,8 @@ class DiscordRpcClient(
             .url(DiscordApplication.externalAssetsUrl(appId))
             .header("Authorization", token)
             .header("User-Agent", DiscordApplication.GATEWAY_USER_AGENT)
+            .header("Origin", "https://discord.com")
+            .header("Referer", "https://discord.com/channels/@me")
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
             .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
@@ -689,7 +702,13 @@ class DiscordRpcClient(
                     _status.value = DiscordRpcStatus.AuthFailed
                     return
                 }
-                if (code == CLOSE_NORMAL || disposed || !config.enabled || token != activeToken) {
+                if (disposed || !config.enabled || token != activeToken) {
+                    if (!authRejected) {
+                        _status.value = DiscordRpcStatus.Disconnected
+                    }
+                    return
+                }
+                if (code == CLOSE_NORMAL && reason == "Closing session") {
                     if (!authRejected) {
                         _status.value = DiscordRpcStatus.Disconnected
                     }
@@ -846,6 +865,15 @@ class DiscordRpcClient(
                         )
                         put("compress", false)
                         put(
+                            "client_state",
+                            JSONObject().apply {
+                                put("highest_last_message_id", "0")
+                                put("read_state_version", 0)
+                                put("user_guild_settings_version", -1)
+                                put("user_settings_version", -1)
+                            },
+                        )
+                        put(
                             "presence",
                             JSONObject().apply {
                                 put("status", DEFAULT_PRESENCE_STATUS)
@@ -924,12 +952,6 @@ class DiscordRpcClient(
                 trimmed.take(maxLength - 1) + "…"
             }
             return if (clamped.length == 1 && maxLength >= 2) "$clamped " else clamped
-        }
-
-        internal fun buildListenUrl(trackId: String): String? {
-            val trimmed = trackId.trim()
-            if (!YOUTUBE_ID_REGEX.matches(trimmed)) return null
-            return "https://music.youtube.com/watch?v=$trimmed"
         }
 
         internal fun buildPresencePayload(

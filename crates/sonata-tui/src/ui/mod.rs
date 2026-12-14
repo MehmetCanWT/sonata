@@ -3,11 +3,11 @@
 //! 1. **Workspace Layout (`render`)**: Splits the terminal into Now Playing (artwork + lyrics), Track List, Library Sidebar, and the bottom player bar (or compact mini-player tiers).
 //! 2. **Balanced Player Bar (`render_player_bar`)**: Uses symmetric side columns so track metadata and Shuffle/Repeat controls stay dead-center horizontally, paired with a unified thin-track progress and volume bar.
 
-pub mod fx;
-pub mod modals;
-pub mod now_playing;
-pub mod sidebar;
-pub mod track_list;
+pub(crate) mod fx;
+pub(crate) mod modals;
+pub(crate) mod now_playing;
+pub(crate) mod sidebar;
+pub(crate) mod track_list;
 
 use crate::app::App;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
@@ -20,19 +20,19 @@ use sonata_core::player::RepeatMode;
 use sonata_core::providers::format_duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MiniLayoutTier {
+pub(crate) enum MiniLayoutTier {
     SideBySide,
     ArtworkOrLyric,
     UltraCompact,
 }
 
-pub fn is_auto_compact(area: Rect) -> bool {
+pub(crate) fn is_auto_compact(area: Rect) -> bool {
     area.width < 90 || area.height < 20
 }
 
 /// Strips ANSI escape sequences (CSI/OSC/DCS/APC/ESC), C0/C1 control characters,
 /// and Unicode bidirectional override/isolate codepoints from untrusted terminal text.
-pub fn sanitize_tui_text(input: &str) -> String {
+pub(crate) fn sanitize_tui_text(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -89,7 +89,7 @@ pub fn sanitize_tui_text(input: &str) -> String {
     out
 }
 
-pub fn mini_layout_tier(area: Rect) -> MiniLayoutTier {
+pub(crate) fn mini_layout_tier(area: Rect) -> MiniLayoutTier {
     if area.width >= 60 && area.height >= 13 {
         MiniLayoutTier::SideBySide
     } else if area.width >= 36 && area.height >= 10 {
@@ -99,7 +99,7 @@ pub fn mini_layout_tier(area: Rect) -> MiniLayoutTier {
     }
 }
 
-pub fn render(frame: &mut Frame<'_>, app: &mut App) {
+pub(crate) fn render(frame: &mut Frame<'_>, app: &mut App) {
     app.ui_rects = crate::app::UiRects::default();
     let area = frame.area();
     frame.render_widget(

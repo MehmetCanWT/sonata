@@ -28,4 +28,12 @@ export function getInitialLocale(): SiteLocale {
   return "en";
 }
 
-export type { SiteLocale, SiteStrings, PlatformId } from "./types";
+export type {
+  AndroidThemeId,
+  EqPresetId,
+  LocalProtocolId,
+  PlatformId,
+  ProviderId,
+  SiteLocale,
+  SiteStrings,
+} from "./types";

@@ -227,17 +227,6 @@ object ApkUpdater {
         return ApkInstallLaunchResult.LAUNCHED
     }
 
-    fun launchInstall(context: Context, apkFile: File): ApkInstallLaunchResult {
-        if (!apkFile.isFile || apkFile.length() <= 100_000L) {
-            return ApkInstallLaunchResult.FILE_MISSING
-        }
-        if (!verifyApkSignatureMatchesInstalled(context, apkFile)) {
-            runCatching { apkFile.delete() }
-            return ApkInstallLaunchResult.SIGNATURE_MISMATCH
-        }
-        return launchVerifiedInstallIntent(context, apkFile)
-    }
-
     fun formatBytes(bytes: Long): String {
         if (bytes <= 0L) return "0 MB"
         val mb = bytes / (1024.0 * 1024.0)
@@ -322,25 +311,6 @@ object ApkUpdater {
 
     internal fun isVersionUpgrade(archiveVersionCode: Long, installedVersionCode: Long): Boolean =
         archiveVersionCode > installedVersionCode
-
-    internal fun compareSemver(candidate: String, current: String): Int {
-        fun parseParts(raw: String): List<Int> {
-            val clean = raw.trim().removePrefix("v").removePrefix("V")
-                .substringBefore('-')
-                .substringBefore('+')
-            if (clean.isEmpty()) return emptyList()
-            return clean.split('.').map { it.toIntOrNull() ?: 0 }
-        }
-        val a = parseParts(candidate)
-        val b = parseParts(current)
-        val len = maxOf(a.size, b.size)
-        for (i in 0 until len) {
-            val av = a.getOrElse(i) { 0 }
-            val bv = b.getOrElse(i) { 0 }
-            if (av != bv) return av.compareTo(bv)
-        }
-        return 0
-    }
 
     internal fun verifyApkSignatureMatchesInstalled(context: Context, apkFile: File): Boolean {
         return runCatching {

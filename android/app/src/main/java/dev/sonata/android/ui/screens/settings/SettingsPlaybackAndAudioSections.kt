@@ -43,14 +43,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.sonata.android.AudioOutputDeviceInfo
 import dev.sonata.android.PlaybackAudioBridge
+import dev.sonata.android.data.LosslessUpgradeStatus
 import dev.sonata.android.data.MAX_STORAGE_LIMIT_GB
 import dev.sonata.android.data.MIN_STORAGE_LIMIT_GB
 import dev.sonata.android.data.NormalizationMode
+import dev.sonata.android.data.SMART_SYNC_INTERVAL_OPTIONS_HOURS
 import dev.sonata.android.data.SmartOfflineSyncPlanner
 import dev.sonata.android.data.SmartSyncStatus
 import dev.sonata.android.data.SonataDownloadManager
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.SonataSettingsState
+import dev.sonata.android.data.sanitizeSmartSyncIntervalHours
 import dev.sonata.android.playback.EqDefaults
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.EcosystemStrings
@@ -78,6 +81,8 @@ internal fun DownloadsCategoryContent(
     smartSyncStatus: SmartSyncStatus = SmartSyncStatus(),
     onTriggerSmartSync: () -> Unit = {},
     onCancelSmartSync: () -> Unit = {},
+    losslessUpgradeStatus: LosslessUpgradeStatus = LosslessUpgradeStatus(),
+    onUpdateDownloadsToFlac: () -> Unit = {},
 ) {
     val strings = LocalSonataStrings.current
     SettingsGroup(
@@ -91,23 +96,11 @@ internal fun DownloadsCategoryContent(
             SettingsRow(
                 icon = SonataIcons.Download,
                 title = strings.downloadQuality,
-                subtitle = settings.downloadQuality.approxMbPerSong,
+                subtitle = downloadQualitySize(settings.downloadQuality, strings),
                 value = downloadQualityShortLabel(settings.downloadQuality, strings),
                 primaryText = primaryText,
                 secondaryText = secondaryText,
                 onClick = { onOpenChoice(SettingsChoiceKind.DOWNLOAD_QUALITY) },
-            )
-        }
-        if (search.matches("Include Extensions", "Eklenti", "Extension", "FLAC", "Lossless", "Расширен")) {
-            SettingsSwitchRow(
-                title = strings.includeExtensionsDownloads,
-                subtitle = strings.includeExtensionsDownloadsDesc,
-                checked = settings.downloadIncludeExtensions,
-                primaryText = primaryText,
-                secondaryText = secondaryText,
-                onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(downloadIncludeExtensions = enabled) }
-                },
             )
         }
         if (search.matches("Auto-Download", "FLAC", "Lossless", "Otomatik", "İndir", "Автозагруз")) {
@@ -119,18 +112,6 @@ internal fun DownloadsCategoryContent(
                 secondaryText = secondaryText,
                 onCheckedChange = { enabled ->
                     onUpdateSettings { it.copy(autoDownloadPlayedFlac = enabled) }
-                },
-            )
-        }
-        if (search.matches("Include JioSaavn", "JioSaavn", "320 kbps", "Highest")) {
-            SettingsSwitchRow(
-                title = strings.includeJioSaavnDownloads,
-                subtitle = strings.includeJioSaavnDownloadsDesc,
-                checked = settings.downloadIncludeJioSaavn,
-                primaryText = primaryText,
-                secondaryText = secondaryText,
-                onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(downloadIncludeJioSaavn = enabled) }
                 },
             )
         }
@@ -156,6 +137,45 @@ internal fun DownloadsCategoryContent(
                 onCheckedChange = { enabled ->
                     onUpdateSettings { it.copy(autoDownloadLiked = enabled) }
                 },
+            )
+        }
+        if (search.matches(
+                "Update Downloads",
+                "İndirmeleri Güncelle",
+                "Обновить загрузки",
+                "FLAC",
+                "Opus",
+                "Upgrade",
+                "Yükselt",
+                "Lossless",
+            )
+        ) {
+            SettingsSwitchRow(
+                title = strings.autoUpgradeDownloadsToFlac,
+                subtitle = strings.autoUpgradeDownloadsToFlacDesc,
+                checked = settings.autoUpgradeDownloadsToFlac,
+                primaryText = primaryText,
+                secondaryText = secondaryText,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings { it.copy(autoUpgradeDownloadsToFlac = enabled) }
+                },
+            )
+            val upgradeSubtitle = when {
+                losslessUpgradeStatus.isRunning -> strings.updateDownloadsProgress(
+                    losslessUpgradeStatus.checkedCount,
+                    losslessUpgradeStatus.totalCandidates.coerceAtLeast(1),
+                    losslessUpgradeStatus.upgradedCount,
+                )
+                losslessUpgradeStatus.lastRunAtMs > 0L && losslessUpgradeStatus.upgradedCount > 0 ->
+                    strings.updateDownloadsUpgraded(losslessUpgradeStatus.upgradedCount)
+                else -> strings.updateDownloadsFlacDesc
+            }
+            SettingsActionRow(
+                title = strings.updateDownloadsFlac,
+                subtitle = upgradeSubtitle,
+                titleColor = accentTint,
+                secondaryText = secondaryText,
+                onClick = onUpdateDownloadsToFlac,
             )
         }
     }
@@ -225,6 +245,61 @@ internal fun DownloadsCategoryContent(
                     onUpdateSettings { it.copy(smartSyncWifiOnly = enabled) }
                 },
             )
+
+            addRow(dividerStart = ROW_INSET) {
+                val intervalHours = sanitizeSmartSyncIntervalHours(settings.smartSyncIntervalHours)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = ROW_INSET, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = strings.smartSyncIntervalLabel,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = if (settings.smartOfflineSyncEnabled) primaryText else secondaryText.copy(alpha = 0.6f),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(accentTint.copy(alpha = 0.14f))
+                                .padding(horizontal = 9.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                text = strings.smartSyncIntervalHoursChip(intervalHours),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = accentTint,
+                            )
+                        }
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SMART_SYNC_INTERVAL_OPTIONS_HOURS.forEach { hours ->
+                            val selected = intervalHours == hours
+                            EqPresetChip(
+                                label = strings.smartSyncIntervalHoursChip(hours),
+                                selected = selected,
+                                cardBg = dividerColor.copy(alpha = 0.55f),
+                                primaryText = primaryText,
+                                secondaryText = primaryText,
+                                onClick = {
+                                    if (settings.smartOfflineSyncEnabled) {
+                                        onUpdateSettings { it.copy(smartSyncIntervalHours = hours) }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
 
             addRow(dividerStart = ROW_INSET) {
                 val limitGb = settings.smartSyncStorageLimitGb.coerceIn(

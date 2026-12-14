@@ -101,6 +101,8 @@ import dev.sonata.android.viewmodel.AuthUiState
 import dev.sonata.android.viewmodel.HomeExploreUiState
 import dev.sonata.android.viewmodel.LibraryUiState
 import dev.sonata.android.viewmodel.ServersSourcesUiState
+import dev.sonata.android.viewmodel.belongsToActiveProviderOrPersonal
+import dev.sonata.android.viewmodel.toKey
 import kotlinx.coroutines.flow.distinctUntilChanged
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeCardKind
@@ -602,7 +604,8 @@ internal fun HomeTabContent(
             emptyList()
         }
     }
-    val visiblePinned = remember(libraryState.pinnedCollections, serversState.personalOnlyMode) {
+    val activeProviderKey = authState.activeProvider.toKey()
+    val visiblePinned = remember(libraryState.pinnedCollections, serversState.personalOnlyMode, activeProviderKey) {
         if (serversState.personalOnlyMode) {
             libraryState.pinnedCollections.filter { entry ->
                 entry.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) ||
@@ -610,10 +613,10 @@ internal fun HomeTabContent(
                     isSelfHostedId(entry.id)
             }
         } else {
-            libraryState.pinnedCollections
+            libraryState.pinnedCollections.filter { belongsToActiveProviderOrPersonal(it.id, activeProviderKey) }
         }
     }
-    val visibleHomePlaylists = remember(libraryState.playlists, serversState.personalOnlyMode) {
+    val visibleHomePlaylists = remember(libraryState.playlists, serversState.personalOnlyMode, activeProviderKey) {
         if (serversState.personalOnlyMode) {
             libraryState.playlists.filter { pl ->
                 pl.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) ||
@@ -621,7 +624,7 @@ internal fun HomeTabContent(
                     isSelfHostedId(pl.id)
             }
         } else {
-            libraryState.playlists
+            libraryState.playlists.filter { belongsToActiveProviderOrPersonal(it.id, activeProviderKey) }
         }
     }
 
@@ -666,17 +669,6 @@ internal fun HomeTabContent(
                         item(key = "basic_home_title", contentType = "basic_home_title") {
                             dev.sonata.android.ui.screens.BasicHomeTitle(
                                 title = dev.sonata.android.ui.i18n.LocalSonataStrings.current.homeHeading,
-                            )
-                        }
-                    }
-                    if (authState.authInitialized && !authState.signedIn && !serversState.personalOnlyMode) {
-                        item(key = "home_sign_in_banner", contentType = "sign_in_banner") {
-                            SignInBanner(
-                                onSignIn = onSignIn,
-                                modifier = Modifier.padding(
-                                    top = if (isBasicHome) 8.dp else 56.dp,
-                                    bottom = 14.dp,
-                                ),
                             )
                         }
                     }
@@ -1082,19 +1074,20 @@ internal fun HomeTabContent(
                                         val localizedMood = dev.sonata.android.ui.i18n.localizeMoodTitle(cat.title, strings)
                                         val tileWidth = if (isBasicTheme) 196.dp else moodTileWidth
                                         val tileHeight = if (isBasicTheme) 114.dp else moodTileHeight
-                                        HomeAnimatedMoodCard(
+                                        MoodCoverTile(
                                             titleOrId = cat.title,
                                             displayTitle = localizedMood,
                                             animated = settings.animatedArtwork,
                                             slotIndex = idx,
                                             shape = if (isBasicTheme) Shape12 else RoundedCornerShape(18.dp),
                                             onClick = { onOpenMoodCategory(cat.title, cat.browseId, cat.params) },
+                                            scrimEndAlpha = 0.60f,
                                             modifier = Modifier
                                                 .width(tileWidth)
                                                 .height(tileHeight),
                                         )
                                     }
-                                } else {
+                                } else if (authState.activeProvider == uniffi.sonata_android.AndroidCatalogProvider.YOU_TUBE_MUSIC) {
                                     itemsIndexed(
                                         items = TopPickMood.entries,
                                         key = { _, it -> it.name },
@@ -1103,13 +1096,14 @@ internal fun HomeTabContent(
                                         val localizedMood = dev.sonata.android.ui.i18n.localizeMoodTitle(mood.displayName, strings)
                                         val tileWidth = if (isBasicTheme) 196.dp else moodTileWidth
                                         val tileHeight = if (isBasicTheme) 114.dp else moodTileHeight
-                                        HomeAnimatedMoodCard(
+                                        MoodCoverTile(
                                             titleOrId = mood.displayName,
                                             displayTitle = localizedMood,
                                             animated = settings.animatedArtwork,
                                             slotIndex = idx,
                                             shape = if (isBasicTheme) Shape12 else RoundedCornerShape(18.dp),
                                             onClick = { onOpenMoodCategory(mood.displayName, "", "") },
+                                            scrimEndAlpha = 0.60f,
                                             modifier = Modifier
                                                 .width(tileWidth)
                                                 .height(tileHeight),
@@ -1641,61 +1635,6 @@ internal fun ListeningHistoryScreen(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun HomeAnimatedMoodCard(
-    titleOrId: String,
-    displayTitle: String,
-    animated: Boolean,
-    shape: RoundedCornerShape,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    slotIndex: Int = -1,
-) {
-    val tokens = LocalLunariaColors.current
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .border(0.75.dp, tokens.cardStroke, shape)
-            .clickable(onClick = onClick),
-    ) {
-        MoodCoverArtwork(
-            titleOrId = titleOrId,
-            animated = animated,
-            slotIndex = slotIndex,
-            modifier = Modifier.fillMaxSize(),
-            contentDescription = displayTitle,
-        )
-        Box(
-            Modifier
-                .matchParentSize()
-                .background(
-                    dev.sonata.android.ui.smoothScrimBrush(
-                        from = Color.Black.copy(alpha = 0.04f),
-                        to = Color.Black.copy(alpha = 0.60f),
-                        startFraction = 0.35f,
-                    ),
-                ),
-        )
-        Text(
-            text = displayTitle,
-            style = MaterialTheme.typography.titleMedium.copy(
-                fontWeight = FontWeight.Bold,
-                shadow = Shadow(
-                    color = Color.Black.copy(alpha = 0.45f),
-                    offset = Offset(0f, 1f),
-                    blurRadius = 6f,
-                ),
-            ),
-            color = Color.White,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-        )
     }
 }
 

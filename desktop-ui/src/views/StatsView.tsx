@@ -1,6 +1,6 @@
 import { useShallow } from "zustand/react/shallow";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { getStrings } from "@/lib/i18n";
+import { getStrings } from "@/i18n";
 import { formatDuration } from "@/lib/utils";
 import { useSonataStore } from "@/store/useSonataStore";
 import type { StatsWindow } from "@/types/sonata";

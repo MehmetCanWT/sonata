@@ -481,6 +481,80 @@ pub fn extract_ambient_rgb(img: &DynamicImage) -> (u8, u8, u8) {
     }
 }
 
+/// Deduplication fingerprint for `$XDG_RUNTIME_DIR/sonata/now_playing.json` exports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportFingerprint {
+    pub track_id: String,
+    pub status: String,
+    pub lyric: Option<String>,
+    pub lyric_index: Option<usize>,
+    pub lyric_word_index: Option<usize>,
+    pub lyrics_state: String,
+    pub has_translation: bool,
+    pub has_romanization: bool,
+    pub art_path: Option<String>,
+    pub motion_art_path: Option<String>,
+    pub pos_secs: u64,
+    pub dur_secs: u64,
+    pub audio: Option<NowPlayingAudioTelemetry>,
+}
+
+impl ExportFingerprint {
+    /// Builds a deduplication fingerprint from a rendered [`NowPlayingExport`] and auxiliary state.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_export(
+        track_id: String,
+        status: &str,
+        export: &NowPlayingExport,
+        has_translation: bool,
+        has_romanization: bool,
+        art_path: Option<String>,
+        motion_art_path: Option<String>,
+        pos_secs: u64,
+        dur_secs: u64,
+        audio: Option<NowPlayingAudioTelemetry>,
+    ) -> Self {
+        Self {
+            track_id,
+            status: status.to_string(),
+            lyric: export.lyric.clone(),
+            lyric_index: export.lyrics.active_index,
+            lyric_word_index: export
+                .lyrics
+                .current
+                .as_ref()
+                .and_then(|c| c.active_word.as_ref().map(|w| w.index)),
+            lyrics_state: export.lyrics.state.clone(),
+            has_translation,
+            has_romanization,
+            art_path,
+            motion_art_path,
+            pos_secs,
+            dur_secs,
+            audio,
+        }
+    }
+}
+
+/// Builds the deduplication key controlling `$XDG_RUNTIME_DIR/sonata/lyrics.json` rewrites.
+pub fn build_lyrics_export_key(
+    track_id: &str,
+    export: &NowPlayingExport,
+    has_translation: bool,
+    has_romanization: bool,
+    lyrics_offset_ms: i64,
+) -> String {
+    format!(
+        "{track_id}|{}|{}|{:?}|{}|{}|{}",
+        export.lyrics.state,
+        export.lyrics.line_count,
+        export.lyrics.active_index,
+        has_translation,
+        has_romanization,
+        lyrics_offset_ms,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

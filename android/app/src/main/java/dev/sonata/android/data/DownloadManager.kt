@@ -6,7 +6,6 @@ import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.os.SystemClock
@@ -88,6 +87,8 @@ data class DownloadedTrackRecord(
     val videoQualityHeight: Int = 0,
     val videoFileSizeBytes: Long = 0L,
     val videoSyncSegments: List<AndroidMusicVideoSyncSegment> = emptyList(),
+    val losslessMissCount: Int = 0,
+    val lastLosslessCheckAtMs: Long = 0L,
 ) {
     val totalSizeBytes: Long
         get() = fileSizeBytes + videoFileSizeBytes
@@ -203,18 +204,71 @@ class SonataDownloadManager(private val context: Context) {
 
     fun isDownloaded(videoId: String): Boolean = localUriFor(videoId) != null
 
-    /** Called by download workers on an I/O dispatcher. */
-    internal fun needsAudioDownload(videoId: String, quality: DownloadQualityTier): Boolean {
-        if (!isDownloaded(videoId)) return true
-        if (quality != DownloadQualityTier.LOSSLESS_FLAC) return false
-        val record = _downloads.value.firstOrNull { it.videoId == videoId } ?: return true
-        if (DownloadQualityPolicy.isOpus(record.codec) &&
-            System.currentTimeMillis() - record.downloadedAtMs in 0 until 15L * 60_000L
+    /**
+     * Called by download workers and collection sync on an I/O dispatcher.
+     *
+     * Returns true only when the track does not yet have an offline audio file on disk.
+     * Upgrading already-downloaded lossy tracks (e.g. Opus -> FLAC) is handled separately by
+     * [dev.sonata.android.viewmodel.DownloadsController.scanAndUpgradeLossyDownloads] with a
+     * persisted miss cap and cooldown so collection syncs and app launches never re-queue
+     * existing downloads or spin up an endless "Downloading..." notification.
+     */
+    internal fun needsAudioDownload(
+        videoId: String,
+        @Suppress("UNUSED_PARAMETER") quality: DownloadQualityTier,
+    ): Boolean = !isDownloaded(videoId)
+
+    /** Records a failed FLAC lookup for an offline lossy track so auto-upgrades back off and stop. */
+    internal fun recordLosslessMiss(videoId: String, nowMs: Long = System.currentTimeMillis()) {
+        if (videoId.isBlank()) return
+        synchronized(indexLock) {
+            ensureLoadedLocked()
+            val current = _downloads.value
+            if (current.none { it.videoId == videoId }) return
+            val updated = current.map { rec ->
+                if (rec.videoId == videoId) {
+                    rec.copy(
+                        losslessMissCount = rec.losslessMissCount + 1,
+                        lastLosslessCheckAtMs = nowMs,
+                    )
+                } else {
+                    rec
+                }
+            }
+            persistAndPublishLocked(updated)
+        }
+    }
+
+    /** Clears persisted FLAC miss counters after an extension session is newly authenticated. */
+    internal fun resetLosslessMissHistory() {
+        synchronized(indexLock) {
+            ensureLoadedLocked()
+            val current = _downloads.value
+            if (current.none { it.losslessMissCount > 0 || it.lastLosslessCheckAtMs > 0L }) return
+            val updated = current.map { rec ->
+                if (rec.losslessMissCount > 0 || rec.lastLosslessCheckAtMs > 0L) {
+                    rec.copy(losslessMissCount = 0, lastLosslessCheckAtMs = 0L)
+                } else {
+                    rec
+                }
+            }
+            persistAndPublishLocked(updated)
+        }
+    }
+
+    /**
+     * Returns true when [record] is an offline lossy file (e.g. Opus/AAC/legacy MP4) that
+     * is eligible for upgrading to Lossless FLAC. Safe to call on an I/O dispatcher.
+     */
+    internal fun isLossyDownload(record: DownloadedTrackRecord): Boolean {
+        if (isLocalTrackId(record.videoId) || record.videoId.startsWith("smb:") ||
+            record.videoId.startsWith("jiosaavn:")
         ) return false
+        if (!uriExists(record.localUri)) return false
         val key = record.localUri to record.downloadedAtMs
         val lossless = losslessChecks[key] ?: runCatching {
             val uri = Uri.parse(record.localUri)
-            verifyDownloadedAudio(uri)
+            verifyDownloadedAudio(uri, expectLossless = true)
             !isLegacyAmazonAudio(record, uri)
         }.getOrDefault(false).also { losslessChecks[key] = it }
         return !lossless
@@ -562,7 +616,7 @@ class SonataDownloadManager(private val context: Context) {
                     ?: probeContentLength(streamUrl, parsedUri, headers)
             }
 
-            val resultRecord = if (exportToMusic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resultRecord = if (exportToMusic) {
                 downloadToMediaStore(
                     track = effectiveTrack,
                     streamUrl = streamUrl,
@@ -839,7 +893,12 @@ class SonataDownloadManager(private val context: Context) {
             }
             if (written <= 0L) throw IOException("Downloaded file is empty")
             FileOutputStream(partFile, true).use { it.fd.sync() }
-            if (verifySelectedCodec) verifyDownloadedAudio(Uri.fromFile(partFile), DownloadQualityPolicy.isOpus(track.codec))
+            if (verifySelectedCodec) {
+                verifyDownloadedAudio(
+                    Uri.fromFile(partFile),
+                    expectLossless = DownloadQualityPolicy.isLossless(track.codec),
+                )
+            }
             val detectedMime = detectAudioContainer(Uri.fromFile(partFile))
             if (detectedMime != null) finalFile = File(dir, "$stem.${extensionForMime(detectedMime)}")
             if (finalFile.exists()) finalFile.delete()
@@ -848,6 +907,8 @@ class SonataDownloadManager(private val context: Context) {
                 partFile.delete()
             }
             val normalizedCollection = collectionId?.takeIf { it.isNotBlank() }?.let(::normalizeCollectionOwnershipId)
+            val nowMs = System.currentTimeMillis()
+            val fellBackFromLossless = verifySelectedCodec && !DownloadQualityPolicy.isLossless(track.codec)
             return DownloadedTrackRecord(
                 videoId = track.videoId,
                 title = track.title,
@@ -857,11 +918,13 @@ class SonataDownloadManager(private val context: Context) {
                 coverUrl = track.coverUrl,
                 localUri = Uri.fromFile(finalFile).toString(),
                 fileSizeBytes = finalFile.length().takeIf { it > 0L } ?: written,
-                downloadedAtMs = System.currentTimeMillis(),
+                downloadedAtMs = nowMs,
                 codec = track.codec ?: extension.uppercase(Locale.ROOT),
                 collectionId = normalizedCollection,
                 manualDownload = normalizedCollection == null,
                 syncedCollectionIds = normalizedCollection?.let { setOf(it) } ?: emptySet(),
+                losslessMissCount = if (fellBackFromLossless) 1 else 0,
+                lastLosslessCheckAtMs = if (fellBackFromLossless) nowMs else 0L,
             )
         } catch (t: Throwable) {
             if (partFile.exists()) partFile.delete()
@@ -893,10 +956,8 @@ class SonataDownloadManager(private val context: Context) {
             if (!track.album.isNullOrBlank()) {
                 put(MediaStore.Audio.Media.ALBUM, track.album)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/$EXPORT_FOLDER")
-                put(MediaStore.Audio.Media.IS_PENDING, 1)
-            }
+            put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/$EXPORT_FOLDER")
+            put(MediaStore.Audio.Media.IS_PENDING, 1)
         }
 
         val itemUri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
@@ -919,21 +980,26 @@ class SonataDownloadManager(private val context: Context) {
             } ?: throw IOException("Could not open MediaStore output stream")
 
             if (written <= 0L) throw IOException("Downloaded audio is empty")
-            if (verifySelectedCodec) verifyDownloadedAudio(itemUri, DownloadQualityPolicy.isOpus(track.codec))
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val finalizeValues = ContentValues().apply {
-                    put(MediaStore.Audio.Media.IS_PENDING, 0)
-                    detectAudioContainer(itemUri)?.let { detected ->
-                        put(MediaStore.Audio.Media.MIME_TYPE, detected)
-                        put(MediaStore.Audio.Media.DISPLAY_NAME,
-                            buildDisplayName(track.artist, track.title, track.videoId, extensionForMime(detected)))
-                    }
-                }
-                resolver.update(itemUri, finalizeValues, null, null)
+            if (verifySelectedCodec) {
+                verifyDownloadedAudio(
+                    itemUri,
+                    expectLossless = DownloadQualityPolicy.isLossless(track.codec),
+                )
             }
 
+            val finalizeValues = ContentValues().apply {
+                put(MediaStore.Audio.Media.IS_PENDING, 0)
+                detectAudioContainer(itemUri)?.let { detected ->
+                    put(MediaStore.Audio.Media.MIME_TYPE, detected)
+                    put(MediaStore.Audio.Media.DISPLAY_NAME,
+                        buildDisplayName(track.artist, track.title, track.videoId, extensionForMime(detected)))
+                }
+            }
+            resolver.update(itemUri, finalizeValues, null, null)
+
             val normalizedCollection = collectionId?.takeIf { it.isNotBlank() }?.let(::normalizeCollectionOwnershipId)
+            val nowMs = System.currentTimeMillis()
+            val fellBackFromLossless = verifySelectedCodec && !DownloadQualityPolicy.isLossless(track.codec)
             return DownloadedTrackRecord(
                 videoId = track.videoId,
                 title = track.title,
@@ -943,11 +1009,13 @@ class SonataDownloadManager(private val context: Context) {
                 coverUrl = track.coverUrl,
                 localUri = itemUri.toString(),
                 fileSizeBytes = written,
-                downloadedAtMs = System.currentTimeMillis(),
+                downloadedAtMs = nowMs,
                 codec = track.codec ?: extension.uppercase(Locale.ROOT),
                 collectionId = normalizedCollection,
                 manualDownload = normalizedCollection == null,
                 syncedCollectionIds = normalizedCollection?.let { setOf(it) } ?: emptySet(),
+                losslessMissCount = if (fellBackFromLossless) 1 else 0,
+                lastLosslessCheckAtMs = if (fellBackFromLossless) nowMs else 0L,
             )
         } catch (t: Throwable) {
             runCatching { resolver.delete(itemUri, null, null) }
@@ -1463,6 +1531,8 @@ class SonataDownloadManager(private val context: Context) {
                     if (rec.videoQualityLabel != null) put("videoQualityLabel", rec.videoQualityLabel)
                     if (rec.videoQualityHeight > 0) put("videoQualityHeight", rec.videoQualityHeight)
                     if (rec.videoFileSizeBytes > 0L) put("videoFileSizeBytes", rec.videoFileSizeBytes)
+                    if (rec.losslessMissCount > 0) put("losslessMissCount", rec.losslessMissCount)
+                    if (rec.lastLosslessCheckAtMs > 0L) put("lastLosslessCheckAtMs", rec.lastLosslessCheckAtMs)
                     if (rec.videoSyncSegments.isNotEmpty()) {
                         put(
                             "videoSyncSegments",
@@ -1591,6 +1661,8 @@ class SonataDownloadManager(private val context: Context) {
                             videoQualityHeight = obj.optInt("videoQualityHeight", 0),
                             videoFileSizeBytes = obj.optLong("videoFileSizeBytes", 0L),
                             videoSyncSegments = parsedSyncSegments,
+                            losslessMissCount = obj.optInt("losslessMissCount", 0).coerceAtLeast(0),
+                            lastLosslessCheckAtMs = obj.optLong("lastLosslessCheckAtMs", 0L).coerceAtLeast(0L),
                         )
                     )
                 }
@@ -1618,15 +1690,19 @@ class SonataDownloadManager(private val context: Context) {
         }
     }
 
-    private fun verifyDownloadedAudio(uri: Uri, expectOpus: Boolean = false) {
+    private fun verifyDownloadedAudio(uri: Uri, expectLossless: Boolean = true) {
         val extractor = android.media.MediaExtractor()
         try {
             extractor.setDataSource(appContext, uri, null)
             val valid = (0 until extractor.trackCount).any { index ->
                 val mime = extractor.getTrackFormat(index).getString(android.media.MediaFormat.KEY_MIME)
-                if (expectOpus) mime == "audio/opus" else mime == "audio/flac" || mime == "audio/alac"
+                if (expectLossless) {
+                    mime == "audio/flac" || mime == "audio/alac"
+                } else {
+                    mime?.startsWith("audio/") == true
+                }
             }
-            if (!valid) throw IOException(if (expectOpus) "OPUS_REQUIRED" else "LOSSLESS_REQUIRED")
+            if (!valid) throw IOException(if (expectLossless) "LOSSLESS_REQUIRED" else "AUDIO_REQUIRED")
         } finally {
             extractor.release()
         }

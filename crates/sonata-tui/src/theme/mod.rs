@@ -11,7 +11,7 @@ use std::fs;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AnsiColor {
+pub(crate) enum AnsiColor {
     Black,
     Red,
     Green,
@@ -25,14 +25,14 @@ pub enum AnsiColor {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RgbColor {
+pub(crate) enum RgbColor {
     Rgb(u8, u8, u8),
     Reset,
     Ansi(AnsiColor),
 }
 
 #[derive(Debug, Clone)]
-pub struct Theme {
+pub(crate) struct Theme {
     pub name: String,
     pub transparent_bg: Option<bool>,
     pub hyprland_opacity: Option<f32>,
@@ -80,7 +80,7 @@ struct RawColors {
 }
 
 /// Parses a `#RRGGBB`, `#RGB`, or basic terminal color name into an [`RgbColor`].
-pub fn parse_color(input: &str) -> Option<RgbColor> {
+pub(crate) fn parse_color(input: &str) -> Option<RgbColor> {
     let s = input.trim();
     if let Some(hex) = s.strip_prefix('#') {
         if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -125,7 +125,7 @@ impl Default for Theme {
 
 impl Theme {
     /// Built-in terminal themes tailored for `sonata` (TUI).
-    pub fn tui_builtins() -> Vec<Self> {
+    pub(crate) fn tui_builtins() -> Vec<Self> {
         vec![
             Self::catppuccin_mocha(),
             Self::ghostty_dark(),
@@ -136,7 +136,7 @@ impl Theme {
         ]
     }
 
-    pub fn with_transparency(&self, transparent: bool) -> Self {
+    pub(crate) fn with_transparency(&self, transparent: bool) -> Self {
         let mut out = self.clone();
         if transparent {
             out.bg = RgbColor::Reset;
@@ -145,7 +145,7 @@ impl Theme {
         out
     }
 
-    pub fn from_toml_str(name: String, content: &str) -> Option<Self> {
+    pub(crate) fn from_toml_str(name: String, content: &str) -> Option<Self> {
         let parsed: ThemeFile = toml::from_str(content).ok()?;
         let raw = parsed.colors.unwrap_or_default();
         let base = Self::catppuccin_mocha();
@@ -204,7 +204,7 @@ impl Theme {
         }
     }
 
-    pub fn load_for_tui(themes_dir: &Path) -> Vec<Self> {
+    pub(crate) fn load_for_tui(themes_dir: &Path) -> Vec<Self> {
         let mut themes = Self::tui_builtins();
         Self::append_custom_themes(&mut themes, themes_dir);
         themes

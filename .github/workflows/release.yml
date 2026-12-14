@@ -4,6 +4,10 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - "docs/**"
+      - "CLEANUP.md"
+      - ".agents/**"
   workflow_dispatch:
     inputs:
       release_type:
@@ -59,6 +63,7 @@ jobs:
     permissions:
       contents: write
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       dv: ${{ steps.ver.outputs.dv }}
       av: ${{ steps.ver.outputs.av }}
@@ -428,6 +433,7 @@ jobs:
     needs: check
     if: needs.check.outputs.build_desktop == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -436,8 +442,8 @@ jobs:
 
       - name: Install native apt packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y -o Acquire::Retries=3 \
             appstream \
             libayatana-appindicator3-dev \
             libdbus-1-dev \
@@ -660,6 +666,7 @@ jobs:
             label: Windows x64
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -735,6 +742,7 @@ jobs:
     needs: check
     if: needs.check.outputs.build_android == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -759,7 +767,9 @@ jobs:
             if [[ ! -x "${SDKMANAGER}" ]]; then
               SDKMANAGER="$(find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
             fi
+            set +o pipefail
             yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null || true
+            set -o pipefail
             "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" \
               "ndk;${NDK_VERSION}" \
               "platforms;android-35" \
@@ -851,6 +861,7 @@ jobs:
     needs: check
     if: needs.check.outputs.build_automix == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1011,6 +1022,7 @@ jobs:
       - automix
     if: always() && !failure() && !cancelled() && needs.check.outputs.any_build == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

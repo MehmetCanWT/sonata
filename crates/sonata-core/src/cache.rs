@@ -328,12 +328,14 @@ impl CacheDb {
             format!("jio:{track_id}")
         };
         if let Err(error) = guard.execute(
-            "DELETE FROM stream_cache WHERE cache_key IN (?1, ?2, ?3, ?4)",
+            "DELETE FROM stream_cache WHERE cache_key IN (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 track_id,
                 format!("yt:{track_id}"),
                 format!("hifi:{track_id}"),
-                jio_key
+                jio_key,
+                format!("tidal:{track_id}"),
+                format!("qobuz:{track_id}"),
             ],
         ) {
             tracing::warn!("[sonata:cache] stream-invalidate failed error={error}");
@@ -375,7 +377,10 @@ impl CacheDb {
 
     pub fn set_track_cover(&self, track_id: &str, url: &str, source: &str) {
         if !self.enabled.load(Ordering::Relaxed)
-            || !matches!(source, "deezer" | "apple" | "ytm" | "spotify" | "jiosaavn")
+            || !matches!(
+                source,
+                "deezer" | "apple" | "ytm" | "spotify" | "jiosaavn" | "tidal" | "qobuz"
+            )
         {
             return;
         }

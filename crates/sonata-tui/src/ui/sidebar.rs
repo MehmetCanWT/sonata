@@ -12,7 +12,7 @@ use ratatui::Frame;
 use sonata_core::providers::ProviderSource;
 use std::borrow::Cow;
 
-pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let is_focused = app.focus == FocusPane::Sidebar;
     let border_color = if is_focused {
         app.theme.accent
@@ -37,7 +37,11 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 SidebarEntry::Server(_) => (" ◈ ", app.theme.accent),
                 SidebarEntry::Playlist(p) => match p.source {
                     ProviderSource::YouTubeMusic => (" ▶ ", app.theme.error),
+                    ProviderSource::Tidal => (" ◆ ", app.theme.accent),
+                    ProviderSource::Qobuz => (" ◎ ", app.theme.accent),
+                    ProviderSource::Deezer => (" ◈ ", app.theme.accent),
                     ProviderSource::Spotify => (" ● ", app.theme.success),
+                    ProviderSource::Extension => (" ❖ ", app.theme.muted),
                 },
             };
             let label: Cow<'_, str> = match entry {

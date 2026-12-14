@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(450);
 
 /// Dispatches a terminal mouse event to active Connect prompts, modals, or workspace hit regions.
-pub fn handle_mouse(app: &mut App, mouse: MouseEvent) {
+pub(crate) fn handle_mouse(app: &mut App, mouse: MouseEvent) {
     let x = mouse.column;
     let y = mouse.row;
     let rects = app.ui_rects.clone();

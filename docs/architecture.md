@@ -6,12 +6,13 @@ Sonata is a 5-crate Cargo workspace paired with a native Android Jetpack Compose
 
 | Component | Kind | Role | Status |
 |---|---|---|---|
-| [`sonata-core`](../crates/sonata-core) | Rust library | Portable auth/cookies, YTM/Spotify/JioSaavn providers, `ResolverProfile`, Hi-Fi `StreamResolver` & cipher hook, SQLite WAL cache, lyrics, `MotionMedia` discovery, `PlaybackCoordinator`, `CorePaths`, `CoreError`, `redaction`, `updater` | stable |
+| [`sonata-core`](../crates/sonata-core) | Rust library | Portable auth/cookies, YouTube Music / Deezer / Tidal / Qobuz / Spotify / JioSaavn providers, `ResolverProfile`, Hi-Fi `StreamResolver` & cipher hook, SQLite WAL cache, lyrics, `MotionMedia` discovery, `PlaybackCoordinator`, `CorePaths`, `CoreError`, `redaction`, `updater` | stable |
 | [`sonata-runtime`](../crates/sonata-runtime) | Rust library | Shared desktop/TUI runtime adapters (Linux, macOS, Windows): XDG TOML `AppConfig`, Hyprland IPC, tracing/log rotation, `i18n` (`en`/`tr`/`ru`), browser cookie extraction, `MpvController`, shared `PlaybackSession`, `CliJsCipherBridge`, `LinuxStreamResolver` (`yt-dlp`), image/`ffmpeg` decoding, `now_playing.json` | stable |
 | [`sonata-tui`](../crates/sonata-tui) | Binary `sonata` | Ratatui/crossterm terminal client (`src/app/{mod,state,playback,library}.rs`, `src/ui/fx.rs` `tachyonfx` transitions, `src/theme/`) with Kitty/Sixel/Halfblock artwork | stable |
 | [`sonata-desktop`](../crates/sonata-desktop) + [`desktop-ui/`](../desktop-ui) | Binary `sonata-desktop` | Cross-platform Tauri v2 desktop client (`src/backend/`, `src/ipc.rs`, `src/integrations/{mpris,tray}.rs`, `desktop-ui/` React 19 + Tailwind CSS v4 + shadcn/ui matte obsidian UI) with system tray, `sonata:motionArtUrl` MPRIS2, and `souvlaki` media controls | stable |
 | [`sonata-android`](../crates/sonata-android) | UniFFI library | Cancellable async Rust-to-Kotlin FFI bridge (`#[uniffi::export(async_runtime = "tokio")]`, zero `Runtime::block_on`) | stable |
-| [`android/`](../android) | Android app | Jetpack Compose + Media3 ExoPlayer client (`SonataEngineGateway`, `PlaybackOrchestrator`, monochrome `Basic` theme [System/Light/true-black Dark], neutral Liquid Glass chrome, `en`/`tr`/`ru` `SonataStrings`, `EditPlaylistDialog`, `ApkUpdater`, Share Sheet, Widget) | stable |
+| [`android/`](../android) | Android app | Jetpack Compose + Media3 ExoPlayer client (`SonataEngineGateway`, `PlaybackOrchestrator`, `Basic` / `Crimson Reliquary` / `Material 3 Expressive` themes [System/Light/true-black Dark], `GMS`/`FOSS` flavors, `en`/`tr`/`ru` `SonataStrings`, multi-provider playlist/cover/delete editor, Smart Offline Sync, `ActiveUserCounter`, `ApkUpdater`, Share Sheet, 3 Widgets) | stable |
+| [`website/`](../website) + [`website/worker/`](../website/worker) | Website + Edge API | Vite + React landing site (`en`/`tr`/`ru`) and Cloudflare Worker + D1 deduplicated active user counter (`PRIMARY KEY (device_hash)`) | stable |
 
 All five Rust crates are workspace members in [Cargo.toml](../Cargo.toml). `sonata-tui` and `sonata-desktop` are `default-members`.
 
@@ -38,7 +39,8 @@ flowchart TD
 |---|---|
 | `paths.rs`, `error.rs` | Instance-scoped `CorePaths` (no global path statics) and typed redacted `CoreError` |
 | `auth/cookies.rs` | Portable Netscape/header cookie parsing, `SAPISIDHASH`, Spotify `sp_dc`, and atomic `0o600`/`0o700` session storage |
-| `providers/ytmusic/{mod,parsers,browse,album,search}.rs` | InnerTube client & split pure parsers: library, home + mood chips, explore + mood tiles, radio mixes, artist pages & banners, album details, search suggestions & rich typed search, `FEmusic_history`, likes/dislikes, playlist metadata editing & custom cover upload (`ACTION_SET_CUSTOM_THUMBNAIL`), `report_playback` |
+| `providers/ytmusic/{mod,feeds,mutations,radio,matching,parsers,browse,album,search}.rs` | InnerTube client & split pure parsers: library, home + mood chips, explore + mood tiles, radio mixes, artist pages & banners, album details, search suggestions & rich typed search, `FEmusic_history`, likes/dislikes, playlist metadata editing, playlist deletion, custom cover upload (`ACTION_SET_CUSTOM_THUMBNAIL`), `report_playback` |
+| `providers/{deezer,tidal,qobuz}/` | Native multi-provider clients (Deezer 24-bit/192 kHz Hi-Res FLAC + `log.listen` + personalized Home/Flow, Tidal lossless/Hi-Res, Qobuz lossless/Hi-Res FLAC) with liked tracks, saved albums, followed artists, custom covers, and direct playlist creation/editing/deletion |
 | `providers/spotify/{mod,embed}.rs` | Spotify web-player GraphQL client plus keyless embed-page playlist parsing |
 | `providers/jiosaavn.rs` | JioSaavn playback, catalog search, strict metadata matching, and typed upgrade selection (shared across Linux and Android) |
 | `providers/profile.rs`, `providers/hifi.rs`, `providers/hifi/*` | Explicit `ResolverProfile`, `StreamResolver`, `TVHTML5` (`itag=774`/`141`) zero-AST `base.js` cipher hook, Hi-Fi upgrades, recovery, and bounded prefetching |

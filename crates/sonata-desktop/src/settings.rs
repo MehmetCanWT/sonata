@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
-pub enum ThemeModePref {
+pub(crate) enum ThemeModePref {
     System,
     #[default]
     Dark,
@@ -19,7 +19,7 @@ pub enum ThemeModePref {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PinnedCollection {
+pub(crate) struct PinnedCollection {
     pub id: String,
     pub title: String,
     pub subtitle: String,
@@ -30,14 +30,14 @@ pub struct PinnedCollection {
     pub is_artist: bool,
 }
 
-pub fn normalize_collection_id(id: &str) -> String {
+pub(crate) fn normalize_collection_id(id: &str) -> String {
     let trimmed = id.trim();
     trimmed.strip_prefix("VL").unwrap_or(trimmed).to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct DesktopSettings {
+pub(crate) struct DesktopSettings {
     #[serde(default)]
     pub language: AppLanguage,
     pub theme_mode: ThemeModePref,
@@ -60,14 +60,14 @@ impl Default for DesktopSettings {
 }
 
 impl DesktopSettings {
-    pub fn config_path() -> PathBuf {
+    pub(crate) fn config_path() -> PathBuf {
         dirs::config_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("sonata")
             .join("desktop-ui.json")
     }
 
-    pub fn load() -> Self {
+    pub(crate) fn load() -> Self {
         let path = Self::config_path();
         let Ok(raw) = fs::read_to_string(&path) else {
             return Self::default();
@@ -77,7 +77,7 @@ impl DesktopSettings {
         loaded
     }
 
-    pub fn sanitize(&mut self) {
+    pub(crate) fn sanitize(&mut self) {
         fn truncate_chars(s: &mut String, max_chars: usize) {
             if let Some((idx, _)) = s.char_indices().nth(max_chars) {
                 s.truncate(idx);
@@ -98,7 +98,7 @@ impl DesktopSettings {
         sanitize_collections(&mut self.pinned_collections);
     }
 
-    pub fn save(&self) {
+    pub(crate) fn save(&self) {
         let mut cleaned = self.clone();
         cleaned.sanitize();
         let Ok(json) = serde_json::to_string_pretty(&cleaned) else {

@@ -13,7 +13,7 @@ use ratatui_image::picker::ProtocolType;
 use ratatui_image::{FilterType, Resize, StatefulImage};
 use sonata_core::lyrics::{active_line_index, LyricLine, LyricVoice, LyricsState};
 
-pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     app.ui_rects.left_col_area = area;
     let (fw, fh) = app.picker.font_size();
     let inner_w = area.width.saturating_sub(2) as u32;
@@ -50,7 +50,7 @@ fn center_square_area(inner: Rect, font_size: (u16, u16)) -> Rect {
 
 /// Snapshot of active audio DSP settings used to format the Now Playing signal path badge.
 #[derive(Debug, Clone, Copy)]
-pub struct DspStatusInput<'a> {
+pub(crate) struct DspStatusInput<'a> {
     pub lang: sonata_runtime::i18n::AppLanguage,
     pub skip_silence: bool,
     pub video_mode: bool,
@@ -65,7 +65,7 @@ pub struct DspStatusInput<'a> {
 }
 
 /// Formats a concise localized DSP / Signal Path status badge and whether playback is bit-transparent.
-pub fn format_dsp_status_badge(input: DspStatusInput<'_>) -> (String, bool) {
+pub(crate) fn format_dsp_status_badge(input: DspStatusInput<'_>) -> (String, bool) {
     let effective_crossfade = if input.video_mode || input.audio_exclusive {
         0
     } else {
@@ -126,7 +126,7 @@ pub fn format_dsp_status_badge(input: DspStatusInput<'_>) -> (String, bool) {
 
 /// Formats a localized active Automix / dual-deck Mixing badge showing mode, optional BPM glide,
 /// LoopMix bar count, and overlap completion percentage.
-pub fn format_mixing_status_badge(
+pub(crate) fn format_mixing_status_badge(
     lang: sonata_runtime::i18n::AppLanguage,
     mixing: &sonata_runtime::player::MixingState,
 ) -> String {
@@ -172,7 +172,7 @@ fn truncate_badge_label(text: &str, max_chars: usize) -> String {
     out
 }
 
-pub fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+pub(crate) fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let s = sonata_runtime::i18n::strings(app.config.language);
     app.ui_rects.album_art_box = area;
     let has_motion =
@@ -286,7 +286,7 @@ pub fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     }
 }
 
-pub fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+pub(crate) fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let s = sonata_runtime::i18n::strings(app.config.language);
     let mut title_tags: Vec<String> = Vec::new();
     if app.config.lyrics_romanize {
@@ -707,7 +707,7 @@ pub fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     }
 }
 
-pub fn active_karaoke_line(app: &App) -> Option<Line<'static>> {
+pub(crate) fn active_karaoke_line(app: &App) -> Option<Line<'static>> {
     let raw_pos = app.interpolated_position();
     match &app.lyrics {
         LyricsState::Synced(lines) if !lines.is_empty() => {
@@ -1125,7 +1125,7 @@ fn render_centered_message(frame: &mut Frame<'_>, inner: Rect, msg: &str, app: &
 }
 
 /// Resolves non-duplicate `(romanized, translated)` secondary lines for lyric index `idx`.
-pub fn secondary_lyric_slices<'a>(
+pub(crate) fn secondary_lyric_slices<'a>(
     idx: usize,
     original: &str,
     romanized: Option<&'a [String]>,

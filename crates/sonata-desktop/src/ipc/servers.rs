@@ -24,7 +24,7 @@ pub(crate) fn sanitize_server_profile(profile: &ServerProfile) -> ServerProfile 
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiServersSliceDto {
+pub(crate) struct UiServersSliceDto {
     pub server_profiles: Vec<ServerProfile>,
     pub server_statuses: HashMap<String, String>,
     pub server_health: HashMap<String, ServerHealthReport>,

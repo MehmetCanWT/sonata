@@ -5,30 +5,223 @@
 //!    SMB), `spotify`, and `ytmusic`.
 //! 2. **Core Models**: `Track`, `Playlist`, and `ProviderSource` represent cross-provider items uniformly.
 
+pub mod catalog;
+pub mod deezer;
 pub mod hifi;
 pub mod jiosaavn;
 pub mod local;
 pub mod profile;
+pub mod qobuz;
 pub mod servers;
 pub mod spotify;
+pub mod tidal;
 pub mod ytmusic;
 
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProviderSource {
     YouTubeMusic,
+    Tidal,
+    Qobuz,
+    Deezer,
     Spotify,
+    Extension,
 }
 
 impl ProviderSource {
     pub fn short_tag(self) -> &'static str {
         match self {
             Self::YouTubeMusic => "YTM",
+            Self::Tidal => "TDL",
+            Self::Qobuz => "QBZ",
+            Self::Deezer => "DZR",
             Self::Spotify => "SPF",
+            Self::Extension => "EXT",
         }
     }
+}
+
+/// Primary streaming catalog provider selected by the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogProvider {
+    #[default]
+    YouTubeMusic,
+    Tidal,
+    Qobuz,
+    Deezer,
+}
+
+impl CatalogProvider {
+    pub fn as_key(self) -> &'static str {
+        match self {
+            Self::YouTubeMusic => "ytm",
+            Self::Tidal => "tidal",
+            Self::Qobuz => "qobuz",
+            Self::Deezer => "deezer",
+        }
+    }
+
+    pub fn from_key(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "ytm" | "youtube_music" | "youtubemusic" => Some(Self::YouTubeMusic),
+            "tidal" => Some(Self::Tidal),
+            "qobuz" => Some(Self::Qobuz),
+            "deezer" => Some(Self::Deezer),
+            _ => None,
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::YouTubeMusic => "YouTube Music",
+            Self::Tidal => "Tidal",
+            Self::Qobuz => "Qobuz",
+            Self::Deezer => "Deezer",
+        }
+    }
+
+    pub fn provider_source(self) -> ProviderSource {
+        match self {
+            Self::YouTubeMusic => ProviderSource::YouTubeMusic,
+            Self::Tidal => ProviderSource::Tidal,
+            Self::Qobuz => ProviderSource::Qobuz,
+            Self::Deezer => ProviderSource::Deezer,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum StreamQualityTier {
+    #[default]
+    Lossless,
+    High,
+    Medium,
+    Low,
+}
+
+impl StreamQualityTier {
+    pub fn as_key(self) -> &'static str {
+        match self {
+            Self::Lossless => "lossless",
+            Self::High => "high",
+            Self::Medium => "medium",
+            Self::Low => "low",
+        }
+    }
+}
+
+pub const TIDAL_ID_PREFIX: &str = "tidal:";
+pub const TIDAL_TRACK_PREFIX: &str = "tidal:track:";
+pub const TIDAL_ALBUM_PREFIX: &str = "tidal:album:";
+pub const TIDAL_PLAYLIST_PREFIX: &str = "tidal:playlist:";
+pub const TIDAL_ARTIST_PREFIX: &str = "tidal:artist:";
+pub const TIDAL_MIX_PREFIX: &str = "tidal:mix:";
+pub const TIDAL_GENRE_PREFIX: &str = "tidal:genre:";
+pub const TIDAL_ARTIST_RADIO_PREFIX: &str = "tidal:artist_radio:";
+pub const TIDAL_LIKED_ID: &str = "tidal:liked";
+
+pub const QOBUZ_ID_PREFIX: &str = "qobuz:";
+pub const QOBUZ_TRACK_PREFIX: &str = "qobuz:track:";
+pub const QOBUZ_ALBUM_PREFIX: &str = "qobuz:album:";
+pub const QOBUZ_PLAYLIST_PREFIX: &str = "qobuz:playlist:";
+pub const QOBUZ_ARTIST_PREFIX: &str = "qobuz:artist:";
+pub const QOBUZ_GENRE_PREFIX: &str = "qobuz:genre:";
+pub const QOBUZ_ARTIST_RADIO_PREFIX: &str = "qobuz:artist_radio:";
+pub const QOBUZ_LIKED_ID: &str = "qobuz:liked";
+
+pub const DEEZER_ID_PREFIX: &str = "deezer:";
+pub const DEEZER_TRACK_PREFIX: &str = "deezer:track:";
+pub const DEEZER_ALBUM_PREFIX: &str = "deezer:album:";
+pub const DEEZER_PLAYLIST_PREFIX: &str = "deezer:playlist:";
+pub const DEEZER_ARTIST_PREFIX: &str = "deezer:artist:";
+pub const DEEZER_MIX_PREFIX: &str = "deezer:mix:";
+pub const DEEZER_GENRE_PREFIX: &str = "deezer:genre:";
+pub const DEEZER_ARTIST_RADIO_PREFIX: &str = "deezer:artist_radio:";
+pub const DEEZER_LIKED_ID: &str = "deezer:liked";
+pub const DEEZER_FLOW_ID: &str = "deezer:flow";
+
+/// Returns true when `id` belongs to the native Tidal provider namespace.
+pub fn is_tidal_id(id: &str) -> bool {
+    id.trim().starts_with(TIDAL_ID_PREFIX)
+}
+
+/// Returns true when `id` belongs to the native Qobuz provider namespace.
+pub fn is_qobuz_id(id: &str) -> bool {
+    id.trim().starts_with(QOBUZ_ID_PREFIX)
+}
+
+/// Returns true when `id` belongs to the native Deezer provider namespace.
+pub fn is_deezer_id(id: &str) -> bool {
+    id.trim().starts_with(DEEZER_ID_PREFIX)
+}
+
+/// Extracts the raw Tidal numeric track ID from `tidal:track:<id>`.
+pub fn parse_tidal_track_id(id: &str) -> Option<&str> {
+    let raw = id.trim().strip_prefix(TIDAL_TRACK_PREFIX)?;
+    let clean = raw.trim();
+    (!clean.is_empty() && clean.bytes().all(|b| b.is_ascii_digit())).then_some(clean)
+}
+
+/// Extracts the raw Qobuz numeric track ID from `qobuz:track:<id>`.
+pub fn parse_qobuz_track_id(id: &str) -> Option<&str> {
+    let raw = id.trim().strip_prefix(QOBUZ_TRACK_PREFIX)?;
+    let clean = raw.trim();
+    (!clean.is_empty() && clean.bytes().all(|b| b.is_ascii_digit())).then_some(clean)
+}
+
+/// Extracts the raw Deezer numeric track ID from `deezer:track:<id>`.
+pub fn parse_deezer_track_id(id: &str) -> Option<&str> {
+    let raw = id.trim().strip_prefix(DEEZER_TRACK_PREFIX)?;
+    let clean = raw.trim();
+    (!clean.is_empty() && clean.bytes().all(|b| b.is_ascii_digit())).then_some(clean)
+}
+
+/// Strict allowlist for canonical 11-character YouTube Music video IDs (`[A-Za-z0-9_-]{11}`).
+/// Rejects all namespaced IDs (`tidal:`, `qobuz:`, `ext:`, `local:`, `jiosaavn:`, self-hosted, etc.).
+pub fn is_valid_ytm_video_id(raw: &str) -> bool {
+    let clean = raw.trim();
+    clean.len() == 11
+        && clean
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Infers `ProviderSource` from a canonical track ID prefix, defaulting to `YouTubeMusic`.
+pub fn provider_source_from_track_id(id: &str) -> ProviderSource {
+    let clean = id.trim();
+    if clean.starts_with(TIDAL_ID_PREFIX) {
+        ProviderSource::Tidal
+    } else if clean.starts_with(QOBUZ_ID_PREFIX) {
+        ProviderSource::Qobuz
+    } else if clean.starts_with(DEEZER_ID_PREFIX) {
+        ProviderSource::Deezer
+    } else if crate::extensions::adapter::parse_extension_track_id(clean).is_some()
+        || clean.starts_with("ext:")
+    {
+        ProviderSource::Extension
+    } else if clean.starts_with("spotify:") {
+        ProviderSource::Spotify
+    } else {
+        ProviderSource::YouTubeMusic
+    }
+}
+
+/// Exact origin classification for a `Track`, used by telemetry/history/radio isolation firewalls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TrackOrigin {
+    YouTubeMusic,
+    Tidal,
+    Qobuz,
+    Deezer,
+    Spotify,
+    Extension,
+    JioSaavn,
+    Local,
+    SelfHosted,
+    Unknown,
 }
 
 fn default_provider_source() -> ProviderSource {
@@ -82,7 +275,53 @@ impl Track {
 
     /// Returns true when this track originates from a user-installed `.sflx` extension.
     pub fn is_extension(&self) -> bool {
-        crate::extensions::adapter::parse_extension_track_id(&self.id).is_some()
+        self.source == ProviderSource::Extension
+            || crate::extensions::adapter::parse_extension_track_id(&self.id).is_some()
+    }
+
+    /// Returns true when this track originates from the native Tidal catalog.
+    pub fn is_tidal(&self) -> bool {
+        self.source == ProviderSource::Tidal || is_tidal_id(&self.id)
+    }
+
+    /// Returns true when this track originates from the native Qobuz catalog.
+    pub fn is_qobuz(&self) -> bool {
+        self.source == ProviderSource::Qobuz || is_qobuz_id(&self.id)
+    }
+
+    /// Returns true when this track originates from the native Deezer catalog.
+    pub fn is_deezer(&self) -> bool {
+        self.source == ProviderSource::Deezer || is_deezer_id(&self.id)
+    }
+
+    /// Classifies the authoritative origin of this track.
+    pub fn origin(&self) -> TrackOrigin {
+        if self.is_local() {
+            TrackOrigin::Local
+        } else if self.is_self_hosted() {
+            TrackOrigin::SelfHosted
+        } else if self.is_extension() {
+            TrackOrigin::Extension
+        } else if self.is_jiosaavn() {
+            TrackOrigin::JioSaavn
+        } else if self.is_tidal() {
+            TrackOrigin::Tidal
+        } else if self.is_qobuz() {
+            TrackOrigin::Qobuz
+        } else if self.is_deezer() {
+            TrackOrigin::Deezer
+        } else if self.source == ProviderSource::Spotify || self.id.starts_with("spotify:") {
+            TrackOrigin::Spotify
+        } else if self.source == ProviderSource::YouTubeMusic && is_valid_ytm_video_id(&self.id) {
+            TrackOrigin::YouTubeMusic
+        } else {
+            TrackOrigin::Unknown
+        }
+    }
+
+    /// Returns true strictly for native YouTube Music catalog tracks with valid 11-char video IDs.
+    pub fn is_ytm_native(&self) -> bool {
+        self.origin() == TrackOrigin::YouTubeMusic
     }
 
     /// Returns `(extension_id, native_track_id)` when this track originates from an extension.
@@ -90,7 +329,7 @@ impl Track {
         crate::extensions::adapter::parse_extension_track_id(&self.id)
     }
 
-    /// Returns the short 3-letter source badge displayed in track lists (`YTM`, `SPF`, `JIO`, `LOC`, `EXT`, `JFN`, `SUB`, `DAV`, `SMB`).
+    /// Returns the short 3-letter source badge displayed in track lists (`YTM`, `TDL`, `QBZ`, `SPF`, `JIO`, `LOC`, `EXT`, `JFN`, `SUB`, `DAV`, `SMB`).
     pub fn source_tag(&self) -> &'static str {
         if self.is_jiosaavn() {
             "JIO"
@@ -100,6 +339,12 @@ impl Track {
             "EXT"
         } else if let Some(item) = servers::parse_server_item_id(&self.id) {
             item.kind.short_tag()
+        } else if self.is_tidal() {
+            "TDL"
+        } else if self.is_qobuz() {
+            "QBZ"
+        } else if self.is_deezer() {
+            "DZR"
         } else {
             self.source.short_tag()
         }
@@ -205,5 +450,86 @@ pub fn parse_duration_text(text: &str) -> Option<u64> {
         [m, s] => Some(m * 60 + s),
         [h, m, s] => Some(h * 3600 + m * 60 + s),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track_with(id: &str, source: ProviderSource) -> Track {
+        Track {
+            id: id.to_string(),
+            title: "Song".to_string(),
+            artist: "Artist".to_string(),
+            album: String::new(),
+            duration_secs: Some(180),
+            thumbnail_url: None,
+            source,
+            audio_badge: None,
+            set_video_id: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        }
+    }
+
+    #[test]
+    fn strict_ytm_video_id_rejects_namespaced_and_malformed_ids() {
+        assert!(is_valid_ytm_video_id("dQw4w9WgXcQ"));
+        assert!(is_valid_ytm_video_id("Ab_12-cdE34"));
+        assert!(!is_valid_ytm_video_id(""));
+        assert!(!is_valid_ytm_video_id("short"));
+        assert!(!is_valid_ytm_video_id("toolongvideoid123"));
+        assert!(!is_valid_ytm_video_id("tidal:track:123456"));
+        assert!(!is_valid_ytm_video_id("qobuz:track:987654"));
+        assert!(!is_valid_ytm_video_id("ext:tidal-ext:123"));
+        assert!(!is_valid_ytm_video_id("local:%2Fmusic%2Fs.flac"));
+        assert!(!is_valid_ytm_video_id("jiosaavn:xyz123"));
+        assert!(!is_valid_ytm_video_id("jellyfin:jf-1:item"));
+        assert!(!is_valid_ytm_video_id("dQw4w9WgXc!"));
+    }
+
+    #[test]
+    fn track_origin_and_source_tags_isolate_every_provider() {
+        let ytm = track_with("dQw4w9WgXcQ", ProviderSource::YouTubeMusic);
+        assert_eq!(ytm.origin(), TrackOrigin::YouTubeMusic);
+        assert!(ytm.is_ytm_native());
+        assert_eq!(ytm.source_tag(), "YTM");
+
+        let tidal = track_with("tidal:track:12345678", ProviderSource::Tidal);
+        assert_eq!(tidal.origin(), TrackOrigin::Tidal);
+        assert!(!tidal.is_ytm_native());
+        assert_eq!(tidal.source_tag(), "TDL");
+        assert_eq!(parse_tidal_track_id(&tidal.id), Some("12345678"));
+
+        let qobuz = track_with("qobuz:track:87654321", ProviderSource::Qobuz);
+        assert_eq!(qobuz.origin(), TrackOrigin::Qobuz);
+        assert!(!qobuz.is_ytm_native());
+        assert_eq!(qobuz.source_tag(), "QBZ");
+        assert_eq!(parse_qobuz_track_id(&qobuz.id), Some("87654321"));
+
+        let ext = track_with("ext:my-ext:99", ProviderSource::Extension);
+        assert_eq!(ext.origin(), TrackOrigin::Extension);
+        assert!(!ext.is_ytm_native());
+        assert_eq!(ext.source_tag(), "EXT");
+
+        // Even if a caller accidentally tags a Tidal/Qobuz ID as YouTubeMusic, origin catches it.
+        let mislabeled = track_with("tidal:track:42", ProviderSource::YouTubeMusic);
+        assert_eq!(mislabeled.origin(), TrackOrigin::Tidal);
+        assert!(!mislabeled.is_ytm_native());
+        assert_eq!(mislabeled.source_tag(), "TDL");
+    }
+
+    #[test]
+    fn catalog_provider_roundtrips_keys() {
+        for p in [
+            CatalogProvider::YouTubeMusic,
+            CatalogProvider::Tidal,
+            CatalogProvider::Qobuz,
+            CatalogProvider::Deezer,
+        ] {
+            assert_eq!(CatalogProvider::from_key(p.as_key()), Some(p));
+        }
     }
 }

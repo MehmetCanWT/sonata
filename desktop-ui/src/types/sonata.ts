@@ -1,13 +1,13 @@
 export type PlatformKind = "macos" | "windows" | "linux";
 export type AppLanguage = "en" | "tr" | "ru";
 export type ThemeModePref = "system" | "dark" | "light";
-export type RepeatMode = "off" | "all" | "one";
+type RepeatMode = "off" | "all" | "one";
 export type NormalizationMode = "off" | "replaygain_track" | "replaygain_album" | "dynamic";
-export type ProviderSource = "YouTubeMusic" | "Spotify";
-export type ProviderMode = "both" | "you_tube_music" | "spotify";
+type ProviderSource = "YouTubeMusic" | "Spotify";
+type ProviderMode = "both" | "you_tube_music" | "spotify";
 export type ServerKind = "Jellyfin" | "Subsonic" | "Smb" | "WebDav";
 export type StatsWindow = "Week" | "Month" | "AllTime";
-export type AudioDeliveryKind = "offline" | "cached" | "stream";
+type AudioDeliveryKind = "offline" | "cached" | "stream";
 
 export const MIN_LYRIC_OFFSET_MS = -5000;
 export const MAX_LYRIC_OFFSET_MS = 5000;
@@ -18,12 +18,12 @@ export interface AudioOutputDeviceDto {
   description: string;
 }
 
-export interface CustomEqPresetDto {
+interface CustomEqPresetDto {
   name: string;
   bands_db: number[];
 }
 
-export interface AudioPipelineDto {
+interface AudioPipelineDto {
   source_label: string;
   delivery: AudioDeliveryKind;
   codec: string | null;
@@ -58,7 +58,7 @@ export interface Track {
   source: ProviderSource;
 }
 
-export interface Playlist {
+interface Playlist {
   id: string;
   name: string;
   track_count?: number | null;
@@ -67,7 +67,7 @@ export interface Playlist {
   source: ProviderSource;
 }
 
-export interface PersonalPlaylist {
+interface PersonalPlaylist {
   id: string;
   name: string;
   tracks: Track[];
@@ -75,7 +75,7 @@ export interface PersonalPlaylist {
   updated_at_epoch_secs: number;
 }
 
-export type HomeCardKind =
+type HomeCardKind =
   | "Playlist"
   | "Album"
   | "Artist"
@@ -97,25 +97,25 @@ export interface HomeCard {
   track?: Track | null;
 }
 
-export interface HomeShelf {
+interface HomeShelf {
   title: string;
   cards: HomeCard[];
   tracks: Track[];
 }
 
-export interface MoodChip {
+interface MoodChip {
   title: string;
   params: string;
 }
 
-export interface MoodCategoryTile {
+interface MoodCategoryTile {
   title: string;
   browse_id: string;
   params: string;
   color?: string | null;
 }
 
-export interface AlbumDetail {
+interface AlbumDetail {
   id: string;
   title: string;
   artist: string;
@@ -128,7 +128,7 @@ export interface AlbumDetail {
   is_saved?: boolean;
 }
 
-export interface ArtistPage {
+interface ArtistPage {
   id: string;
   name: string;
   description?: string | null;
@@ -145,7 +145,7 @@ export interface ArtistPage {
   related_artists: HomeCard[];
 }
 
-export interface RichSearchResult {
+interface RichSearchResult {
   top_result?: HomeCard | null;
   top_track?: Track | null;
   songs: Track[];
@@ -154,7 +154,7 @@ export interface RichSearchResult {
   playlists: HomeCard[];
 }
 
-export interface TimedWord {
+interface TimedWord {
   text: string;
   start_ms: number;
   end_ms: number;
@@ -169,26 +169,26 @@ export interface TimedLine {
   background?: boolean;
 }
 
-export type LyricsState =
+type LyricsState =
   | { kind: "Empty" }
   | { kind: "Loading" }
   | { kind: "Synced"; lines: TimedLine[]; source?: string }
   | { kind: "Plain"; text: string; source?: string }
   | { kind: "Unavailable" };
 
-export interface BrowserOption {
+interface BrowserOption {
   id: string;
   label: string;
   detected: boolean;
 }
 
-export interface YtAccountProfile {
+interface YtAccountProfile {
   name?: string | null;
   handle?: string | null;
   avatar_url?: string | null;
 }
 
-export interface DownloadedTrack {
+interface DownloadedTrack {
   track_id: string;
   title: string;
   artist: string;
@@ -200,7 +200,7 @@ export interface DownloadedTrack {
   bytes: number;
 }
 
-export interface DownloadedCollection {
+interface DownloadedCollection {
   collection_id: string;
   title: string;
   artwork_path?: string | null;
@@ -221,13 +221,13 @@ export interface ServerProfile {
   enabled: boolean;
 }
 
-export interface ServerHealthReport {
+interface ServerHealthReport {
   alive: boolean;
   latency_ms?: number | null;
   message: string;
 }
 
-export interface ServerSpeedTestReport {
+interface ServerSpeedTestReport {
   alive: boolean;
   latency_ms: number;
   download_mbps?: number | null;
@@ -235,7 +235,7 @@ export interface ServerSpeedTestReport {
   sample_note: string;
 }
 
-export interface ScrobbleUiStatus {
+interface ScrobbleUiStatus {
   lastfm_enabled: boolean;
   lastfm_configured: boolean;
   lastfm_username: string;
@@ -246,7 +246,7 @@ export interface ScrobbleUiStatus {
   last_error?: string | null;
 }
 
-export interface StatsSummary {
+interface StatsSummary {
   total_plays: number;
   total_listening_secs: number;
   unique_tracks: number;
@@ -255,20 +255,20 @@ export interface StatsSummary {
   top_artists: Array<{ artist: string; play_count: number; total_secs: number }>;
 }
 
-export interface PairedDeviceInfo {
+interface PairedDeviceInfo {
   device_id: string;
   device_name: string;
   paired_at_unix: number;
 }
 
-export interface PendingPairRequest {
+interface PendingPairRequest {
   request_id: string;
   device_id: string;
   device_name: string;
   created_at_unix: number;
 }
 
-export interface UpdateCheckResult {
+interface UpdateCheckResult {
   current_version: string;
   latest_version: string;
   update_available: boolean;
@@ -292,7 +292,7 @@ export type NavTargetDto =
   | { kind: "ShelfDetail"; title: string }
   | { kind: "Settings" };
 
-export interface DesktopConfigDto {
+interface DesktopConfigDto {
   language: AppLanguage;
   volume: number;
   shuffle: boolean;
@@ -335,7 +335,7 @@ export interface DesktopConfigDto {
   connect_device_name: string;
 }
 
-export type UiConfigDto = DesktopConfigDto;
+type UiConfigDto = DesktopConfigDto;
 
 export interface DesktopSettingsDto {
   language: AppLanguage;
@@ -479,7 +479,7 @@ export interface UiSnapshotDto {
   mixing_state?: MixingStateDto | null;
 }
 
-export interface MixingStateDto {
+interface MixingStateDto {
   active: boolean;
   kind: string;
   outgoing_title: string;
@@ -492,9 +492,7 @@ export interface MixingStateDto {
   loop_bars?: number | null;
 }
 
-export type DesktopSnapshotDto = UiSnapshotDto;
-
-export interface SnapshotRevisionsDto {
+interface SnapshotRevisionsDto {
   config: number;
   status: number;
   auth: number;

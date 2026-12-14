@@ -71,20 +71,27 @@ fun normalizeCollectionId(browseId: String?): String {
     }
 }
 
-private fun isRemoteEditablePlaylistFormat(normalized: String): Boolean {
+internal fun isRemoteEditablePlaylistFormat(normalized: String): Boolean {
     if (normalized.isEmpty()) return false
-    if (normalized.equals("LM", ignoreCase = true) ||
-        normalized.equals("SE", ignoreCase = true) ||
-        normalized.equals("SS", ignoreCase = true)
+    val lower = normalized.lowercase()
+    if (lower == "lm" ||
+        lower == "se" ||
+        lower == "ss" ||
+        lower == "deezer:liked" ||
+        lower == "tidal:liked" ||
+        lower == "qobuz:liked"
     ) {
         return false
     }
-    return normalized.startsWith("PL")
+    return normalized.startsWith("PL") ||
+        lower.startsWith("deezer:playlist:") ||
+        lower.startsWith("tidal:playlist:") ||
+        lower.startsWith("qobuz:playlist:")
 }
 
 /**
- * Returns `true` ONLY when [browseId] points to a user-owned YouTube Music playlist
- * whose title, description, privacy, and custom cover image can be edited.
+ * Returns `true` ONLY when [browseId] points to a user-owned remote playlist
+ * whose title, description, privacy, or cover image can be edited.
  */
 fun isEditableUserPlaylist(
     browseId: String?,
@@ -97,6 +104,31 @@ fun isEditableUserPlaylist(
     if (!isRemoteEditablePlaylistFormat(normalized)) return false
     if (normalized in savedExternalPlaylistIds) return false
     return ownedPlaylistIds == null || normalized in ownedPlaylistIds
+}
+
+/**
+ * Returns `true` when [browseId] refers to a playlist owned by the user that can be
+ * permanently deleted directly from Sonata (personal, local, or owned YTM/Deezer/Tidal/Qobuz).
+ */
+fun isDeletableUserPlaylist(
+    browseId: String?,
+    signedIn: Boolean,
+    ownedPlaylistIds: Set<String>? = null,
+    savedExternalPlaylistIds: Set<String> = emptySet(),
+): Boolean {
+    val trimmed = browseId?.trim().orEmpty()
+    if (trimmed.isEmpty()) return false
+    if (trimmed.startsWith(PERSONAL_PLAYLIST_ID_PREFIX, ignoreCase = true) ||
+        trimmed.startsWith("local:pl_", ignoreCase = true)
+    ) {
+        return true
+    }
+    return isEditableUserPlaylist(
+        browseId = trimmed,
+        signedIn = signedIn,
+        ownedPlaylistIds = ownedPlaylistIds,
+        savedExternalPlaylistIds = savedExternalPlaylistIds,
+    )
 }
 
 /**
@@ -124,7 +156,14 @@ fun isSaveableExternalCollection(
     if (normalized.isEmpty()) return false
     if (normalized.equals("LM", ignoreCase = true) ||
         normalized.equals("SE", ignoreCase = true) ||
-        normalized.equals("SS", ignoreCase = true)
+        normalized.equals("SS", ignoreCase = true) ||
+        trimmed.equals("deezer:liked", ignoreCase = true) ||
+        trimmed.equals("deezer:flow", ignoreCase = true) ||
+        trimmed.equals("tidal:liked", ignoreCase = true) ||
+        trimmed.equals("qobuz:liked", ignoreCase = true) ||
+        trimmed.startsWith("deezer:artist_radio:", ignoreCase = true) ||
+        trimmed.startsWith("tidal:artist_radio:", ignoreCase = true) ||
+        trimmed.startsWith("qobuz:artist_radio:", ignoreCase = true)
     ) {
         return false
     }

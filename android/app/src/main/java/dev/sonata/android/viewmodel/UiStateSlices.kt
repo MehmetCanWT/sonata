@@ -15,6 +15,7 @@ import dev.sonata.android.ui.screens.ServerDiagnosticState
 import uniffi.sonata_android.AndroidAccountProfile
 import uniffi.sonata_android.AndroidArtistPage
 import uniffi.sonata_android.AndroidAutomixModelsStatus
+import uniffi.sonata_android.AndroidCatalogProvider
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeShelf
 import uniffi.sonata_android.AndroidLastFmConfig
@@ -25,6 +26,8 @@ import uniffi.sonata_android.AndroidMoodChip
 import uniffi.sonata_android.AndroidMusicVideoCandidate
 import uniffi.sonata_android.AndroidPersonalPlaylist
 import uniffi.sonata_android.AndroidPlaylist
+import uniffi.sonata_android.AndroidProviderAccountStatus
+import uniffi.sonata_android.AndroidProviderCapabilities
 import uniffi.sonata_android.AndroidScrobbleConfig
 import uniffi.sonata_android.AndroidServerProfile
 import uniffi.sonata_android.AndroidServerSearchResult
@@ -39,6 +42,7 @@ data class AppNavigationUiState(
     val activeTab: AndroidTab = AndroidTab.Home,
     val personalOnlyMode: Boolean = false,
     val showLoginSheet: Boolean = false,
+    val showProviderSignInPicker: Boolean = false,
     val showSettingsSheet: Boolean = false,
     val showServersSheet: Boolean = false,
     val showStatsScreen: Boolean = false,
@@ -85,13 +89,142 @@ data class PlaybackUiState(
 }
 
 @Immutable
+data class LyricsProviderResult(
+    val providerId: String,
+    val providerName: String,
+    val lines: List<AndroidLyricLine>,
+    val isSynced: Boolean,
+    val isWordSynced: Boolean,
+)
+
+@Immutable
 data class LyricsUiState(
     val lyrics: List<AndroidLyricLine> = emptyList(),
     val lyricsLoading: Boolean = false,
     val lyricsUnavailable: Boolean = false,
     val showLyrics: Boolean = false,
     val trackId: String? = null,
-)
+    val lyricsProviders: List<LyricsProviderResult> = emptyList(),
+    val activeLyricsProviderId: String? = null,
+    val isLoadingLyricsProviders: Boolean = false,
+) {
+    val activeProvider: LyricsProviderResult?
+        get() = lyricsProviders.firstOrNull { it.providerId == activeLyricsProviderId }
+            ?: lyricsProviders.firstOrNull()
+}
+
+internal fun hasSyncedTimestamps(lines: List<AndroidLyricLine>): Boolean =
+    lines.isNotEmpty() &&
+        lines.none { it.timeSecs < 0.0 } &&
+        lines.any { it.timeSecs > 0.0 || it.words.any { w -> w.startSecs > 0.0 } } &&
+        (lines.size < 2 || lines.map { (it.timeSecs * 100.0).toLong() }.distinct().size >= 2)
+
+internal fun hasWordSyncTimestamps(lines: List<AndroidLyricLine>): Boolean =
+    hasSyncedTimestamps(lines) && lines.any { it.words.isNotEmpty() }
+
+internal fun LyricsProviderResult.syncRank(): Int = when {
+    isWordSynced -> 3
+    isSynced -> 2
+    lines.isNotEmpty() -> 1
+    else -> 0
+}
+
+/**
+ * Deduplicates non-empty provider candidates by [LyricsProviderResult.providerId] (keeping the
+ * highest-sync / richest candidate per provider) and sorts best-first:
+ * word-synced -> line-synced -> plain, preserving original backend order within the same tier.
+ */
+internal fun normalizeLyricsProviderResults(
+    candidates: List<LyricsProviderResult>,
+): List<LyricsProviderResult> {
+    if (candidates.isEmpty()) return emptyList()
+    val byId = LinkedHashMap<String, LyricsProviderResult>()
+    for (candidate in candidates) {
+        val id = candidate.providerId.trim()
+        if (id.isEmpty() || candidate.lines.isEmpty()) continue
+        val cleaned = candidate.copy(
+            providerId = id,
+            providerName = candidate.providerName.trim().ifBlank { id },
+            isSynced = candidate.isSynced || hasSyncedTimestamps(candidate.lines),
+            isWordSynced = candidate.isWordSynced || hasWordSyncTimestamps(candidate.lines),
+        )
+        val existing = byId[id]
+        if (existing == null ||
+            cleaned.syncRank() > existing.syncRank() ||
+            (cleaned.syncRank() == existing.syncRank() && cleaned.lines.size > existing.lines.size)
+        ) {
+            byId[id] = cleaned
+        }
+    }
+    return byId.values
+        .withIndex()
+        .sortedWith(compareByDescending<IndexedValue<LyricsProviderResult>> { it.value.syncRank() }.thenBy { it.index })
+        .map { it.value }
+}
+
+/**
+ * Human-readable display name for canonical lyrics provider IDs.
+ */
+internal fun lyricsProviderDisplayName(providerId: String): String = when (providerId.trim().lowercase()) {
+    "netease" -> "NetEase"
+    "lrclib" -> "LRCLIB"
+    "lrcred" -> "lrc.red"
+    "unison" -> "Unison"
+    "lrccx" -> "LrcAPI"
+    "ttml" -> "TTML"
+    "lyricsplus" -> "LyricsPlus"
+    "betterlyrics" -> "BetterLyrics"
+    "kugou" -> "KuGou"
+    "qqmusic" -> "QQ Music"
+    "megalobiz" -> "Megalobiz"
+    "genius" -> "Genius"
+    "lyricsovh" -> "Lyrics.ovh"
+    "extension" -> "Extension"
+    "server" -> "Server"
+    "smb" -> "SMB"
+    "ytmusic" -> "YouTube Music"
+    else -> providerId.trim().ifBlank { "Lyrics" }
+}
+
+/**
+ * Selects the highest-priority provider from [providers] according to [providerOrder].
+ * Walks [providerOrder] from top to bottom (#1 -> #2 -> #3 ...): returns the first provider
+ * that returned non-empty lyrics for the current track, falling back to best-synced if none matched.
+ */
+internal fun selectLyricsProviderByOrder(
+    providers: List<LyricsProviderResult>,
+    providerOrder: List<String>,
+): LyricsProviderResult? {
+    if (providers.isEmpty()) return null
+    for (orderedId in providerOrder) {
+        val clean = orderedId.trim()
+        if (clean.isEmpty()) continue
+        val match = providers.firstOrNull {
+            it.lines.isNotEmpty() && it.providerId.equals(clean, ignoreCase = true)
+        }
+        if (match != null) return match
+    }
+    return providers.firstOrNull { it.isWordSynced }
+        ?: providers.firstOrNull { it.isSynced }
+        ?: providers.firstOrNull()
+}
+
+/**
+ * Auto-selects the user's preferred provider if it returned lyrics for the track,
+ * otherwise selects by default priority order (NetEase first, then fallback chain).
+ */
+internal fun selectInitialLyricsProvider(
+    providers: List<LyricsProviderResult>,
+    preferredProviderId: String?,
+    providerOrder: List<String> = dev.sonata.android.data.SonataPreferences.DEFAULT_LYRICS_PROVIDER_ORDER,
+): LyricsProviderResult? {
+    if (providers.isEmpty()) return null
+    val cleanPreferred = preferredProviderId?.trim()?.takeIf { it.isNotEmpty() }
+    if (cleanPreferred != null) {
+        providers.firstOrNull { it.providerId.equals(cleanPreferred, ignoreCase = true) }?.let { return it }
+    }
+    return selectLyricsProviderByOrder(providers, providerOrder)
+}
 
 @Immutable
 data class VideoModeUiState(
@@ -143,6 +276,8 @@ data class HomeExploreUiState(
 @Immutable
 data class LibraryUiState(
     val playlists: List<AndroidPlaylist> = emptyList(),
+    val savedAlbums: List<AndroidHomeCard> = emptyList(),
+    val followedArtists: List<AndroidHomeCard> = emptyList(),
     val personalPlaylists: List<AndroidPersonalPlaylist> = emptyList(),
     val pinnedCollections: List<PinnedCollectionEntry> = emptyList(),
     val savedExternalPlaylistIds: Set<String> = emptySet(),
@@ -183,6 +318,33 @@ data class ServersSourcesUiState(
     val localMusicLoading: Boolean = false,
 )
 
+fun AndroidCatalogProvider.toKey(): String = when (this) {
+    AndroidCatalogProvider.YOU_TUBE_MUSIC -> "ytm"
+    AndroidCatalogProvider.TIDAL -> "tidal"
+    AndroidCatalogProvider.QOBUZ -> "qobuz"
+    AndroidCatalogProvider.DEEZER -> "deezer"
+}
+
+fun AndroidCatalogProvider.displayName(): String = when (this) {
+    AndroidCatalogProvider.YOU_TUBE_MUSIC -> "YouTube Music"
+    AndroidCatalogProvider.TIDAL -> "Tidal"
+    AndroidCatalogProvider.QOBUZ -> "Qobuz"
+    AndroidCatalogProvider.DEEZER -> "Deezer"
+}
+
+fun defaultCapabilitiesFor(provider: AndroidCatalogProvider): AndroidProviderCapabilities {
+    val isYtm = provider == AndroidCatalogProvider.YOU_TUBE_MUSIC
+    return AndroidProviderCapabilities(
+        supportsMusicVideo = isYtm,
+        supportsRemoteHistory = isYtm || provider == AndroidCatalogProvider.DEEZER,
+        supportsDislikes = isYtm,
+        supportsPlaylistCoverUpload = isYtm,
+        supportsExplicitSwitch = isYtm,
+        supportsMoodChips = true,
+        supportsRadioMixes = true,
+    )
+}
+
 @Immutable
 data class AuthUiState(
     val authInitialized: Boolean = false,
@@ -190,6 +352,10 @@ data class AuthUiState(
     val loginError: String? = null,
     val signedIn: Boolean = false,
     val accountProfile: AndroidAccountProfile? = null,
+    val activeProvider: AndroidCatalogProvider = AndroidCatalogProvider.YOU_TUBE_MUSIC,
+    val providerAccounts: List<AndroidProviderAccountStatus> = emptyList(),
+    val capabilities: AndroidProviderCapabilities = defaultCapabilitiesFor(AndroidCatalogProvider.YOU_TUBE_MUSIC),
+    val loginSheetProvider: AndroidCatalogProvider = AndroidCatalogProvider.YOU_TUBE_MUSIC,
 )
 
 @Immutable

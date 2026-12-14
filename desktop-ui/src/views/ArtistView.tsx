@@ -20,7 +20,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { getStrings } from "@/lib/i18n";
+import { getStrings } from "@/i18n";
 import { resolveArtworkSrc } from "@/lib/ipc";
 import { cn, sanitizeAccentRgb } from "@/lib/utils";
 import { useSonataStore } from "@/store/useSonataStore";

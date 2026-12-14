@@ -34,7 +34,7 @@ export type LibrarySection =
   | "local_servers"
   | "all_playlists";
 
-export type FullscreenTab = "cover" | "lyrics" | "queue";
+type FullscreenTab = "cover" | "lyrics" | "queue";
 
 export type ActiveModal =
   | null
@@ -68,7 +68,7 @@ export const HOME_HISTORY_ENTRY: NavHistoryEntry = {
   cmd: { type: "Navigate", target: { kind: "Home" } },
 };
 
-export function entryForTarget(
+function entryForTarget(
   target: NavTargetDto,
   librarySection: LibrarySection,
 ): NavHistoryEntry {
@@ -132,7 +132,7 @@ export function entryForTarget(
   }
 }
 
-export function deriveHistoryEntry(
+function deriveHistoryEntry(
   snap: UiSnapshotDto,
   librarySection: LibrarySection,
 ): NavHistoryEntry {

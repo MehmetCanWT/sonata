@@ -12,7 +12,9 @@ use sonata_core::connect::{
 };
 use sonata_core::lyrics::LyricsState;
 use sonata_core::player::{PlaybackState, RepeatMode};
-use sonata_core::playlists::{is_personal_track_id, PersonalPlaylist};
+#[cfg(test)]
+use sonata_core::playlists::is_personal_track_id;
+use sonata_core::playlists::PersonalPlaylist;
 use sonata_core::providers::hifi::{ResolvedMusicVideo, VideoQualityStream};
 use sonata_core::providers::local::LocalScanResult;
 use sonata_core::providers::servers::{
@@ -35,7 +37,6 @@ use sonata_runtime::connect::{PairedDeviceInfo, PendingPairRequest};
 use sonata_runtime::discord::DiscordRpcStatus;
 use sonata_runtime::downloads::{DownloadCollectionRef, DownloadedCollection, DownloadedTrack};
 use sonata_runtime::i18n::AppLanguage;
-use sonata_runtime::media::NowPlayingAudioTelemetry;
 use sonata_runtime::player::mpv::is_bit_transparent_dsp;
 use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry, MixingState};
 use std::collections::{HashMap, HashSet};
@@ -46,7 +47,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NavTarget {
+pub(crate) enum NavTarget {
     Home,
     Explore,
     Radio,
@@ -70,7 +71,7 @@ pub enum NavTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UiWindowCmd {
+pub(crate) enum UiWindowCmd {
     ShowWindow,
     HideWindow,
     ToggleWindow,
@@ -80,7 +81,7 @@ pub enum UiWindowCmd {
 }
 
 #[derive(Debug)]
-pub enum BackendCmd {
+pub(crate) enum BackendCmd {
     Navigate(NavTarget),
     OpenCollection {
         id: String,
@@ -348,7 +349,7 @@ pub enum BackendCmd {
 
 /// Redacted scrobbler status exposed to the UI without exposing API secrets or tokens.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ScrobbleUiStatus {
+pub(crate) struct ScrobbleUiStatus {
     pub lastfm_enabled: bool,
     pub lastfm_configured: bool,
     pub lastfm_username: String,
@@ -362,7 +363,7 @@ pub struct ScrobbleUiStatus {
 /// Per-slice monotonic revision counters embedded in [`DesktopSnapshot`] so IPC subscribers
 /// only serialize and transmit slices that changed since the previous emission.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
-pub struct SnapshotRevisions {
+pub(crate) struct SnapshotRevisions {
     pub config: u64,
     pub status: u64,
     pub auth: u64,
@@ -386,7 +387,7 @@ pub struct SnapshotRevisions {
 }
 
 #[derive(Debug, Clone)]
-pub struct DesktopSnapshot {
+pub(crate) struct DesktopSnapshot {
     pub snapshot_revision: u64,
     pub revisions: SnapshotRevisions,
     pub config: AppConfig,
@@ -514,10 +515,143 @@ pub struct DesktopSnapshot {
     pub mixing_state: Option<MixingState>,
 }
 
+#[cfg(test)]
+impl DesktopSnapshot {
+    pub(crate) fn test_sample() -> Self {
+        Self {
+            snapshot_revision: 0,
+            revisions: SnapshotRevisions::default(),
+            config: AppConfig::default(),
+            active_nav: NavTarget::Home,
+            status_line: String::new(),
+            available_browsers: Vec::new(),
+            signed_in_browser: None,
+            user_profile: None,
+            user_avatar_path: None,
+            signing_in: false,
+            sign_in_error: None,
+            ytm_playlists: Vec::new(),
+            library_albums: Vec::new(),
+            library_artists: Vec::new(),
+            library_extras_loading: false,
+            home_chips: Vec::new(),
+            active_home_chip: None,
+            home_shelves: Vec::new(),
+            home_loading: false,
+            home_error: None,
+            explore_shelves: Vec::new(),
+            mood_tiles: Vec::new(),
+            explore_loading: false,
+            mood_page_title: String::new(),
+            mood_page_shelves: Vec::new(),
+            mood_page_loading: false,
+            shelf_detail: None,
+            radio_shelves: Vec::new(),
+            radio_loading: false,
+            history_tracks: Vec::new(),
+            history_loading: false,
+            last_played_tracks: Vec::new(),
+            recent_searches: Vec::new(),
+            search_suggestions: Vec::new(),
+            search_query: String::new(),
+            search_results: Vec::new(),
+            search_rich: RichSearchResult::default(),
+            search_loading: false,
+            playlist_id: None,
+            playlist_heading: String::new(),
+            playlist_subtitle: String::new(),
+            playlist_cover_url: None,
+            playlist_editable: false,
+            playlist_tracks: Vec::new(),
+            playlist_loading: false,
+            album_detail: None,
+            album_loading: false,
+            album_error: None,
+            artist_page: None,
+            artist_banner_url: None,
+            artist_loading: false,
+            artist_error: None,
+            liked_track_ids: HashSet::new(),
+            queue: Vec::new(),
+            current_index: None,
+            paused: true,
+            muted: false,
+            position_secs: 0.0,
+            duration_secs: 0.0,
+            volume: 80,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            autoplay: true,
+            stream_badge: String::new(),
+            upgrading_quality: false,
+            loading_track: false,
+            playback_speed: 1.0,
+            skip_silence: false,
+            bit_transparent_dsp: true,
+            audio_devices: Vec::new(),
+            audio_pipeline: AudioPipelineTelemetry::default(),
+            sleep_timer_remaining_secs: None,
+            video_mode: false,
+            video_loading: false,
+            music_video_candidate: None,
+            available_video_qualities: Vec::new(),
+            lyrics: LyricsState::Idle,
+            lyrics_offset_ms: 0,
+            translated_lyrics: None,
+            romanized_lyrics: None,
+            art_path: None,
+            motion_cover_path: None,
+            ambient_rgb: (0, 0, 0),
+            spotify_notice: None,
+            update_info: None,
+            checking_updates: false,
+            downloaded_tracks: Vec::new(),
+            downloaded_collections: Vec::new(),
+            synced_collection_ids: HashSet::new(),
+            downloaded_track_ids: HashSet::new(),
+            downloading_track_ids: HashSet::new(),
+            downloads_total_bytes: 0,
+            discord_status: DiscordRpcStatus::Disconnected,
+            server_profiles: Vec::new(),
+            server_statuses: HashMap::new(),
+            server_health: HashMap::new(),
+            server_speed_tests: HashMap::new(),
+            server_speed_testing: HashSet::new(),
+            active_server_id: None,
+            server_libraries: Vec::new(),
+            server_artists: Vec::new(),
+            server_albums: Vec::new(),
+            server_playlists: Vec::new(),
+            server_tracks: Vec::new(),
+            server_current_folder: None,
+            server_loading: false,
+            server_test_result: None,
+            local_scan: LocalScanResult::default(),
+            local_scanning: false,
+            personal_playlists: Vec::new(),
+            scrobble_status: ScrobbleUiStatus::default(),
+            stats_window: StatsWindow::Week,
+            stats_summary: StatsSummary::default(),
+            stats_loading: false,
+            connect_running: false,
+            connect_http_port: None,
+            connect_pin: None,
+            connect_paired_devices: Vec::new(),
+            connect_pending_pair: None,
+            connect_error: None,
+            automix_models_ready: false,
+            automix_models_downloading: false,
+            automix_models_total_bytes: 0,
+            automix_models_error: None,
+            mixing_state: None,
+        }
+    }
+}
+
 /// Active source tab shown in the Desktop Library view.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LibrarySource {
+pub(super) enum LibrarySource {
     YouTube,
     Local,
     Jellyfin,
@@ -529,7 +663,7 @@ pub enum LibrarySource {
 
 #[cfg(test)]
 impl LibrarySource {
-    pub fn from_server_kind(kind: ServerKind) -> Self {
+    pub(super) fn from_server_kind(kind: ServerKind) -> Self {
         match kind {
             ServerKind::Jellyfin => Self::Jellyfin,
             ServerKind::Subsonic => Self::Subsonic,
@@ -541,7 +675,7 @@ impl LibrarySource {
 
 /// Computes the ordered list of active Library source tabs for the current config and servers.
 #[cfg(test)]
-pub fn compute_active_library_sources(
+pub(super) fn compute_active_library_sources(
     streaming_enabled: bool,
     local_music_enabled: bool,
     server_profiles: &[ServerProfile],
@@ -567,132 +701,23 @@ pub fn compute_active_library_sources(
     tabs
 }
 
-fn percent_decode_lossy(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (
-                (bytes[i + 1] as char).to_digit(16),
-                (bytes[i + 2] as char).to_digit(16),
-            ) {
-                out.push(((hi << 4) | lo) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn has_parent_traversal(path_str: &str) -> bool {
-    path_str
-        .split(['/', '\\'])
-        .any(|seg| seg == ".." || seg.contains('\0'))
-}
-
-fn is_malformed_local_or_smb_id(track_id: &str) -> bool {
-    if track_id.contains('\0')
-        || track_id.starts_with("file://")
-        || track_id.starts_with('/')
-        || track_id.starts_with('\\')
-    {
-        return true;
-    }
-    if let Some(rest) = track_id.strip_prefix("local:") {
-        let decoded = percent_decode_lossy(rest);
-        return rest.starts_with("file://")
-            || decoded.starts_with("file://")
-            || has_parent_traversal(rest)
-            || has_parent_traversal(&decoded);
-    }
-    if let Some(rest) = track_id.strip_prefix("smb:") {
-        if rest.starts_with("file://") || rest.starts_with('/') || rest.starts_with('\\') {
-            return true;
-        }
-        let Some((server_id, rel_path)) = rest.split_once(':') else {
-            return true;
-        };
-        if server_id.is_empty() || rel_path.is_empty() {
-            return true;
-        }
-        let decoded = percent_decode_lossy(rel_path);
-        return rel_path.starts_with("file://")
-            || decoded.starts_with("file://")
-            || rel_path.starts_with('/')
-            || decoded.starts_with('/')
-            || rel_path.starts_with('\\')
-            || decoded.starts_with('\\')
-            || has_parent_traversal(rel_path)
-            || has_parent_traversal(&decoded);
-    }
-    false
-}
-
-/// Validates a track ID received from a remote Sonata Connect `TransferQueue` request
-/// against pre-canonicalized local roots.
-pub fn is_safe_transfer_track_id_with_canon_roots(
-    track_id: &str,
-    personal_only_mode: bool,
-    canon_local_roots: &[PathBuf],
-    server_profiles: &[ServerProfile],
-) -> bool {
-    if track_id.is_empty() || is_malformed_local_or_smb_id(track_id) {
-        return false;
-    }
-    if let Some(rest) = track_id.strip_prefix("local:") {
-        if personal_only_mode || canon_local_roots.is_empty() {
-            return false;
-        }
-        let decoded = percent_decode_lossy(rest);
-        let Ok(canon_target) = std::fs::canonicalize(&decoded) else {
-            return false;
-        };
-        return canon_local_roots
-            .iter()
-            .any(|canon_root| canon_target.starts_with(canon_root));
-    }
-    if let Some(rest) = track_id.strip_prefix("smb:") {
-        if personal_only_mode {
-            return false;
-        }
-        let Some((server_id, _rel_path)) = rest.split_once(':') else {
-            return false;
-        };
-        return server_profiles
-            .iter()
-            .any(|p| p.enabled && p.kind == ServerKind::Smb && p.id == server_id);
-    }
-    true
-}
-
-/// Returns `true` when `track` is permitted for playback under the active Personal Only setting.
-pub fn can_play_track_in_mode(
-    track: &Track,
-    personal_only_mode: bool,
-    is_downloaded: bool,
-) -> bool {
-    if is_malformed_local_or_smb_id(&track.id) {
-        return false;
-    }
-    !personal_only_mode || is_personal_track_id(&track.id) || is_downloaded
-}
+pub(super) use sonata_runtime::connect::{can_play_track_in_mode, filter_transfer_tracks};
+pub(super) use sonata_runtime::media::ExportFingerprint;
+#[cfg(test)]
+use sonata_runtime::player::track_source_tag;
 
 /// Separated playlist destinations for the Add-to-Playlist modal.
 #[cfg(test)]
 #[derive(Debug, Clone, Default)]
-pub struct PlaylistAddTargets {
-    pub personal: Vec<PersonalPlaylist>,
-    pub ytm: Vec<Playlist>,
+pub(super) struct PlaylistAddTargets {
+    pub(super) personal: Vec<PersonalPlaylist>,
+    pub(super) ytm: Vec<Playlist>,
 }
 
 /// Routes personal/local/server tracks strictly to Personal Playlists while allowing YTM tracks
 /// into both Personal Playlists and YouTube Music playlists (when streaming and signed in).
 #[cfg(test)]
-pub fn resolve_playlist_add_targets(
+pub(super) fn resolve_playlist_add_targets(
     track: &Track,
     personal_playlists: &[PersonalPlaylist],
     ytm_playlists: &[Playlist],
@@ -713,7 +738,7 @@ pub fn resolve_playlist_add_targets(
 }
 
 /// Formats a localized compact health indicator string from a [`ServerHealthReport`].
-pub fn format_server_health_badge_for(
+pub(super) fn format_server_health_badge_for(
     report: &ServerHealthReport,
     lang: sonata_runtime::i18n::AppLanguage,
 ) -> String {
@@ -722,12 +747,12 @@ pub fn format_server_health_badge_for(
 
 /// Formats a compact English health indicator string from a [`ServerHealthReport`].
 #[cfg(test)]
-pub fn format_server_health_badge(report: &ServerHealthReport) -> String {
+pub(super) fn format_server_health_badge(report: &ServerHealthReport) -> String {
     format_server_health_badge_for(report, sonata_runtime::i18n::AppLanguage::En)
 }
 
 /// Formats a localized compact download speed string from a [`ServerSpeedTestReport`].
-pub fn format_server_speed_badge_for(
+pub(super) fn format_server_speed_badge_for(
     report: &ServerSpeedTestReport,
     lang: sonata_runtime::i18n::AppLanguage,
 ) -> String {
@@ -742,28 +767,14 @@ pub fn format_server_speed_badge_for(
 
 /// Formats a compact English download speed string from a [`ServerSpeedTestReport`].
 #[cfg(test)]
-pub fn format_server_speed_badge(report: &ServerSpeedTestReport) -> String {
+pub(super) fn format_server_speed_badge(report: &ServerSpeedTestReport) -> String {
     format_server_speed_badge_for(report, sonata_runtime::i18n::AppLanguage::En)
 }
 
-/// Returns a safe HTTPS artwork URL for external metadata sinks (MPRIS, SMTC, `now_playing.json`).
-/// Self-hosted tracks, cleartext `http://` URLs, private hosts, and URLs with auth params are suppressed.
-pub fn sanitize_external_art_fallback(track: &sonata_core::providers::Track) -> Option<String> {
-    if track.is_self_hosted() {
-        return None;
-    }
-    let raw = track.thumbnail_url.as_deref()?.trim();
-    if raw.is_empty()
-        || !sonata_core::motion::is_safe_public_https_url(raw)
-        || sonata_core::redaction::url_has_sensitive_auth(raw)
-    {
-        return None;
-    }
-    Some(raw.to_string())
-}
+pub(super) use sonata_runtime::mpris::sanitize_external_art_fallback;
 
 #[derive(Clone)]
-pub struct BackendHandle {
+pub(crate) struct BackendHandle {
     pub(super) cmd_tx: mpsc::UnboundedSender<BackendCmd>,
     pub(super) snap_rx: watch::Receiver<Arc<DesktopSnapshot>>,
     pub(super) progress_rx: watch::Receiver<(f64, f64)>,
@@ -772,27 +783,27 @@ pub struct BackendHandle {
 }
 
 impl BackendHandle {
-    pub fn extensions(&self) -> Arc<sonata_core::extensions::ExtensionManager> {
+    pub(crate) fn extensions(&self) -> Arc<sonata_core::extensions::ExtensionManager> {
         self.extensions.clone()
     }
 
-    pub fn send(&self, cmd: BackendCmd) {
+    pub(crate) fn send(&self, cmd: BackendCmd) {
         let _ = self.cmd_tx.send(cmd);
     }
 
-    pub fn snapshot(&self) -> Arc<DesktopSnapshot> {
+    pub(crate) fn snapshot(&self) -> Arc<DesktopSnapshot> {
         self.snap_rx.borrow().clone()
     }
 
-    pub fn subscribe(&self) -> watch::Receiver<Arc<DesktopSnapshot>> {
+    pub(crate) fn subscribe(&self) -> watch::Receiver<Arc<DesktopSnapshot>> {
         self.snap_rx.clone()
     }
 
-    pub fn subscribe_progress(&self) -> watch::Receiver<(f64, f64)> {
+    pub(crate) fn subscribe_progress(&self) -> watch::Receiver<(f64, f64)> {
         self.progress_rx.clone()
     }
 
-    pub fn shutdown_sync(&self) {
+    pub(crate) fn shutdown_sync(&self) {
         if self.shutdown_completed.load(Ordering::Acquire) {
             return;
         }
@@ -1066,29 +1077,8 @@ pub(super) enum InternalEvent {
     StatusMessage(String),
 }
 
-/// Maps a Sonata track to its canonical short source tag (`LOC`, `SMB`, `JFN`, `SUB`, `DAV`, `JIO`, `SPF`, `YTM`).
-pub fn track_source_tag(track: &Track) -> &'static str {
-    if track.id.starts_with("local:") {
-        "LOC"
-    } else if track.id.starts_with("smb:") {
-        "SMB"
-    } else if track.id.starts_with("jellyfin:") {
-        "JFN"
-    } else if track.id.starts_with("subsonic:") {
-        "SUB"
-    } else if track.id.starts_with("webdav:") {
-        "DAV"
-    } else if track.is_jiosaavn() {
-        "JIO"
-    } else if track.source == ProviderSource::Spotify {
-        "SPF"
-    } else {
-        "YTM"
-    }
-}
-
 /// Returns the canonical Sonata Connect wire name for a [`NormalizationMode`].
-pub fn normalization_mode_wire_name(mode: NormalizationMode) -> &'static str {
+pub(super) fn normalization_mode_wire_name(mode: NormalizationMode) -> &'static str {
     match mode {
         NormalizationMode::Off => "off",
         NormalizationMode::ReplayGainTrack => "replaygain_track",
@@ -1098,7 +1088,7 @@ pub fn normalization_mode_wire_name(mode: NormalizationMode) -> &'static str {
 }
 
 /// Parses a Sonata Connect `SetNormalization` wire string into [`NormalizationMode`].
-pub fn parse_connect_normalization_mode(raw: &str) -> Option<NormalizationMode> {
+pub(super) fn parse_connect_normalization_mode(raw: &str) -> Option<NormalizationMode> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "off" => Some(NormalizationMode::Off),
         "replaygain_track" | "track" => Some(NormalizationMode::ReplayGainTrack),
@@ -1109,7 +1099,7 @@ pub fn parse_connect_normalization_mode(raw: &str) -> Option<NormalizationMode> 
 }
 
 /// Resolves the active equalizer preset label reported in [`ConnectAudioSettings`].
-pub fn resolve_connect_eq_preset_name(config: &AppConfig) -> String {
+pub(super) fn resolve_connect_eq_preset_name(config: &AppConfig) -> String {
     let sanitized = sanitize_eq_bands(config.eq_bands_db);
     let detected = detect_eq_preset(&sanitized);
     if detected != EqPreset::Custom {
@@ -1128,7 +1118,7 @@ pub fn resolve_connect_eq_preset_name(config: &AppConfig) -> String {
 }
 
 /// Collects human-readable active DSP stage names for [`ConnectAudioPipeline`].
-pub fn collect_connect_dsp_stages(
+pub(super) fn collect_connect_dsp_stages(
     config: &AppConfig,
     video_mode: bool,
     playback_speed: f64,
@@ -1169,7 +1159,7 @@ pub fn collect_connect_dsp_stages(
 }
 
 /// Builds [`ConnectAudioSettings`] from current desktop configuration and output devices.
-pub fn build_connect_audio_settings(
+pub(super) fn build_connect_audio_settings(
     config: &AppConfig,
     audio_devices: &[AudioOutputDevice],
 ) -> ConnectAudioSettings {
@@ -1196,7 +1186,7 @@ pub fn build_connect_audio_settings(
 }
 
 /// Builds [`ConnectAudioPipeline`] from live desktop telemetry and DSP configuration.
-pub fn build_connect_audio_pipeline(
+pub(super) fn build_connect_audio_pipeline(
     config: &AppConfig,
     audio_pipeline: &AudioPipelineTelemetry,
     video_mode: bool,
@@ -1310,7 +1300,7 @@ fn assemble_connect_snapshot(
 
 /// Builds a live [`ConnectStateSnapshot`] from an immutable [`DesktopSnapshot`].
 #[cfg(test)]
-pub fn build_connect_state_snapshot(
+pub(super) fn build_connect_state_snapshot(
     device_id: &str,
     snap: &DesktopSnapshot,
 ) -> ConnectStateSnapshot {
@@ -1338,7 +1328,7 @@ pub fn build_connect_state_snapshot(
 
 /// Builds a live [`ConnectStateSnapshot`] from current desktop playback and audio state.
 #[allow(clippy::too_many_arguments)]
-pub fn build_connect_snapshot(
+pub(super) fn build_connect_snapshot(
     device_id: &str,
     device_name: &str,
     playback: &PlaybackState,
@@ -1371,65 +1361,6 @@ pub fn build_connect_snapshot(
         playback_speed,
         skip_silence,
     )
-}
-
-/// Filters a Connect `TransferQueue` track list for safety, configured roots, and Personal Only Mode.
-pub fn filter_transfer_tracks(
-    tracks: Vec<Track>,
-    start_index: usize,
-    personal_only_mode: bool,
-    downloaded_track_ids: &HashSet<String>,
-    local_roots: &[PathBuf],
-    server_profiles: &[ServerProfile],
-) -> Option<(Vec<Track>, usize)> {
-    if tracks.is_empty() {
-        return None;
-    }
-    let has_local = tracks.iter().any(|t| t.id.starts_with("local:"));
-    let canon_roots: Vec<PathBuf> = if has_local && !personal_only_mode {
-        local_roots
-            .iter()
-            .filter_map(|root| std::fs::canonicalize(root).ok())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let target_id = tracks.get(start_index).map(|t| t.id.clone());
-    let filtered: Vec<Track> = tracks
-        .into_iter()
-        .filter(|t| {
-            is_safe_transfer_track_id_with_canon_roots(
-                &t.id,
-                personal_only_mode,
-                &canon_roots,
-                server_profiles,
-            ) && can_play_track_in_mode(t, personal_only_mode, downloaded_track_ids.contains(&t.id))
-        })
-        .collect();
-    if filtered.is_empty() {
-        return None;
-    }
-    let mapped_idx = target_id
-        .and_then(|id| filtered.iter().position(|t| t.id == id))
-        .unwrap_or(0);
-    Some((filtered, mapped_idx))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ExportFingerprint {
-    pub(super) track_id: String,
-    pub(super) status: String,
-    pub(super) lyric: Option<String>,
-    pub(super) lyric_index: Option<usize>,
-    pub(super) lyric_word_index: Option<usize>,
-    pub(super) lyrics_state: String,
-    pub(super) has_translation: bool,
-    pub(super) has_romanization: bool,
-    pub(super) art_path: Option<String>,
-    pub(super) motion_art_path: Option<String>,
-    pub(super) pos_secs: u64,
-    pub(super) dur_secs: u64,
-    pub(super) audio: Option<NowPlayingAudioTelemetry>,
 }
 
 #[cfg(test)]
@@ -1747,133 +1678,12 @@ mod tests {
     }
 
     fn sample_desktop_snapshot() -> DesktopSnapshot {
-        let cfg = AppConfig::default();
         DesktopSnapshot {
-            snapshot_revision: 0,
-            revisions: SnapshotRevisions::default(),
-            config: cfg,
-            active_nav: NavTarget::Home,
-            status_line: String::new(),
-            available_browsers: Vec::new(),
-            signed_in_browser: None,
-            user_profile: None,
-            user_avatar_path: None,
-            signing_in: false,
-            sign_in_error: None,
-            ytm_playlists: Vec::new(),
-            library_albums: Vec::new(),
-            library_artists: Vec::new(),
-            library_extras_loading: false,
-            home_chips: Vec::new(),
-            active_home_chip: None,
-            home_shelves: Vec::new(),
-            home_loading: false,
-            home_error: None,
-            explore_shelves: Vec::new(),
-            mood_tiles: Vec::new(),
-            explore_loading: false,
-            mood_page_title: String::new(),
-            mood_page_shelves: Vec::new(),
-            mood_page_loading: false,
-            shelf_detail: None,
-            radio_shelves: Vec::new(),
-            radio_loading: false,
-            history_tracks: Vec::new(),
-            history_loading: false,
-            last_played_tracks: Vec::new(),
-            recent_searches: Vec::new(),
-            search_suggestions: Vec::new(),
-            search_query: String::new(),
-            search_results: Vec::new(),
-            search_rich: RichSearchResult::default(),
-            search_loading: false,
-            playlist_id: None,
-            playlist_heading: String::new(),
-            playlist_subtitle: String::new(),
-            playlist_cover_url: None,
-            playlist_editable: false,
-            playlist_tracks: Vec::new(),
-            playlist_loading: false,
-            album_detail: None,
-            album_loading: false,
-            album_error: None,
-            artist_page: None,
-            artist_banner_url: None,
-            artist_loading: false,
-            artist_error: None,
-            liked_track_ids: HashSet::new(),
-            queue: Vec::new(),
-            current_index: None,
-            paused: true,
-            muted: false,
-            position_secs: 0.0,
-            duration_secs: 0.0,
-            volume: 80,
-            shuffle: false,
-            repeat: RepeatMode::Off,
-            autoplay: true,
-            stream_badge: String::new(),
-            upgrading_quality: false,
-            loading_track: false,
-            playback_speed: 1.0,
-            skip_silence: false,
-            bit_transparent_dsp: true,
-            audio_devices: Vec::new(),
-            audio_pipeline: AudioPipelineTelemetry::default(),
-            sleep_timer_remaining_secs: None,
-            video_mode: false,
-            video_loading: false,
-            music_video_candidate: None,
-            available_video_qualities: Vec::new(),
-            lyrics: LyricsState::Idle,
-            lyrics_offset_ms: 0,
-            translated_lyrics: None,
-            romanized_lyrics: None,
-            art_path: None,
-            motion_cover_path: None,
-            ambient_rgb: (0, 0, 0),
-            spotify_notice: None,
-            update_info: None,
-            checking_updates: false,
-            downloaded_tracks: Vec::new(),
-            downloaded_collections: Vec::new(),
-            synced_collection_ids: HashSet::new(),
-            downloaded_track_ids: HashSet::new(),
-            downloading_track_ids: HashSet::new(),
-            downloads_total_bytes: 0,
             discord_status: DiscordRpcStatus::Disabled,
-            server_profiles: Vec::new(),
-            server_statuses: HashMap::new(),
-            server_health: HashMap::new(),
-            server_speed_tests: HashMap::new(),
-            server_speed_testing: HashSet::new(),
-            active_server_id: None,
-            server_libraries: Vec::new(),
-            server_artists: Vec::new(),
-            server_albums: Vec::new(),
-            server_playlists: Vec::new(),
-            server_tracks: Vec::new(),
-            server_current_folder: None,
-            server_loading: false,
-            server_test_result: None,
-            local_scan: LocalScanResult::default(),
-            local_scanning: false,
-            personal_playlists: Vec::new(),
-            scrobble_status: ScrobbleUiStatus::default(),
-            stats_window: StatsWindow::Week,
-            stats_summary: StatsSummary::default(),
-            stats_loading: false,
             connect_running: true,
             connect_http_port: Some(45390),
             connect_pin: Some("123456".to_string()),
-            connect_paired_devices: Vec::new(),
-            connect_pending_pair: None,
-            connect_error: None,
-            automix_models_ready: false,
-            automix_models_downloading: false,
-            automix_models_total_bytes: 0,
-            automix_models_error: None,
-            mixing_state: None,
+            ..DesktopSnapshot::test_sample()
         }
     }
 

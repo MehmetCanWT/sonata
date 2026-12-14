@@ -2,11 +2,17 @@
  * Clean-room Liquid Glass floating 3-dot track options menu for Sonata Android.
  *
  * Designed without a black dimming overlay so the underlying artwork, shelves,
- * or song rows refract cleanly through the menu card via [Modifier.liquidGlass].
+ * or song rows refract cleanly through the menu card via [Modifier.liquidGlass],
+ * with theme-tailored geometry and contrast across Basic, Crimson Reliquary,
+ * and Material 3 Expressive in both light and dark modes.
  */
 package dev.sonata.android.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -15,7 +21,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,6 +31,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -57,25 +66,35 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
 import dev.sonata.android.LocalAppBackdrop
 import dev.sonata.android.LocalLiquidGlassEnabled
 import dev.sonata.android.LocalReduceDynamicBlur
 import dev.sonata.android.backdrop.Backdrop
 import dev.sonata.android.data.ActiveDownload
+import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.isGlassSupported
 import dev.sonata.android.liquidGlass
+import dev.sonata.android.ui.ROW_ART_PX
 import dev.sonata.android.ui.SonataIcons
+import dev.sonata.android.ui.artworkAt
+import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.theme.SonataRadioWavesIcon
 import dev.sonata.android.ui.theme.sonataSpecularRim
@@ -83,7 +102,96 @@ import uniffi.sonata_android.AndroidTrack
 import kotlin.math.roundToInt
 
 internal val TrackMenuDivider: Color
-    @Composable get() = LocalLunariaColors.current.cardStroke
+    @Composable get() {
+        val tokens = LocalLunariaColors.current
+        return when (tokens.designTheme) {
+            DesignTheme.MATERIAL_3 -> MaterialTheme.colorScheme.outlineVariant.copy(
+                alpha = if (tokens.isDark) 0.45f else 0.55f,
+            )
+            DesignTheme.CRIMSON_RELIQUARY -> tokens.cardStroke.copy(
+                alpha = if (tokens.isDark) 0.72f else 0.80f,
+            )
+            DesignTheme.BASIC -> tokens.cardStroke.copy(
+                alpha = if (tokens.isDark) 0.65f else 0.85f,
+            )
+        }
+    }
+
+internal fun menuCardShape(designTheme: DesignTheme): RoundedCornerShape = when (designTheme) {
+    DesignTheme.BASIC -> RoundedCornerShape(24.dp)
+    DesignTheme.CRIMSON_RELIQUARY -> RoundedCornerShape(20.dp)
+    DesignTheme.MATERIAL_3 -> RoundedCornerShape(28.dp)
+}
+
+internal fun menuPreviewShape(designTheme: DesignTheme): RoundedCornerShape = when (designTheme) {
+    DesignTheme.BASIC -> RoundedCornerShape(20.dp)
+    DesignTheme.CRIMSON_RELIQUARY -> RoundedCornerShape(16.dp)
+    DesignTheme.MATERIAL_3 -> RoundedCornerShape(24.dp)
+}
+
+internal fun menuQuickTileShape(designTheme: DesignTheme): RoundedCornerShape = when (designTheme) {
+    DesignTheme.BASIC -> RoundedCornerShape(14.dp)
+    DesignTheme.CRIMSON_RELIQUARY -> RoundedCornerShape(12.dp)
+    DesignTheme.MATERIAL_3 -> RoundedCornerShape(16.dp)
+}
+
+internal fun menuRowShape(designTheme: DesignTheme): RoundedCornerShape = when (designTheme) {
+    DesignTheme.BASIC -> RoundedCornerShape(12.dp)
+    DesignTheme.CRIMSON_RELIQUARY -> RoundedCornerShape(10.dp)
+    DesignTheme.MATERIAL_3 -> RoundedCornerShape(14.dp)
+}
+
+@Composable
+internal fun Modifier.sonataMenuSurface(
+    shape: RoundedCornerShape,
+    elevation: Dp = 24.dp,
+): Modifier {
+    val tokens = LocalLunariaColors.current
+    val scheme = MaterialTheme.colorScheme
+    val glassOn = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
+    val withShadow = this.shadow(
+        elevation = elevation,
+        shape = shape,
+        clip = false,
+        ambientColor = tokens.glassShadowColor,
+        spotColor = tokens.glassShadowColor,
+    )
+    if (glassOn) {
+        return withShadow
+            .liquidGlass(shape = shape, surfaceTint = tokens.glassTint)
+            .sonataSpecularRim(
+                shape = shape,
+                strokeWidth = 0.8.dp,
+                accentGlow = tokens.isCrimsonReliquary && tokens.isDark,
+            )
+    }
+    val surfaceBg = when (tokens.designTheme) {
+        DesignTheme.MATERIAL_3 -> scheme.surfaceContainerHigh.copy(alpha = 0.97f)
+        DesignTheme.CRIMSON_RELIQUARY -> tokens.eclipseSurface.copy(alpha = if (tokens.isDark) 0.96f else 0.97f)
+        DesignTheme.BASIC -> tokens.eclipseSurface.copy(alpha = if (tokens.isDark) 0.95f else 0.98f)
+    }
+    val borderColor = when (tokens.designTheme) {
+        DesignTheme.MATERIAL_3 -> scheme.outlineVariant.copy(alpha = if (tokens.isDark) 0.50f else 0.65f)
+        DesignTheme.CRIMSON_RELIQUARY -> tokens.petalLavender.copy(alpha = if (tokens.isDark) 0.34f else 0.24f)
+        DesignTheme.BASIC -> tokens.cardStroke.copy(alpha = if (tokens.isDark) 0.90f else 1f)
+    }
+    return withShadow
+        .clip(shape)
+        .background(surfaceBg, shape)
+        .border(0.85.dp, borderColor, shape)
+}
+
+@Composable
+internal fun TrackMenuSectionDivider(
+    modifier: Modifier = Modifier,
+    horizontalInset: Dp = 14.dp,
+) {
+    HorizontalDivider(
+        color = TrackMenuDivider,
+        thickness = 0.5.dp,
+        modifier = modifier.padding(horizontal = horizontalInset, vertical = 4.dp),
+    )
+}
 
 /**
  * Compact Liquid Glass floating context menu for any track row (3-dot menu).
@@ -94,7 +202,7 @@ internal val TrackMenuDivider: Color
 fun TrackOptionsMenu(
     track: AndroidTrack?,
     isLiked: Boolean = false,
-    isDisliked: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") isDisliked: Boolean = false,
     isDownloaded: Boolean = false,
     activeDownload: ActiveDownload? = null,
     backdrop: Backdrop? = null,
@@ -102,7 +210,7 @@ fun TrackOptionsMenu(
     alignment: Alignment = Alignment.CenterEnd,
     onDismiss: () -> Unit,
     onToggleLike: (AndroidTrack) -> Unit = {},
-    onToggleDislike: (AndroidTrack) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onToggleDislike: (AndroidTrack) -> Unit = {},
     onShareInApp: (AndroidTrack) -> Unit = {},
     onAddToPlaylist: (AndroidTrack) -> Unit = {},
     onRemoveFromPlaylist: ((AndroidTrack) -> Unit)? = null,
@@ -116,15 +224,23 @@ fun TrackOptionsMenu(
     onSongInfo: (AndroidTrack) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    if (track != null) {
+        BackHandler(onBack = onDismiss)
+    }
+
     AnimatedVisibility(
         visible = track != null,
         enter = fadeIn() + scaleIn(
-            initialScale = 0.92f,
-            transformOrigin = if (anchorBounds != null) TransformOrigin(0.5f, 0.25f) else TransformOrigin(0.85f, 0.5f),
+            initialScale = 0.93f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+            transformOrigin = if (anchorBounds != null) TransformOrigin(0.85f, 0.20f) else TransformOrigin(0.85f, 0.5f),
         ),
         exit = fadeOut() + scaleOut(
-            targetScale = 0.92f,
-            transformOrigin = if (anchorBounds != null) TransformOrigin(0.5f, 0.25f) else TransformOrigin(0.85f, 0.5f),
+            targetScale = 0.93f,
+            transformOrigin = if (anchorBounds != null) TransformOrigin(0.85f, 0.20f) else TransformOrigin(0.85f, 0.5f),
         ),
         modifier = modifier.fillMaxSize(),
     ) {
@@ -132,9 +248,10 @@ fun TrackOptionsMenu(
         val targetBackdrop = backdrop ?: LocalAppBackdrop.current
         val outsideInteraction = remember { MutableInteractionSource() }
         val density = LocalDensity.current
+        val menuWidth = 264.dp
         var containerOrigin by remember { mutableStateOf(Offset.Zero) }
         var menuHeightPx by remember(currentTrack.id) {
-            mutableIntStateOf(with(density) { 420.dp.roundToPx() })
+            mutableIntStateOf(with(density) { 460.dp.roundToPx() })
         }
 
         BoxWithConstraints(
@@ -162,7 +279,7 @@ fun TrackOptionsMenu(
             val anchoredOffsetModifier = if (anchorBounds != null) {
                 val maxWidthPx = constraints.maxWidth
                 val maxHeightPx = constraints.maxHeight
-                val menuWidthPx = with(density) { 256.dp.roundToPx() }
+                val menuWidthPx = with(density) { menuWidth.roundToPx() }
                 val edgePadPx = with(density) { 14.dp.roundToPx() }
                 val topInsetPx = WindowInsets.statusBars.getTop(density) + edgePadPx
                 val bottomInsetPx = WindowInsets.navigationBars.getBottom(density) + with(density) { 16.dp.roundToPx() }
@@ -187,34 +304,16 @@ fun TrackOptionsMenu(
 
             CompositionLocalProvider(LocalAppBackdrop provides targetBackdrop) {
                 val themeTokens = LocalLunariaColors.current
-                val menuShape = remember {
-                    RoundedCornerShape(26.dp)
+                val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
+                val menuShape = remember(themeTokens.designTheme) {
+                    menuCardShape(themeTokens.designTheme)
                 }
-                val glassOn = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
-                val baseModifier = anchoredOffsetModifier
-                    .width(256.dp)
-                    .onSizeChanged { menuHeightPx = it.height }
-                    .shadow(
-                        elevation = 24.dp,
-                        shape = menuShape,
-                        clip = false,
-                        ambientColor = themeTokens.glassShadowColor,
-                        spotColor = themeTokens.glassShadowColor,
-                    )
-                val cardModifier = if (glassOn) {
-                    baseModifier
-                        .liquidGlass(shape = menuShape, surfaceTint = themeTokens.glassTint)
-                        .sonataSpecularRim(shape = menuShape, strokeWidth = 0.75.dp)
-                } else {
-                    baseModifier
-                        .clip(menuShape)
-                        .background(themeTokens.eclipseSurface.copy(alpha = 0.90f), menuShape)
-                        .border(0.75.dp, themeTokens.cardStroke, menuShape)
-                }
-
                 val cardInteraction = remember { MutableInteractionSource() }
                 Column(
-                    modifier = cardModifier
+                    modifier = anchoredOffsetModifier
+                        .width(menuWidth)
+                        .onSizeChanged { menuHeightPx = it.height }
+                        .sonataMenuSurface(shape = menuShape, elevation = 24.dp)
                         .clickable(
                             interactionSource = cardInteraction,
                             indication = null,
@@ -223,30 +322,90 @@ fun TrackOptionsMenu(
                         .verticalScroll(rememberScrollState())
                         .padding(vertical = 8.dp),
                 ) {
-                    // Top 3 quick actions: Like, Dislike, Share (in-app)
+                    // Compact track identity header
+                    val thumbUrl = remember(currentTrack.thumbnailUrl) {
+                        currentTrack.thumbnailUrl.artworkAt(ROW_ART_PX)
+                    }
+                    val thumbRequest = rememberArtworkRequest(thumbUrl, ROW_ART_PX, ROW_ART_PX)
+                    val artShape = remember(themeTokens.designTheme) {
+                        RoundedCornerShape(if (themeTokens.isMaterial3) 10.dp else 8.dp)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(artShape)
+                                .background(themeTokens.eclipseCard)
+                                .border(0.5.dp, themeTokens.cardStroke, artShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (thumbRequest != null) {
+                                AsyncImage(
+                                    model = thumbRequest,
+                                    contentDescription = currentTrack.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = SonataIcons.MusicNote,
+                                    contentDescription = null,
+                                    tint = themeTokens.onSurfaceSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = currentTrack.title,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = themeTokens.onSurfacePrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val subtitleText = currentTrack.artist.ifBlank { currentTrack.album.orEmpty() }
+                            if (subtitleText.isNotBlank()) {
+                                Text(
+                                    text = subtitleText,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                    color = themeTokens.onSurfaceSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    TrackMenuSectionDivider(horizontalInset = 12.dp)
+
+                    // Top quick actions: Like & Share
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
+                        val likeTint = when {
+                            !isLiked -> themeTokens.onSurfacePrimary
+                            themeTokens.isMaterial3 -> MaterialTheme.colorScheme.onSecondaryContainer
+                            else -> themeTokens.petalLavender
+                        }
                         TrackQuickTile(
                             icon = if (isLiked) SonataIcons.StarFilled else SonataIcons.Star,
                             label = if (isLiked) strings.saved else strings.like,
-                            tint = if (isLiked) themeTokens.petalLavender else themeTokens.onSurfacePrimary,
+                            tint = likeTint,
+                            active = isLiked,
                             onClick = {
                                 onToggleLike(currentTrack)
-                                onDismiss()
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        TrackQuickTile(
-                            icon = TrackDislikeIcon,
-                            label = if (isDisliked) strings.undislike else strings.dislike,
-                            tint = if (isDisliked) themeTokens.petalLavender else themeTokens.onSurfacePrimary,
-                            onClick = {
-                                onToggleDislike(currentTrack)
                                 onDismiss()
                             },
                             modifier = Modifier.weight(1f),
@@ -263,13 +422,8 @@ fun TrackOptionsMenu(
                         )
                     }
 
-                    HorizontalDivider(
-                        color = TrackMenuDivider,
-                        thickness = 0.5.dp,
-                        modifier = Modifier.padding(vertical = 4.dp),
-                    )
+                    TrackMenuSectionDivider()
 
-                    val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
                     TrackMenuRow(
                         icon = TrackPlaylistAddIcon,
                         title = strings.addToPlaylist,
@@ -282,6 +436,7 @@ fun TrackOptionsMenu(
                         TrackMenuRow(
                             icon = TrackTrashIcon,
                             title = strings.removeFromPlaylist,
+                            isDestructive = true,
                             onClick = {
                                 onRemoveFromPlaylist(currentTrack)
                                 onDismiss()
@@ -289,11 +444,7 @@ fun TrackOptionsMenu(
                         )
                     }
 
-                    HorizontalDivider(
-                        color = TrackMenuDivider,
-                        thickness = 0.5.dp,
-                        modifier = Modifier.padding(vertical = 4.dp),
-                    )
+                    TrackMenuSectionDivider()
 
                     TrackMenuRow(
                         icon = SonataRadioWavesIcon,
@@ -335,6 +486,7 @@ fun TrackOptionsMenu(
                             TrackMenuRow(
                                 icon = TrackTrashIcon,
                                 title = strings.removeDownload,
+                                isDestructive = true,
                                 onClick = {
                                     onRemoveFromCache(currentTrack)
                                     onDismiss()
@@ -353,11 +505,7 @@ fun TrackOptionsMenu(
                         }
                     }
 
-                    HorizontalDivider(
-                        color = TrackMenuDivider,
-                        thickness = 0.5.dp,
-                        modifier = Modifier.padding(vertical = 4.dp),
-                    )
+                    TrackMenuSectionDivider()
 
                     TrackMenuRow(
                         icon = SonataIcons.MusicNote,
@@ -380,11 +528,7 @@ fun TrackOptionsMenu(
                         )
                     }
 
-                    HorizontalDivider(
-                        color = TrackMenuDivider,
-                        thickness = 0.5.dp,
-                        modifier = Modifier.padding(vertical = 4.dp),
-                    )
+                    TrackMenuSectionDivider()
 
                     TrackMenuRow(
                         icon = TrackInfoIcon,
@@ -407,15 +551,69 @@ internal fun TrackQuickTile(
     tint: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    active: Boolean = false,
+    backgroundColor: Color = Color.Transparent,
+    verticalPadding: Dp = 10.dp,
+    horizontalPadding: Dp = 8.dp,
 ) {
     val themeTokens = LocalLunariaColors.current
+    val scheme = MaterialTheme.colorScheme
+    val haptics = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.95f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "quickTileScale",
+    )
+    val tileShape = remember(themeTokens.designTheme) {
+        menuQuickTileShape(themeTokens.designTheme)
+    }
+    val resolvedBg = when {
+        active -> when (themeTokens.designTheme) {
+            DesignTheme.MATERIAL_3 -> scheme.secondaryContainer
+            DesignTheme.CRIMSON_RELIQUARY -> themeTokens.petalLavender.copy(alpha = if (themeTokens.isDark) 0.22f else 0.14f)
+            DesignTheme.BASIC -> themeTokens.onSurfacePrimary.copy(alpha = if (themeTokens.isDark) 0.14f else 0.10f)
+        }
+        backgroundColor != Color.Transparent -> backgroundColor
+        themeTokens.isMaterial3 -> scheme.surfaceContainerHighest.copy(alpha = if (themeTokens.isDark) 0.56f else 0.72f)
+        else -> themeTokens.onSurfacePrimary.copy(alpha = if (themeTokens.isDark) 0.06f else 0.045f)
+    }
+    val resolvedBorder = when {
+        active -> when (themeTokens.designTheme) {
+            DesignTheme.MATERIAL_3 -> scheme.primary.copy(alpha = 0.28f)
+            DesignTheme.CRIMSON_RELIQUARY -> themeTokens.petalLavender.copy(alpha = 0.45f)
+            DesignTheme.BASIC -> themeTokens.onSurfacePrimary.copy(alpha = if (themeTokens.isDark) 0.26f else 0.20f)
+        }
+        themeTokens.isMaterial3 -> scheme.outlineVariant.copy(alpha = 0.28f)
+        else -> themeTokens.cardStroke.copy(alpha = if (themeTokens.isDark) 0.48f else 0.70f)
+    }
+    val labelColor = when {
+        active && themeTokens.isMaterial3 -> scheme.onSecondaryContainer
+        active && themeTokens.isCrimsonReliquary -> themeTokens.onSurfacePrimary
+        else -> themeTokens.onSurfacePrimary.copy(alpha = 0.92f)
+    }
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 8.dp, horizontal = 4.dp),
+            .heightIn(min = 58.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(tileShape)
+            .background(resolvedBg, tileShape)
+            .border(0.75.dp, resolvedBorder, tileShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(),
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+            )
+            .padding(vertical = verticalPadding, horizontal = horizontalPadding),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
     ) {
         Icon(
             imageVector = icon,
@@ -426,10 +624,10 @@ internal fun TrackQuickTile(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
+                fontSize = 11.5.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
             ),
-            color = themeTokens.onSurfacePrimary.copy(alpha = 0.90f),
+            color = labelColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -442,23 +640,46 @@ internal fun TrackMenuRow(
     title: String,
     subtitle: String? = null,
     tint: Color = LocalLunariaColors.current.onSurfacePrimary,
+    isDestructive: Boolean = false,
     onClick: () -> Unit,
+    cornerRadius: Dp = 0.dp,
+    horizontalPadding: Dp = 12.dp,
+    verticalPadding: Dp = 10.dp,
 ) {
     val themeTokens = LocalLunariaColors.current
+    val haptics = LocalHapticFeedback.current
+    val effectiveDestructive = isDestructive || tint == themeTokens.destructive
+    val iconTint = if (effectiveDestructive) themeTokens.destructive else tint
+    val titleColor = if (effectiveDestructive) themeTokens.destructive else themeTokens.onSurfacePrimary
+    val rowShape = remember(cornerRadius, themeTokens.designTheme) {
+        if (cornerRadius > 0.dp) RoundedCornerShape(cornerRadius) else menuRowShape(themeTokens.designTheme)
+    }
+    val outerHorizontalMargin = if (cornerRadius > 0.dp) 0.dp else 6.dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = outerHorizontalMargin)
+            .heightIn(min = 48.dp)
+            .clip(rowShape)
+            .clickable {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(19.dp),
-        )
-        Spacer(Modifier.width(12.dp))
+        Box(
+            modifier = Modifier.size(22.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(19.5.dp),
+            )
+        }
+        Spacer(Modifier.width(13.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
@@ -466,7 +687,7 @@ internal fun TrackMenuRow(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                 ),
-                color = themeTokens.onSurfacePrimary,
+                color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -474,7 +695,11 @@ internal fun TrackMenuRow(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                    color = themeTokens.onSurfaceSecondary,
+                    color = if (effectiveDestructive) {
+                        themeTokens.destructive.copy(alpha = 0.78f)
+                    } else {
+                        themeTokens.onSurfaceSecondary
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

@@ -43,6 +43,12 @@ const val BYTES_PER_GB: Long = 1024L * 1024L * 1024L
 const val DEFAULT_STORAGE_LIMIT_GB: Int = 2
 const val MIN_STORAGE_LIMIT_GB: Int = 1
 const val MAX_STORAGE_LIMIT_GB: Int = 20
+const val DEFAULT_SMART_SYNC_INTERVAL_HOURS: Int = 6
+val SMART_SYNC_INTERVAL_OPTIONS_HOURS: List<Int> = listOf(1, 3, 6, 12, 24)
+
+fun sanitizeSmartSyncIntervalHours(hours: Int): Int =
+    SMART_SYNC_INTERVAL_OPTIONS_HOURS.minByOrNull { kotlin.math.abs(it - hours) }
+        ?: DEFAULT_SMART_SYNC_INTERVAL_HOURS
 
 data class SmartSyncConfig(
     val enabled: Boolean,
@@ -649,10 +655,12 @@ object SmartOfflineSyncCoordinator {
  */
 object SmartOfflineSyncScheduler {
     const val JOB_ID: Int = 0x50A7A32
-    private const val SYNC_INTERVAL_MS: Long = 6L * 60L * 60L * 1000L
-    private const val SYNC_FLEX_MS: Long = 60L * 60L * 1000L
     private const val SONATA_PREFS_NAME = "sonata_prefs"
     private const val KEY_SCHEDULED_WIFI_ONLY = "smart_sync_scheduled_wifi_only"
+    private const val KEY_SCHEDULED_INTERVAL_HOURS = "smart_sync_scheduled_interval_hours"
+
+    fun intervalMsForHours(hours: Int): Long =
+        sanitizeSmartSyncIntervalHours(hours).toLong() * 60L * 60L * 1000L
 
     fun syncSchedule(context: Context, settings: SonataSettingsState) {
         val appContext = context.applicationContext
@@ -663,14 +671,19 @@ object SmartOfflineSyncScheduler {
             (!settings.smartSyncPinnedPlaylists && !settings.smartSyncLikedSongs)
         ) {
             scheduler.cancel(JOB_ID)
-            prefs.edit().remove(KEY_SCHEDULED_WIFI_ONLY).apply()
+            prefs.edit()
+                .remove(KEY_SCHEDULED_WIFI_ONLY)
+                .remove(KEY_SCHEDULED_INTERVAL_HOURS)
+                .apply()
             return
         }
 
+        val intervalHours = sanitizeSmartSyncIntervalHours(settings.smartSyncIntervalHours)
         val existing = scheduler.getPendingJob(JOB_ID)
         if (existing != null &&
             prefs.contains(KEY_SCHEDULED_WIFI_ONLY) &&
-            prefs.getBoolean(KEY_SCHEDULED_WIFI_ONLY, settings.smartSyncWifiOnly) == settings.smartSyncWifiOnly
+            prefs.getBoolean(KEY_SCHEDULED_WIFI_ONLY, settings.smartSyncWifiOnly) == settings.smartSyncWifiOnly &&
+            prefs.getInt(KEY_SCHEDULED_INTERVAL_HOURS, -1) == intervalHours
         ) {
             return
         }
@@ -680,15 +693,20 @@ object SmartOfflineSyncScheduler {
         } else {
             JobInfo.NETWORK_TYPE_ANY
         }
+        val intervalMs = intervalMsForHours(intervalHours)
+        val flexMs = (intervalMs / 4L).coerceAtLeast(15L * 60L * 1000L)
         val component = ComponentName(appContext, SmartOfflineSyncJobService::class.java)
         val jobInfo = JobInfo.Builder(JOB_ID, component)
-            .setPeriodic(SYNC_INTERVAL_MS, SYNC_FLEX_MS)
+            .setPeriodic(intervalMs, flexMs)
             .setRequiredNetworkType(networkType)
             .setRequiresStorageNotLow(true)
             .setPersisted(false)
             .build()
         if (scheduler.schedule(jobInfo) == JobScheduler.RESULT_SUCCESS) {
-            prefs.edit().putBoolean(KEY_SCHEDULED_WIFI_ONLY, settings.smartSyncWifiOnly).apply()
+            prefs.edit()
+                .putBoolean(KEY_SCHEDULED_WIFI_ONLY, settings.smartSyncWifiOnly)
+                .putInt(KEY_SCHEDULED_INTERVAL_HOURS, intervalHours)
+                .apply()
         }
     }
 }

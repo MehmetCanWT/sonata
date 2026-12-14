@@ -54,7 +54,6 @@ const val WEAR_SYNC_MAX_ATTEMPTS = 5
 const val WEAR_SYNC_DATA_LAYER_OFFER_PATH = "/sonata/wear_sync/offer"
 const val WEAR_SYNC_DATA_LAYER_CLAIM_PATH = "/sonata/wear_sync/claim"
 const val WEAR_SYNC_DATA_LAYER_RESPONSE_PATH = "/sonata/wear_sync/claim_response"
-const val WEAR_SYNC_DATA_LAYER_STATE_PATH = "/sonata/wear_sync/state"
 
 enum class WearSyncError {
     INVALID_PIN,
@@ -421,12 +420,6 @@ class WearSessionSyncServer(
                 delay(1_000L)
             }
         }
-    }
-
-    fun getActiveBeaconForTesting(): WearSyncSenderBeacon? {
-        val current = _state.value
-        if (current.status != WearSyncServerStatus.WAITING || current.port <= 0) return null
-        return null
     }
 
     fun stop() {
@@ -959,33 +952,5 @@ class WearSessionSyncClient(
             peerHostAddress = peerHostAddress,
         )
         return Result.success(claimResult)
-    }
-}
-
-/**
- * Flavor-safe helper bridging Wear OS session metadata over GMS `DataClient`/`MessageClient`
- * when [SonataPlatformBridge.isWearDataLayerSupported] is `true`, and safely no-oping in FOSS.
- */
-object WearDataLayerSyncBridge {
-    suspend fun publishWatchStateSnapshot(
-        bridge: SonataPlatformBridge,
-        deviceName: String,
-        trackTitle: String,
-        trackArtist: String,
-        isPlaying: Boolean,
-    ): Result<Unit> {
-        if (!bridge.isWearDataLayerSupported) {
-            return Result.success(Unit)
-        }
-        return bridge.putWearDataItem(
-            path = WEAR_SYNC_DATA_LAYER_STATE_PATH,
-            dataMap = mapOf(
-                "device_name" to deviceName,
-                "track_title" to trackTitle,
-                "track_artist" to trackArtist,
-                "is_playing" to isPlaying.toString(),
-                "updated_at_ms" to System.currentTimeMillis().toString(),
-            ),
-        )
     }
 }

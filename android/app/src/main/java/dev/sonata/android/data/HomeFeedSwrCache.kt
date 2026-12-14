@@ -19,6 +19,7 @@ import java.io.File
 import java.io.FileOutputStream
 
 internal data class HomeSwrSnapshot(
+    val providerKey: String = "ytm",
     val signedIn: Boolean,
     val langCode: String,
     val savedAtMs: Long,
@@ -29,29 +30,45 @@ internal data class HomeSwrSnapshot(
 )
 
 internal object HomeFeedSwrCache {
-    private const val HOME_CACHE_FILE = "sonata_home_swr.json"
+    private const val HOME_CACHE_FILE_PREFIX = "sonata_home_swr"
     private const val ARTIST_CACHE_FILE = "sonata_artists_swr.json"
     private const val MAX_AGE_HOME_MS = 24L * 60L * 60L * 1000L
-    private const val MAX_ARTIST_DISK_ENTRIES = 20
+    private const val MAX_ARTIST_DISK_ENTRIES = 24
     private val fileLock = Any()
+
+    private fun normalizeProviderKey(providerKey: String): String =
+        when (providerKey.trim().lowercase()) {
+            "tidal" -> "tidal"
+            "qobuz" -> "qobuz"
+            "deezer" -> "deezer"
+            else -> "ytm"
+        }
+
+    private fun homeCacheFile(dir: File, providerKey: String): File =
+        File(dir, "${HOME_CACHE_FILE_PREFIX}_${normalizeProviderKey(providerKey)}.json")
 
     fun loadHomeExploreSwr(
         cacheDir: File?,
         signedIn: Boolean,
         langCode: String,
+        providerKey: String = "ytm",
     ): HomeSwrSnapshot? {
         val dir = cacheDir ?: return null
-        val file = File(dir, HOME_CACHE_FILE)
+        val normProvider = normalizeProviderKey(providerKey)
+        val file = homeCacheFile(dir, normProvider)
         if (!file.exists()) return null
         val raw = synchronized(fileLock) {
             runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
         } ?: return null
         return runCatching {
             val obj = JSONObject(raw)
+            val cachedProvider = normalizeProviderKey(obj.optString("providerKey", "ytm"))
             val cachedSignedIn = obj.optBoolean("signedIn", false)
             val cachedLang = obj.optString("langCode", "")
             val savedAt = obj.optLong("savedAtMs", 0L)
-            if (cachedSignedIn != signedIn || cachedLang != langCode) return@runCatching null
+            if (cachedProvider != normProvider || cachedSignedIn != signedIn || cachedLang != langCode) {
+                return@runCatching null
+            }
             if (savedAt <= 0L || (System.currentTimeMillis() - savedAt) > MAX_AGE_HOME_MS) {
                 return@runCatching null
             }
@@ -61,6 +78,7 @@ internal object HomeFeedSwrCache {
             val chips = decodeMoodChips(obj.optJSONArray("homeMoodChips"))
             if (shelves.isEmpty() && explore.isEmpty()) return@runCatching null
             HomeSwrSnapshot(
+                providerKey = cachedProvider,
                 signedIn = cachedSignedIn,
                 langCode = cachedLang,
                 savedAtMs = savedAt,
@@ -80,11 +98,14 @@ internal object HomeFeedSwrCache {
         exploreShelves: List<AndroidHomeShelf>,
         moodCategories: List<AndroidMoodCategory>,
         homeMoodChips: List<AndroidMoodChip>,
+        providerKey: String = "ytm",
     ) {
         val dir = cacheDir ?: return
         if (shelves.isEmpty() && exploreShelves.isEmpty()) return
+        val normProvider = normalizeProviderKey(providerKey)
         val payload = runCatching {
             JSONObject().apply {
+                put("providerKey", normProvider)
                 put("signedIn", signedIn)
                 put("langCode", langCode)
                 put("savedAtMs", System.currentTimeMillis())
@@ -94,20 +115,33 @@ internal object HomeFeedSwrCache {
                 put("homeMoodChips", encodeMoodChips(homeMoodChips))
             }.toString()
         }.getOrNull() ?: return
-        writeRestrictedJson(File(dir, HOME_CACHE_FILE), payload)
+        writeRestrictedJson(homeCacheFile(dir, normProvider), payload)
     }
 
-    fun clearHomeExploreSwr(cacheDir: File?) {
+    fun clearHomeExploreSwr(cacheDir: File?, providerKey: String? = null) {
         val dir = cacheDir ?: return
         synchronized(fileLock) {
-            runCatching { File(dir, HOME_CACHE_FILE).delete() }
+            if (providerKey != null) {
+                runCatching { homeCacheFile(dir, providerKey).delete() }
+            } else {
+                for (key in listOf("ytm", "tidal", "qobuz", "deezer")) {
+                    runCatching { homeCacheFile(dir, key).delete() }
+                }
+                runCatching { File(dir, "sonata_home_swr.json").delete() }
+            }
         }
     }
 
-    fun loadArtistPageSwr(cacheDir: File?, key: String): Pair<Long, AndroidArtistPage>? {
+    fun loadArtistPageSwr(
+        cacheDir: File?,
+        key: String,
+        providerKey: String = "ytm",
+    ): Pair<Long, AndroidArtistPage>? {
         val dir = cacheDir ?: return null
+        val normProvider = normalizeProviderKey(providerKey)
         val normKey = key.trim().lowercase()
         if (normKey.isBlank()) return null
+        val namespacedKey = "$normProvider:$normKey"
         val file = File(dir, ARTIST_CACHE_FILE)
         if (!file.exists()) return null
         val raw = synchronized(fileLock) {
@@ -116,16 +150,22 @@ internal object HomeFeedSwrCache {
         return runCatching {
             val root = JSONObject(raw)
             val entries = root.optJSONObject("entries") ?: return@runCatching null
-            val entry = entries.optJSONObject(normKey) ?: return@runCatching null
+            val entry = entries.optJSONObject(namespacedKey) ?: return@runCatching null
             val savedAt = entry.optLong("savedAtMs", 0L)
             val pageObj = entry.optJSONObject("page") ?: return@runCatching null
             savedAt to decodeArtistPage(pageObj)
         }.getOrNull()
     }
 
-    fun saveArtistPageSwr(cacheDir: File?, page: AndroidArtistPage, queryName: String = "") {
+    fun saveArtistPageSwr(
+        cacheDir: File?,
+        page: AndroidArtistPage,
+        queryName: String = "",
+        providerKey: String = "ytm",
+    ) {
         val dir = cacheDir ?: return
         if (page.id.isBlank() && page.name.isBlank()) return
+        val normProvider = normalizeProviderKey(providerKey)
         val now = System.currentTimeMillis()
         val encodedPage = encodeArtistPage(page)
         synchronized(fileLock) {
@@ -138,10 +178,10 @@ internal object HomeFeedSwrCache {
                 }
                 val entries = root.optJSONObject("entries") ?: JSONObject()
                 val keys = buildList {
-                    page.id.trim().lowercase().takeIf { it.isNotBlank() }?.let { add(it) }
-                    page.channelId?.trim()?.lowercase()?.takeIf { it.isNotBlank() }?.let { add(it) }
-                    page.name.trim().lowercase().takeIf { it.isNotBlank() }?.let { add("name:$it") }
-                    queryName.trim().lowercase().takeIf { it.isNotBlank() }?.let { add("name:$it") }
+                    page.id.trim().lowercase().takeIf { it.isNotBlank() }?.let { add("$normProvider:$it") }
+                    page.channelId?.trim()?.lowercase()?.takeIf { it.isNotBlank() }?.let { add("$normProvider:$it") }
+                    page.name.trim().lowercase().takeIf { it.isNotBlank() }?.let { add("$normProvider:name:$it") }
+                    queryName.trim().lowercase().takeIf { it.isNotBlank() }?.let { add("$normProvider:name:$it") }
                 }.distinct()
                 val entryObj = JSONObject().apply {
                     put("savedAtMs", now)

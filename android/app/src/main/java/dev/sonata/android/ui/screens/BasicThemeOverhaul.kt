@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -59,8 +60,10 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -151,6 +154,7 @@ fun BasicMoodSleeveCard(
         modifier = modifier
             .clip(BasicMoodCardShape)
             .background(tone.stripe)
+            .border(0.75.dp, Color.White.copy(alpha = 0.14f), BasicMoodCardShape)
             .clickable(onClick = onClick),
     ) {
         if (artworkDrawableRes != null) {
@@ -300,14 +304,29 @@ fun BasicExploreScreen(
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                         val discoverLabel = dev.sonata.android.ui.i18n.LocalSonataStrings.current.discoveryStation
-                        val pillFill = if (LocalLunariaColors.current.isDark) BasicPalette.DarkSurfaceVariant else BasicPalette.LightSurfaceVariant
-                        Box(
+                        val tokens = LocalLunariaColors.current
+                        val haptics = LocalHapticFeedback.current
+                        val pillFill = if (tokens.isDark) BasicPalette.DarkSurfaceVariant else BasicPalette.LightSurfaceVariant
+                        Row(
                             modifier = Modifier
+                                .heightIn(min = 38.dp)
                                 .clip(RoundedCornerShape(50))
                                 .background(pillFill)
-                                .clickable(onClick = onStartDiscoveryStation)
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                .border(0.75.dp, tokens.cardStroke, RoundedCornerShape(50))
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onStartDiscoveryStation()
+                                }
+                                .padding(horizontal = 13.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            Icon(
+                                imageVector = SonataIcons.Sparkles,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.size(14.dp),
+                            )
                             Text(
                                 text = discoverLabel,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -371,20 +390,23 @@ fun BasicExploreScreen(
                                             } else {
                                                 BasicPalette.LightSurfaceVariant
                                             }
+                                            val rowTokens = LocalLunariaColors.current
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .heightIn(min = 54.dp)
                                                     .clip(RoundedCornerShape(10.dp))
                                                     .clickable { onPlayTrack(track, viralHitsTracks) }
-                                                    .padding(vertical = 3.dp),
+                                                    .padding(horizontal = 4.dp, vertical = 4.dp),
                                             ) {
                                                 Box(
                                                     modifier = Modifier
                                                         .size(46.dp)
                                                         .clip(RoundedCornerShape(8.dp))
-                                                        .background(thumbPlaceholder),
+                                                        .background(thumbPlaceholder)
+                                                        .border(0.5.dp, rowTokens.cardStroke, RoundedCornerShape(8.dp)),
                                                 ) {
                                                     if (artReq != null) {
                                                         AsyncImage(
@@ -521,9 +543,11 @@ fun BasicDetailHeroHeader(
     isDownloading: Boolean,
     isSynced: Boolean = false,
     allDownloaded: Boolean,
+    isSavedInLibrary: Boolean = false,
+    onToggleSaveToLibrary: (() -> Unit)? = null,
     @Suppress("UNUSED_PARAMETER") onMoreOptions: (() -> Unit)? = null,
     onOpenArtist: (() -> Unit)?,
-    fullScreenDetailCover: Boolean = false,
+    fullScreenDetailCover: Boolean = true,
     collageCoverUrls: List<String> = emptyList(),
 ) {
     val tokens = LocalLunariaColors.current
@@ -535,7 +559,7 @@ fun BasicDetailHeroHeader(
         (config.screenWidthDp * 0.64f).coerceIn(200f, 280f).dp
     }
     val heroArtUrl = remember(artworkUrl) { artworkUrl?.artworkAt(HEADER_ART_PX) }
-    val heroReq = rememberArtworkRequest(heroArtUrl, 768, 768)
+    val heroReq = rememberArtworkRequest(heroArtUrl, 1080, 1080)
 
     val bgColor = if (tokens.isDark) BasicPalette.DarkBackground else BasicPalette.LightBackground
     val primaryFill = if (tokens.isDark) Color.White else Color.Black
@@ -571,6 +595,29 @@ fun BasicDetailHeroHeader(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
+                } else if (collageCoverUrls.size >= 4) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        for (rowIdx in 0 until 2) {
+                            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                for (colIdx in 0 until 2) {
+                                    val cellUrl = remember(collageCoverUrls, rowIdx, colIdx) {
+                                        collageCoverUrls[rowIdx * 2 + colIdx].artworkAt(CARD_ART_PX)
+                                    }
+                                    val cellReq = rememberArtworkRequest(cellUrl, 540, 540)
+                                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                        if (cellReq != null) {
+                                            AsyncImage(
+                                                model = cellReq,
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } else {
                     Box(
                         modifier = Modifier
@@ -695,7 +742,14 @@ fun BasicDetailHeroHeader(
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = if (onOpenArtist != null) Modifier.clickable(onClick = onOpenArtist) else Modifier,
+                    modifier = if (onOpenArtist != null) {
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onOpenArtist)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    } else {
+                        Modifier
+                    },
                 )
             }
 
@@ -717,6 +771,7 @@ fun BasicDetailHeroHeader(
             Spacer(Modifier.height(20.dp))
 
             // Spacious centered action row: [Shuffle Circle] [Wide White Pill Play] [+ Add/Sync Circle]
+            val haptics = LocalHapticFeedback.current
             val buttonHeight = 50.dp
             val iconButtonSize = BasicReleaseSideButton
             val shuffleInactiveTint = if (tokens.isDark) Color(0xFFA0A0A8) else Color(0xFF6C6C76)
@@ -761,7 +816,10 @@ fun BasicDetailHeroHeader(
                                 Modifier.border(0.75.dp, tokens.cardStroke, CircleShape)
                             },
                         )
-                        .clickable(onClick = onToggleShuffle),
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleShuffle()
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -776,9 +834,19 @@ fun BasicDetailHeroHeader(
                     modifier = Modifier
                         .weight(1f)
                         .height(buttonHeight)
+                        .shadow(
+                            elevation = if (tokens.isDark) 8.dp else 4.dp,
+                            shape = CircleShape,
+                            clip = false,
+                            ambientColor = tokens.glassShadowColor,
+                            spotColor = tokens.glassShadowColor,
+                        )
                         .clip(CircleShape)
                         .background(primaryFill)
-                        .clickable(onClick = onPlayAll)
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPlayAll()
+                        }
                         .padding(horizontal = 24.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
@@ -801,6 +869,32 @@ fun BasicDetailHeroHeader(
                     )
                 }
 
+                if (onToggleSaveToLibrary != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(iconButtonSize)
+                            .clip(CircleShape)
+                            .background(if (isSavedInLibrary) shuffleActiveBg else secondaryFill)
+                            .border(
+                                if (isSavedInLibrary) 0.85.dp else 0.75.dp,
+                                if (isSavedInLibrary) shuffleActiveBorder else tokens.cardStroke,
+                                CircleShape,
+                            )
+                            .clickable {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleSaveToLibrary()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (isSavedInLibrary) SonataIcons.HeartFilled else SonataIcons.Heart,
+                            contentDescription = if (isSavedInLibrary) strings.removeFromLibrary else strings.addToLibrary,
+                            tint = if (isSavedInLibrary) Color.White else primaryText,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
                 if (onDownloadAll != null) {
                     Box(
                         modifier = Modifier
@@ -808,7 +902,10 @@ fun BasicDetailHeroHeader(
                             .clip(CircleShape)
                             .background(secondaryFill)
                             .border(0.75.dp, tokens.cardStroke, CircleShape)
-                            .clickable(onClick = onDownloadAll),
+                            .clickable {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onDownloadAll()
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         when {
@@ -865,7 +962,7 @@ fun BasicArtistHeroHeader(
     val secondaryFill = if (tokens.isDark) BasicPalette.DarkSurfaceVariant else BasicPalette.LightSurfaceVariant
     val primaryText = if (tokens.isDark) Color.White else Color.Black
     val secondaryText = if (tokens.isDark) BasicPalette.DarkOnSurfaceVariant else BasicPalette.LightOnSurfaceVariant
-    val heroReq = rememberArtworkRequest(heroUrl?.artworkAt(HEADER_ART_PX), 900, 900)
+    val heroReq = rememberArtworkRequest(heroUrl?.artworkAt(HEADER_ART_PX), 1080, 1080)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -947,80 +1044,127 @@ fun BasicArtistHeroHeader(
 
         Spacer(Modifier.height(14.dp))
 
-        // Artist Action Row: [Shuffle 52dp] [Play 70dp] [Subscribe/Star 52dp]
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(BasicArtistActionGap),
-            verticalAlignment = Alignment.CenterVertically,
+        // Artist Action Cluster: [Shuffle 52dp] [Wide Play Pill 50dp] + clear Follow/Following toggle pill
+        val haptics = LocalHapticFeedback.current
+        val artistStrings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PAGE_GUTTER),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            val artistStrings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(BasicArtistSideButton)
-                    .clip(CircleShape)
-                    .background(secondaryFill)
-                    .clickable(onClick = onShuffle),
-                contentAlignment = Alignment.Center,
+                    .widthIn(max = BasicReleaseActionsMaxWidth)
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(BasicReleaseActionGap, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = SonataIcons.Shuffle,
-                    contentDescription = artistStrings.shuffle,
-                    tint = primaryText,
-                    modifier = Modifier.size(22.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(BasicArtistSideButton)
+                        .clip(CircleShape)
+                        .background(secondaryFill)
+                        .border(0.75.dp, tokens.cardStroke, CircleShape)
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onShuffle()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = SonataIcons.Shuffle,
+                        contentDescription = artistStrings.shuffle,
+                        tint = primaryText,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .shadow(
+                            elevation = if (tokens.isDark) 8.dp else 4.dp,
+                            shape = CircleShape,
+                            clip = false,
+                            ambientColor = tokens.glassShadowColor,
+                            spotColor = tokens.glassShadowColor,
+                        )
+                        .clip(CircleShape)
+                        .background(primaryFill)
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPlay()
+                        }
+                        .padding(horizontal = 24.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = SonataIcons.Play,
+                        contentDescription = null,
+                        tint = primaryContent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = artistStrings.play,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = primaryContent,
+                        maxLines = 1,
+                    )
+                }
             }
 
-            Box(
-                modifier = Modifier
-                    .size(BasicArtistPlayButton)
-                    .clip(CircleShape)
-                    .background(primaryFill)
-                    .clickable(onClick = onPlay),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = SonataIcons.Play,
-                    contentDescription = artistStrings.play,
-                    tint = primaryContent,
-                    modifier = Modifier.size(34.dp),
-                )
+            // Clear single Follow / Following toggle pill
+            val isFollowing = artist.isSubscribed
+            val followFill = when {
+                isFollowing && tokens.isDark -> Color.White.copy(alpha = 0.14f)
+                isFollowing -> Color.Black
+                else -> secondaryFill
             }
-
-            val followInactiveTint = if (tokens.isDark) Color(0xFF8E8E93) else Color(0xFF767680)
-            val followActiveBg = if (tokens.isDark) Color.White.copy(alpha = 0.12f) else Color.Black
-            val followActiveBorder = if (tokens.isDark) Color.White.copy(alpha = 0.36f) else Color.Black
-            Box(
+            val followBorder = when {
+                isFollowing && tokens.isDark -> Color.White.copy(alpha = 0.38f)
+                isFollowing -> Color.Black
+                else -> tokens.cardStroke
+            }
+            val followContent = when {
+                isFollowing -> Color.White
+                else -> primaryText
+            }
+            Row(
                 modifier = Modifier
-                    .size(BasicArtistSideButton)
-                    .then(
-                        if (artist.isSubscribed && tokens.isDark) {
-                            Modifier.shadow(
-                                elevation = 4.dp,
-                                shape = CircleShape,
-                                clip = false,
-                                ambientColor = Color.White.copy(alpha = 0.24f),
-                                spotColor = Color.White.copy(alpha = 0.24f),
-                            )
-                        } else {
-                            Modifier
-                        },
-                    )
+                    .heightIn(min = 42.dp)
                     .clip(CircleShape)
-                    .background(if (artist.isSubscribed) followActiveBg else secondaryFill)
-                    .then(
-                        if (artist.isSubscribed) {
-                            Modifier.border(0.85.dp, followActiveBorder, CircleShape)
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .clickable(onClick = onToggleSubscribe),
-                contentAlignment = Alignment.Center,
+                    .background(followFill)
+                    .border(if (isFollowing) 0.9.dp else 0.75.dp, followBorder, CircleShape)
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleSubscribe()
+                    }
+                    .padding(horizontal = 20.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = if (artist.isSubscribed) SonataIcons.StarFilled else SonataIcons.Star,
-                    contentDescription = if (artist.isSubscribed) artistStrings.following else artistStrings.follow,
-                    tint = if (artist.isSubscribed) Color.White else followInactiveTint,
-                    modifier = Modifier.size(22.dp),
+                    imageVector = if (isFollowing) SonataIcons.Check else SonataIcons.Add,
+                    contentDescription = null,
+                    tint = followContent,
+                    modifier = Modifier.size(17.dp),
+                )
+                Text(
+                    text = if (isFollowing) artistStrings.following else artistStrings.follow,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = followContent,
+                    maxLines = 1,
                 )
             }
         }

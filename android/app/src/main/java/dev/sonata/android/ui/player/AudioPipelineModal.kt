@@ -59,6 +59,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.sonata.android.data.AudioPipelineInfo
 import dev.sonata.android.data.NormalizationMode
+import dev.sonata.android.data.formatPcmEncodingLabel
+import dev.sonata.android.data.pcmEncodingToBitDepth
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.SonataStrings
@@ -114,7 +116,9 @@ fun AudioPipelineModal(
     }
 
     val effectiveCodec = info.codec.takeIf { it.isNotBlank() && it != "—" }
-    val effectiveBitDepth = if (info.bitDepthBits > 0) info.bitDepthBits else 16
+    val pcmBitDepth = info.bitDepthBits.takeIf { it > 0 }
+        ?: pcmEncodingToBitDepth(info.decoderOutputEncoding).takeIf { it > 0 }
+        ?: 16
     val deliveryTag = when {
         info.fromOfflineDownload -> strings.offlineLabel
         info.fromCache -> strings.cachedLabel
@@ -131,53 +135,51 @@ fun AudioPipelineModal(
         localizedSource
     }
 
-    val bitDepthDisplay = when {
-        info.bitDepthBits > 0 -> "${info.bitDepthBits}-bit"
-        info.sampleRateHz > 0 -> "—"
-        else -> "—"
-    }
+    val bitDepthDisplay = if (info.bitDepthBits > 0) "${info.bitDepthBits}-bit" else "—"
     val bitrateDisplay = when {
         info.bitrateKbps > 0 -> "${info.bitrateKbps} kbps"
         effectiveCodec != null -> "VBR"
         else -> "—"
     }
     val pcmDataRateDisplay = if (info.sampleRateHz > 0 && info.channelCount > 0) {
-        val pcmKbps = ((info.sampleRateHz.toLong() * info.channelCount * effectiveBitDepth) / 1000L).toInt()
+        val pcmKbps = ((info.sampleRateHz.toLong() * info.channelCount * pcmBitDepth) / 1000L).toInt()
         "$pcmKbps kbps"
     } else {
         "—"
     }
 
-    val decoderNameDisplay = if (effectiveCodec != null) {
-        "Media3 ($effectiveCodec)"
-    } else {
-        "—"
+    val decoderNameDisplay = info.decoderName.takeIf { it.isNotBlank() }
+        ?: effectiveCodec?.let { "Media3 ($it)" }
+        ?: "—"
+    val decoderRateHz = info.audioTrackSampleRateHz.takeIf { it > 0 } ?: info.sampleRateHz
+    val outputEncodingLabel = formatPcmEncodingLabel(info.decoderOutputEncoding).ifBlank {
+        if (info.bitDepthBits > 0) "${info.bitDepthBits}-bit PCM" else "32-bit Float PCM"
     }
-    val decoderOutputFormatDisplay = if (info.sampleRateHz > 0) {
-        "${effectiveBitDepth}-bit PCM · ${info.sampleRateLabel} · ${info.channelLabel}"
+    val decoderOutputFormatDisplay = if (decoderRateHz > 0) {
+        "$outputEncodingLabel · ${formatHzDisplay(decoderRateHz)} · ${info.channelLabel}"
     } else {
         "—"
     }
 
-    val outputRateHz = deviceOutputRateHz ?: info.sampleRateHz
-    val isResampling = info.sampleRateHz > 0 && outputRateHz > 0 && info.sampleRateHz != outputRateHz
-    val resamplerIoRateDisplay = if (info.sampleRateHz > 0 && outputRateHz > 0) {
-        "${info.sampleRateLabel} → ${formatHzDisplay(outputRateHz)}"
+    val outputRateHz = deviceOutputRateHz ?: decoderRateHz
+    val isResampling = decoderRateHz > 0 && outputRateHz > 0 && decoderRateHz != outputRateHz
+    val resamplerIoRateDisplay = if (decoderRateHz > 0 && outputRateHz > 0) {
+        "${formatHzDisplay(decoderRateHz)} → ${formatHzDisplay(outputRateHz)}"
     } else {
         "—"
     }
     val resamplerTypeDisplay = when {
-        info.sampleRateHz <= 0 -> "—"
+        decoderRateHz <= 0 -> "—"
         isResampling -> outStrings.resamplerActive
         else -> outStrings.resamplerNative
     }
-    val cutoffDisplay = if (info.sampleRateHz > 0 && outputRateHz > 0) {
-        formatHzDisplay(minOf(info.sampleRateHz, outputRateHz) / 2)
+    val cutoffDisplay = if (decoderRateHz > 0 && outputRateHz > 0) {
+        formatHzDisplay(minOf(decoderRateHz, outputRateHz) / 2)
     } else {
         "—"
     }
     val resamplerQualityDisplay = when {
-        info.sampleRateHz <= 0 -> "—"
+        decoderRateHz <= 0 -> "—"
         isResampling -> outStrings.qualityHighPrecision
         else -> outStrings.qualityBitExact
     }
@@ -229,13 +231,19 @@ fun AudioPipelineModal(
                 title = outStrings.stageResampler,
                 icon = SonataIcons.Tune,
                 highlighted = isResampling,
-                fields = listOf(
-                    PipelineFieldRow(outStrings.fieldIoRate, resamplerIoRateDisplay),
-                    PipelineFieldRow(outStrings.fieldType, resamplerTypeDisplay),
-                    PipelineFieldRow(outStrings.fieldCutoffFrequency, cutoffDisplay),
-                    PipelineFieldRow(outStrings.fieldQuality, resamplerQualityDisplay),
-                    PipelineFieldRow(strings.audioPipelineOutput, info.outputPath.ifBlank { "Media3 AudioTrack" }),
-                ),
+                fields = buildList {
+                    add(PipelineFieldRow(outStrings.fieldIoRate, resamplerIoRateDisplay))
+                    add(PipelineFieldRow(outStrings.fieldType, resamplerTypeDisplay))
+                    add(PipelineFieldRow(outStrings.fieldCutoffFrequency, cutoffDisplay))
+                    add(PipelineFieldRow(outStrings.fieldQuality, resamplerQualityDisplay))
+                    add(PipelineFieldRow(strings.audioPipelineOutput, info.outputPath.ifBlank { "Media3 AudioTrack" }))
+                    if (info.outputTransport.isNotBlank()) {
+                        add(PipelineFieldRow(outStrings.fieldTransport, info.outputTransport))
+                    }
+                    if (info.outputHardwareProfile.isNotBlank()) {
+                        add(PipelineFieldRow(outStrings.fieldOutputCodecHw, info.outputHardwareProfile))
+                    }
+                },
             ),
         )
         if (!info.isBitTransparentDsp && activeDspEffects.isNotEmpty()) {

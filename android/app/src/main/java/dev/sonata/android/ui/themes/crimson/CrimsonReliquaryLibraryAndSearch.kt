@@ -3,6 +3,8 @@
  */
 package dev.sonata.android.ui.themes.crimson
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -63,8 +66,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.sonata.android.LibrarySourceTab
-import dev.sonata.android.SignInBanner
 import dev.sonata.android.SonataViewModel
+import dev.sonata.android.viewmodel.belongsToActiveProviderOrPersonal
+import dev.sonata.android.viewmodel.displayName
+import dev.sonata.android.viewmodel.toKey
 import dev.sonata.android.TrackScrollActivity
 import dev.sonata.android.buildVisibleLibrarySourceTabs
 import dev.sonata.android.data.AppLanguage
@@ -83,6 +88,9 @@ import dev.sonata.android.ui.i18n.sourcesStrings
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberLayoutBoundsHolder
 import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.ui.themes.ThemedCreatePersonalPlaylistDialog
+import dev.sonata.android.ui.themes.rememberThemedLibraryDerivedState
+import dev.sonata.android.ui.themes.rememberThemedSearchDerivedState
 import dev.sonata.android.viewmodel.AuthUiState
 import dev.sonata.android.viewmodel.HomeExploreUiState
 import dev.sonata.android.viewmodel.LibraryUiState
@@ -129,7 +137,7 @@ internal fun CrimsonLibraryScreen(
     connectDeviceLabel: String?,
     onOpenStats: () -> Unit,
     onOpenConnect: () -> Unit,
-    onOpenDislikedSongs: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") onOpenDislikedSongs: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalLunariaColors.current
@@ -151,150 +159,49 @@ internal fun CrimsonLibraryScreen(
     var showCreatePersonalDialog by remember { mutableStateOf(false) }
     var newPersonalPlaylistName by remember { mutableStateOf("") }
 
-    val downloadsPlaylist = remember(latestDownloadCoverUrl, strings) {
-        AndroidPlaylist(
-            id = SonataViewModel.DOWNLOADS_PLAYLIST_ID,
-            name = strings.downloads,
-            thumbnailUrl = latestDownloadCoverUrl,
-        )
-    }
-    val pinnedIdSet = remember(libraryState.pinnedCollections) {
-        libraryState.pinnedCollections.mapTo(HashSet()) { normalizeCollectionId(it.id) }
-    }
-    val combinedPlaylists = remember(
-        selectedTab,
-        downloadsPlaylist,
-        libraryState.playlists,
-        libraryState.pinnedCollections,
-        pinnedIdSet,
-        serversState.personalOnlyMode,
-    ) {
-        val baseById = LinkedHashMap<String, AndroidPlaylist>().apply {
-            if (!serversState.personalOnlyMode) {
-                put(normalizeCollectionId(downloadsPlaylist.id), downloadsPlaylist)
-            }
-            libraryState.playlists.forEach { pl ->
-                val norm = normalizeCollectionId(pl.id)
-                if (norm.isNotBlank() && norm != normalizeCollectionId(SonataViewModel.DOWNLOADS_PLAYLIST_ID)) {
-                    putIfAbsent(norm, pl)
-                }
-            }
-        }
-        val ordered = ArrayList<AndroidPlaylist>(libraryState.pinnedCollections.size + baseById.size)
-        val addedKeys = HashSet<String>()
-        libraryState.pinnedCollections.forEach { pinned ->
-            val norm = normalizeCollectionId(pinned.id)
-            if (norm.isNotBlank() && addedKeys.add(norm)) {
-                val base = baseById[norm]
-                val resolved = if (base != null) {
-                    if (base.thumbnailUrl.isNullOrBlank() && !pinned.coverUrl.isNullOrBlank()) {
-                        base.copy(thumbnailUrl = pinned.coverUrl)
-                    } else {
-                        base
-                    }
-                } else {
-                    AndroidPlaylist(
-                        id = pinned.id,
-                        name = pinned.title,
-                        thumbnailUrl = pinned.coverUrl,
-                        isOwned = false,
-                    )
-                }
-                ordered.add(resolved)
-            }
-        }
-        baseById.forEach { (norm, pl) ->
-            if (norm !in pinnedIdSet && addedKeys.add(norm)) ordered.add(pl)
-        }
-        filterPlaylistsForSourceTab(selectedTab, ordered, serversState.personalOnlyMode)
-    }
-
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val playlistColumns = ((screenWidthDp - 32) / 160).coerceIn(2, 5)
-    val playlistRows = remember(combinedPlaylists, playlistColumns) { combinedPlaylists.chunked(playlistColumns) }
-
-    val activeServerKind = when (selectedTab) {
-        LibrarySourceTab.JELLYFIN -> AndroidServerKind.JELLYFIN
-        LibrarySourceTab.SUBSONIC -> AndroidServerKind.SUBSONIC
-        LibrarySourceTab.SMB -> AndroidServerKind.SMB
-        LibrarySourceTab.WEB_DAV -> AndroidServerKind.WEB_DAV
-        else -> null
-    }
-    LaunchedEffect(selectedTab, serversState.servers) {
-        if (activeServerKind != null) {
-            serversState.servers.filter { it.enabled && it.kind == activeServerKind }.forEach { srv ->
-                onLoadServerSource(srv.id)
-            }
+    val activeProviderKey = authState.activeProvider.toKey()
+    val libDerived = rememberThemedLibraryDerivedState(
+        selectedTab = selectedTab,
+        libraryState = libraryState,
+        serversState = serversState,
+        homeShelves = homeShelves,
+        homeTracks = homeTracks,
+        latestDownloadCoverUrl = latestDownloadCoverUrl,
+        onLoadServerSource = onLoadServerSource,
+        activeProviderKey = activeProviderKey,
+    )
+    val visibleSavedAlbums = remember(libraryState.savedAlbums, serversState.personalOnlyMode, activeProviderKey) {
+        if (serversState.personalOnlyMode) {
+            emptyList()
+        } else {
+            libraryState.savedAlbums.filter { belongsToActiveProviderOrPersonal(it.id, activeProviderKey) }
         }
     }
+    val pinnedIdSet = libDerived.pinnedIdSet
+    val playlistColumns = libDerived.playlistColumns
+    val playlistRows = libDerived.playlistRows
+    val visibleTracks = libDerived.visibleTracks
+    val libraryArtists = libDerived.libraryArtists
 
     if (showCreatePersonalDialog) {
-        AlertDialog(
-            onDismissRequest = { showCreatePersonalDialog = false },
+        ThemedCreatePersonalPlaylistDialog(
+            title = srcStrings.addPersonalPlaylist,
+            value = newPersonalPlaylistName,
+            onValueChange = { newPersonalPlaylistName = it },
+            onConfirm = {
+                val trimmed = newPersonalPlaylistName.trim()
+                if (trimmed.isNotEmpty()) {
+                    onCreatePersonalPlaylist(trimmed)
+                    newPersonalPlaylistName = ""
+                    showCreatePersonalDialog = false
+                }
+            },
+            onDismiss = { showCreatePersonalDialog = false },
             containerColor = tokens.eclipseSurface,
-            title = { Text(srcStrings.addPersonalPlaylist, color = tokens.onSurfacePrimary) },
-            text = {
-                OutlinedTextField(
-                    value = newPersonalPlaylistName,
-                    onValueChange = { newPersonalPlaylistName = it },
-                    placeholder = { Text(strings.playlistName) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val trimmed = newPersonalPlaylistName.trim()
-                        if (trimmed.isNotEmpty()) {
-                            onCreatePersonalPlaylist(trimmed)
-                            newPersonalPlaylistName = ""
-                            showCreatePersonalDialog = false
-                        }
-                    },
-                ) {
-                    Text(strings.create, color = tokens.petalLavender)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreatePersonalDialog = false }) {
-                    Text(strings.cancel, color = tokens.onSurfaceSecondary)
-                }
-            },
+            titleColor = tokens.onSurfacePrimary,
+            confirmColor = tokens.petalLavender,
+            dismissColor = tokens.onSurfaceSecondary,
         )
-    }
-
-    val visibleTracks = remember(selectedTab, homeTracks, serversState.personalOnlyMode, serversState.localMusicLibrary.tracks) {
-        if (selectedTab == LibrarySourceTab.LOCAL) {
-            serversState.localMusicLibrary.tracks.map { it.toAndroidTrack() }
-        } else {
-            filterTracksForSourceTab(selectedTab, homeTracks, serversState.personalOnlyMode)
-        }
-    }
-
-    val libraryArtists = remember(libraryState.recentArtistCards, libraryState.lastPlayedTracks, homeShelves, serversState.personalOnlyMode, strings) {
-        val merged = linkedMapOf<String, AndroidHomeCard>()
-        if (!serversState.personalOnlyMode) {
-            libraryState.recentArtistCards.forEach { c ->
-                val k = c.title.trim().lowercase()
-                if (k.isNotBlank()) merged.putIfAbsent(k, c)
-            }
-        }
-        libraryState.lastPlayedTracks.take(12).forEach { track ->
-            val artist = track.artist.substringBefore(",").substringBefore("&").trim()
-            val key = artist.lowercase()
-            if (key.isNotBlank() && !merged.containsKey(key)) {
-                merged[key] = AndroidHomeCard(
-                    kind = AndroidHomeCardKind.ARTIST,
-                    id = "",
-                    title = artist,
-                    subtitle = strings.recentlyPlayedFallback,
-                    thumbnailUrl = track.thumbnailUrl,
-                    track = null,
-                )
-            }
-        }
-        merged.values.take(12)
     }
 
     val effectivePadding = PaddingValues(
@@ -328,44 +235,50 @@ internal fun CrimsonLibraryScreen(
                         val selected = tab == selectedTab
                         val label = when (tab) {
                             LibrarySourceTab.ALL -> srcStrings.tabAll
-                            LibrarySourceTab.YOUTUBE -> srcStrings.tabYouTube
+                            LibrarySourceTab.YOUTUBE -> authState.activeProvider.displayName()
                             LibrarySourceTab.LOCAL -> srcStrings.tabLocal
                             LibrarySourceTab.JELLYFIN -> "Jellyfin"
                             LibrarySourceTab.SUBSONIC -> "Subsonic"
                             LibrarySourceTab.SMB -> "SMB"
                             LibrarySourceTab.WEB_DAV -> "WebDAV"
                         }
+                        val tabColor by animateColorAsState(
+                            targetValue = if (selected) tokens.onSurfacePrimary else tokens.onSurfaceSecondary,
+                            animationSpec = tween(160),
+                            label = "crimsonLibTabText",
+                        )
                         Column(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { selectedTab = tab }
-                                .padding(vertical = 4.dp),
+                                .heightIn(min = 40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    if (!selected) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        selectedTab = tab
+                                    }
+                                }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
                         ) {
                             Text(
                                 text = label,
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 ),
-                                color = if (selected) tokens.onSurfacePrimary else tokens.onSurfaceSecondary,
+                                color = tabColor,
                             )
                             Spacer(Modifier.height(4.dp))
                             Box(
                                 modifier = Modifier
                                     .width(24.dp)
-                                    .height(2.dp)
+                                    .height(2.5.dp)
                                     .clip(CircleShape)
                                     .background(if (selected) tokens.petalLavender else Color.Transparent),
                             )
                         }
                     }
                 }
-            }
-        }
-
-        if (!authState.signedIn && !serversState.personalOnlyMode) {
-            item(key = "crimson_lib_signin", contentType = "signin") {
-                SignInBanner(onSignIn = onSignIn, modifier = Modifier.padding(vertical = 6.dp))
             }
         }
 
@@ -413,19 +326,86 @@ internal fun CrimsonLibraryScreen(
                     )
                 }
                 CrimsonLibRow(
-                    icon = SonataIcons.ThumbDown,
-                    title = strings.dislikedSongs,
-                    trailing = null,
-                    onClick = onOpenDislikedSongs,
-                    showDivider = true,
-                )
-                CrimsonLibRow(
                     icon = SonataIcons.Add,
                     title = srcStrings.addPersonalPlaylist,
                     trailing = null,
                     onClick = { showCreatePersonalDialog = true },
                     showDivider = false,
                 )
+            }
+        }
+
+        if (visibleSavedAlbums.isNotEmpty() && (selectedTab == LibrarySourceTab.ALL || selectedTab == LibrarySourceTab.YOUTUBE)) {
+            item(key = "crimson_lib_albums_hdr", contentType = "section_hdr") {
+                SonataSectionDivider(modifier = Modifier.padding(vertical = 2.dp))
+                CrimsonSectionHeader(title = strings.albums)
+            }
+            item(key = "crimson_lib_albums_row", contentType = "albums_row") {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(visibleSavedAlbums, key = { "calb_${it.id}" }) { album ->
+                        val artUrl = remember(album.thumbnailUrl) { album.thumbnailUrl.artworkAt(CARD_ART_PX) }
+                        val artReq = rememberArtworkRequest(artUrl, 280, 280)
+                        Column(
+                            modifier = Modifier
+                                .width(134.dp)
+                                .clickable {
+                                    onOpenPlaylist(
+                                        AndroidPlaylist(
+                                            id = album.id,
+                                            name = album.title,
+                                            thumbnailUrl = album.thumbnailUrl,
+                                            isOwned = false,
+                                        ),
+                                    )
+                                },
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(134.dp)
+                                    .clip(CrimsonCardShape)
+                                    .background(tokens.eclipseCard)
+                                    .border(0.75.dp, tokens.cardStroke, CrimsonCardShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (artReq != null) {
+                                    AsyncImage(
+                                        model = artReq,
+                                        contentDescription = album.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = SonataIcons.MusicNote,
+                                        contentDescription = null,
+                                        tint = tokens.onSurfaceSecondary,
+                                        modifier = Modifier.size(30.dp),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = album.title,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = tokens.onSurfacePrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (album.subtitle.isNotBlank()) {
+                                Text(
+                                    text = album.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.onSurfaceSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -596,6 +576,7 @@ private fun CrimsonLibRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 52.dp)
                 .clickable(onClick = onClick)
                 .padding(horizontal = 14.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -665,60 +646,26 @@ internal fun CrimsonSearchScreen(
 ) {
     val tokens = LocalLunariaColors.current
     val strings = LocalSonataStrings.current
-    val primarySegmentLabel = remember(serversState.personalOnlyMode, appLanguage) {
-        if (serversState.personalOnlyMode) sourcesStrings(appLanguage).tabLocal else "YouTube"
-    }
+    val haptics = LocalHapticFeedback.current
     val hasEnabledServers = remember(serversState.servers, searchState.serverSearchResult) {
         serversState.servers.any { it.enabled } || searchState.serverSearchResult != null
     }
     var selectedSegment by remember(hasEnabledServers, serversState.personalOnlyMode) { mutableIntStateOf(0) }
-    val segments = remember(strings, hasEnabledServers, primarySegmentLabel) {
-        if (hasEnabledServers) {
-            listOf(primarySegmentLabel, strings.servers.serversTab, strings.libraryHeading, strings.playlists)
-        } else {
-            listOf(primarySegmentLabel, strings.libraryHeading, strings.playlists)
-        }
-    }
-    val isExtensionSearchActive = !searchState.selectedExtensionProviderId.isNullOrBlank()
-    val activeKey = if (isExtensionSearchActive) {
-        "YOUTUBE"
-    } else if (hasEnabledServers) {
-        when (selectedSegment) {
-            0 -> "YOUTUBE"
-            1 -> "SERVERS"
-            2 -> "LIBRARY"
-            else -> "PLAYLISTS"
-        }
-    } else {
-        when (selectedSegment) {
-            0 -> "YOUTUBE"
-            1 -> "LIBRARY"
-            else -> "PLAYLISTS"
-        }
-    }
-
-    val recentTracks = remember(libraryState.lastPlayedTracks, homeState.tracks, serversState.personalOnlyMode) {
-        val pool = if (serversState.personalOnlyMode) {
-            libraryState.lastPlayedTracks.filter { isPersonalTrackId(it.id) }
-        } else {
-            libraryState.lastPlayedTracks + homeState.tracks
-        }
-        pool.filter { !it.thumbnailUrl.isNullOrBlank() }.distinctBy { it.id }.take(6)
-    }
-
-    val filteredLibTracks = remember(serversState.localMusicLibrary.tracks, libraryState.lastPlayedTracks, searchState.query) {
-        val pool = (serversState.localMusicLibrary.tracks.map { it.toAndroidTrack() } + libraryState.lastPlayedTracks).distinctBy { it.id }
-        if (searchState.query.isBlank()) pool
-        else pool.filter {
-            it.title.contains(searchState.query, ignoreCase = true) ||
-                it.artist.contains(searchState.query, ignoreCase = true) ||
-                it.album.contains(searchState.query, ignoreCase = true)
-        }
-    }
-    val filteredPlaylists = remember(libraryState.playlists, searchState.query) {
-        if (searchState.query.isBlank()) libraryState.playlists
-        else libraryState.playlists.filter { it.name.contains(searchState.query, ignoreCase = true) }
-    }
+    val searchDerived = rememberThemedSearchDerivedState(
+        selectedSegment = selectedSegment,
+        hasEnabledServers = hasEnabledServers,
+        searchState = searchState,
+        homeState = homeState,
+        libraryState = libraryState,
+        serversState = serversState,
+        appLanguage = appLanguage,
+    )
+    val segments = searchDerived.segments
+    val isExtensionSearchActive = searchDerived.isExtensionSearchActive
+    val activeKey = searchDerived.activeKey
+    val recentTracks = searchDerived.recentTracks
+    val filteredLibTracks = searchDerived.filteredLibTracks
+    val filteredPlaylists = searchDerived.filteredPlaylists
 
     val effectivePadding = PaddingValues(
         top = contentPadding.calculateTopPadding() + 8.dp,
@@ -763,27 +710,37 @@ internal fun CrimsonSearchScreen(
                         searchState.recentSearches.take(10).forEach { chip ->
                             Row(
                                 modifier = Modifier
+                                    .heightIn(min = 38.dp)
                                     .clip(CircleShape)
                                     .background(tokens.eclipseCard)
                                     .border(0.75.dp, tokens.cardStroke, CircleShape)
                                     .clickable { onSearchQuery(chip) }
-                                    .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+                                    .padding(start = 13.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Text(
                                     text = chip,
                                     style = MaterialTheme.typography.labelLarge,
                                     color = tokens.onSurfacePrimary,
                                 )
-                                Icon(
-                                    imageVector = SonataIcons.Close,
-                                    contentDescription = strings.remove,
-                                    tint = tokens.onSurfaceSecondary,
+                                Box(
                                     modifier = Modifier
-                                        .size(14.dp)
-                                        .clickable { onRemoveRecentSearch(chip) },
-                                )
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onRemoveRecentSearch(chip)
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = SonataIcons.Close,
+                                        contentDescription = strings.remove,
+                                        tint = tokens.onSurfaceSecondary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -827,24 +784,42 @@ internal fun CrimsonSearchScreen(
                     ) {
                         segments.forEachIndexed { idx, label ->
                             val selected = idx == selectedSegment
+                            val segBg by animateColorAsState(
+                                targetValue = if (selected) tokens.petalLavender else tokens.eclipseCard,
+                                animationSpec = tween(180),
+                                label = "crimsonSearchSegBg",
+                            )
+                            val segText by animateColorAsState(
+                                targetValue = if (selected) Color.White else tokens.onSurfaceSecondary,
+                                animationSpec = tween(180),
+                                label = "crimsonSearchSegText",
+                            )
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
+                                    .heightIn(min = 38.dp)
                                     .clip(CircleShape)
-                                    .background(if (selected) tokens.petalLavender else tokens.eclipseCard)
+                                    .background(segBg)
                                     .border(
                                         0.75.dp,
                                         if (selected) tokens.petalLavender else tokens.cardStroke,
                                         CircleShape,
                                     )
-                                    .clickable { selectedSegment = idx }
+                                    .clickable {
+                                        if (!selected) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            selectedSegment = idx
+                                        }
+                                    }
                                     .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) Color.White else tokens.onSurfaceSecondary,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                    color = segText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -918,7 +893,7 @@ internal fun CrimsonSearchScreen(
                             title = card.title,
                             trailing = card.subtitle.takeIf { it.isNotBlank() },
                             onClick = {
-                                onOpenAlbumOrPlaylist(card.id, card.title, card.thumbnailUrl, card.subtitle, "Album")
+                                onOpenAlbumOrPlaylist(card.id, card.title, card.thumbnailUrl, card.subtitle, strings.albumLabel)
                             },
                             showDivider = true,
                         )

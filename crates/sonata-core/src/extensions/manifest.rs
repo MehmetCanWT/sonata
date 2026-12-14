@@ -154,10 +154,6 @@ impl ExtensionManifest {
             .is_some_and(|u| u.enabled && !u.patterns.is_empty())
     }
 
-    pub fn supports_home_feed(&self) -> bool {
-        self.capabilities.home_feed
-    }
-
     pub fn default_quality_id(&self) -> Option<String> {
         let is_spatial = |q: &QualityOption| -> bool {
             if q.kind

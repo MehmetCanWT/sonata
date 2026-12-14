@@ -28,7 +28,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { getStrings } from "@/lib/i18n";
+import { getStrings } from "@/i18n";
 import {
   formatPlaylistExport,
   sanitizePlaylistFilename,

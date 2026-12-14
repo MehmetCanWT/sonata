@@ -359,8 +359,27 @@ object PlaybackAudioBridge {
         } else {
             "Media3 AudioTrack"
         }
+        val nextTransport = if (info.transportLabel.isNotBlank() && info.label.isNotBlank() &&
+            !info.transportLabel.equals(info.label, ignoreCase = true)
+        ) {
+            "${info.transportLabel} · ${info.label}"
+        } else {
+            info.transportLabel.ifBlank { info.label }
+        }
+        val nextHwProfile = info.hardwareProfileLabel
         AudioPipelineBus.update { current ->
-            if (current.outputPath == nextOutputPath) current else current.copy(outputPath = nextOutputPath)
+            if (current.outputPath == nextOutputPath &&
+                current.outputTransport == nextTransport &&
+                current.outputHardwareProfile == nextHwProfile
+            ) {
+                current
+            } else {
+                current.copy(
+                    outputPath = nextOutputPath,
+                    outputTransport = nextTransport,
+                    outputHardwareProfile = nextHwProfile,
+                )
+            }
         }
     }
 
@@ -745,16 +764,13 @@ object PlaybackAudioBridge {
     }
 }
 
+@OptIn(UnstableApi::class)
 class PlaybackService : MediaLibraryService() {
     private var mediaSession: MediaLibrarySession? = null
-    @OptIn(UnstableApi::class)
     private var activeSessionPlayer: QueueAwarePlayer? = null
     private var exoPlayerInstance: ExoPlayer? = null
-    @OptIn(UnstableApi::class)
     private var videoSourceFactory: ProgressiveMediaSource.Factory? = null
-    @OptIn(UnstableApi::class)
     private var cachedSimpleCache: SimpleCache? = null
-    @OptIn(UnstableApi::class)
     private var sharedMediaDataSourceFactory: DataSource.Factory? = null
     private var attachedTextureView: TextureView? = null
     private var playerHandler: Handler? = null
@@ -1094,7 +1110,7 @@ class PlaybackService : MediaLibraryService() {
                 enableAudioTrackPlaybackParams: Boolean,
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableFloatOutput(true)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .setAudioProcessors(arrayOf(processor))
                     .build()
@@ -1302,6 +1318,24 @@ class PlaybackService : MediaLibraryService() {
         exoPlayer: ExoPlayer,
         simpleCache: SimpleCache,
     ): AnalyticsListener = object : AnalyticsListener {
+        override fun onAudioDecoderInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            decoderName: String,
+            initializedTimestampMs: Long,
+            initializationDurationMs: Long,
+        ) {
+            if (exoPlayer !== exoPlayerInstance) return
+            pipelineTelemetry?.publishDecoderInitialized(exoPlayer, decoderName)
+        }
+
+        override fun onAudioTrackInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            audioTrackConfig: AudioSink.AudioTrackConfig,
+        ) {
+            if (exoPlayer !== exoPlayerInstance) return
+            pipelineTelemetry?.publishAudioTrackInitialized(exoPlayer, audioTrackConfig)
+        }
+
         override fun onAudioInputFormatChanged(
             eventTime: AnalyticsListener.EventTime,
             format: Format,

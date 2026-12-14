@@ -2,13 +2,23 @@ export type SiteLocale = "en" | "tr" | "ru";
 
 export type PlatformId = "linux" | "android" | "macos" | "windows" | "source";
 
+export type AndroidThemeId = "basic" | "crimson" | "material3";
+
+export type EqPresetId = "flat" | "harman" | "bass" | "vocal" | "autoeq";
+
+export type ProviderId = "deezer" | "qobuz" | "tidal" | "ytm";
+
+export type LocalProtocolId = "local" | "jellyfin" | "navidrome" | "webdav" | "smb";
+
 export interface SiteStrings {
   skipToContent: string;
   brandName: string;
   nav: {
-    clients: string;
-    engine: string;
+    showcase: string;
+    sound: string;
+    platforms: string;
     sources: string;
+    engine: string;
     download: string;
     privacy: string;
     github: string;
@@ -28,38 +38,188 @@ export interface SiteStrings {
     primaryCta: string;
     secondaryCta: string;
     imageAlt: string;
+    activeUserCounter: {
+      liveBadge: string;
+      singular: string;
+      few?: string;
+      plural: string;
+      window30d: string;
+      window24h: string;
+      fallbackLabel: string;
+    };
+    ecosystemStripLabel: string;
     metrics: Array<{ value: string; label: string }>;
   };
-  clients: {
+  bento: {
+    heading: string;
+    lead: string;
+    providersTile: {
+      title: string;
+      subtitle: string;
+      isolationBadge: string;
+      syncedLabel: string;
+      providers: Array<{
+        id: ProviderId;
+        name: string;
+        tier: string;
+        codec: string;
+        detail: string;
+        synced: string;
+      }>;
+    };
+    extensionsTile: {
+      title: string;
+      subtitle: string;
+      beforeTier: string;
+      afterTier: string;
+      timestamp: string;
+      sandboxBadge: string;
+      roles: string[];
+    };
+    lyricsTile: {
+      title: string;
+      subtitle: string;
+      providers: string[];
+      lines: Array<{ time: string; text: string; translation: string }>;
+    };
+    ecosystemTile: {
+      connectTitle: string;
+      connectBadge: string;
+      nodes: Array<{
+        id: "android" | "desktop" | "tui";
+        name: string;
+        status: string;
+      }>;
+      offlineTitle: string;
+      offlineBudget: string;
+      offlineSchedule: string;
+      offlineAutoFlac: string;
+    };
+  };
+  soundLab: {
+    heading: string;
+    lead: string;
+    imageAlt: string;
+    eqTitle: string;
+    eqSubtitle: string;
+    presets: Array<{
+      id: EqPresetId;
+      label: string;
+      note: string;
+      bands: [number, number, number, number, number, number, number, number, number, number];
+    }>;
+    crossfeedLabel: string;
+    crossfeedDetail: string;
+    loudnessLabel: string;
+    loudnessDetail: string;
+    pipelineTitle: string;
+    pipelineSubtitle: string;
+    pipelineStages: Array<{
+      step: string;
+      label: string;
+      value: string;
+      detail: string;
+    }>;
+    automixTitle: string;
+    automixSubtitle: string;
+    automixBadge: string;
+    automixDeckA: string;
+    automixDeckB: string;
+    automixNote: string;
+  };
+  platforms: {
     heading: string;
     lead: string;
     tabs: {
+      android: string;
       desktop: string;
       tui: string;
-      android: string;
     };
-    desktopPanel: {
+    android: {
       title: string;
       summary: string;
       imageAlt: string;
+      badges: string[];
+      themesTitle: string;
+      themesLead: string;
+      themes: Array<{
+        id: AndroidThemeId;
+        name: string;
+        tagline: string;
+        description: string;
+        highlights: string[];
+      }>;
       specs: Array<{ label: string; value: string }>;
     };
-    tuiPanel: {
+    desktop: {
       title: string;
       summary: string;
-      imageAlt: string;
+      studioAlt: string;
+      realAlt: string;
+      viewToggle: {
+        studio: string;
+        real: string;
+      };
       specs: Array<{ label: string; value: string }>;
     };
-    androidPanel: {
+    tui: {
       title: string;
       summary: string;
-      architectureNote: string;
       specs: Array<{ label: string; value: string }>;
-      highlights: Array<{ title: string; detail: string }>;
+      mockup: {
+        headerTitle: string;
+        modeBadge: string;
+        queueTitle: string;
+        lyricsTitle: string;
+        statusBadge: string;
+        controlsHint: string;
+        tracks: Array<{ title: string; artist: string; codec: string }>;
+        lyricLines: string[];
+      };
     };
     matrixTitle: string;
     matrixHeaders: [string, string, string, string];
     matrixRows: Array<[string, string, string, string]>;
+  };
+  sources: {
+    heading: string;
+    lead: string;
+    personalToggleLabel: string;
+    personalToggleOn: string;
+    personalToggleOff: string;
+    personalToggleHint: string;
+    cloudIsolatedBadge: string;
+    localActiveBadge: string;
+    protocols: Array<{
+      id: LocalProtocolId;
+      name: string;
+      transport: string;
+      features: string;
+    }>;
+    personalMode: {
+      badge: string;
+      title: string;
+      description: string;
+      points: string[];
+    };
+    cloudSync: {
+      badge: string;
+      title: string;
+      description: string;
+      points: string[];
+    };
+    extensionSupport: {
+      badge: string;
+      title: string;
+      description: string;
+      points: string[];
+    };
+    offlineSync: {
+      badge: string;
+      title: string;
+      description: string;
+      points: string[];
+    };
   };
   engine: {
     heading: string;
@@ -88,24 +248,6 @@ export interface SiteStrings {
       items: Array<{ label: string; detail: string }>;
     }>;
   };
-  sources: {
-    heading: string;
-    lead: string;
-    tableHeaders: [string, string, string];
-    protocols: Array<{ name: string; transport: string; features: string }>;
-    personalMode: {
-      badge: string;
-      title: string;
-      description: string;
-      points: string[];
-    };
-    cloudSync: {
-      badge: string;
-      title: string;
-      description: string;
-      points: string[];
-    };
-  };
   download: {
     heading: string;
     lead: string;
@@ -129,7 +271,18 @@ export interface SiteStrings {
     android: {
       title: string;
       description: string;
-      downloadApkCta: string;
+      gmsCard: {
+        title: string;
+        badge: string;
+        description: string;
+        cta: string;
+      };
+      fossCard: {
+        title: string;
+        badge: string;
+        description: string;
+        cta: string;
+      };
       obtainiumTitle: string;
       obtainiumRepoLabel: string;
       obtainiumFilterLabel: string;
@@ -140,6 +293,8 @@ export interface SiteStrings {
       description: string;
       dmgLabel: string;
       tarballLabel: string;
+      tuiLabel: string;
+      brewLabel: string;
       requirementsNote: string;
     };
     windows: {
@@ -163,8 +318,11 @@ export interface SiteStrings {
   privacy: {
     heading: string;
     lead: string;
+    liveStatsTitle: string;
+    liveStatsFallback: string;
     facts: Array<{ title: string; detail: string }>;
     readPolicyCta: string;
+    readTermsCta: string;
     faqTitle: string;
     faqs: Array<{ question: string; answer: string }>;
   };

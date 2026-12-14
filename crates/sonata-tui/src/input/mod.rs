@@ -14,7 +14,7 @@ mod tests;
 use crate::app::{ActiveModal, App, FocusPane};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-pub use mouse::handle_mouse;
+pub(crate) use mouse::handle_mouse;
 
 pub(super) fn push_plain_char(buf: &mut String, key: KeyEvent, ch: char) {
     if !key
@@ -27,7 +27,7 @@ pub(super) fn push_plain_char(buf: &mut String, key: KeyEvent, ch: char) {
 }
 
 /// Dispatches a terminal key-press event to the active modal, search bar, or main workspace.
-pub fn handle_key(app: &mut App, key: KeyEvent) {
+pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
         app.should_quit = true;
         return;

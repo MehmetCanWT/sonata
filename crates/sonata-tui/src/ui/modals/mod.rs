@@ -20,9 +20,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-pub use settings::SettingsRow;
+pub(crate) use settings::SettingsRow;
 #[cfg(test)]
-pub use settings::{settings_label_width, settings_popup_rect};
+pub(crate) use settings::{settings_label_width, settings_popup_rect};
 
 /// Records the active modal popup bounds and renders a clickable top-right `[×]` close badge.
 pub(super) fn begin_modal_mouse(frame: &mut Frame<'_>, popup: Rect, app: &mut App) {
@@ -223,7 +223,7 @@ fn record_text_action(
 }
 
 /// Renders the currently active modal dialog (if any) and any pending Connect pairing prompt.
-pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let modal = app.modal.clone();
     match &modal {
         ActiveModal::None => {}
@@ -289,7 +289,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 }
 
 /// Computes a centered popup rectangle clamped safely within `area`.
-pub fn sized_popup(min_w: u16, max_w: u16, target_h: u16, area: Rect) -> Rect {
+pub(crate) fn sized_popup(min_w: u16, max_w: u16, target_h: u16, area: Rect) -> Rect {
     let avail_w = area.width.saturating_sub(2).max(1);
     let clamped_max = max_w.min(avail_w).max(1);
     let clamped_min = min_w.min(clamped_max);

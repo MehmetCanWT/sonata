@@ -221,7 +221,7 @@ private val TurkishWearStrings = WearStrings(
     downloadsTitle = "İndirilenler",
     recentPlayedTitle = "Son Çalınanlar",
     yourPlaylistsHeader = "Listelerin",
-    mixesAndHomeHeader = "Mikser ve Ana Sayfa",
+    mixesAndHomeHeader = "Miksler ve Ana Sayfa",
     songsCount = { n -> "$n şarkı" },
     playAllAction = "Tümünü Çal",
     shufflePlayAction = "Karıştır",
@@ -305,7 +305,17 @@ private val RussianWearStrings = WearStrings(
     recentPlayedTitle = "Недавние",
     yourPlaylistsHeader = "Ваши плейлисты",
     mixesAndHomeHeader = "Миксы и главная",
-    songsCount = { n -> "$n треков" },
+    songsCount = { n ->
+        val mod100 = kotlin.math.abs(n) % 100
+        val mod10 = kotlin.math.abs(n) % 10
+        val word = when {
+            mod100 in 11..14 -> "треков"
+            mod10 == 1 -> "трек"
+            mod10 in 2..4 -> "трека"
+            else -> "треков"
+        }
+        "$n $word"
+    },
     playAllAction = "Все треки",
     shufflePlayAction = "Перемешать",
     loadingText = "Загрузка…",

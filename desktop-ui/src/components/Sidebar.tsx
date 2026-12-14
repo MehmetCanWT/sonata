@@ -23,7 +23,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ArtworkImage } from "@/components/ArtworkImage";
-import { getStrings } from "@/lib/i18n";
+import { getStrings } from "@/i18n";
 import { createDebouncedCallback } from "@/lib/timing";
 import { cn } from "@/lib/utils";
 import { type LibrarySection, useSonataStore } from "@/store/useSonataStore";

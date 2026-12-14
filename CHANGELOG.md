@@ -6,6 +6,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Native Deezer Provider & Multi-Provider Library Parity (`sonata-core`, `sonata-android`, `android`)**:
+  - Added full native **Deezer** support alongside YouTube Music, Tidal, and Qobuz: Hi-Res FLAC up to **24-bit / 192 kHz**, liked songs, saved albums, followed artists, custom playlist covers, native `log.listen` history sync, and personalized Home/Flow recommendations.
+  - Added direct **Playlist Deletion** across YouTube Music (`playlist/delete`), Deezer (`playlist.delete`), Tidal (`DELETE /v1/playlists/{uuid}`), and Qobuz (`playlist/delete`) with confirmation dialog in the playlist context menu.
+  - Added native **Album Favoriting (Save / Unsave)** across all four providers: Deezer (`album.addFavorite`/`deleteFavorite`), Tidal (`users/{uid}/favorites/albums`), Qobuz (`favorite/create`/`delete` `album_ids`), and YouTube Music (`MPREb_` -> `OLAK5uy_` `like/like`/`removelike`), wired to Detail & Artist screens across all 3 Android themes.
+  - Added public Android **Audio Pipeline** output transport & hardware profile telemetry (Bluetooth/USB/Speaker/Headphone route, negotiated sample rate, and channel mask).
+- **Live Active User Counter Deployed (`website`, `website/worker`, `README.md`, `android`)**:
+  - Added zero-SDK `ActiveUserCounter.kt` across both **GMS** and **FOSS** Android builds (default ON, toggleable in *Settings → Data & Updates*): computes a one-way salted SHA-256 `device_hash` from `Settings.Secure.ANDROID_ID` (fallback persisted UUIDv4) and sends at most 1 heartbeat per 24h so a single physical device can never be counted twice.
+  - Deployed free-tier hardened Cloudflare Worker + D1 API (`https://sonata-stats.trwinner9.workers.dev`, 5-minute Edge Cache on `/v1/stats` and `/v1/badge.json`) and wired auto-updating live Active Users counters into `README.md` (Shields.io endpoint badge) and the Sonata website Hero.
+- **Reorderable Lyrics Providers & Lyrics Screen UX (`android`, `sonata-core`)**:
+  - Added persistent, reorderable lyrics provider priority (`lyricsProviderOrder`, defaulting to **NetEase** at `#1`) inside the Now Playing provider sheet with up/down priority buttons and automatic top-down fallback when the top provider lacks lyrics for a track.
+  - Enabled `FLAG_KEEP_SCREEN_ON` while Lyrics are open across all 3 themes, added 5-second auto-realign back to the active line after manual scrolling, fixed parent vertical-dismiss gesture blocking lyrics scrolling, and removed the redundant bottom `Sözler:` footer text.
+- **Smart Offline Sync Intervals & Auto-FLAC Upgrade Toggle (`android`)**:
+  - Added toggleable **Auto-Upgrade Lossy Downloads to FLAC** (`autoUpgradeDownloadsToFlac`, default OFF) alongside manual **Update Downloads**.
+  - Added configurable **Smart Offline Sync interval** (`1h / 3h / 6h / 12h / 24h`, default `6h`) wired into `SmartOfflineSyncScheduler` (`JobScheduler`) and cold-start sync checks.
+- **Legal & Documentation**: Added [TERMS.md](TERMS.md) and updated [PRIVACY.md](PRIVACY.md), [README.md](README.md), website copy, and `docs/` for multi-provider streaming and the opt-out active user counter.
+
+### Changed
+- **Website Launch Overhaul (`website`)**: Redesigned the product website with an OLED obsidian & light Bento architecture powered by `motion` + `lenis`, local **Plus Jakarta Sans** WOFF2 typography, real vector brand/platform icons (`simple-icons` + custom SVGs across Deezer, Qobuz, Tidal, YouTube Music, Jellyfin, Navidrome, WebDAV, SMB, Wear OS, Android Auto, Linux distros, macOS, Windows, Rust, Tauri, and Kotlin), studio WebP renders & `og-image.jpg`, real Android launcher icons (**Basic Editorial**, **Crimson Reliquary**, **Material 3 Expressive**), interactive **10-Band 64-Bit Studio EQ** presets & **Personal Only Mode** toggle, prominent live **Active User Counter** telemetry pill in the Hero header (with grammatically accurate singular/plural copy), sandboxed `.sflx` Extension Support highlight, and synced `en`/`tr`/`ru` catalogs.
+- **Full-Bleed Artwork & Theme Polish (`android`)**:
+  - Enabled full-bleed Playlist, Album, and Artist hero covers across all three themes (**Basic**, **Crimson Reliquary**, **Material 3 Expressive**) with 2×2 collage fallbacks, and defaulted `fullScreenCoverArt` and `fullScreenDetailCover` to ON.
+  - Polished **Material 3 Expressive** chrome (tonal `secondaryContainer` active nav pills, hairline card borders, active provider pill, cleaner mini player), added a new artwork-driven **Material 3 Now Playing** screen (`Material3NowPlaying.kt` with dynamic pastel/vivid/dark palette + automatic WCAG dark/light ink & status bar contrast, peeking horizontal cover carousel, short in-art quality tag + floating lyrics pill, minimalist scrubber, centered metadata, frameless transport, and clean audio/queue bottom bar), and polished **Settings** (tonal icon badges, `16.dp` grouped cards, localized streaming account labels, build flavor badge next to version).
+- **Cleaner Download & Local Source Rules (`android`)**:
+  - Removed redundant *Include Extensions* and *Include JioSaavn* download toggles (enabled extensions and JioSaavn are automatically utilized during download resolution, including `jiosaavn:` tracks under `LOSSLESS_FLAC`).
+  - Removed *Attribute Personal Playlists to YouTube Music* from Sources so local/self-hosted playback always stays strictly local while remote services always report to their own active service.
+  - Removed the `footerAboutUpdates` "no trackers or analytics SDKs" note in *Settings → Data & Updates*.
+
+### Fixed
+- **Website Release Links & Stats Hygiene (`website`)**: Upgraded `website/src/lib/release.ts` to resolve live GitHub `/releases/latest` (fallback `?per_page=5`) asset `browser_download_url` and filenames dynamically with `localStorage` caching and `releases/latest` offline/fallback targets, separated `Sonata-vX-GMS-arm64.apk` and `Sonata-vX-FOSS-arm64.apk` Android cards, added `sonata-vX-macos-arm64.tar.gz` macOS TUI download links, added `by_flavor` stats support and singular/plural live user counter display in Hero and Privacy, and fixed sticky navbar backdrop-blur compositing across dark, light, and mobile viewports.
+- **Strict Provider Isolation & Exact Platform Quality Tags (`android`, `sonata-core`, `sonata-android`)**: Enforced exact native quality tags per tier across **Qobuz** (`format_id` 27/7/6/5), **Tidal** (`audioquality` `HI_RES_LOSSLESS`/`LOSSLESS`/`HIGH`/`LOW`), **Deezer** (`formats` `FLAC_24`/`FLAC`/`MP3_320`/`MP3_128`/`MP3_64`/`AAC_64`), and **YouTube Music** (`itag` 774/141/251/140/250/249/139); strictly disabled inactive or signed-out providers (including unauthenticated YouTube Music cipher warmup, streams, browse, mutations, and native lyrics); removed Disliked Songs UI across all Android themes and track menus; fixed Discord WebView login (Desktop UA, `WebSocket.prototype.send` & webpack token hooks, `@JavascriptInterface`, manual token fallback) and Gateway v10 Rich Presence auto-healing.
+
 ## [1.1.7] - 2026-12-13
 
 ### Fixed

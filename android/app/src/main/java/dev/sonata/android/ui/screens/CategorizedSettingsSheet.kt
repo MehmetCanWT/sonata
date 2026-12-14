@@ -107,6 +107,7 @@ import dev.sonata.android.ui.screens.settings.SettingsRow
 import dev.sonata.android.ui.screens.settings.SettingsSearchField
 import dev.sonata.android.ui.screens.settings.SettingsSearchMatcher
 import dev.sonata.android.ui.screens.settings.StorageCategoryContent
+import dev.sonata.android.ui.screens.settings.StreamingPlatformsSwitcherSection
 import dev.sonata.android.ui.screens.settings.YourDataCategoryContent
 import dev.sonata.android.ui.screens.settings.appLanguageLabel
 import dev.sonata.android.ui.screens.settings.audioQualityShortLabel
@@ -183,11 +184,16 @@ fun SonataSettingsScreen(
         downloadedBytes = 0L,
         availableBytes = 0L,
         totalBytes = 0L,
-        locationLabel = "Internal · Private App Storage",
+        locationLabel = "",
     ),
     onUpdateSettings: ((SonataSettingsState) -> SonataSettingsState) -> Unit,
     onSignIn: () -> Unit,
     onSignOut: () -> Unit,
+    activeProvider: uniffi.sonata_android.AndroidCatalogProvider = uniffi.sonata_android.AndroidCatalogProvider.YOU_TUBE_MUSIC,
+    providerAccounts: List<uniffi.sonata_android.AndroidProviderAccountStatus> = emptyList(),
+    onSelectProvider: (uniffi.sonata_android.AndroidCatalogProvider) -> Unit = {},
+    onSignInProvider: (uniffi.sonata_android.AndroidCatalogProvider) -> Unit = { onSignIn() },
+    onSignOutProvider: (uniffi.sonata_android.AndroidCatalogProvider) -> Unit = { onSignOut() },
     onClearMediaCache: () -> Unit,
     onClearImageCache: () -> Unit = {},
     onClearAllDownloads: () -> Unit = {},
@@ -233,10 +239,13 @@ fun SonataSettingsScreen(
     smartSyncStatus: SmartSyncStatus = SmartSyncStatus(),
     onTriggerSmartSync: () -> Unit = {},
     onCancelSmartSync: () -> Unit = {},
+    losslessUpgradeStatus: dev.sonata.android.data.LosslessUpgradeStatus = dev.sonata.android.data.LosslessUpgradeStatus(),
+    onUpdateDownloadsToFlac: () -> Unit = {},
     automixModelsStatus: AndroidAutomixModelsStatus? = null,
     onDownloadAutomixModels: () -> Unit = {},
     onDeleteAutomixModels: () -> Unit = {},
     onOpenEqualizerStudio: () -> Unit = {},
+    onOpenAudioPipeline: () -> Unit = {},
     onOpenWatchSync: (() -> Unit)? = null,
     extensionGateway: dev.sonata.android.data.SonataEngineGateway? = null,
     onExtensionVerificationRequested: (String, String) -> Unit = { _, _ -> },
@@ -473,8 +482,26 @@ fun SonataSettingsScreen(
                                     secondaryText = secondaryText,
                                 )
 
-                                // Simplified 6 core categories + dedicated Wear OS section at the bottom
+                                // Streaming Platforms Switcher pinned at the very top of Settings,
+                                // followed by core categories and dedicated Wear OS section
                                 if (!search.active) {
+                                    StreamingPlatformsSwitcherSection(
+                                        signedIn = signedIn,
+                                        accountProfile = accountProfile,
+                                        activeProvider = activeProvider,
+                                        providerAccounts = providerAccounts,
+                                        cardBg = cardBg,
+                                        dividerColor = dividerColor,
+                                        primaryText = primaryText,
+                                        secondaryText = secondaryText,
+                                        accentTint = accentTint,
+                                        onSelectProvider = onSelectProvider,
+                                        onSignInProvider = onSignInProvider,
+                                        onSignOutProvider = onSignOutProvider,
+                                    )
+
+                                    Spacer(Modifier.height(14.dp))
+
                                     val sourcesValue = when {
                                         settings.personalOnlyMode -> srcStrings.personalOnlyModeBadge
                                         servers.isNotEmpty() -> strings.servers.enabledCountSummary(enabledServerCount, servers.size)
@@ -555,7 +582,54 @@ fun SonataSettingsScreen(
                                     // Live Search Results across all consolidated categories
                                     var matchCount = 0
 
-                                    if (search.matches("Streaming", "Yayın", "Audio Quality", "Ses Kalitesi", "Lossless", "High", "Medium")) {
+                                    if (search.matches(
+                                            "Streaming",
+                                            "Platform",
+                                            "Platforms",
+                                            "YouTube",
+                                            "YTM",
+                                            "Tidal",
+                                            "Qobuz",
+                                            "Deezer",
+                                            "Yayın",
+                                            "Platformlar",
+                                            "Платформы",
+                                            "Стриминг",
+                                        )
+                                    ) {
+                                        matchCount++
+                                        StreamingPlatformsSwitcherSection(
+                                            signedIn = signedIn,
+                                            accountProfile = accountProfile,
+                                            activeProvider = activeProvider,
+                                            providerAccounts = providerAccounts,
+                                            cardBg = cardBg,
+                                            dividerColor = dividerColor,
+                                            primaryText = primaryText,
+                                            secondaryText = secondaryText,
+                                            accentTint = accentTint,
+                                            onSelectProvider = onSelectProvider,
+                                            onSignInProvider = onSignInProvider,
+                                            onSignOutProvider = onSignOutProvider,
+                                        )
+                                    }
+
+                                    if (search.matches(
+                                            "Streaming",
+                                            "Yayın",
+                                            "Audio Quality",
+                                            "Ses Kalitesi",
+                                            "Lossless",
+                                            "High",
+                                            "Medium",
+                                            "Audio Pipeline",
+                                            "Ses Hattı",
+                                            "Аудиотракт",
+                                            "Codec",
+                                            "Bitrate",
+                                        )
+                                    ) {
+                                        if (matchCount > 0) SonataSectionDivider(alpha = 0.7f, modifier = Modifier.padding(vertical = 8.dp))
                                         matchCount++
                                         SettingsGroup(
                                             cardBg = cardBg,
@@ -575,6 +649,14 @@ fun SonataSettingsScreen(
                                                         SettingsRoute.Root,
                                                     )
                                                 },
+                                            )
+                                            SettingsRow(
+                                                icon = SonataIcons.GraphicEq,
+                                                title = strings.audioPipeline,
+                                                subtitle = strings.audioPipelineSubtitle,
+                                                primaryText = primaryText,
+                                                secondaryText = secondaryText,
+                                                onClick = onOpenAudioPipeline,
                                             )
                                         }
                                     }
@@ -672,6 +754,10 @@ fun SonataSettingsScreen(
                                             "Синхронизация",
                                             "Pinned",
                                             "Limit",
+                                            "Update",
+                                            "Güncelle",
+                                            "FLAC",
+                                            "Opus",
                                         )
                                     ) {
                                         if (matchCount > 0) SonataSectionDivider(alpha = 0.7f, modifier = Modifier.padding(vertical = 8.dp))
@@ -691,6 +777,8 @@ fun SonataSettingsScreen(
                                             smartSyncStatus = smartSyncStatus,
                                             onTriggerSmartSync = onTriggerSmartSync,
                                             onCancelSmartSync = onCancelSmartSync,
+                                            losslessUpgradeStatus = losslessUpgradeStatus,
+                                            onUpdateDownloadsToFlac = onUpdateDownloadsToFlac,
                                         )
                                     }
 
@@ -917,16 +1005,18 @@ fun SonataSettingsScreen(
                                         )
                                     }
 
-                                    if (search.matches("Data", "Stats", "Listening", "İstatistik", "Статистика")) {
+                                    if (search.matches("Data", "Stats", "Listening", "İstatistik", "Статистика", "Anonymous", "Anonim", "Counter", "Sayaç")) {
                                         if (matchCount > 0) SonataSectionDivider(alpha = 0.7f, modifier = Modifier.padding(vertical = 8.dp))
                                         matchCount++
                                         YourDataCategoryContent(
+                                            settings = settings,
                                             eco = ecoStrings,
                                             statsSummary = statsSummary,
                                             cardBg = cardBg,
                                             dividerColor = dividerColor,
                                             primaryText = primaryText,
                                             secondaryText = secondaryText,
+                                            onUpdateSettings = onUpdateSettings,
                                             onOpenStats = onOpenStats,
                                         )
                                     }
@@ -1001,6 +1091,11 @@ fun SonataSettingsScreen(
                                             onSignOut = onSignOut,
                                             onCheckForUpdates = onCheckForUpdates,
                                             onDownloadUpdate = onDownloadUpdate,
+                                            activeProvider = activeProvider,
+                                            providerAccounts = providerAccounts,
+                                            onSelectProvider = onSelectProvider,
+                                            onSignInProvider = onSignInProvider,
+                                            onSignOutProvider = onSignOutProvider,
                                         )
                                     }
 
@@ -1089,6 +1184,14 @@ fun SonataSettingsScreen(
                                                         SettingsRoute.Category(activeCategory),
                                                     )
                                                 },
+                                            )
+                                            SettingsRow(
+                                                icon = SonataIcons.GraphicEq,
+                                                title = strings.audioPipeline,
+                                                subtitle = strings.audioPipelineSubtitle,
+                                                primaryText = primaryText,
+                                                secondaryText = secondaryText,
+                                                onClick = onOpenAudioPipeline,
                                             )
                                         }
                                         SonataSectionDivider(alpha = 0.7f, modifier = Modifier.padding(vertical = 10.dp))
@@ -1233,6 +1336,8 @@ fun SonataSettingsScreen(
                                             smartSyncStatus = smartSyncStatus,
                                             onTriggerSmartSync = onTriggerSmartSync,
                                             onCancelSmartSync = onCancelSmartSync,
+                                            losslessUpgradeStatus = losslessUpgradeStatus,
+                                            onUpdateDownloadsToFlac = onUpdateDownloadsToFlac,
                                         )
                                         SonataSectionDivider(alpha = 0.7f, modifier = Modifier.padding(vertical = 10.dp))
                                         StorageCategoryContent(
@@ -1310,15 +1415,22 @@ fun SonataSettingsScreen(
                                             onSignOut = onSignOut,
                                             onCheckForUpdates = onCheckForUpdates,
                                             onDownloadUpdate = onDownloadUpdate,
+                                            activeProvider = activeProvider,
+                                            providerAccounts = providerAccounts,
+                                            onSelectProvider = onSelectProvider,
+                                            onSignInProvider = onSignInProvider,
+                                            onSignOutProvider = onSignOutProvider,
                                         )
                                         SonataSectionDivider(alpha = 0.7f, modifier = Modifier.padding(vertical = 10.dp))
                                         YourDataCategoryContent(
+                                            settings = settings,
                                             eco = ecoStrings,
                                             statsSummary = statsSummary,
                                             cardBg = cardBg,
                                             dividerColor = dividerColor,
                                             primaryText = primaryText,
                                             secondaryText = secondaryText,
+                                            onUpdateSettings = onUpdateSettings,
                                             onOpenStats = onOpenStats,
                                         )
                                         SonataSectionDivider(alpha = 0.7f, modifier = Modifier.padding(vertical = 10.dp))

@@ -149,7 +149,7 @@ internal fun AllMoodsScreen(
 }
 
 @Composable
-private fun MoodCoverTile(
+internal fun MoodCoverTile(
     titleOrId: String,
     displayTitle: String,
     animated: Boolean,
@@ -157,6 +157,7 @@ private fun MoodCoverTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     slotIndex: Int = -1,
+    scrimEndAlpha: Float = 0.62f,
 ) {
     val tokens = LocalLunariaColors.current
     Box(
@@ -178,7 +179,7 @@ private fun MoodCoverTile(
                 .background(
                     dev.sonata.android.ui.smoothScrimBrush(
                         from = Color.Black.copy(alpha = 0.04f),
-                        to = Color.Black.copy(alpha = 0.62f),
+                        to = Color.Black.copy(alpha = scrimEndAlpha),
                         startFraction = 0.35f,
                     ),
                 ),

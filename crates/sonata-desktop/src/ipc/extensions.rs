@@ -17,12 +17,12 @@ use std::path::PathBuf;
 use tauri::State;
 
 #[tauri::command]
-pub fn extensions_get_snapshot(state: State<'_, AppState>) -> ExtensionsSnapshot {
+pub(crate) fn extensions_get_snapshot(state: State<'_, AppState>) -> ExtensionsSnapshot {
     state.backend.extensions().snapshot()
 }
 
 #[tauri::command]
-pub async fn extensions_add_registry(
+pub(crate) async fn extensions_add_registry(
     state: State<'_, AppState>,
     url: String,
     name: Option<String>,
@@ -34,7 +34,7 @@ pub async fn extensions_add_registry(
 }
 
 #[tauri::command]
-pub fn extensions_remove_registry(
+pub(crate) fn extensions_remove_registry(
     state: State<'_, AppState>,
     url: String,
 ) -> Result<ExtensionsSnapshot, String> {
@@ -44,7 +44,7 @@ pub fn extensions_remove_registry(
 }
 
 #[tauri::command]
-pub async fn extensions_fetch_registry(
+pub(crate) async fn extensions_fetch_registry(
     state: State<'_, AppState>,
     url: String,
 ) -> Result<RegistryDocument, String> {
@@ -53,7 +53,7 @@ pub async fn extensions_fetch_registry(
 }
 
 #[tauri::command]
-pub async fn extensions_install_from_registry(
+pub(crate) async fn extensions_install_from_registry(
     state: State<'_, AppState>,
     registry_url: String,
     ext_id: String,
@@ -65,7 +65,7 @@ pub async fn extensions_install_from_registry(
 }
 
 #[tauri::command]
-pub async fn extensions_install_from_file(
+pub(crate) async fn extensions_install_from_file(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<InstalledExtensionView, String> {
@@ -81,7 +81,7 @@ pub async fn extensions_install_from_file(
 }
 
 #[tauri::command]
-pub fn extensions_uninstall(
+pub(crate) fn extensions_uninstall(
     state: State<'_, AppState>,
     ext_id: String,
 ) -> Result<ExtensionsSnapshot, String> {
@@ -91,7 +91,7 @@ pub fn extensions_uninstall(
 }
 
 #[tauri::command]
-pub fn extensions_update_config(
+pub(crate) fn extensions_update_config(
     state: State<'_, AppState>,
     ext_id: String,
     enabled: bool,
@@ -105,7 +105,7 @@ pub fn extensions_update_config(
 }
 
 #[tauri::command]
-pub fn extensions_set_priority(
+pub(crate) fn extensions_set_priority(
     state: State<'_, AppState>,
     kind: ExtensionRoleKind,
     ordered_ids: Vec<String>,
@@ -117,7 +117,7 @@ pub fn extensions_set_priority(
 }
 
 #[tauri::command]
-pub fn extensions_set_allow_local_network(
+pub(crate) fn extensions_set_allow_local_network(
     state: State<'_, AppState>,
     allow: bool,
 ) -> Result<ExtensionsSnapshot, String> {
@@ -128,7 +128,7 @@ pub fn extensions_set_allow_local_network(
 }
 
 #[tauri::command]
-pub async fn extensions_run_action(
+pub(crate) async fn extensions_run_action(
     state: State<'_, AppState>,
     ext_id: String,
     action: String,
@@ -140,7 +140,7 @@ pub async fn extensions_run_action(
 }
 
 #[tauri::command]
-pub async fn extensions_check_health(
+pub(crate) async fn extensions_check_health(
     state: State<'_, AppState>,
     ext_id: String,
 ) -> Result<Vec<ServiceHealthStatus>, String> {
@@ -149,7 +149,7 @@ pub async fn extensions_check_health(
 }
 
 #[tauri::command]
-pub async fn extensions_search(
+pub(crate) async fn extensions_search(
     state: State<'_, AppState>,
     ext_id: String,
     query: String,
@@ -174,7 +174,7 @@ pub async fn extensions_search(
 }
 
 #[tauri::command]
-pub async fn extensions_get_album(
+pub(crate) async fn extensions_get_album(
     state: State<'_, AppState>,
     ext_id: String,
     album_id: String,
@@ -186,7 +186,7 @@ pub async fn extensions_get_album(
 }
 
 #[tauri::command]
-pub async fn extensions_get_playlist(
+pub(crate) async fn extensions_get_playlist(
     state: State<'_, AppState>,
     ext_id: String,
     playlist_id: String,
@@ -198,7 +198,7 @@ pub async fn extensions_get_playlist(
 }
 
 #[tauri::command]
-pub async fn extensions_get_artist(
+pub(crate) async fn extensions_get_artist(
     state: State<'_, AppState>,
     ext_id: String,
     artist_id: String,
@@ -210,7 +210,7 @@ pub async fn extensions_get_artist(
 }
 
 #[tauri::command]
-pub async fn extensions_handle_url(
+pub(crate) async fn extensions_handle_url(
     state: State<'_, AppState>,
     url: String,
 ) -> Result<Option<ExtensionUrlMatch>, String> {
@@ -219,7 +219,7 @@ pub async fn extensions_handle_url(
 }
 
 #[tauri::command]
-pub async fn extensions_start_verification(
+pub(crate) async fn extensions_start_verification(
     state: State<'_, AppState>,
     ext_id: String,
 ) -> Result<Option<PendingSessionVerification>, String> {
@@ -238,7 +238,7 @@ pub async fn extensions_start_verification(
 }
 
 #[tauri::command]
-pub fn extensions_pending_verification(
+pub(crate) fn extensions_pending_verification(
     state: State<'_, AppState>,
     ext_id: Option<String>,
 ) -> Option<PendingSessionVerification> {
@@ -249,7 +249,7 @@ pub fn extensions_pending_verification(
 }
 
 #[tauri::command]
-pub async fn extensions_complete_grant(
+pub(crate) async fn extensions_complete_grant(
     state: State<'_, AppState>,
     ext_id: String,
     grant_or_url: String,
@@ -262,7 +262,7 @@ pub async fn extensions_complete_grant(
 }
 
 #[tauri::command]
-pub fn extensions_clear_session(
+pub(crate) fn extensions_clear_session(
     state: State<'_, AppState>,
     ext_id: String,
 ) -> Result<ExtensionsSnapshot, String> {

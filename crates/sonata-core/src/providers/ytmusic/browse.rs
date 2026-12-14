@@ -8,22 +8,9 @@
 //!    `collect_runs_text`, and `extract_best_thumbnail` are shared with album and rich-search parsers.
 
 use super::{upscale_thumbnail, HomeCard, HomeCardKind};
+pub use crate::providers::catalog::{MoodCategoryTile, MoodChip};
 use crate::providers::{parse_duration_text, ProviderSource, Track};
 use serde_json::Value;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MoodChip {
-    pub label: String,
-    pub params: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MoodCategoryTile {
-    pub title: String,
-    pub browse_id: String,
-    pub params: String,
-    pub accent_rgb: (u8, u8, u8),
-}
 
 /// Result of parsing a list of InnerTube items while tracking dropped or malformed rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -290,7 +277,7 @@ pub(crate) fn parse_responsive_card(resp: &Value, default_kind: HomeCardKind) ->
 }
 
 pub(crate) fn classify_browse_id(id: &str, fallback: HomeCardKind) -> HomeCardKind {
-    if id.starts_with("UC") {
+    if id.starts_with("UC") || id.starts_with("MPLAUC") {
         HomeCardKind::Artist
     } else if id.starts_with("MPRE") {
         HomeCardKind::Album

@@ -198,24 +198,25 @@ internal fun NowPlayingActionRowBlock(
                 modifier = Modifier
                     .clip(SquirclePillShape())
                     .background(Color.White.copy(alpha = 0.14f))
+                    .border(0.75.dp, Color.White.copy(alpha = 0.20f), SquirclePillShape())
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(
                     onClick = onToggleShuffle,
-                    modifier = Modifier.size(32.dp),
+                    modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
                         imageVector = SonataIcons.Shuffle,
                         contentDescription = LocalSonataStrings.current.shuffle,
-                        tint = if (shuffleEnabled) themeAccent else Color.White.copy(alpha = 0.72f),
+                        tint = if (shuffleEnabled) themeAccent else Color.White.copy(alpha = 0.76f),
                         modifier = Modifier.size(18.dp),
                     )
                 }
                 IconButton(
                     onClick = onToggleRepeat,
-                    modifier = Modifier.size(32.dp),
+                    modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
                         imageVector = if (repeatMode == Player.REPEAT_MODE_ONE) {
@@ -231,7 +232,7 @@ internal fun NowPlayingActionRowBlock(
                         tint = if (repeatMode != Player.REPEAT_MODE_OFF) {
                             themeAccent
                         } else {
-                            Color.White.copy(alpha = 0.72f)
+                            Color.White.copy(alpha = 0.76f)
                         },
                         modifier = Modifier.size(18.dp),
                     )
@@ -239,12 +240,12 @@ internal fun NowPlayingActionRowBlock(
                 val autoplayEnabled = extras.settings.autoplayEnabled
                 IconButton(
                     onClick = extras.onToggleAutoplay,
-                    modifier = Modifier.size(32.dp),
+                    modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
                         imageVector = SonataIcons.Infinity,
                         contentDescription = LocalSonataStrings.current.autoplay,
-                        tint = if (autoplayEnabled) themeAccent else Color.White.copy(alpha = 0.42f),
+                        tint = if (autoplayEnabled) themeAccent else Color.White.copy(alpha = 0.45f),
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -340,42 +341,48 @@ internal fun NowPlayingProgressSection(
     val hideSongStatus = extras.settings.hideSongStatus
     val showNerdStats = extras.settings.showNerdStats
 
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .offset(y = (-6).dp),
+        verticalAlignment = Alignment.Top,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        Text(
+            text = formatDurationMs(shownMs),
+            style = MaterialTheme.typography.labelMedium,
+            color = Color.White.copy(alpha = 0.58f),
+            maxLines = 1,
+            softWrap = false,
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            Text(
-                text = formatDurationMs(shownMs),
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.58f),
-            )
-            Text(
-                text = if (showTotalDuration) formatDurationMs(durationMs) else "-${formatDurationMs(remainingMs)}",
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.58f),
-            )
-        }
-        val showStatusPulse = isBuffering || isUpgradingQuality
-        if (showStatusPulse || !hideSongStatus) {
-            val badgeStrings = LocalSonataStrings.current
-            LosslessLabel(
-                label = if (isUpgradingQuality) {
+            val showStatusPulse = isBuffering || isUpgradingQuality
+            if (showStatusPulse || !hideSongStatus) {
+                val badgeStrings = LocalSonataStrings.current
+                val pillLabel = if (isUpgradingQuality) {
                     badgeStrings.upgradingQuality
                 } else {
-                    streamBadge.ifBlank { badgeStrings.losslessLabel }
-                },
-                pulsing = showStatusPulse,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 6.dp),
-            )
+                    dev.sonata.android.data.formatCompactQualityBadge(streamBadge)
+                        .ifBlank { badgeStrings.losslessLabel }
+                }
+                LosslessLabel(
+                    label = pillLabel,
+                    pulsing = showStatusPulse,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
         }
+        Text(
+            text = if (showTotalDuration) formatDurationMs(durationMs) else "-${formatDurationMs(remainingMs)}",
+            style = MaterialTheme.typography.labelMedium,
+            color = Color.White.copy(alpha = 0.58f),
+            maxLines = 1,
+            softWrap = false,
+        )
     }
     if (showNerdStats) {
         val pipelineInfo by AudioPipelineBus.info.collectAsStateWithLifecycle()
@@ -582,11 +589,15 @@ internal fun ActionCutoutTile(
     onClick: () -> Unit,
     content: @Composable () -> Unit,
 ) {
+    val tileShape = RoundedCornerShape(10.dp)
     Box(
         modifier = Modifier
-            .size(35.dp)
-            .clip(RoundedCornerShape(7.dp))
+            .size(40.dp)
+            .clip(tileShape)
             .background(if (active) Color.White.copy(alpha = 0.24f) else Color.Transparent)
+            .then(
+                if (active) Modifier.border(0.75.dp, Color.White.copy(alpha = 0.28f), tileShape) else Modifier
+            )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

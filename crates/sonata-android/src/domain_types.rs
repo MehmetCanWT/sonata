@@ -1,0 +1,726 @@
+//! UniFFI record/enum DTOs for self-hosted servers, personal playlists, scrobbling, stats, and Automix.
+//!
+//! 1. **Self-Hosted Servers & Playlists**: `AndroidServerProfile`, health/speed reports, libraries,
+//!    WebDAV listings, and `AndroidPersonalPlaylist`.
+//! 2. **Scrobbling & Listening Stats**: `AndroidScrobbleConfig`, `AndroidStatsWindow`, and summaries.
+//! 3. **Cipher & Automix Records**: `AndroidSolvedCipher`, `AndroidTrackAnalysis`, DSP buffers, and
+//!    `AndroidTransitionPlan`.
+
+use crate::media_types::{AndroidHomeCard, AndroidTrack};
+use serde::{Deserialize, Serialize};
+use sonata_core::automix::{AutomixModelsStatus, TrackAnalysis, TransitionKind, TransitionPlan};
+use sonata_core::playlists::PersonalPlaylist;
+use sonata_core::providers::servers::{
+    ServerHealthReport, ServerKind, ServerLibrary, ServerProfile, ServerSearchResult,
+    ServerSpeedTestReport,
+};
+use sonata_core::scrobble::{LastFmConfig, ListenBrainzConfig, ScrobbleConfig};
+use sonata_core::stats::{AlbumStat, ArtistStat, SourceStat, StatsSummary, StatsWindow, TrackStat};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum AndroidServerKind {
+    Jellyfin,
+    Subsonic,
+    WebDav,
+    Smb,
+}
+
+impl From<ServerKind> for AndroidServerKind {
+    fn from(kind: ServerKind) -> Self {
+        match kind {
+            ServerKind::Jellyfin => Self::Jellyfin,
+            ServerKind::Subsonic => Self::Subsonic,
+            ServerKind::WebDav => Self::WebDav,
+            ServerKind::Smb => Self::Smb,
+        }
+    }
+}
+
+impl From<AndroidServerKind> for ServerKind {
+    fn from(kind: AndroidServerKind) -> Self {
+        match kind {
+            AndroidServerKind::Jellyfin => Self::Jellyfin,
+            AndroidServerKind::Subsonic => Self::Subsonic,
+            AndroidServerKind::WebDav => Self::WebDav,
+            AndroidServerKind::Smb => Self::Smb,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidServerProfile {
+    pub id: String,
+    pub name: String,
+    pub kind: AndroidServerKind,
+    pub base_url: String,
+    pub enabled: bool,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub api_key: Option<String>,
+    pub access_token: Option<String>,
+    pub user_id: Option<String>,
+    pub bearer_token: Option<String>,
+    pub library_ids: Vec<String>,
+    #[serde(default)]
+    #[uniffi(default = None)]
+    pub share: Option<String>,
+    #[serde(default)]
+    #[uniffi(default = None)]
+    pub domain: Option<String>,
+    #[serde(default)]
+    #[uniffi(default = None)]
+    pub local_mount_path: Option<String>,
+    #[serde(default)]
+    #[uniffi(default = false)]
+    pub allow_insecure_lan_http: bool,
+}
+
+impl std::fmt::Debug for AndroidServerProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redact = |opt: &Option<String>| -> &'static str {
+            if opt.as_deref().is_some_and(|v| !v.is_empty()) {
+                "[redacted]"
+            } else {
+                "<none>"
+            }
+        };
+        f.debug_struct("AndroidServerProfile")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field(
+                "base_url",
+                &sonata_core::redaction::stream_url(&self.base_url),
+            )
+            .field("enabled", &self.enabled)
+            .field("username", &self.username)
+            .field("password", &redact(&self.password))
+            .field("api_key", &redact(&self.api_key))
+            .field("access_token", &redact(&self.access_token))
+            .field("user_id", &self.user_id)
+            .field("bearer_token", &redact(&self.bearer_token))
+            .field("library_ids", &self.library_ids)
+            .field("share", &self.share)
+            .field("domain", &self.domain)
+            .field("local_mount_path", &self.local_mount_path)
+            .field("allow_insecure_lan_http", &self.allow_insecure_lan_http)
+            .finish()
+    }
+}
+
+impl From<ServerProfile> for AndroidServerProfile {
+    fn from(p: ServerProfile) -> Self {
+        Self {
+            id: p.id,
+            name: p.name,
+            kind: p.kind.into(),
+            base_url: p.base_url,
+            enabled: p.enabled,
+            username: p.username,
+            password: p.password,
+            api_key: p.api_key,
+            access_token: p.access_token,
+            user_id: p.user_id,
+            bearer_token: p.bearer_token,
+            library_ids: p.library_ids,
+            share: p.share,
+            domain: p.domain,
+            local_mount_path: p
+                .local_mount_path
+                .map(|path| path.to_string_lossy().into_owned()),
+            allow_insecure_lan_http: p.allow_insecure_lan_http,
+        }
+    }
+}
+
+impl From<AndroidServerProfile> for ServerProfile {
+    fn from(p: AndroidServerProfile) -> Self {
+        let clean_opt = |opt: Option<String>| -> Option<String> {
+            opt.and_then(|s| {
+                let trimmed = s.trim().to_string();
+                (!trimmed.is_empty()).then_some(trimmed)
+            })
+        };
+        Self {
+            id: p.id,
+            name: p.name,
+            kind: p.kind.into(),
+            base_url: p.base_url,
+            enabled: p.enabled,
+            username: p.username,
+            password: p.password,
+            api_key: p.api_key,
+            access_token: p.access_token,
+            user_id: p.user_id,
+            bearer_token: p.bearer_token,
+            library_ids: p.library_ids,
+            share: clean_opt(p.share),
+            domain: clean_opt(p.domain),
+            local_mount_path: clean_opt(p.local_mount_path).map(PathBuf::from),
+            allow_insecure_lan_http: p.allow_insecure_lan_http,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidServerHealthReport {
+    pub alive: bool,
+    pub latency_ms: Option<u64>,
+    pub message: String,
+}
+
+impl From<ServerHealthReport> for AndroidServerHealthReport {
+    fn from(report: ServerHealthReport) -> Self {
+        Self {
+            alive: report.alive,
+            latency_ms: report.latency_ms,
+            message: report.message,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidServerSpeedTestReport {
+    pub alive: bool,
+    pub latency_ms: u64,
+    pub download_mbps: Option<f64>,
+    pub bytes_tested: u64,
+    pub sample_note: String,
+}
+
+impl From<ServerSpeedTestReport> for AndroidServerSpeedTestReport {
+    fn from(report: ServerSpeedTestReport) -> Self {
+        Self {
+            alive: report.alive,
+            latency_ms: report.latency_ms,
+            download_mbps: report.download_mbps,
+            bytes_tested: report.bytes_tested,
+            sample_note: report.sample_note,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidPersonalPlaylist {
+    pub id: String,
+    pub name: String,
+    pub tracks: Vec<AndroidTrack>,
+    pub created_at_epoch_secs: u64,
+    pub updated_at_epoch_secs: u64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AndroidDeduplicateResult {
+    pub playlist: AndroidPersonalPlaylist,
+    pub removed_count: u32,
+}
+
+impl From<PersonalPlaylist> for AndroidPersonalPlaylist {
+    fn from(playlist: PersonalPlaylist) -> Self {
+        Self {
+            id: playlist.id,
+            name: playlist.name,
+            tracks: playlist
+                .tracks
+                .into_iter()
+                .map(AndroidTrack::from)
+                .collect(),
+            created_at_epoch_secs: playlist.created_at_epoch_secs,
+            updated_at_epoch_secs: playlist.updated_at_epoch_secs,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidServerLibrary {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+}
+
+impl From<ServerLibrary> for AndroidServerLibrary {
+    fn from(lib: ServerLibrary) -> Self {
+        Self {
+            id: lib.id,
+            name: lib.name,
+            kind: lib.kind,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AndroidServerAlbum {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub year: Option<String>,
+    pub cover_url: Option<String>,
+    pub tracks: Vec<AndroidTrack>,
+}
+
+#[derive(Debug, Clone, Default, uniffi::Record)]
+pub struct AndroidServerSearchResult {
+    pub tracks: Vec<AndroidTrack>,
+    pub albums: Vec<AndroidHomeCard>,
+    pub artists: Vec<AndroidHomeCard>,
+    pub playlists: Vec<AndroidHomeCard>,
+}
+
+impl From<ServerSearchResult> for AndroidServerSearchResult {
+    fn from(res: ServerSearchResult) -> Self {
+        Self {
+            tracks: res.tracks.into_iter().map(AndroidTrack::from).collect(),
+            albums: res.albums.into_iter().map(AndroidHomeCard::from).collect(),
+            artists: res.artists.into_iter().map(AndroidHomeCard::from).collect(),
+            playlists: res
+                .playlists
+                .into_iter()
+                .map(AndroidHomeCard::from)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AndroidWebDavListing {
+    pub folders: Vec<AndroidServerLibrary>,
+    pub tracks: Vec<AndroidTrack>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidLastFmConfig {
+    pub enabled: bool,
+    pub api_key: String,
+    pub api_secret: String,
+    pub session_key: String,
+    pub username: String,
+}
+
+impl std::fmt::Debug for AndroidLastFmConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redact = |v: &str| -> &'static str {
+            if v.trim().is_empty() {
+                "<none>"
+            } else {
+                "[redacted]"
+            }
+        };
+        f.debug_struct("AndroidLastFmConfig")
+            .field("enabled", &self.enabled)
+            .field("api_key", &redact(&self.api_key))
+            .field("api_secret", &redact(&self.api_secret))
+            .field("session_key", &redact(&self.session_key))
+            .field("username", &self.username)
+            .finish()
+    }
+}
+
+impl From<LastFmConfig> for AndroidLastFmConfig {
+    fn from(c: LastFmConfig) -> Self {
+        Self {
+            enabled: c.enabled,
+            api_key: c.api_key,
+            api_secret: c.api_secret,
+            session_key: c.session_key,
+            username: c.username,
+        }
+    }
+}
+
+impl From<AndroidLastFmConfig> for LastFmConfig {
+    fn from(c: AndroidLastFmConfig) -> Self {
+        Self {
+            enabled: c.enabled,
+            api_key: c.api_key.trim().to_string(),
+            api_secret: c.api_secret.trim().to_string(),
+            session_key: c.session_key.trim().to_string(),
+            username: c.username.trim().to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidListenBrainzConfig {
+    pub enabled: bool,
+    pub token: String,
+    pub username: String,
+}
+
+impl std::fmt::Debug for AndroidListenBrainzConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let token_status = if self.token.trim().is_empty() {
+            "<none>"
+        } else {
+            "[redacted]"
+        };
+        f.debug_struct("AndroidListenBrainzConfig")
+            .field("enabled", &self.enabled)
+            .field("token", &token_status)
+            .field("username", &self.username)
+            .finish()
+    }
+}
+
+impl From<ListenBrainzConfig> for AndroidListenBrainzConfig {
+    fn from(c: ListenBrainzConfig) -> Self {
+        Self {
+            enabled: c.enabled,
+            token: c.token,
+            username: c.username,
+        }
+    }
+}
+
+impl From<AndroidListenBrainzConfig> for ListenBrainzConfig {
+    fn from(c: AndroidListenBrainzConfig) -> Self {
+        Self {
+            enabled: c.enabled,
+            token: c.token.trim().to_string(),
+            username: c.username.trim().to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidScrobbleConfig {
+    pub lastfm: AndroidLastFmConfig,
+    pub listenbrainz: AndroidListenBrainzConfig,
+}
+
+impl From<ScrobbleConfig> for AndroidScrobbleConfig {
+    fn from(c: ScrobbleConfig) -> Self {
+        Self {
+            lastfm: AndroidLastFmConfig::from(c.lastfm),
+            listenbrainz: AndroidListenBrainzConfig::from(c.listenbrainz),
+        }
+    }
+}
+
+impl From<AndroidScrobbleConfig> for ScrobbleConfig {
+    fn from(c: AndroidScrobbleConfig) -> Self {
+        Self {
+            lastfm: LastFmConfig::from(c.lastfm),
+            listenbrainz: ListenBrainzConfig::from(c.listenbrainz),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum AndroidStatsWindow {
+    Week,
+    Month,
+    Year,
+    AllTime,
+}
+
+impl From<AndroidStatsWindow> for StatsWindow {
+    fn from(w: AndroidStatsWindow) -> Self {
+        match w {
+            AndroidStatsWindow::Week => Self::Week,
+            AndroidStatsWindow::Month => Self::Month,
+            AndroidStatsWindow::Year => Self::Year,
+            AndroidStatsWindow::AllTime => Self::AllTime,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidArtistStat {
+    pub artist: String,
+    pub plays: u64,
+    pub minutes: u64,
+}
+
+impl From<ArtistStat> for AndroidArtistStat {
+    fn from(s: ArtistStat) -> Self {
+        Self {
+            artist: s.artist,
+            plays: s.plays,
+            minutes: s.minutes,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidTrackStat {
+    pub track_id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub source_tag: String,
+    pub plays: u64,
+    pub minutes: u64,
+}
+
+impl From<TrackStat> for AndroidTrackStat {
+    fn from(s: TrackStat) -> Self {
+        Self {
+            track_id: s.track_id,
+            title: s.title,
+            artist: s.artist,
+            album: s.album,
+            source_tag: s.source_tag,
+            plays: s.plays,
+            minutes: s.minutes,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidAlbumStat {
+    pub album: String,
+    pub artist: String,
+    pub plays: u64,
+    pub minutes: u64,
+}
+
+impl From<AlbumStat> for AndroidAlbumStat {
+    fn from(s: AlbumStat) -> Self {
+        Self {
+            album: s.album,
+            artist: s.artist,
+            plays: s.plays,
+            minutes: s.minutes,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidSourceStat {
+    pub source_tag: String,
+    pub plays: u64,
+    pub minutes: u64,
+}
+
+impl From<SourceStat> for AndroidSourceStat {
+    fn from(s: SourceStat) -> Self {
+        Self {
+            source_tag: s.source_tag,
+            plays: s.plays,
+            minutes: s.minutes,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidStatsSummary {
+    pub total_plays: u64,
+    pub total_minutes: u64,
+    pub unique_tracks: u64,
+    pub unique_artists: u64,
+    pub streak_days: u64,
+    pub top_artists: Vec<AndroidArtistStat>,
+    pub top_tracks: Vec<AndroidTrackStat>,
+    pub top_albums: Vec<AndroidAlbumStat>,
+    pub source_breakdown: Vec<AndroidSourceStat>,
+}
+
+impl From<StatsSummary> for AndroidStatsSummary {
+    fn from(s: StatsSummary) -> Self {
+        Self {
+            total_plays: s.total_plays,
+            total_minutes: s.total_minutes,
+            unique_tracks: s.unique_tracks,
+            unique_artists: s.unique_artists,
+            streak_days: s.streak_days,
+            top_artists: s
+                .top_artists
+                .into_iter()
+                .map(AndroidArtistStat::from)
+                .collect(),
+            top_tracks: s
+                .top_tracks
+                .into_iter()
+                .map(AndroidTrackStat::from)
+                .collect(),
+            top_albums: s
+                .top_albums
+                .into_iter()
+                .map(AndroidAlbumStat::from)
+                .collect(),
+            source_breakdown: s
+                .source_breakdown
+                .into_iter()
+                .map(AndroidSourceStat::from)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidSolvedCipher {
+    pub sig: Option<String>,
+    pub n: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidAutomixModelsStatus {
+    pub ready: bool,
+    pub downloading: bool,
+    pub models_dir: String,
+    pub total_bytes: u64,
+    pub present_files: Vec<String>,
+    pub last_error: Option<String>,
+}
+
+impl From<AutomixModelsStatus> for AndroidAutomixModelsStatus {
+    fn from(s: AutomixModelsStatus) -> Self {
+        Self {
+            ready: s.ready,
+            downloading: s.downloading,
+            models_dir: s.models_dir.to_string_lossy().into_owned(),
+            total_bytes: s.total_bytes,
+            present_files: s.present_files,
+            last_error: s.last_error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidTrackAnalysis {
+    pub track_id: String,
+    pub analysis_version: u32,
+    pub duration_secs: f64,
+    pub bpm: Option<f64>,
+    pub beats_secs: Vec<f64>,
+    pub downbeats_secs: Vec<f64>,
+    pub vocal_activity: Vec<f32>,
+    pub intro_end_secs: Option<f64>,
+    pub outro_start_secs: Option<f64>,
+    pub loudness_rms_db: f64,
+    pub analyzed_at: i64,
+}
+
+impl From<TrackAnalysis> for AndroidTrackAnalysis {
+    fn from(a: TrackAnalysis) -> Self {
+        Self {
+            track_id: a.track_id,
+            analysis_version: a.analysis_version,
+            duration_secs: a.duration_secs,
+            bpm: a.bpm,
+            beats_secs: a.beats,
+            downbeats_secs: a.downbeats,
+            vocal_activity: a.vocal_activity,
+            intro_end_secs: a.intro_end_secs,
+            outro_start_secs: a.outro_start_secs,
+            loudness_rms_db: a.loudness_rms_db,
+            analyzed_at: a.analyzed_at,
+        }
+    }
+}
+
+impl From<AndroidTrackAnalysis> for TrackAnalysis {
+    fn from(a: AndroidTrackAnalysis) -> Self {
+        Self {
+            track_id: a.track_id,
+            analysis_version: a.analysis_version,
+            duration_secs: a.duration_secs,
+            bpm: a.bpm,
+            beats: a.beats_secs,
+            downbeats: a.downbeats_secs,
+            vocal_activity: a.vocal_activity,
+            intro_end_secs: a.intro_end_secs,
+            outro_start_secs: a.outro_start_secs,
+            loudness_rms_db: a.loudness_rms_db,
+            analyzed_at: a.analyzed_at,
+        }
+    }
+}
+
+pub(crate) fn f32_slice_to_le_bytes(samples: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(samples.len().saturating_mul(4));
+    for &sample in samples {
+        out.extend_from_slice(&sample.to_le_bytes());
+    }
+    out
+}
+
+pub(crate) fn le_bytes_to_f32_vec(bytes: &[u8]) -> Vec<f32> {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&chunk| f32::from_le_bytes(chunk))
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidBeatThisMel {
+    pub frames: u32,
+    pub n_mels: u32,
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidUmxhqStft {
+    pub frames: u32,
+    pub channels: u32,
+    pub freq_bins: u32,
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidDecodedBeats {
+    pub bpm: Option<f64>,
+    pub beats_secs: Vec<f64>,
+    pub downbeats_secs: Vec<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidIntroOutroAndRms {
+    pub intro_end_secs: Option<f64>,
+    pub outro_start_secs: Option<f64>,
+    pub loudness_rms_db: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidTransitionPlan {
+    pub kind: String,
+    pub out_cue_secs: f64,
+    pub in_cue_secs: f64,
+    pub overlap_secs: f64,
+    pub tempo_ratio: f64,
+    pub tempo_ramp_start_ratio: f64,
+    pub vocal_clash_avoided: bool,
+    pub out_bpm: Option<f64>,
+    pub in_bpm: Option<f64>,
+    pub loop_mix_bars: Option<u8>,
+    pub loop_start_secs: Option<f64>,
+    pub loop_end_secs: Option<f64>,
+    pub reason: String,
+}
+
+impl From<TransitionPlan> for AndroidTransitionPlan {
+    fn from(plan: TransitionPlan) -> Self {
+        let kind = match plan.kind {
+            TransitionKind::BeatAlignedCrossfade => "beat_aligned_crossfade".to_string(),
+            TransitionKind::LoopMix => "loop_mix".to_string(),
+            TransitionKind::PlainCrossfadeFallback => "plain_crossfade_fallback".to_string(),
+            TransitionKind::Bypass(_) => "bypass".to_string(),
+        };
+        let (loop_mix_bars, loop_start_secs, loop_end_secs) = match plan.loop_mix {
+            Some(lm) => (
+                Some(lm.bar_count),
+                Some(lm.loop_start_secs),
+                Some(lm.loop_end_secs),
+            ),
+            None => (None, None, None),
+        };
+        Self {
+            kind,
+            out_cue_secs: plan.out_cue_secs,
+            in_cue_secs: plan.in_cue_secs,
+            overlap_secs: plan.overlap_secs,
+            tempo_ratio: plan.tempo_ratio,
+            tempo_ramp_start_ratio: plan.tempo_ramp_start_ratio,
+            vocal_clash_avoided: plan.vocal_clash_avoided,
+            out_bpm: plan.out_bpm,
+            in_bpm: plan.in_bpm,
+            loop_mix_bars,
+            loop_start_secs,
+            loop_end_secs,
+            reason: plan.reason,
+        }
+    }
+}

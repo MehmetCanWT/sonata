@@ -187,7 +187,7 @@ pub fn parse_js_track(ext_id: &str, val: &Value) -> Option<Track> {
         album,
         duration_secs,
         thumbnail_url,
-        source: ProviderSource::YouTubeMusic,
+        source: ProviderSource::Extension,
         audio_badge: None,
         set_video_id: None,
         liked: false,

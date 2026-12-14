@@ -96,10 +96,6 @@ object SonataWidgetUpdater {
             .takeIf { it.isNotEmpty() }?.let { style to it }
     }
 
-    fun hasActiveWidgets(context: Context): Boolean = runCatching {
-        activeGroups(context, AppWidgetManager.getInstance(context)).isNotEmpty()
-    }.getOrDefault(false)
-
     internal suspend fun onWidgetsDeleted(appWidgetIds: IntArray) = renderLock.withLock {
         for (id in appWidgetIds) {
             lastRenderedKeys.remove(id)

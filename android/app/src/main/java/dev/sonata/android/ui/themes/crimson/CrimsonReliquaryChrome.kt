@@ -2,7 +2,7 @@
  * Crimson Reliquary shared chrome, navigation bar, mini-player, and editorial row primitives.
  *
  * Designed from the ground up with gothic velvet surfaces, crimson-tinted Liquid Glass
- * on floating bars, wide-tracked SONATA masthead, and rose/diamond filigree dividers.
+ * on floating bars, wide-tracked SONATA masthead, and hairline section dividers.
  */
 package dev.sonata.android.ui.themes.crimson
 
@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -121,6 +122,7 @@ internal fun CrimsonTopChrome(
     val tokens = LocalLunariaColors.current
     val strings = LocalSonataStrings.current
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val safeTop = rememberSafeTopInset() + 6.dp
     val showBack = collectionTitle != null || moodCategoryTitle != null || showAllMoods || showListeningHistory
     val showSearch = navigationState.activeTab == AndroidTab.Search && !showBack
@@ -164,14 +166,17 @@ internal fun CrimsonTopChrome(
             if (showBack) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(44.dp)
                         .adaptiveLiquidGlass(
                             shape = CircleShape,
                             fallbackColor = tokens.eclipseSurface.copy(alpha = 0.92f),
                         )
                         .clip(CircleShape)
                         .border(0.75.dp, tokens.cardStroke, CircleShape)
-                        .clickable(onClick = onBack),
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onBack()
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -246,11 +251,14 @@ internal fun CrimsonTopChrome(
                 }
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(44.dp)
                         .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = tokens.eclipseSurface)
                         .clip(CircleShape)
                         .border(0.75.dp, tokens.cardStroke, CircleShape)
-                        .clickable(onClick = onShareClick),
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onShareClick()
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -263,11 +271,14 @@ internal fun CrimsonTopChrome(
             } else {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(44.dp)
                         .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = tokens.eclipseSurface)
                         .clip(CircleShape)
                         .border(0.75.dp, tokens.cardStroke, CircleShape)
-                        .clickable(enabled = isInteractive, onClick = onHistoryClick),
+                        .clickable(enabled = isInteractive) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onHistoryClick()
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -436,6 +447,7 @@ private fun CrimsonMiniPlayer(
 ) {
     val tokens = LocalLunariaColors.current
     val strings = LocalSonataStrings.current
+    val haptics = LocalHapticFeedback.current
     val artUrl = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(ROW_ART_PX) }
     val artReq = rememberArtworkRequest(artUrl, 160, 160)
     var horizDrag by remember { mutableFloatStateOf(0f) }
@@ -533,21 +545,31 @@ private fun CrimsonMiniPlayer(
                 )
             }
 
-            IconButton(onClick = onPrevious, modifier = Modifier.size(32.dp)) {
+            IconButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onPrevious()
+                },
+                modifier = Modifier.size(40.dp),
+            ) {
                 Icon(
                     imageVector = SonataIcons.SkipPrevious,
                     contentDescription = strings.previous,
                     tint = tokens.onSurfacePrimary,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(19.dp),
                 )
             }
 
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(42.dp)
                     .clip(CircleShape)
                     .background(tokens.petalLavender)
-                    .clickable(onClick = onPlayPause),
+                    .border(0.75.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onPlayPause()
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 if (isBuffering) {
@@ -561,17 +583,23 @@ private fun CrimsonMiniPlayer(
                         imageVector = if (isPlaying) SonataIcons.Pause else SonataIcons.Play,
                         contentDescription = if (isPlaying) strings.pause else strings.play,
                         tint = Color.White,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(19.dp),
                     )
                 }
             }
 
-            IconButton(onClick = onNext, modifier = Modifier.size(32.dp)) {
+            IconButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onNext()
+                },
+                modifier = Modifier.size(40.dp),
+            ) {
                 Icon(
                     imageVector = SonataIcons.SkipNext,
                     contentDescription = strings.next,
                     tint = tokens.onSurfacePrimary,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(19.dp),
                 )
             }
         }
@@ -668,8 +696,9 @@ internal fun CrimsonTrackRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 60.dp)
                 .background(if (isCurrent) tokens.petalLavender.copy(alpha = 0.12f) else Color.Transparent)
-                .padding(horizontal = PAGE_GUTTER, vertical = 9.dp),
+                .padding(start = PAGE_GUTTER, end = 6.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -755,17 +784,20 @@ internal fun CrimsonTrackRow(
 
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(44.dp)
                     .onGloballyPositioned { artBounds.coordinates = it }
                     .clip(CircleShape)
-                    .clickable { onOptions(artBounds.boundsInRoot()) },
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOptions(artBounds.boundsInRoot())
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = SonataIcons.MoreVert,
                     contentDescription = LocalSonataStrings.current.options,
                     tint = tokens.onSurfaceSecondary,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }

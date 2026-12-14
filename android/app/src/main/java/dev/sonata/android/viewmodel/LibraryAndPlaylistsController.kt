@@ -25,7 +25,9 @@ import dev.sonata.android.data.runSuspendCatching
 import dev.sonata.android.isSelfHostedId
 import dev.sonata.android.playback.PlaybackQueueShuffler
 import dev.sonata.android.ui.components.PERSONAL_PLAYLIST_ID_PREFIX
+import dev.sonata.android.ui.components.isDeletableUserPlaylist
 import dev.sonata.android.ui.components.isEditableUserPlaylist
+import dev.sonata.android.ui.components.isRemoteEditablePlaylistFormat
 import dev.sonata.android.ui.components.normalizeCollectionId
 import dev.sonata.android.ui.i18n.SonataStrings
 import dev.sonata.android.ui.i18n.sourcesStrings
@@ -54,8 +56,57 @@ import uniffi.sonata_android.AndroidServerKind
 import uniffi.sonata_android.AndroidServerProfile
 import uniffi.sonata_android.AndroidTrack
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+
+internal fun likedCollectionIdForProvider(providerKey: String): String = when (providerKey.lowercase()) {
+    "deezer" -> "deezer:liked"
+    "tidal" -> "tidal:liked"
+    "qobuz" -> "qobuz:liked"
+    else -> "VLLM"
+}
+
+internal fun isAnyLikedCollectionId(id: String): Boolean =
+    id.equals("VLLM", ignoreCase = true) ||
+        id.equals("LM", ignoreCase = true) ||
+        id.equals("deezer:liked", ignoreCase = true) ||
+        id.equals("tidal:liked", ignoreCase = true) ||
+        id.equals("qobuz:liked", ignoreCase = true)
+
+internal fun isRemoteArtistId(id: String): Boolean {
+    val clean = id.trim()
+    if (clean.isBlank()) return false
+    return clean.startsWith("UC") ||
+        clean.startsWith("tidal:", ignoreCase = true) ||
+        clean.startsWith("qobuz:", ignoreCase = true) ||
+        clean.startsWith("deezer:", ignoreCase = true)
+}
+
+internal fun belongsToActiveProviderOrPersonal(
+    collectionId: String,
+    activeProviderKey: String,
+): Boolean {
+    val clean = collectionId.trim()
+    if (clean.isBlank()) return false
+    if (clean == SonataViewModel.DOWNLOADS_PLAYLIST_ID ||
+        clean == SonataViewModel.DISLIKED_PLAYLIST_ID ||
+        clean.startsWith(PERSONAL_PLAYLIST_ID_PREFIX, ignoreCase = true) ||
+        clean.startsWith("local:", ignoreCase = true) ||
+        isSelfHostedId(clean)
+    ) {
+        return true
+    }
+    val lower = clean.lowercase()
+    val providerKey = activeProviderKey.lowercase()
+    return when {
+        lower.startsWith("deezer:") -> providerKey == "deezer"
+        lower.startsWith("tidal:") -> providerKey == "tidal"
+        lower.startsWith("qobuz:") -> providerKey == "qobuz"
+        lower.startsWith("ext:") || lower.startsWith("spotify:") || lower.startsWith("jiosaavn:") -> true
+        else -> providerKey == "ytm"
+    }
+}
 
 internal class LibraryAndPlaylistsController(
     private val scope: CoroutineScope,
@@ -124,6 +175,7 @@ internal class LibraryAndPlaylistsController(
     private val onFilterHomeShelvesDisliked: (Set<String>) -> Unit,
     private val onRateLimitError: (Throwable) -> Unit,
     private val cacheDirProvider: (() -> File)? = null,
+    private val activeProviderKeyProvider: () -> String = { "ytm" },
 ) {
     internal val _libraryState = MutableStateFlow(LibraryUiState())
     val libraryState: StateFlow<LibraryUiState> = _libraryState.asStateFlow()
@@ -179,8 +231,13 @@ internal class LibraryAndPlaylistsController(
     fun getLocalPlaylistTracks(playlistId: String): List<AndroidTrack> =
         storage.getLocalPlaylistTracks(playlistId)
 
-    fun isLikedMusicPlaylistId(id: String): Boolean =
-        id.equals("VLLM", ignoreCase = true) || id.equals("LM", ignoreCase = true)
+    fun isLikedMusicPlaylistId(id: String): Boolean = isAnyLikedCollectionId(id)
+
+    private fun filterPinnedForActiveProvider(
+        entries: List<PinnedCollectionEntry>,
+        providerKey: String = activeProviderKeyProvider(),
+    ): List<PinnedCollectionEntry> =
+        entries.filter { belongsToActiveProviderOrPersonal(it.id, providerKey) }
 
     fun resolveTrackCoverUrl(track: AndroidTrack): String? =
         track.thumbnailUrl?.takeIf { it.isNotBlank() }
@@ -222,7 +279,8 @@ internal class LibraryAndPlaylistsController(
             }
         }
         if (normalized != null) {
-            syncCollectionMetadataToSavedAndPinned("VLLM", stringsProvider().likedSongs, null, normalized)
+            val likedId = likedCollectionIdForProvider(activeProviderKeyProvider())
+            syncCollectionMetadataToSavedAndPinned(likedId, stringsProvider().likedSongs, null, normalized)
         }
     }
 
@@ -234,7 +292,7 @@ internal class LibraryAndPlaylistsController(
         remote.forEach { pl ->
             if (pl.isOwned) {
                 val norm = normalizeCollectionId(pl.id)
-                if (norm.startsWith("PL") && norm !in savedExternalIds) {
+                if (isRemoteEditablePlaylistFormat(norm) && norm !in savedExternalIds) {
                     owned.add(norm)
                 }
             }
@@ -245,7 +303,9 @@ internal class LibraryAndPlaylistsController(
     fun mergePlaylistsWithLocal(
         remote: List<AndroidPlaylist>,
         personalList: List<AndroidPersonalPlaylist> = personalPlaylistsCache,
+        providerKeyOverride: String? = null,
     ): List<AndroidPlaylist> {
+        val activeProviderKey = providerKeyOverride ?: activeProviderKeyProvider()
         val personalAsAndroid = personalList.map { p ->
             AndroidPlaylist(
                 id = p.id,
@@ -265,7 +325,7 @@ internal class LibraryAndPlaylistsController(
             }
         }
         val filteredRemote = reconcileRemotePlaylistsWithOverrides(
-            remotePlaylists = remote,
+            remotePlaylists = remote.filter { belongsToActiveProviderOrPersonal(it.id, activeProviderKey) },
             pendingOverrides = pendingSavedPlaylistOverrides,
         )
         val pendingUnsaved = HashSet<String>()
@@ -274,6 +334,7 @@ internal class LibraryAndPlaylistsController(
         }
         val decoratedRemote = applyLatestLikedCover(filteredRemote)
         val savedExternal = synchronized(storage.pinnedSavedLock) { storage.cachedSavedExternalPlaylists }
+            .filter { belongsToActiveProviderOrPersonal(it.id, activeProviderKey) }
             .filterNot { saved -> normalizeCollectionId(saved.id) in pendingUnsaved }
             .map { saved ->
                 AndroidPlaylist(
@@ -292,16 +353,20 @@ internal class LibraryAndPlaylistsController(
         }
     }
 
-    fun initPinnedAndSavedFromPrefs() {
+    fun initPinnedAndSavedFromPrefs(providerKeyOverride: String? = null) {
+        val activeProviderKey = providerKeyOverride ?: activeProviderKeyProvider()
         val (pinned, saved) = synchronized(storage.pinnedSavedLock) {
             storage.cachedPinnedCollections = storage.loadPinnedCollectionsLocked()
             storage.cachedSavedExternalPlaylists = storage.loadSavedExternalPlaylistsLocked()
             storage.cachedPinnedCollections to storage.cachedSavedExternalPlaylists
         }
-        val savedIds = saved.mapTo(HashSet()) { normalizeCollectionId(it.id) }
+        val visiblePinned = filterPinnedForActiveProvider(pinned, activeProviderKey)
+        val savedIds = saved
+            .filter { belongsToActiveProviderOrPersonal(it.id, activeProviderKey) }
+            .mapTo(HashSet()) { normalizeCollectionId(it.id) }
         _libraryState.update {
             it.copy(
-                pinnedCollections = pinned,
+                pinnedCollections = visiblePinned,
                 savedExternalPlaylistIds = savedIds,
             )
         }
@@ -389,6 +454,150 @@ internal class LibraryAndPlaylistsController(
         }
     }
 
+    fun applyFetchedSavedAlbumsAndFollowedArtists(
+        albums: List<AndroidHomeCard>,
+        artists: List<AndroidHomeCard>,
+    ) {
+        if (preferences.state.value.personalOnlyMode) return
+        val providerKey = activeProviderKeyProvider()
+        val filteredAlbums = albums.filter { belongsToActiveProviderOrPersonal(it.id, providerKey) }
+        val reconciled = reconcileRemoteFollowedArtists(artists, providerKey)
+        val refreshedRecent = buildRecentArtistCards(_lastPlayedTracks.value, shelvesProvider())
+        var nextPersistedSubs: Set<String>? = null
+        _libraryState.update { state ->
+            val staleProviderKeys = state.subscribedArtistIds.filterTo(HashSet()) { id ->
+                isRemoteArtistId(id) &&
+                    belongsToActiveProviderOrPersonal(id, providerKey) &&
+                    id !in reconciled.followedKeys
+            }
+            val nextSubs = (state.subscribedArtistIds - staleProviderKeys + reconciled.followedKeys) - reconciled.pendingUnfollowed
+            if (nextSubs != state.subscribedArtistIds) {
+                nextPersistedSubs = nextSubs
+            }
+            state.copy(
+                savedAlbums = filteredAlbums,
+                followedArtists = reconciled.artists,
+                subscribedArtistIds = nextSubs,
+                recentArtistCards = refreshedRecent,
+            )
+        }
+        nextPersistedSubs?.let(::persistSubscribedArtists)
+    }
+
+    private fun resolveProviderArtistSubscriptionState(
+        canonicalKey: String,
+        remoteIsSubscribed: Boolean,
+        signedIn: Boolean,
+    ): Boolean {
+        prunePendingOverrides(pendingArtistSubscriptionOverrides)
+        val pending = pendingArtistSubscriptionOverrides[canonicalKey]
+        if (pending != null) return pending.first
+        return if (signedIn && isRemoteArtistId(canonicalKey)) {
+            remoteIsSubscribed
+        } else {
+            remoteIsSubscribed || canonicalKey in _libraryState.value.subscribedArtistIds
+        }
+    }
+
+    private data class ReconciledFollowedArtists(
+        val artists: List<AndroidHomeCard>,
+        val followedKeys: Set<String>,
+        val pendingUnfollowed: Set<String>,
+    )
+
+    private fun reconcileRemoteFollowedArtists(
+        remoteArtists: List<AndroidHomeCard>,
+        providerKey: String = activeProviderKeyProvider(),
+    ): ReconciledFollowedArtists {
+        prunePendingOverrides(pendingArtistSubscriptionOverrides)
+        val pendingUnfollowed = HashSet<String>()
+        val pendingFollowed = HashSet<String>()
+        pendingArtistSubscriptionOverrides.forEach { (key, entry) ->
+            if (entry.first) pendingFollowed.add(key) else pendingUnfollowed.add(key)
+        }
+
+        val filteredRemote = remoteArtists
+            .filter { belongsToActiveProviderOrPersonal(it.id, providerKey) }
+            .filterNot { card ->
+                val canonical = canonicalArtistSubscriptionKey(card.id)
+                canonical in pendingUnfollowed || card.id.trim() in pendingUnfollowed
+            }
+
+        val seenKeys = HashSet<String>(filteredRemote.size + pendingFollowed.size)
+        val merged = ArrayList<AndroidHomeCard>(filteredRemote.size + pendingFollowed.size)
+
+        // Keep optimistically followed artists until remote list reflects them
+        val existingFollowed = _libraryState.value.followedArtists
+        for (card in existingFollowed) {
+            if (!belongsToActiveProviderOrPersonal(card.id, providerKey)) continue
+            val canonical = canonicalArtistSubscriptionKey(card.id)
+            if (canonical in pendingFollowed && canonical !in pendingUnfollowed) {
+                val dedup = canonical.lowercase()
+                if (dedup.isNotBlank() && seenKeys.add(dedup)) {
+                    merged.add(card)
+                }
+            }
+        }
+        for (card in filteredRemote) {
+            val canonical = canonicalArtistSubscriptionKey(card.id)
+            val dedup = canonical.lowercase().ifBlank { card.title.trim().lowercase() }
+            if (dedup.isNotBlank() && seenKeys.add(dedup)) {
+                merged.add(card)
+            }
+        }
+
+        merged.forEach { card ->
+            val nameKey = card.title.trim().lowercase()
+            if (nameKey.isNotBlank()) {
+                putBounded(resolvedArtistCardCache, nameKey, card, MAX_ARTIST_CARD_CACHE_ENTRIES)
+            }
+        }
+        val followedKeys = merged.mapNotNullTo(HashSet()) { card ->
+            canonicalArtistSubscriptionKey(card.id).takeIf { it.isNotBlank() }
+        }
+        return ReconciledFollowedArtists(
+            artists = merged,
+            followedKeys = followedKeys,
+            pendingUnfollowed = pendingUnfollowed,
+        )
+    }
+
+    fun refreshFollowedArtists() {
+        if (preferences.state.value.personalOnlyMode) return
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: return@launch
+            if (!runCatching { engine.isSignedIn() }.getOrDefault(false)) return@launch
+            runSuspendCatching { engine.fetchFollowedArtists() }
+                .onSuccess { remoteArtists ->
+                    val providerKey = activeProviderKeyProvider()
+                    val reconciled = reconcileRemoteFollowedArtists(remoteArtists, providerKey)
+                    val refreshedRecent = buildRecentArtistCards(_lastPlayedTracks.value, shelvesProvider())
+                    var nextPersistedSubs: Set<String>? = null
+                    _libraryState.update { state ->
+                        val staleProviderKeys = state.subscribedArtistIds.filterTo(HashSet()) { id ->
+                            isRemoteArtistId(id) &&
+                                belongsToActiveProviderOrPersonal(id, providerKey) &&
+                                id !in reconciled.followedKeys
+                        }
+                        val nextSubs = (state.subscribedArtistIds - staleProviderKeys + reconciled.followedKeys) - reconciled.pendingUnfollowed
+                        if (nextSubs != state.subscribedArtistIds) {
+                            nextPersistedSubs = nextSubs
+                        }
+                        state.copy(
+                            followedArtists = reconciled.artists,
+                            subscribedArtistIds = nextSubs,
+                            recentArtistCards = refreshedRecent,
+                        )
+                    }
+                    nextPersistedSubs?.let(::persistSubscribedArtists)
+                }
+                .onFailure { err ->
+                    onRateLimitError(err)
+                    Log.w("SonataLibrary", "Failed to refresh followed artists: ${err.message}")
+                }
+        }
+    }
+
     fun applyPersonalOnlyLibraryClear(personalOnlyHistory: List<AndroidTrack>) {
         listeningHistoryJob?.cancel()
         artistJob?.cancel()
@@ -420,7 +629,7 @@ internal class LibraryAndPlaylistsController(
     }
 
     fun restoreHistoryOnPersonalOnlyDisabled() {
-        val restored = storage.loadLocalLastPlayedHistory(signedInProvider())
+        val restored = storage.loadLocalLastPlayedHistory(signedInProvider(), activeProviderKeyProvider())
         _lastPlayedTracks.value = restored
         _libraryState.update { it.copy(lastPlayedTracks = restored) }
     }
@@ -495,7 +704,7 @@ internal class LibraryAndPlaylistsController(
                     state.playlists
                 }
                 state.copy(
-                    pinnedCollections = pinnedUpdated ?: state.pinnedCollections,
+                    pinnedCollections = pinnedUpdated?.let(::filterPinnedForActiveProvider) ?: state.pinnedCollections,
                     playlists = updatedPlaylists,
                 )
             }
@@ -516,10 +725,10 @@ internal class LibraryAndPlaylistsController(
             artistPageCache.put("name:${queryName.trim().lowercase()}", page)
         }
         cacheDirProvider?.invoke()?.let { dir ->
-            HomeFeedSwrCache.saveArtistPageSwr(dir, page, queryName)
+            HomeFeedSwrCache.saveArtistPageSwr(dir, page, queryName, activeProviderKeyProvider())
         }
         val primaryKey = page.name.trim().lowercase()
-        if (primaryKey.isNotBlank() && page.id.startsWith("UC")) {
+        if (primaryKey.isNotBlank() && isRemoteArtistId(page.id)) {
             val card = AndroidHomeCard(
                 kind = AndroidHomeCardKind.ARTIST,
                 id = page.id,
@@ -632,13 +841,14 @@ internal class LibraryAndPlaylistsController(
                     .putString(SonataViewModel.DISMISSED_LAST_PLAYED_KEY, storage.encodeDismissedEntries(remainingDismissed))
                     .apply()
             }
-            val currentLocal = storage.loadLocalLastPlayedHistory(signedIn)
+            val providerKey = activeProviderKeyProvider()
+            val currentLocal = storage.loadLocalLastPlayedHistory(signedIn, providerKey)
             val updatedLocal = SonataViewModel.deduplicateTracks(
                 listOf(track) + currentLocal.filterNot {
                     it.id == track.id || SonataViewModel.canonicalTrackKey(it) == trackKey
                 },
             ).take(SonataViewModel.MAX_LAST_PLAYED_HISTORY)
-            storage.saveLocalLastPlayedHistory(updatedLocal, signedIn)
+            storage.saveLocalLastPlayedHistory(updatedLocal, signedIn, providerKey)
             SonataViewModel.deduplicateTracks(
                 updatedLocal + _lastPlayedTracks.value.filterNot { existing ->
                     existing.id == track.id ||
@@ -670,11 +880,12 @@ internal class LibraryAndPlaylistsController(
                 .putString(SonataViewModel.DISMISSED_LAST_PLAYED_KEY, storage.encodeDismissedEntries(nextDismissed))
                 .apply()
 
-            val currentLocal = storage.loadLocalLastPlayedHistory(signedIn)
+            val providerKey = activeProviderKeyProvider()
+            val currentLocal = storage.loadLocalLastPlayedHistory(signedIn, providerKey)
             val nextLocal = currentLocal.filterNot {
                 it.id == track.id || SonataViewModel.canonicalTrackKey(it) == trackKey
             }
-            storage.saveLocalLastPlayedHistory(nextLocal, signedIn)
+            storage.saveLocalLastPlayedHistory(nextLocal, signedIn, providerKey)
             _lastPlayedTracks.value.filterNot {
                 it.id == track.id || SonataViewModel.canonicalTrackKey(it) == trackKey
             }
@@ -697,7 +908,9 @@ internal class LibraryAndPlaylistsController(
 
     fun mergeYtmListeningHistory(ytmHistory: List<AndroidTrack>) {
         if (ytmHistory.isEmpty()) return
+        val activeProviderKey = activeProviderKeyProvider()
         if (preferences.state.value.personalOnlyMode || !signedInProvider()) return
+        if (activeProviderKey != "ytm" && activeProviderKey != "deezer") return
         val merged = synchronized(storage.historyLock) {
             val dismissedEntries = storage.parseDismissedEntries(
                 storage.historyPrefs.getString(SonataViewModel.DISMISSED_LAST_PLAYED_KEY, null),
@@ -709,12 +922,12 @@ internal class LibraryAndPlaylistsController(
             val filteredRemote = ytmHistory.filterNot {
                 isDismissedHistoryTrack(it, dismissedPairs, dismissedIds, dismissedKeys)
             }
-            val accountLocal = storage.loadLocalLastPlayedHistory(signedIn = true).filterNot {
+            val accountLocal = storage.loadLocalLastPlayedHistory(signedIn = true, providerKey = activeProviderKey).filterNot {
                 isDismissedHistoryTrack(it, dismissedPairs, dismissedIds, dismissedKeys)
             }
             val combined = SonataViewModel.deduplicateTracks(filteredRemote + accountLocal)
                 .take(SonataViewModel.MAX_LAST_PLAYED_HISTORY)
-            storage.saveLocalLastPlayedHistory(combined, signedIn = true)
+            storage.saveLocalLastPlayedHistory(combined, signedIn = true, providerKey = activeProviderKey)
             combined
         }
         _lastPlayedTracks.value = merged
@@ -744,14 +957,21 @@ internal class LibraryAndPlaylistsController(
         if (preferences.state.value.personalOnlyMode) return null
         val rawId = track.id.trim()
         if (rawId.isBlank() ||
+            isTidalTrackId(rawId) ||
+            isQobuzTrackId(rawId) ||
+            isDeezerTrackId(rawId) ||
+            isExtensionTrackId(rawId) ||
             isLocalTrackId(rawId) ||
             isSelfHostedId(rawId) ||
             isPersonalTrackId(rawId) ||
-            rawId.startsWith("personal:", ignoreCase = true)
+            rawId.startsWith("personal:", ignoreCase = true) ||
+            rawId.startsWith("spotify:", ignoreCase = true)
         ) {
             return null
         }
-        if (!rawId.startsWith("jiosaavn:", ignoreCase = true)) return rawId
+        if (!rawId.startsWith("jiosaavn:", ignoreCase = true)) {
+            return rawId.takeIf(::isYtmNativeTrackId)
+        }
         jioToYtmIdCache[rawId]?.let { return it }
 
         val query = listOf(track.title.trim(), track.artist.trim())
@@ -813,8 +1033,11 @@ internal class LibraryAndPlaylistsController(
             personalOnlyMode = preferences.state.value.personalOnlyMode,
         )
         likedTracksCache = reconciled.tracks
-        putAutoPlaylistTracks("VLLM", reconciled.tracks)
-        putAutoPlaylistTracks("LM", reconciled.tracks)
+        val activeLikedId = likedCollectionIdForProvider(activeProviderKeyProvider())
+        putAutoPlaylistTracks(activeLikedId, reconciled.tracks)
+        if (activeLikedId == "VLLM") {
+            putAutoPlaylistTracks("LM", reconciled.tracks)
+        }
         _libraryState.update { state ->
             if (reconciled.likedTrackIds == state.likedTrackIds) state
             else state.copy(likedTrackIds = reconciled.likedTrackIds)
@@ -866,8 +1089,11 @@ internal class LibraryAndPlaylistsController(
             likedTracksCache.filterNot { it.id == trackId }
         }
         likedTracksCache = updatedLikedCache
-        putAutoPlaylistTracks("VLLM", updatedLikedCache)
-        putAutoPlaylistTracks("LM", updatedLikedCache)
+        val activeLikedId = likedCollectionIdForProvider(activeProviderKeyProvider())
+        putAutoPlaylistTracks(activeLikedId, updatedLikedCache)
+        if (activeLikedId == "VLLM") {
+            putAutoPlaylistTracks("LM", updatedLikedCache)
+        }
 
         var removedFromDisliked = false
         _libraryState.update { state ->
@@ -936,8 +1162,40 @@ internal class LibraryAndPlaylistsController(
                 if (ytmId == trackId) onDetachLikedAutoDownload(jioId)
             }
         }
-        val canSyncYtmLike = shouldSyncLikeToYtm(trackId, preferences.state.value.personalOnlyMode)
-        if (canSyncYtmLike) {
+        val activeProviderKey = activeProviderKeyProvider()
+        val isNativeProviderLike = !preferences.state.value.personalOnlyMode && (
+            (activeProviderKey == "tidal" && isTidalTrackId(trackId)) ||
+                (activeProviderKey == "qobuz" && isQobuzTrackId(trackId)) ||
+                (activeProviderKey == "deezer" && isDeezerTrackId(trackId))
+            )
+        val canSyncYtmLike = shouldSyncLikeToYtm(trackId, preferences.state.value.personalOnlyMode, activeProviderKey)
+        if (isNativeProviderLike) {
+            scope.launch(ioDispatcher) {
+                if (preferences.state.value.personalOnlyMode) return@launch
+                val engine = engineProvider() ?: return@launch
+                if (runCatching { engine.isSignedIn() }.getOrDefault(false)) {
+                    runSuspendCatching { engine.setLikeStatus(trackId, nowLiked) }
+                        .onSuccess {
+                            if (!nowLiked) {
+                                val likedCollectionId = when (activeProviderKey) {
+                                    "tidal" -> "tidal:liked"
+                                    "deezer" -> "deezer:liked"
+                                    else -> "qobuz:liked"
+                                }
+                                runSuspendCatching { engine.fetchCollectionTracks(likedCollectionId) }
+                                    .onSuccess { likedTracks ->
+                                        val reconciled = reconcileRemoteLikedTracks(likedTracks)
+                                        val nextCover = reconciled.firstNotNullOfOrNull { resolveTrackCoverUrl(it) }
+                                        updateLatestLikedCover(nextCover, clearIfNull = reconciled.isEmpty())
+                                    }
+                            }
+                        }
+                        .onFailure { err ->
+                            Log.w("SonataLibrary", "Provider like status sync failed for '$trackId': ${err.message}")
+                        }
+                }
+            }
+        } else if (canSyncYtmLike) {
             scope.launch(ioDispatcher) {
                 if (preferences.state.value.personalOnlyMode) return@launch
                 val engine = engineProvider() ?: return@launch
@@ -1006,22 +1264,69 @@ internal class LibraryAndPlaylistsController(
         artistId: String,
         channelId: String? = null,
         artistName: String = "",
+        thumbnailUrl: String? = null,
+        subtitle: String? = null,
     ) {
         val key = canonicalArtistSubscriptionKey(artistId, channelId)
         if (key.isBlank()) return
         val s = stringsProvider()
-        val currentSubs = _libraryState.value.subscribedArtistIds
+        val currentState = _libraryState.value
+        val currentSubs = currentState.subscribedArtistIds
+        val currentFollowed = currentState.followedArtists
         val activePage = _detailState.value.artistPage
         val activeMatches = activePage != null &&
             canonicalArtistSubscriptionKey(activePage.id, activePage.channelId)
                 .equals(key, ignoreCase = true)
-        val currentlySubscribed = (activeMatches && activePage?.isSubscribed == true) || key in currentSubs
+        val existingFollowedCard = currentFollowed.firstOrNull { card ->
+            canonicalArtistSubscriptionKey(card.id).equals(key, ignoreCase = true) ||
+                card.id.equals(artistId.trim(), ignoreCase = true)
+        }
+        val currentlySubscribed = (activeMatches && activePage?.isSubscribed == true) ||
+            key in currentSubs ||
+            existingFollowedCard != null
         val nowSubscribed = !currentlySubscribed
         putBounded(pendingArtistSubscriptionOverrides, key, nowSubscribed to System.currentTimeMillis(), MAX_PENDING_OVERRIDE_ENTRIES)
-        val displayName = artistName.trim().ifBlank { activePage?.name.orEmpty().ifBlank { s.artistDefault } }
-        val nextSet = if (nowSubscribed) currentSubs + key else currentSubs - key
 
-        _libraryState.update { it.copy(subscribedArtistIds = nextSet) }
+        val displayName = artistName.trim()
+            .ifBlank { existingFollowedCard?.title.orEmpty() }
+            .ifBlank { activePage?.name.orEmpty() }
+            .ifBlank { s.artistDefault }
+        val cachedCard = resolvedArtistCardCache[displayName.lowercase()]
+        val resolvedThumb = thumbnailUrl?.takeIf { it.isNotBlank() }
+            ?: existingFollowedCard?.thumbnailUrl?.takeIf { it.isNotBlank() }
+            ?: activePage?.takeIf { activeMatches }?.thumbnailUrl?.takeIf { it.isNotBlank() }
+            ?: cachedCard?.thumbnailUrl
+        val resolvedSubtitle = subtitle?.takeIf { it.isNotBlank() }
+            ?: existingFollowedCard?.subtitle?.takeIf { it.isNotBlank() }
+            ?: activePage?.takeIf { activeMatches }?.let { it.monthlyListeners ?: it.subscribers ?: it.subtitle }?.takeIf { it.isNotBlank() }
+            ?: cachedCard?.subtitle?.takeIf { it.isNotBlank() }
+            ?: s.artistDefault
+
+        val optimisticCard = existingFollowedCard ?: AndroidHomeCard(
+            kind = AndroidHomeCardKind.ARTIST,
+            id = key,
+            title = displayName,
+            subtitle = resolvedSubtitle,
+            thumbnailUrl = resolvedThumb,
+            track = null,
+        )
+
+        val nextSet = if (nowSubscribed) currentSubs + key else currentSubs - key
+        val nextFollowed = if (nowSubscribed) {
+            listOf(optimisticCard) + currentFollowed
+        } else {
+            currentFollowed.filterNot { card ->
+                canonicalArtistSubscriptionKey(card.id).equals(key, ignoreCase = true) ||
+                    card.id.equals(artistId.trim(), ignoreCase = true)
+            }
+        }
+
+        _libraryState.update {
+            it.copy(
+                subscribedArtistIds = nextSet,
+                followedArtists = nextFollowed,
+            )
+        }
         _detailState.update { detail ->
             val updatedPage = detail.artistPage?.let { page ->
                 val pageKey = canonicalArtistSubscriptionKey(page.id, page.channelId)
@@ -1036,7 +1341,8 @@ internal class LibraryAndPlaylistsController(
             }
             if (updatedPage == detail.artistPage) detail else detail.copy(artistPage = updatedPage)
         }
-        statusMessageFlow.value = if (nowSubscribed) s.addedArtistToast(displayName) else s.removedArtistToast(displayName)
+        val statusText = if (nowSubscribed) s.followedArtistStatus(displayName) else s.unfollowedArtistStatus(displayName)
+        statusMessageFlow.value = statusText
         updateCachedArtistSubscription(key, displayName, nowSubscribed)
         persistSubscribedArtists(nextSet)
 
@@ -1045,11 +1351,11 @@ internal class LibraryAndPlaylistsController(
             val engine = engineProvider() ?: return@launch
             if (!runCatching { engine.isSignedIn() }.getOrDefault(false)) return@launch
             val resolvedChannelId = when {
-                key.startsWith("UC") -> key
+                isRemoteArtistId(key) -> key
                 displayName.isNotBlank() -> runSuspendCatching { engine.resolveArtistBrowseId(displayName) }
                     .getOrNull()
                     ?.let { canonicalArtistSubscriptionKey(it) }
-                    ?.takeIf { it.startsWith("UC") }
+                    ?.takeIf(::isRemoteArtistId)
                 else -> null
             } ?: return@launch
             if (resolvedChannelId != key) {
@@ -1063,16 +1369,80 @@ internal class LibraryAndPlaylistsController(
             runSuspendCatching { engine.setArtistSubscription(resolvedChannelId, nowSubscribed) }
                 .onSuccess {
                     if (resolvedChannelId != key) {
-                        val syncedSet = if (nowSubscribed) {
-                            _libraryState.value.subscribedArtistIds + resolvedChannelId
-                        } else {
-                            _libraryState.value.subscribedArtistIds - resolvedChannelId
+                        var persisted: Set<String>? = null
+                        _libraryState.update { state ->
+                            val syncedSet = if (nowSubscribed) {
+                                state.subscribedArtistIds + resolvedChannelId
+                            } else {
+                                state.subscribedArtistIds - resolvedChannelId
+                            }
+                            persisted = syncedSet
+                            val syncedFollowed = if (nowSubscribed) {
+                                state.followedArtists.map { card ->
+                                    if (canonicalArtistSubscriptionKey(card.id).equals(key, ignoreCase = true)) {
+                                        card.copy(id = resolvedChannelId)
+                                    } else {
+                                        card
+                                    }
+                                }
+                            } else {
+                                state.followedArtists.filterNot { card ->
+                                    canonicalArtistSubscriptionKey(card.id).equals(resolvedChannelId, ignoreCase = true)
+                                }
+                            }
+                            state.copy(
+                                subscribedArtistIds = syncedSet,
+                                followedArtists = syncedFollowed,
+                            )
                         }
-                        _libraryState.update { it.copy(subscribedArtistIds = syncedSet) }
-                        persistSubscribedArtists(syncedSet)
+                        persisted?.let(::persistSubscribedArtists)
                     }
                 }
                 .onFailure { err ->
+                    pendingArtistSubscriptionOverrides.remove(key)
+                    if (resolvedChannelId != key) {
+                        pendingArtistSubscriptionOverrides.remove(resolvedChannelId)
+                    }
+                    var revertedSubs: Set<String>? = null
+                    _libraryState.update { state ->
+                        val restoredSubs = if (currentlySubscribed) {
+                            state.subscribedArtistIds + key
+                        } else {
+                            state.subscribedArtistIds - key - resolvedChannelId
+                        }
+                        revertedSubs = restoredSubs
+                        val restoredFollowed = if (currentlySubscribed) {
+                            val alreadyPresent = state.followedArtists.any { card ->
+                                canonicalArtistSubscriptionKey(card.id).equals(key, ignoreCase = true)
+                            }
+                            if (alreadyPresent) state.followedArtists else listOf(optimisticCard) + state.followedArtists
+                        } else {
+                            state.followedArtists.filterNot { card ->
+                                canonicalArtistSubscriptionKey(card.id).equals(key, ignoreCase = true) ||
+                                    canonicalArtistSubscriptionKey(card.id).equals(resolvedChannelId, ignoreCase = true)
+                            }
+                        }
+                        state.copy(
+                            subscribedArtistIds = restoredSubs,
+                            followedArtists = restoredFollowed,
+                            addToPlaylistStatus = s.artistFollowUpdateFailed,
+                        )
+                    }
+                    revertedSubs?.let(::persistSubscribedArtists)
+                    _detailState.update { detail ->
+                        val revertedPage = detail.artistPage?.let { page ->
+                            val pageKey = canonicalArtistSubscriptionKey(page.id, page.channelId)
+                            if (pageKey.equals(key, ignoreCase = true) || pageKey.equals(resolvedChannelId, ignoreCase = true)) {
+                                page.copy(isSubscribed = currentlySubscribed)
+                            } else {
+                                page
+                            }
+                        }
+                        if (revertedPage == detail.artistPage) detail else detail.copy(artistPage = revertedPage)
+                    }
+                    updateCachedArtistSubscription(key, displayName, currentlySubscribed)
+                    statusMessageFlow.value = s.artistFollowUpdateFailed
+                    onRateLimitError(err)
                     Log.w(
                         "SonataLibrary",
                         "Artist subscription sync failed for '$resolvedChannelId' (subscribed=$nowSubscribed): ${err.message}",
@@ -1096,8 +1466,11 @@ internal class LibraryAndPlaylistsController(
             pendingLikedTrackSnapshots.remove(track.id)
             val prunedLiked = likedTracksCache.filterNot { it.id == track.id }
             likedTracksCache = prunedLiked
-            putAutoPlaylistTracks("VLLM", prunedLiked)
-            putAutoPlaylistTracks("LM", prunedLiked)
+            val activeLikedId = likedCollectionIdForProvider(activeProviderKeyProvider())
+            putAutoPlaylistTracks(activeLikedId, prunedLiked)
+            if (activeLikedId == "VLLM") {
+                putAutoPlaylistTracks("LM", prunedLiked)
+            }
         }
         val currentDisliked = _libraryState.value.dislikedTracks
         val updatedDislikedList = if (nowDisliked) {
@@ -1641,7 +2014,13 @@ internal class LibraryAndPlaylistsController(
                 return@launch
             }
 
-            val resolvedVideoIds = resolveYtmVideoIds(engine, cleanTracks)
+            val activeProviderKey = activeProviderKeyProvider()
+            val resolvedVideoIds = when (activeProviderKey) {
+                "deezer" -> cleanTracks.map { it.id }.filter(::isDeezerTrackId).distinct()
+                "tidal" -> cleanTracks.map { it.id }.filter(::isTidalTrackId).distinct()
+                "qobuz" -> cleanTracks.map { it.id }.filter(::isQobuzTrackId).distinct()
+                else -> resolveYtmVideoIds(engine, cleanTracks)
+            }
             val remoteResult = runSuspendCatching { engine.createPlaylist(cleanTitle, "", resolvedVideoIds) }
             if (remoteResult.isSuccess) {
                 val createdId = remoteResult.getOrNull().orEmpty()
@@ -1652,8 +2031,8 @@ internal class LibraryAndPlaylistsController(
                 _libraryState.update { state ->
                     val base = updatedRemote ?: (listOf(AndroidPlaylist(createdId, cleanTitle, createdThumb, isOwned = true)) + state.playlists)
                     val ownedNorm = normalizeCollectionId(createdId)
-                    val nextOwned = if (ownedNorm.startsWith("PL")) {
-                        state.ownedPlaylistIds + ownedNorm
+                    val nextOwned = if (isRemoteEditablePlaylistFormat(ownedNorm)) {
+                        computeOwnedPlaylistIds(base, state.savedExternalPlaylistIds) + ownedNorm
                     } else {
                         computeOwnedPlaylistIds(base, state.savedExternalPlaylistIds)
                     }
@@ -1670,6 +2049,95 @@ internal class LibraryAndPlaylistsController(
                 statusMessageFlow.value = errMsg
                 _libraryState.update { it.copy(addToPlaylistStatus = errMsg) }
                 withContext(mainDispatcher) { onComplete(false, errMsg) }
+            }
+        }
+    }
+
+    fun deletePlaylist(playlistId: String, title: String = "") {
+        val cleanId = playlistId.trim()
+        if (cleanId.isBlank()) return
+        if (cleanId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX, ignoreCase = true)) {
+            deletePersonalPlaylist(cleanId)
+            return
+        }
+        val s = stringsProvider()
+        val norm = normalizeCollectionId(cleanId)
+        val displayTitle = title.trim().ifBlank {
+            _libraryState.value.playlists.firstOrNull { normalizeCollectionId(it.id) == norm }?.name
+                ?: _detailState.value.takeIf { normalizeCollectionId(it.collectionBrowseId) == norm }?.collectionTitle
+                ?: s.playlistLabel
+        }
+        if (cleanId.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX, ignoreCase = true)) {
+            scope.launch(ioDispatcher) {
+                storage.deleteLocalPlaylist(cleanId)
+                purgeDeletedPlaylistFromLocalState(cleanId, norm, displayTitle)
+                statusMessageFlow.value = s.playlistDeletedStatus(displayTitle)
+            }
+            return
+        }
+        if (!isDeletablePlaylist(cleanId)) return
+        scope.launch(ioDispatcher) {
+            val engine = engineProvider() ?: run {
+                statusMessageFlow.value = engineUnavailableMessage()
+                return@launch
+            }
+            runSuspendCatching { engine.deletePlaylist(cleanId) }
+                .onSuccess {
+                    purgeDeletedPlaylistFromLocalState(cleanId, norm, displayTitle)
+                    statusMessageFlow.value = s.playlistDeletedStatus(displayTitle)
+                }
+                .onFailure { err ->
+                    onRateLimitError(err)
+                    Log.w("SonataLibrary", "Failed to delete playlist '$cleanId': ${err.message}")
+                    statusMessageFlow.value = err.message?.takeIf { it.isNotBlank() } ?: s.failedDeletePlaylist
+                }
+        }
+    }
+
+    private fun purgeDeletedPlaylistFromLocalState(
+        cleanId: String,
+        norm: String,
+        @Suppress("UNUSED_PARAMETER") displayTitle: String,
+    ) {
+        autoPlaylistTracksCache.remove(cleanId)
+        autoPlaylistTracksCache.remove(norm)
+        collectionFetchedAtMs.remove(cleanId)
+        pendingSavedPlaylistOverrides.remove(norm)
+        val updatedPinned = synchronized(storage.pinnedSavedLock) {
+            val nextPinned = storage.cachedPinnedCollections.filterNot { normalizeCollectionId(it.id) == norm }
+            if (nextPinned != storage.cachedPinnedCollections) {
+                storage.cachedPinnedCollections = nextPinned
+                storage.savePinnedCollectionsLocked(nextPinned)
+            }
+            val nextSaved = storage.cachedSavedExternalPlaylists.filterNot { normalizeCollectionId(it.id) == norm }
+            if (nextSaved != storage.cachedSavedExternalPlaylists) {
+                storage.cachedSavedExternalPlaylists = nextSaved
+                storage.saveExternalPlaylistsLocked(nextSaved)
+            }
+            filterPinnedForActiveProvider(storage.cachedPinnedCollections)
+        }
+        _libraryState.update { state ->
+            val remainingPlaylists = state.playlists.filterNot { normalizeCollectionId(it.id) == norm }
+            state.copy(
+                playlists = remainingPlaylists,
+                pinnedCollections = updatedPinned,
+                ownedPlaylistIds = state.ownedPlaylistIds - norm,
+                savedExternalPlaylistIds = state.savedExternalPlaylistIds - norm,
+            )
+        }
+        _detailState.update { detail ->
+            if (normalizeCollectionId(detail.collectionBrowseId) == norm) {
+                detail.copy(
+                    collectionBrowseId = null,
+                    collectionTitle = null,
+                    collectionCoverUrl = null,
+                    collectionSubtitle = null,
+                    collectionKindLabel = null,
+                    collectionYear = null,
+                    collectionTracks = emptyList(),
+                )
+            } else {
+                detail
             }
         }
     }
@@ -2144,6 +2612,7 @@ internal class LibraryAndPlaylistsController(
         val norm = normalizeCollectionId(browseId)
         if (norm.isBlank()) return false
         val state = _libraryState.value
+        if (state.savedAlbums.any { normalizeCollectionId(it.id) == norm }) return true
         if (norm in state.savedExternalPlaylistIds) return true
         if (norm in state.ownedPlaylistIds) return false
         return state.playlists.any { normalizeCollectionId(it.id) == norm }
@@ -2153,6 +2622,16 @@ internal class LibraryAndPlaylistsController(
         if (browseId?.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) == true) return true
         val state = _libraryState.value
         return isEditableUserPlaylist(
+            browseId = browseId,
+            signedIn = signedInProvider(),
+            ownedPlaylistIds = state.ownedPlaylistIds,
+            savedExternalPlaylistIds = state.savedExternalPlaylistIds,
+        )
+    }
+
+    fun isDeletablePlaylist(browseId: String?): Boolean {
+        val state = _libraryState.value
+        return isDeletableUserPlaylist(
             browseId = browseId,
             signedIn = signedInProvider(),
             ownedPlaylistIds = state.ownedPlaylistIds,
@@ -2199,7 +2678,7 @@ internal class LibraryAndPlaylistsController(
                 next
             }
             statusMessageFlow.value = if (nowPinned) s.pinnedStatus(cleanTitle) else s.unpinnedStatus(cleanTitle)
-            _libraryState.update { it.copy(pinnedCollections = updatedList) }
+            _libraryState.update { it.copy(pinnedCollections = filterPinnedForActiveProvider(updatedList)) }
             if (nowPinned &&
                 preferences.state.value.smartOfflineSyncEnabled &&
                 preferences.state.value.smartSyncPinnedPlaylists
@@ -2207,6 +2686,22 @@ internal class LibraryAndPlaylistsController(
                 onTriggerSmartOfflineSync(false)
             }
         }
+    }
+
+    private fun isRemoteAlbumCollection(id: String, kindLabel: String): Boolean {
+        val trimmed = id.trim()
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (lower.startsWith("deezer:album:") ||
+            lower.startsWith("tidal:album:") ||
+            lower.startsWith("qobuz:album:") ||
+            trimmed.startsWith("MPREb_") ||
+            trimmed.startsWith("OLAK5uy_")
+        ) {
+            return true
+        }
+        val kindLower = kindLabel.trim().lowercase(Locale.ROOT)
+        return kindLower == "album" || kindLower == "albüm" || kindLower == "альбом" ||
+            kindLower == "ep" || kindLower == "single" || kindLower == "tekli" || kindLower == "сингл"
     }
 
     fun toggleSaveExternalPlaylist(
@@ -2219,27 +2714,33 @@ internal class LibraryAndPlaylistsController(
         val norm = normalizeCollectionId(id)
         if (norm.isBlank() || isOwnedEditablePlaylist(id)) return
         val s = stringsProvider()
-        val cleanTitle = title.trim().ifBlank { s.playlistLabel }
+        val isAlbum = isRemoteAlbumCollection(id, kindLabel)
+        val cleanTitle = title.trim().ifBlank { if (isAlbum) s.albumLabel else s.playlistLabel }
         scope.launch(ioDispatcher) {
             var nowSaved = false
+            val inSavedAlbums = _libraryState.value.savedAlbums.any { normalizeCollectionId(it.id) == norm }
             val updatedSaved = synchronized(storage.pinnedSavedLock) {
                 val existsInSaved = storage.cachedSavedExternalPlaylists.any { normalizeCollectionId(it.id) == norm }
                 val inPlaylists = _libraryState.value.playlists.any { normalizeCollectionId(it.id) == norm }
-                val shouldRemove = existsInSaved || inPlaylists
+                val shouldRemove = inSavedAlbums || existsInSaved || inPlaylists
                 val next = if (shouldRemove) {
                     nowSaved = false
                     storage.cachedSavedExternalPlaylists.filterNot { normalizeCollectionId(it.id) == norm }
                 } else {
                     nowSaved = true
-                    val entry = SavedExternalPlaylist(
-                        id = id.trim(),
-                        title = cleanTitle,
-                        subtitle = subtitle.trim().ifBlank { s.playlistLabel },
-                        coverUrl = coverUrl?.takeIf { it.isNotBlank() },
-                        kindLabel = kindLabel.ifBlank { s.playlistLabel },
-                        savedAtMs = System.currentTimeMillis(),
-                    )
-                    listOf(entry) + storage.cachedSavedExternalPlaylists
+                    if (isAlbum) {
+                        storage.cachedSavedExternalPlaylists
+                    } else {
+                        val entry = SavedExternalPlaylist(
+                            id = id.trim(),
+                            title = cleanTitle,
+                            subtitle = subtitle.trim().ifBlank { s.playlistLabel },
+                            coverUrl = coverUrl?.takeIf { it.isNotBlank() },
+                            kindLabel = kindLabel.ifBlank { s.playlistLabel },
+                            savedAtMs = System.currentTimeMillis(),
+                        )
+                        listOf(entry) + storage.cachedSavedExternalPlaylists
+                    }
                 }
                 storage.cachedSavedExternalPlaylists = next
                 storage.saveExternalPlaylistsLocked(next)
@@ -2254,17 +2755,37 @@ internal class LibraryAndPlaylistsController(
             val savedIdSet = updatedSaved.mapTo(HashSet()) { normalizeCollectionId(it.id) }
             statusMessageFlow.value = if (nowSaved) s.addedToLibraryStatus(cleanTitle) else s.removedFromLibraryStatus(cleanTitle)
             _libraryState.update { state ->
-                val remoteClean = state.playlists.filter { pl ->
-                    val plNorm = normalizeCollectionId(pl.id)
-                    !pl.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) &&
-                        !pl.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) &&
-                        plNorm !in state.savedExternalPlaylistIds &&
-                        (nowSaved || plNorm != norm)
+                if (isAlbum) {
+                    val nextAlbums = if (nowSaved) {
+                        val card = AndroidHomeCard(
+                            id = id.trim(),
+                            title = cleanTitle,
+                            subtitle = subtitle.trim().ifBlank { s.albumLabel },
+                            thumbnailUrl = coverUrl?.takeIf { it.isNotBlank() },
+                            kind = AndroidHomeCardKind.ALBUM,
+                            track = null,
+                        )
+                        listOf(card) + state.savedAlbums.filterNot { normalizeCollectionId(it.id) == norm }
+                    } else {
+                        state.savedAlbums.filterNot { normalizeCollectionId(it.id) == norm }
+                    }
+                    state.copy(
+                        savedAlbums = nextAlbums,
+                        savedExternalPlaylistIds = savedIdSet,
+                    )
+                } else {
+                    val remoteClean = state.playlists.filter { pl ->
+                        val plNorm = normalizeCollectionId(pl.id)
+                        !pl.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) &&
+                            !pl.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) &&
+                            plNorm !in state.savedExternalPlaylistIds &&
+                            (nowSaved || plNorm != norm)
+                    }
+                    state.copy(
+                        savedExternalPlaylistIds = savedIdSet,
+                        playlists = mergePlaylistsWithLocal(remoteClean),
+                    )
                 }
-                state.copy(
-                    savedExternalPlaylistIds = savedIdSet,
-                    playlists = mergePlaylistsWithLocal(remoteClean),
-                )
             }
             val engine = engineProvider() ?: return@launch
             if (runCatching { engine.isSignedIn() }.getOrDefault(false)) {
@@ -2417,7 +2938,7 @@ internal class LibraryAndPlaylistsController(
                 title = cleanTitle.ifBlank { s.albumLabel },
                 coverUrl = coverUrl,
                 subtitle = artistName.takeIf { it.isNotBlank() },
-                kindLabel = "Album",
+                kindLabel = s.albumLabel,
                 year = year,
             )
             return
@@ -2434,7 +2955,7 @@ internal class LibraryAndPlaylistsController(
                 title = cleanTitle,
                 coverUrl = coverUrl,
                 subtitle = artistName.takeIf { sub -> sub.isNotBlank() },
-                kindLabel = "Album",
+                kindLabel = s.albumLabel,
                 year = year,
             )
             return
@@ -2453,7 +2974,7 @@ internal class LibraryAndPlaylistsController(
                     collectionTitle = cleanTitle,
                     collectionCoverUrl = coverUrl,
                     collectionSubtitle = artistName.takeIf { sub -> sub.isNotBlank() },
-                    collectionKindLabel = "Album",
+                    collectionKindLabel = s.albumLabel,
                     collectionYear = year,
                     collectionTracks = emptyList(),
                     loading = true,
@@ -2470,7 +2991,7 @@ internal class LibraryAndPlaylistsController(
                     title = cleanTitle,
                     coverUrl = coverUrl,
                     subtitle = artistName.takeIf { sub -> sub.isNotBlank() },
-                    kindLabel = "Album",
+                    kindLabel = s.albumLabel,
                     year = year,
                 )
             } else {
@@ -2569,20 +3090,18 @@ internal class LibraryAndPlaylistsController(
 
         val canonicalBrowseId = canonicalArtistSubscriptionKey(cleanBrowseId)
         val cached = if (!isPersonalArtistRequest) {
-            (if (canonicalBrowseId.startsWith("UC")) getCachedArtistPage(canonicalBrowseId) else null)
-                ?: (if (cleanBrowseId.startsWith("UC")) getCachedArtistPage(cleanBrowseId) else null)
+            (if (isRemoteArtistId(canonicalBrowseId)) getCachedArtistPage(canonicalBrowseId) else null)
+                ?: (if (isRemoteArtistId(cleanBrowseId)) getCachedArtistPage(cleanBrowseId) else null)
                 ?: rawName.takeIf { it.isNotBlank() }?.let { getCachedArtistPage("name:$it") }
         } else {
             null
         }
         if (cached != null) {
             val cacheKey = canonicalArtistSubscriptionKey(cached.id, cached.channelId)
-            val mergedSubscribed = resolveArtistSubscriptionState(
+            val mergedSubscribed = resolveProviderArtistSubscriptionState(
                 canonicalKey = cacheKey,
                 remoteIsSubscribed = cached.isSubscribed,
                 signedIn = signedInProvider(),
-                localSubscribedIds = _libraryState.value.subscribedArtistIds,
-                pendingOverrides = pendingArtistSubscriptionOverrides,
             )
             val resolvedCached = cached.copy(isSubscribed = mergedSubscribed)
             onClearMoodCategory()
@@ -2648,21 +3167,19 @@ internal class LibraryAndPlaylistsController(
             }
 
             // Disk SWR fast-path for Artist pages after app restart
-            val diskLookupKey = canonicalBrowseId.takeIf { it.startsWith("UC") }
-                ?: cleanBrowseId.takeIf { it.startsWith("UC") }
+            val diskLookupKey = canonicalBrowseId.takeIf(::isRemoteArtistId)
+                ?: cleanBrowseId.takeIf(::isRemoteArtistId)
                 ?: rawName.takeIf { it.isNotBlank() }?.let { "name:$it" }
             val diskCached = diskLookupKey?.let { key ->
-                HomeFeedSwrCache.loadArtistPageSwr(cacheDirProvider?.invoke(), key)
+                HomeFeedSwrCache.loadArtistPageSwr(cacheDirProvider?.invoke(), key, activeProviderKeyProvider())
             }
             if (diskCached != null) {
                 val (savedAtMs, cachedArtist) = diskCached
                 val cacheKey = canonicalArtistSubscriptionKey(cachedArtist.id, cachedArtist.channelId)
-                val mergedSubscribed = resolveArtistSubscriptionState(
+                val mergedSubscribed = resolveProviderArtistSubscriptionState(
                     canonicalKey = cacheKey,
                     remoteIsSubscribed = cachedArtist.isSubscribed,
                     signedIn = signedInProvider(),
-                    localSubscribedIds = _libraryState.value.subscribedArtistIds,
-                    pendingOverrides = pendingArtistSubscriptionOverrides,
                 )
                 val resolvedCachedArtist = cachedArtist.copy(isSubscribed = mergedSubscribed)
                 putCachedArtistPage(resolvedCachedArtist, rawName)
@@ -2680,24 +3197,22 @@ internal class LibraryAndPlaylistsController(
             }
             val signedIn = runCatching { engine.isSignedIn() }.getOrDefault(false)
             val result = runSuspendCatching {
-                if (canonicalBrowseId.startsWith("UC")) engine.fetchArtistPage(canonicalBrowseId)
+                if (isRemoteArtistId(canonicalBrowseId)) engine.fetchArtistPage(canonicalBrowseId)
                 else engine.fetchArtistByName(rawName)
             }
             result
                 .onSuccess { page ->
                     val key = canonicalArtistSubscriptionKey(page.id, page.channelId)
-                    val resolvedSubscribed = resolveArtistSubscriptionState(
+                    val resolvedSubscribed = resolveProviderArtistSubscriptionState(
                         canonicalKey = key,
                         remoteIsSubscribed = page.isSubscribed,
                         signedIn = signedIn,
-                        localSubscribedIds = _libraryState.value.subscribedArtistIds,
-                        pendingOverrides = pendingArtistSubscriptionOverrides,
                     )
                     val resolvedPage = page.copy(
                         channelId = page.channelId ?: key.takeIf { it.startsWith("UC") },
                         isSubscribed = resolvedSubscribed,
                     )
-                    val nextSubscribedIds = if (signedIn && key.startsWith("UC")) {
+                    val nextSubscribedIds = if (signedIn && isRemoteArtistId(key)) {
                         if (resolvedSubscribed) _libraryState.value.subscribedArtistIds + key
                         else _libraryState.value.subscribedArtistIds - key
                     } else {
@@ -2717,7 +3232,7 @@ internal class LibraryAndPlaylistsController(
                     if (personalFallback != null) {
                         _detailState.update { it.copy(artistLoading = false, artistPage = personalFallback) }
                         statusMessageFlow.value = personalFallback.name
-                    } else if (!cleanBrowseId.startsWith("UC") && rawName.isNotBlank()) {
+                    } else if (!isRemoteArtistId(cleanBrowseId) && rawName.isNotBlank()) {
                         _detailState.update { it.copy(artistLoading = false, artistPage = null) }
                         onSearchFallback(rawName)
                     } else {
@@ -2896,7 +3411,8 @@ internal class LibraryAndPlaylistsController(
             }
             AndroidHomeCardKind.MOOD -> onOpenMoodCategory(card.title, card.id, "")
             AndroidHomeCardKind.PLAYLIST, AndroidHomeCardKind.ALBUM -> {
-                val kind = if (card.kind == AndroidHomeCardKind.ALBUM) "Album" else "Playlist"
+                val s = stringsProvider()
+                val kind = if (card.kind == AndroidHomeCardKind.ALBUM) s.albumLabel else s.playlistLabel
                 val year = SonataViewModel.YEAR_REGEX.find(card.subtitle)?.value
                 openCollectionById(
                     id = card.id,
@@ -3211,9 +3727,12 @@ internal class LibraryAndPlaylistsController(
             .remove("saved_external_playlists_v1")
             .apply()
         if (isSignOut) {
-            storage.clearAccountLastPlayedHistory()
+            storage.clearAccountLastPlayedHistory(activeProviderKeyProvider())
         } else {
             storage.clearGuestLastPlayedHistory()
+        }
+        val visiblePinned = synchronized(storage.pinnedSavedLock) {
+            filterPinnedForActiveProvider(storage.cachedPinnedCollections)
         }
         _lastPlayedTracks.value = emptyList()
         _libraryState.update {
@@ -3222,9 +3741,12 @@ internal class LibraryAndPlaylistsController(
                 subscribedArtistIds = emptySet(),
                 dislikedTracks = emptyList(),
                 dislikedTrackIds = emptySet(),
+                pinnedCollections = visiblePinned,
                 savedExternalPlaylistIds = emptySet(),
                 ownedPlaylistIds = emptySet(),
                 playlists = mergePlaylistsWithLocal(emptyList()),
+                savedAlbums = emptyList(),
+                followedArtists = emptyList(),
                 lastPlayedTracks = emptyList(),
                 recentArtistCards = emptyList(),
             )

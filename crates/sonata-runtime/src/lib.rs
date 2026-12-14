@@ -22,6 +22,7 @@ pub mod extensions;
 pub mod hyprland;
 pub mod i18n;
 pub mod media;
+pub mod mpris;
 pub mod player;
 pub mod process;
 pub mod telemetry;

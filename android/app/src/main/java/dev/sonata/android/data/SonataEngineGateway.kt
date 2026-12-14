@@ -2,14 +2,18 @@ package dev.sonata.android.data
 
 import kotlinx.coroutines.CancellationException
 import uniffi.sonata_android.AndroidAccountProfile
+import uniffi.sonata_android.AndroidActiveProviderState
 import uniffi.sonata_android.AndroidAlbumStat
 import uniffi.sonata_android.AndroidArtistPage
 import uniffi.sonata_android.AndroidArtistStat
+import uniffi.sonata_android.AndroidAudioQualityTier
 import uniffi.sonata_android.AndroidAutomixModelsStatus
 import uniffi.sonata_android.AndroidBeatThisMel
+import uniffi.sonata_android.AndroidCatalogProvider
 import uniffi.sonata_android.AndroidDecodedBeats
 import uniffi.sonata_android.AndroidDeduplicateResult
 import uniffi.sonata_android.AndroidExploreFeed
+import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeShelf
 import uniffi.sonata_android.AndroidIntroOutroAndRms
 import uniffi.sonata_android.AndroidJioSaavnStream
@@ -17,12 +21,15 @@ import uniffi.sonata_android.AndroidJsCipherSolver
 import uniffi.sonata_android.AndroidLastFmConfig
 import uniffi.sonata_android.AndroidListenBrainzConfig
 import uniffi.sonata_android.AndroidLyricLine
+import uniffi.sonata_android.AndroidLyricsProviderResult
 import uniffi.sonata_android.AndroidMoodCategory
 import uniffi.sonata_android.AndroidMoodChip
 import uniffi.sonata_android.AndroidMotionMedia
 import uniffi.sonata_android.AndroidMusicVideoCandidate
 import uniffi.sonata_android.AndroidPersonalPlaylist
 import uniffi.sonata_android.AndroidPlaylist
+import uniffi.sonata_android.AndroidProviderAccountStatus
+import uniffi.sonata_android.AndroidProviderCapabilities
 import uniffi.sonata_android.AndroidReplayGain
 import uniffi.sonata_android.AndroidResolvedMusicVideo
 import uniffi.sonata_android.AndroidResolvedStream
@@ -36,6 +43,9 @@ import uniffi.sonata_android.AndroidServerSpeedTestReport
 import uniffi.sonata_android.AndroidSourceStat
 import uniffi.sonata_android.AndroidStatsSummary
 import uniffi.sonata_android.AndroidStatsWindow
+import uniffi.sonata_android.AndroidTidalDeviceAuthPollOutcome
+import uniffi.sonata_android.AndroidTidalDeviceAuthSession
+import uniffi.sonata_android.AndroidTidalPkceAuthStart
 import uniffi.sonata_android.AndroidTrack
 import uniffi.sonata_android.AndroidTrackAnalysis
 import uniffi.sonata_android.AndroidTrackStat
@@ -78,6 +88,24 @@ internal inline fun <T> runSuspendCatching(block: () -> T): Result<T> {
 interface SonataEngineGateway {
     fun setJsCipherSolver(solver: AndroidJsCipherSolver)
     fun isSignedIn(): Boolean
+    fun getActiveProviderState(): AndroidActiveProviderState
+    fun startTidalPkceAuth(): AndroidTidalPkceAuthStart
+
+    suspend fun setActiveProvider(provider: AndroidCatalogProvider): AndroidActiveProviderState
+    suspend fun signOutProvider(provider: AndroidCatalogProvider): AndroidActiveProviderState
+    suspend fun completeTidalPkceAuth(
+        redirectUrlOrCode: String,
+        codeVerifier: String,
+        clientUniqueKey: String,
+    ): AndroidAccountProfile
+    suspend fun startTidalDeviceAuth(): AndroidTidalDeviceAuthSession
+    suspend fun pollTidalDeviceAuth(deviceCode: String): AndroidTidalDeviceAuthPollOutcome
+    suspend fun signInQobuzCredentials(
+        emailOrUsername: String,
+        password: String,
+    ): AndroidAccountProfile
+    suspend fun signInQobuzToken(userAuthToken: String): AndroidAccountProfile
+    suspend fun signInDeezerArl(arl: String): AndroidAccountProfile
 
     suspend fun warmCipherSolver(): Boolean
     suspend fun getCachedAccountProfile(): AndroidAccountProfile?
@@ -87,8 +115,11 @@ interface SonataEngineGateway {
     suspend fun signOut()
 
     suspend fun fetchLibraryPlaylists(): List<AndroidPlaylist>
+    suspend fun fetchSavedAlbums(): List<AndroidHomeCard> = emptyList()
+    suspend fun fetchFollowedArtists(): List<AndroidHomeCard> = emptyList()
     suspend fun fetchHomeFeed(): List<AndroidHomeShelf>
     suspend fun setLanguage(languageCode: String)
+    suspend fun setAudioQuality(tier: AndroidAudioQualityTier)
     suspend fun fetchExploreFeed(): AndroidExploreFeed
     suspend fun fetchMoodCategory(browseId: String, params: String): List<AndroidHomeShelf>
     suspend fun fetchHomeMoodChips(): List<AndroidMoodChip>
@@ -125,6 +156,7 @@ interface SonataEngineGateway {
         description: String?,
         privacy: String?,
     )
+    suspend fun deletePlaylist(playlistId: String)
     suspend fun uploadPlaylistCover(
         playlistId: String,
         imageBytes: ByteArray,
@@ -141,6 +173,7 @@ interface SonataEngineGateway {
     suspend fun readReplayGainTags(filePath: String): ReplayGainMetadata?
 
     suspend fun fetchLyrics(track: AndroidTrack): List<AndroidLyricLine>
+    suspend fun fetchAllLyrics(track: AndroidTrack): List<AndroidLyricsProviderResult> = emptyList()
     suspend fun fetchServerLyrics(track: AndroidTrack): List<AndroidLyricLine>
     suspend fun clearLyricsCache()
     suspend fun checkForUpdates(): AndroidUpdateInfo
@@ -287,6 +320,47 @@ class NativeSonataEngineGateway(
 
     override fun isSignedIn(): Boolean = engine.isSignedIn()
 
+    override fun getActiveProviderState(): AndroidActiveProviderState =
+        engine.getActiveProviderState()
+
+    override fun startTidalPkceAuth(): AndroidTidalPkceAuthStart =
+        engine.startTidalPkceAuth()
+
+    override suspend fun setActiveProvider(
+        provider: AndroidCatalogProvider,
+    ): AndroidActiveProviderState = engine.setActiveProvider(provider)
+
+    override suspend fun signOutProvider(
+        provider: AndroidCatalogProvider,
+    ): AndroidActiveProviderState = engine.signOutProvider(provider)
+
+    override suspend fun completeTidalPkceAuth(
+        redirectUrlOrCode: String,
+        codeVerifier: String,
+        clientUniqueKey: String,
+    ): AndroidAccountProfile = engine.completeTidalPkceAuth(
+        redirectUrlOrCode = redirectUrlOrCode,
+        codeVerifier = codeVerifier,
+        clientUniqueKey = clientUniqueKey,
+    )
+
+    override suspend fun startTidalDeviceAuth(): AndroidTidalDeviceAuthSession =
+        engine.startTidalDeviceAuth()
+
+    override suspend fun pollTidalDeviceAuth(deviceCode: String): AndroidTidalDeviceAuthPollOutcome =
+        engine.pollTidalDeviceAuth(deviceCode)
+
+    override suspend fun signInQobuzCredentials(
+        emailOrUsername: String,
+        password: String,
+    ): AndroidAccountProfile = engine.signInQobuzCredentials(emailOrUsername, password)
+
+    override suspend fun signInQobuzToken(userAuthToken: String): AndroidAccountProfile =
+        engine.signInQobuzToken(userAuthToken)
+
+    override suspend fun signInDeezerArl(arl: String): AndroidAccountProfile =
+        engine.signInDeezerArl(arl)
+
     override suspend fun warmCipherSolver(): Boolean = engine.warmCipherSolver()
 
     override suspend fun getCachedAccountProfile(): AndroidAccountProfile? =
@@ -305,9 +379,18 @@ class NativeSonataEngineGateway(
     override suspend fun fetchLibraryPlaylists(): List<AndroidPlaylist> =
         engine.fetchLibraryPlaylists()
 
+    override suspend fun fetchSavedAlbums(): List<AndroidHomeCard> =
+        engine.fetchSavedAlbums()
+
+    override suspend fun fetchFollowedArtists(): List<AndroidHomeCard> =
+        engine.fetchFollowedArtists()
+
     override suspend fun fetchHomeFeed(): List<AndroidHomeShelf> = engine.fetchHomeFeed()
 
     override suspend fun setLanguage(languageCode: String) = engine.setLanguage(languageCode)
+
+    override suspend fun setAudioQuality(tier: AndroidAudioQualityTier) =
+        engine.setAudioQuality(tier)
 
     override suspend fun fetchExploreFeed(): AndroidExploreFeed = engine.fetchExploreFeed()
 
@@ -404,6 +487,9 @@ class NativeSonataEngineGateway(
         privacy: String?,
     ) = engine.editPlaylistMetadata(playlistId, title, description, privacy)
 
+    override suspend fun deletePlaylist(playlistId: String) =
+        engine.deletePlaylist(playlistId)
+
     override suspend fun uploadPlaylistCover(
         playlistId: String,
         imageBytes: ByteArray,
@@ -439,6 +525,9 @@ class NativeSonataEngineGateway(
 
     override suspend fun fetchLyrics(track: AndroidTrack): List<AndroidLyricLine> =
         engine.fetchLyrics(track)
+
+    override suspend fun fetchAllLyrics(track: AndroidTrack): List<AndroidLyricsProviderResult> =
+        engine.fetchAllLyrics(track)
 
     override suspend fun fetchServerLyrics(track: AndroidTrack): List<AndroidLyricLine> =
         engine.fetchServerLyrics(track)
@@ -765,4 +854,11 @@ class NativeSonataEngineGateway(
 
     override suspend fun extensionsClearLogs() =
         engine.extensionsClearLogs()
+}
+
+fun AudioQualityTier.toAndroidAudioQualityTier(): AndroidAudioQualityTier = when (this) {
+    AudioQualityTier.LOSSLESS -> AndroidAudioQualityTier.LOSSLESS
+    AudioQualityTier.HIGH -> AndroidAudioQualityTier.HIGH
+    AudioQualityTier.MEDIUM -> AndroidAudioQualityTier.MEDIUM
+    AudioQualityTier.LOW -> AndroidAudioQualityTier.LOW
 }

@@ -12,7 +12,7 @@ use ratatui::Frame;
 use sonata_core::providers::format_duration;
 use std::borrow::Cow;
 
-pub fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(3), Constraint::Min(3)])

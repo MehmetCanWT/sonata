@@ -649,7 +649,11 @@ pub async fn resolve_track_cover(
     } else {
         match track.source {
             ProviderSource::YouTubeMusic => "ytm",
+            ProviderSource::Tidal => "tidal",
+            ProviderSource::Qobuz => "qobuz",
+            ProviderSource::Deezer => "deezer",
             ProviderSource::Spotify => "spotify",
+            ProviderSource::Extension => "ext",
         }
     };
     let cached_meta = if let Some(db) = cache_db {
@@ -665,7 +669,7 @@ pub async fn resolve_track_cover(
     if let Some(metadata) = cached_meta {
         if matches!(
             metadata.cover_source.as_str(),
-            "deezer" | "apple" | "ytm" | "spotify" | "jiosaavn"
+            "deezer" | "apple" | "ytm" | "spotify" | "jiosaavn" | "tidal" | "qobuz"
         ) {
             if let Some(url) = metadata
                 .cover_url

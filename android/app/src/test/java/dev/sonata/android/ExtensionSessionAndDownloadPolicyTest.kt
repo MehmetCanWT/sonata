@@ -29,7 +29,7 @@ class ExtensionSessionAndDownloadPolicyTest {
         assertTrue(isExtensionGrantCallbackUrl("grant=gr_test_grant_123"))
     }
     @Test
-    fun resolverRejectsCachedOpusAndRetriesAnExtensionBeforeAcceptingFlac() = kotlinx.coroutines.test.runTest {
+    fun resolverPrefersFlacAndFallsBackToYouTubeMusicForInitialDownloadsOnly() = kotlinx.coroutines.test.runTest {
         val gateway = FakeSonataEngineGateway()
         val track = uniffi.sonata_android.AndroidTrack("video-id", "Song", "Artist", "Album", null, null, false)
         val settings = dev.sonata.android.data.SonataSettingsState(
@@ -37,36 +37,60 @@ class ExtensionSessionAndDownloadPolicyTest {
             downloadIncludeExtensions = false,
         )
         val opus = uniffi.sonata_android.AndroidResolvedStream("https://audio.test/opus", "OPUS · YT Music", emptyList())
-        org.junit.Assert.assertNull(dev.sonata.android.data.resolveDownloadStream(gateway, track, settings, false, opus))
+
+        // Initial download with no FLAC available must fall back cleanly to YouTube Music (never hang/fail).
+        val initialFallback = dev.sonata.android.data.resolveDownloadStream(gateway, track, settings, false, opus, allowOpus = true)
+        org.junit.Assert.assertTrue(initialFallback?.badge?.contains("OPUS") == true)
+
+        // Upgrade/repair scan (allowOpus = false) must NOT re-download Opus when FLAC is absent.
+        org.junit.Assert.assertNull(
+            dev.sonata.android.data.resolveDownloadStream(gateway, track, settings, false, opus, allowOpus = false),
+        )
+
+        // When FLAC IS available, it must ALWAYS pick FLAC even if cached stream was Opus.
         var upgrades = 0
         gateway.resolveLosslessDownloadHandler = { _, _ ->
             upgrades++
             uniffi.sonata_android.AndroidResolvedStream("https://audio.test/flac", "FLAC · Provider", emptyList())
         }
-        val resolved = dev.sonata.android.data.resolveDownloadStream(gateway, track, settings, false, opus)
+        val resolved = dev.sonata.android.data.resolveDownloadStream(gateway, track, settings, false, opus, allowOpus = true)
         org.junit.Assert.assertEquals("FLAC · Provider", resolved?.badge)
         org.junit.Assert.assertEquals(1, upgrades)
     }
 
     @Test
-    fun onlyConfirmedMissesAllowYoutubeOpusAndRepairsNeverRedownloadIt() = kotlinx.coroutines.test.runTest {
+    fun initialDownloadsFallbackOnExtensionErrorsUnlessVerificationPendingAndRepairsStayStrict() = kotlinx.coroutines.test.runTest {
         val gateway = FakeSonataEngineGateway()
         val track = uniffi.sonata_android.AndroidTrack("video-id", "Song", "Artist", "Album", null, null, false)
         val settings = dev.sonata.android.data.SonataSettingsState(downloadQuality = DownloadQualityTier.LOSSLESS_FLAC)
         val opus = uniffi.sonata_android.AndroidResolvedStream("https://audio.test/opus", "OPUS 137kbps · HQ", emptyList())
+        val aac = uniffi.sonata_android.AndroidResolvedStream("https://audio.test/aac", "AAC 256kbps · Extreme", emptyList())
         suspend fun resolve(allow: Boolean) =
             dev.sonata.android.data.resolveDownloadStream(gateway, track, settings, false, opus, allow)
+
+        // When an extension throws a non-verification error on an initial download, fall back to YT Music.
         gateway.resolveLosslessDownloadHandler = { _, _ -> throw java.io.IOException("timeout") }
+        org.junit.Assert.assertTrue(resolve(true)?.badge?.contains("OPUS") == true)
+        // But during repair/upgrade scans (allow = false), never downgrade/re-download Opus.
+        org.junit.Assert.assertNull(resolve(false))
+
+        // When interactive extension verification is pending, return null so the UI can prompt verification.
+        gateway.pendingVerificationJson = """{"extensionId":"ext","authUrl":"https://auth.example"}"""
         org.junit.Assert.assertNull(resolve(true))
-        gateway.resolveLosslessDownloadHandler = { _, allow -> assertTrue(allow); opus }
-        org.junit.Assert.assertEquals(opus, resolve(true))
+        gateway.pendingVerificationJson = null
+
+        // Both Opus and AAC YouTube Music fallbacks are accepted on initial downloads.
+        gateway.resolveLosslessDownloadHandler = { _, allow -> assertTrue(allow); aac }
+        org.junit.Assert.assertEquals(aac, resolve(true))
         gateway.resolveLosslessDownloadHandler = { _, allow -> assertFalse(allow); opus }
         org.junit.Assert.assertNull(resolve(false))
+
+        // Failed FLAC transfer recovery retries lossless strictly (does not silently accept Opus).
         val flac = opus.copy(badge = "FLAC · Provider")
         org.junit.Assert.assertNull(
             dev.sonata.android.data.recoverDownloadStream(gateway, track, settings, false, flac),
         )
-        gateway.resolveLosslessDownloadHandler = { _, _ -> opus.copy(badge = "FLAC · Provider") }
+        gateway.resolveLosslessDownloadHandler = { _, _ -> flac }
         org.junit.Assert.assertEquals("FLAC · Provider", resolve(false)?.badge)
     }
 
@@ -153,6 +177,42 @@ class ExtensionSessionAndDownloadPolicyTest {
         org.junit.Assert.assertEquals(8, buf32.remaining())
         org.junit.Assert.assertEquals(0.5f, buf32.float, 1e-4f)
         org.junit.Assert.assertEquals(-0.5f, buf32.float, 1e-4f)
+    }
+
+    @Test
+    fun autoLosslessCheckHonorsCooldownAndStopsAfterMaxMisses() {
+        val baseTime = 1_700_000_000_000L
+        val cooldown = DownloadQualityPolicy.LOSSLESS_RETRY_COOLDOWN_MS
+        val opusRecord = dev.sonata.android.data.DownloadedTrackRecord(
+            videoId = "yt-opus-1",
+            title = "Track",
+            artist = "Artist",
+            album = null,
+            durationSecs = 180L,
+            coverUrl = null,
+            localUri = "file:///tmp/yt-opus-1.webm",
+            fileSizeBytes = 1024L,
+            downloadedAtMs = baseTime,
+            codec = "OPUS 137kbps · HQ",
+            losslessMissCount = 1,
+            lastLosslessCheckAtMs = baseTime,
+        )
+
+        // Newly fallen-back Opus track must wait out the cooldown before retrying.
+        assertFalse(DownloadQualityPolicy.shouldAutoCheckLossless(opusRecord, nowMs = baseTime + 60_000L))
+        assertFalse(DownloadQualityPolicy.shouldAutoCheckLossless(opusRecord, nowMs = baseTime + cooldown - 1L))
+        assertTrue(DownloadQualityPolicy.shouldAutoCheckLossless(opusRecord, nowMs = baseTime + cooldown))
+
+        // After hitting MAX_AUTO_LOSSLESS_RETRIES misses, auto-checks stop permanently.
+        val exhausted = opusRecord.copy(
+            losslessMissCount = DownloadQualityPolicy.MAX_AUTO_LOSSLESS_RETRIES,
+            lastLosslessCheckAtMs = baseTime,
+        )
+        assertFalse(DownloadQualityPolicy.shouldAutoCheckLossless(exhausted, nowMs = baseTime + cooldown * 30L))
+
+        // Resetting miss history (e.g. after extension verification) re-enables immediate checking.
+        val reset = exhausted.copy(losslessMissCount = 0, lastLosslessCheckAtMs = 0L)
+        assertTrue(DownloadQualityPolicy.shouldAutoCheckLossless(reset, nowMs = baseTime + 1_000L))
     }
 
 }

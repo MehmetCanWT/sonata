@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- Generated UniFFI bindings guard java.lang.ref.Cleaner behind Class.forName() with JNA fallback. -->
+    <issue id="NewApi">
+        <ignore path="src/main/java/uniffi/sonata_android/sonata_android.kt" />
+    </issue>
+
+    <!-- Single-APK phone + Wear OS module: phone/tablet screens legitimately use Compose Material 3,
+         while Wear OS screens under ui/wear/ remain enforced by WearMaterialTheme. -->
+    <issue id="WearMaterialTheme">
+        <ignore regexp="^(?!.*[/\\]ui[/\\]wear[/\\]).*" />
+    </issue>
+</lint>

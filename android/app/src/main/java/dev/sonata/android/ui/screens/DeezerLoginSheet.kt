@@ -1,0 +1,545 @@
+/*
+ * Native Deezer Sign-In Screen for Sonata Android.
+ *
+ * Primary flow: In-app WebView sign-in on `www.deezer.com/login` (email, Google, Apple, etc.)
+ * that automatically extracts the authenticated `arl` session cookie once login completes.
+ * Secondary flow: Direct manual `arl` cookie paste for power users.
+ */
+package dev.sonata.android.ui.screens
+
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebStorage
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import dev.sonata.android.ui.SonataIcons
+import dev.sonata.android.ui.i18n.LocalSonataStrings
+import dev.sonata.android.ui.theme.LocalLunariaColors
+import kotlinx.coroutines.delay
+import java.net.URI
+import java.util.Locale
+
+private const val DEEZER_LOGIN_URL = "https://www.deezer.com/login"
+private const val DEEZER_HOME_URL = "https://www.deezer.com/"
+
+internal val DEEZER_COOKIE_ORIGINS = listOf(
+    "https://www.deezer.com",
+    "https://deezer.com",
+    "https://account.deezer.com",
+    "https://connect.deezer.com",
+    "https://api.deezer.com",
+    "https://www.deezer.com/us/",
+    "https://www.deezer.com/tr/",
+    "https://www.deezer.com/en/",
+)
+
+internal fun clearWebViewOriginCookies(originsAndDomains: List<Pair<String, String>>) {
+    val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return
+    originsAndDomains.forEach { (origin, domainAttr) ->
+        val raw = cm.getCookie(origin).orEmpty()
+        raw.split(';')
+            .mapNotNull { part -> part.substringBefore('=', "").trim().takeIf { it.isNotEmpty() } }
+            .distinct()
+            .forEach { name ->
+                cm.setCookie(origin, "$name=; Max-Age=0; Path=/")
+                if (domainAttr.isNotBlank()) {
+                    cm.setCookie(origin, "$name=; Max-Age=0; Path=/; Domain=$domainAttr")
+                }
+            }
+        runCatching { WebStorage.getInstance().deleteOrigin(origin) }
+    }
+    runCatching { cm.flush() }
+}
+
+internal fun clearDeezerWebViewSession() {
+    clearWebViewOriginCookies(
+        listOf(
+            "https://www.deezer.com" to ".deezer.com",
+            "https://deezer.com" to ".deezer.com",
+            "https://account.deezer.com" to ".deezer.com",
+            "https://connect.deezer.com" to ".deezer.com",
+            "https://api.deezer.com" to ".deezer.com",
+        ),
+    )
+}
+
+internal fun isDeezerAccountOrHomeUrl(url: String?): Boolean {
+    val trimmed = url?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+    val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+    if (host != "deezer.com" && !host.endsWith(".deezer.com")) return false
+    val path = uri.path?.lowercase(Locale.ROOT).orEmpty()
+    if (path.contains("/login") || path.contains("/register") || path.contains("/signup") || path.contains("/password")) {
+        return false
+    }
+    return host == "account.deezer.com" ||
+        path.startsWith("/profile") ||
+        path.startsWith("/account") ||
+        path == "/" ||
+        path.matches(Regex("^/[a-z]{2}(/.*)?$"))
+}
+
+private const val DEEZER_SESSION_PROBE_JS = """
+(function() {
+  try {
+    if (window.__sonataDzProbing) return;
+    if (location.hostname !== 'www.deezer.com' && location.hostname !== 'deezer.com') return;
+    window.__sonataDzProbing = true;
+    fetch('/ajax/gw-light.php?method=deezer.getUserData&input=3&api_version=1.0&api_token=', {
+      method: 'POST',
+      credentials: 'include',
+      body: '{}'
+    }).then(function(r) { return r.json(); }).then(function(data) {
+      window.__sonataDzProbing = false;
+      var uid = data && data.results && data.results.USER && data.results.USER.USER_ID;
+      if (uid && Number(uid) > 0 && window.SonataDeezerBridge && typeof window.SonataDeezerBridge.onSessionActive === 'function') {
+        window.SonataDeezerBridge.onSessionActive();
+      }
+    }).catch(function() { window.__sonataDzProbing = false; });
+  } catch (e) { window.__sonataDzProbing = false; }
+})();
+"""
+
+@SuppressLint("SetJavaScriptEnabled")
+internal fun configureAuthWebView(webView: WebView) {
+    webView.layoutParams = ViewGroup.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.MATCH_PARENT,
+    )
+    webView.isNestedScrollingEnabled = true
+    webView.settings.apply {
+        javaScriptEnabled = true
+        domStorageEnabled = true
+        useWideViewPort = true
+        loadWithOverviewMode = true
+        setSupportZoom(true)
+        builtInZoomControls = true
+        displayZoomControls = false
+        javaScriptCanOpenWindowsAutomatically = true
+        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        userAgentString = userAgentString
+            .replace("; wv)", ")")
+            .replace(" wv)", ")")
+    }
+    webView.webChromeClient = WebChromeClient()
+    val cm = CookieManager.getInstance()
+    cm.setAcceptCookie(true)
+    cm.setAcceptThirdPartyCookies(webView, true)
+}
+
+internal fun injectConsentViewportFix(view: WebView?) {
+    view ?: return
+    val js = """
+        (function() {
+            try {
+                if (!document.querySelector('meta[name="viewport"]')) {
+                    var m = document.createElement('meta');
+                    m.name = 'viewport';
+                    m.content = 'width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=yes';
+                    (document.head || document.documentElement).appendChild(m);
+                }
+                if (!document.getElementById('sonata-consent-fix')) {
+                    var s = document.createElement('style');
+                    s.id = 'sonata-consent-fix';
+                    s.textContent =
+                        '#didomi-host .didomi-popup-container, ' +
+                        '#didomi-host .didomi-popup-view, ' +
+                        '#onetrust-banner-sdk, #onetrust-pc-sdk, ' +
+                        '[role="dialog"], [class*="cookie"], [id*="cookie"] {' +
+                        '  max-width: 100vw !important;' +
+                        '  max-height: 92vh !important;' +
+                        '  overflow-y: auto !important;' +
+                        '  box-sizing: border-box !important;' +
+                        '}';
+                    (document.head || document.documentElement).appendChild(s);
+                }
+            } catch (e) {}
+        })();
+    """.trimIndent()
+    view.evaluateJavascript(js, null)
+}
+
+internal fun extractDeezerArlCookie(cookieHeader: String?): String? {
+    val raw = cookieHeader?.trim().orEmpty()
+    if (raw.isEmpty()) return null
+    for (part in raw.split(';')) {
+        val trimmed = part.trim()
+        if (trimmed.startsWith("arl=")) {
+            val token = trimmed.removePrefix("arl=").trim().trim('"')
+            if (token.length >= 32) {
+                return token
+            }
+        }
+    }
+    return null
+}
+
+private fun readCurrentDeezerArl(): String? {
+    val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return null
+    for (origin in DEEZER_COOKIE_ORIGINS) {
+        val found = extractDeezerArlCookie(cm.getCookie(origin))
+        if (found != null) return found
+    }
+    return null
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun DeezerLoginScreen(
+    submitting: Boolean,
+    errorMessage: String?,
+    onSubmitArl: (arl: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val tokens = LocalLunariaColors.current
+    val strings = LocalSonataStrings.current
+
+    // 0 = Web Sign-In (auto-captures arl cookie), 1 = Manual ARL Token
+    var mode by remember { mutableIntStateOf(0) }
+    var manualArl by remember { mutableStateOf("") }
+    var arlCaptured by remember { mutableStateOf(false) }
+    var webViewAttempt by remember { mutableIntStateOf(0) }
+    var redirectedFromAccountToHome by remember { mutableStateOf(false) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val attemptedArls = remember { mutableSetOf<String>() }
+
+    fun tryCaptureDeezerArl(): Boolean {
+        if (arlCaptured || submitting) return false
+        val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return false
+        runCatching { cm.flush() }
+        val arl = readCurrentDeezerArl() ?: return false
+        if (!attemptedArls.add(arl)) return false
+        arlCaptured = true
+        onSubmitArl(arl)
+        return true
+    }
+
+    // If an auto-submitted ARL was rejected by Deezer, unlock capture for a fresh login/refresh.
+    LaunchedEffect(errorMessage, submitting) {
+        if (!submitting && !errorMessage.isNullOrBlank()) {
+            arlCaptured = false
+        }
+    }
+
+    // Immediately detect an already-signed-in Deezer session on open, then keep polling while WebView is active.
+    LaunchedEffect(mode, arlCaptured, submitting, webViewAttempt) {
+        if (mode != 0 || arlCaptured || submitting) return@LaunchedEffect
+        if (tryCaptureDeezerArl()) return@LaunchedEffect
+        while (!arlCaptured && !submitting) {
+            delay(800L)
+            if (tryCaptureDeezerArl()) break
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef?.apply {
+                stopLoading()
+                destroy()
+            }
+            webViewRef = null
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(tokens.eclipseBase)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(tokens.eclipseCard)
+                    .clickable(enabled = !submitting, onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = SonataIcons.Close,
+                    contentDescription = strings.close,
+                    tint = tokens.onSurfacePrimary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            DeezerMarkGlyph(modifier = Modifier.size(26.dp))
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Deezer",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.4.sp,
+                    ),
+                    color = tokens.onSurfacePrimary,
+                )
+                Text(
+                    text = if (submitting || arlCaptured) {
+                        strings.providerAuthAutoDetected
+                    } else if (mode == 0) {
+                        strings.providerAuthDeezerSubtitle
+                    } else {
+                        strings.providerAuthArlCookie
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.onSurfaceSecondary,
+                )
+            }
+            if (mode == 0) {
+                TextButton(
+                    enabled = !submitting,
+                    onClick = {
+                        arlCaptured = false
+                        redirectedFromAccountToHome = false
+                        attemptedArls.clear()
+                        clearDeezerWebViewSession()
+                        webViewRef?.apply {
+                            clearCache(true)
+                            clearHistory()
+                            clearFormData()
+                        }
+                        webViewAttempt += 1
+                    },
+                ) {
+                    Text(
+                        text = strings.providerAuthSwitchAccount,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = tokens.petalLavender,
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val pillShape = RoundedCornerShape(percent = 50)
+            listOf(strings.providerAuthWebSignIn to 0, strings.providerAuthArlToken to 1).forEach { (label, idx) ->
+                val active = mode == idx
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clip(pillShape)
+                        .background(if (active) tokens.onSurfacePrimary else tokens.eclipseCard)
+                        .border(0.75.dp, tokens.cardStroke, pillShape)
+                        .clickable { mode = idx },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (active) tokens.eclipseBase else tokens.onSurfacePrimary,
+                    )
+                }
+            }
+        }
+
+        if (!errorMessage.isNullOrBlank()) {
+            Text(
+                text = errorMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.destructive,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
+
+        if (mode == 0) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                key(webViewAttempt) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                configureAuthWebView(this)
+                                addJavascriptInterface(
+                                    object {
+                                        @JavascriptInterface
+                                        fun onSessionActive() {
+                                            post { tryCaptureDeezerArl() }
+                                        }
+                                    },
+                                    "SonataDeezerBridge",
+                                )
+                                fun handleDeezerUrlState(view: WebView?, url: String?) {
+                                    if (tryCaptureDeezerArl()) return
+                                    if (view == null || url.isNullOrBlank()) return
+                                    val lower = url.lowercase(Locale.ROOT)
+                                    // If already logged into Deezer and redirected onto account.deezer.com,
+                                    // hop once to www.deezer.com so the gateway refreshes/issues the arl cookie.
+                                    if (lower.startsWith("https://account.deezer.com") &&
+                                        !lower.contains("/login") &&
+                                        !lower.contains("/signup") &&
+                                        !lower.contains("/register") &&
+                                        !redirectedFromAccountToHome
+                                    ) {
+                                        redirectedFromAccountToHome = true
+                                        view.loadUrl(DEEZER_HOME_URL)
+                                        return
+                                    }
+                                    if (isDeezerAccountOrHomeUrl(url)) {
+                                        runCatching { view.evaluateJavascript(DEEZER_SESSION_PROBE_JS, null) }
+                                    }
+                                }
+                                webViewClient = object : WebViewClient() {
+                                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                        super.onPageStarted(view, url, favicon)
+                                        tryCaptureDeezerArl()
+                                    }
+
+                                    override fun doUpdateVisitedHistory(
+                                        view: WebView?,
+                                        url: String?,
+                                        isReload: Boolean,
+                                    ) {
+                                        super.doUpdateVisitedHistory(view, url, isReload)
+                                        handleDeezerUrlState(view, url)
+                                    }
+
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        super.onPageFinished(view, url)
+                                        injectConsentViewportFix(view)
+                                        handleDeezerUrlState(view, url)
+                                    }
+                                }
+                                loadUrl(DEEZER_LOGIN_URL)
+                                webViewRef = this
+                            }
+                        },
+                        onRelease = { view ->
+                            view.stopLoading()
+                            view.destroy()
+                            if (webViewRef === view) webViewRef = null
+                        },
+                    )
+                }
+                if (submitting) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(tokens.eclipseBase.copy(alpha = 0.72f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(color = tokens.onSurfacePrimary)
+                    }
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text(
+                    text = strings.providerAuthDeezerArlHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.onSurfaceSecondary,
+                )
+                OutlinedTextField(
+                    value = manualArl,
+                    onValueChange = { manualArl = it },
+                    label = { Text(strings.providerAuthDeezerArlLabel) },
+                    singleLine = true,
+                    enabled = !submitting,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Ascii,
+                        imeAction = ImeAction.Done,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    onClick = { onSubmitArl(manualArl.trim()) },
+                    enabled = !submitting && manualArl.trim().isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.onSurfacePrimary,
+                        contentColor = tokens.eclipseBase,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
+                ) {
+                    if (submitting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = tokens.eclipseBase,
+                        )
+                    } else {
+                        Text(strings.signIn, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}

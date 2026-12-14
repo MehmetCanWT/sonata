@@ -9,7 +9,6 @@
  */
 package dev.sonata.android.ui.lyrics
 
-import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -42,16 +41,31 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -100,12 +114,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.sonata.android.LocalReduceDynamicBlur
 import dev.sonata.android.PlaybackClockState
+import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.data.LyricsTranslator
+import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.ui.LYRIC_SYNC_LEAD_MS
 import dev.sonata.android.ui.LyricsSkeleton
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.SweptKaraokeLyricText
 import dev.sonata.android.ui.i18n.LocalSonataStrings
+import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.viewmodel.LyricsProviderResult
+import dev.sonata.android.viewmodel.LyricsUiState
+import dev.sonata.android.viewmodel.lyricsProviderDisplayName
+import kotlinx.coroutines.delay
 import uniffi.sonata_android.AndroidLyricLine
 import kotlin.math.PI
 import kotlin.math.abs
@@ -113,6 +134,7 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 
 private const val INSTRUMENTAL_BREAK_MIN_GAP_MS = 5_000L
+internal const val LYRICS_AUTO_REALIGN_DELAY_MS = 5_000L
 
 internal fun nextLyricsControlsVisibility(
     accumulatedDeltaPx: Float,
@@ -176,6 +198,7 @@ fun EnhancedLyricsPanel(
     romanizationEnabled: Boolean,
     offsetMs: Long,
     sourceLabel: String = "",
+    activeProviderKey: String = "",
     onToggleTranslation: () -> Unit,
     onToggleRomanization: () -> Unit,
     @Suppress("UNUSED_PARAMETER") onStepOffsetMs: (Long) -> Unit,
@@ -211,13 +234,17 @@ fun EnhancedLyricsPanel(
     }
 
     val reduceBlur = LocalReduceDynamicBlur.current
-    val effectiveBlur = lyricsBlurEnabled && !reduceBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val effectiveBlur = lyricsBlurEnabled && !reduceBlur
     val density = LocalDensity.current
     val listState = rememberLazyListState()
     var panelHeightPx by remember { mutableIntStateOf(0) }
     var isUserDragging by remember { mutableStateOf(false) }
-    var autoFollow by remember(trackId) { mutableStateOf(true) }
+    var autoFollow by remember(trackId, activeProviderKey) { mutableStateOf(true) }
+    var manualScrollTick by remember(trackId, activeProviderKey) { mutableIntStateOf(0) }
     val strings = LocalSonataStrings.current
+    val translatorTrackKey = remember(trackId, activeProviderKey) {
+        if (activeProviderKey.isBlank()) trackId else "$trackId|$activeProviderKey"
+    }
 
     val cleanedLines = remember(lyrics) {
         lyrics.map { line ->
@@ -238,17 +265,17 @@ fun EnhancedLyricsPanel(
     }
 
     // On-demand translation & romanization via LyricsTranslator
-    var translatedLines by remember(trackId, translationLang) { mutableStateOf<List<String>?>(null) }
-    var romanizedLines by remember(trackId) { mutableStateOf<List<String>?>(null) }
+    var translatedLines by remember(translatorTrackKey, translationLang) { mutableStateOf<List<String>?>(null) }
+    var romanizedLines by remember(translatorTrackKey) { mutableStateOf<List<String>?>(null) }
 
-    LaunchedEffect(trackId, translationEnabled, translationLang, cleanedLines) {
+    LaunchedEffect(translatorTrackKey, translationEnabled, translationLang, cleanedLines) {
         if (translationEnabled && cleanedLines.isNotEmpty() && translatedLines == null) {
-            translatedLines = LyricsTranslator.translateLines(trackId, cleanedLines, translationLang)
+            translatedLines = LyricsTranslator.translateLines(translatorTrackKey, cleanedLines, translationLang)
         }
     }
-    LaunchedEffect(trackId, romanizationEnabled, cleanedLines) {
+    LaunchedEffect(translatorTrackKey, romanizationEnabled, cleanedLines) {
         if (romanizationEnabled && cleanedLines.isNotEmpty() && romanizedLines == null) {
-            romanizedLines = LyricsTranslator.romanizeLines(trackId, cleanedLines)
+            romanizedLines = LyricsTranslator.romanizeLines(translatorTrackKey, cleanedLines)
         }
     }
 
@@ -344,11 +371,33 @@ fun EnhancedLyricsPanel(
                 is DragInteraction.Start -> {
                     isUserDragging = true
                     autoFollow = false
+                    manualScrollTick += 1
                 }
                 is DragInteraction.Stop, is DragInteraction.Cancel -> {
                     isUserDragging = false
+                    manualScrollTick += 1
                 }
             }
+        }
+    }
+
+    val isScrollInProgress by remember(listState) {
+        derivedStateOf { listState.isScrollInProgress }
+    }
+
+    LaunchedEffect(
+        isSyncedLyrics,
+        autoFollow,
+        isUserDragging,
+        isScrollInProgress,
+        manualScrollTick,
+    ) {
+        if (!isSyncedLyrics || autoFollow || isUserDragging || isScrollInProgress) {
+            return@LaunchedEffect
+        }
+        delay(LYRICS_AUTO_REALIGN_DELAY_MS)
+        if (!isUserDragging && !listState.isScrollInProgress) {
+            autoFollow = true
         }
     }
 
@@ -833,41 +882,6 @@ fun EnhancedLyricsPanel(
                     )
                 }
             }
-
-            if (sourceLabel.isNotBlank()) {
-                AnimatedVisibility(
-                    visible = controlsVisible,
-                    enter = fadeIn(tween(220)) + expandVertically(tween(220)),
-                    exit = fadeOut(tween(260)) + shrinkVertically(tween(260)),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp, bottom = 2.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = strings.overhaulExtra.lyricsSourceLink(sourceLabel),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                textDecoration = TextDecoration.Underline,
-                            ),
-                            color = Color.White.copy(alpha = 0.62f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = if (onOpenSourceInfo != null) {
-                                Modifier
-                                    .clip(CircleShape)
-                                    .clickable(onClick = onOpenSourceInfo)
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                            } else {
-                                Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                            },
-                        )
-                    }
-                }
-            }
         }
     }
 }
@@ -992,6 +1006,535 @@ private fun InstrumentalBreakDots(
                     .clip(CircleShape)
                     .background(Color.White),
             )
+        }
+    }
+}
+
+/**
+ * Compact, theme-aware Lyric Provider button placed at the far right of the top track header
+ * on the Now Playing Lyrics screen across all 3 themes (Basic, Crimson Reliquary, Material 3).
+ */
+@Composable
+internal fun LyricsProviderHeaderButton(
+    lyricsState: LyricsUiState,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = true,
+) {
+    val tokens = LocalLunariaColors.current
+    val strings = LocalSonataStrings.current
+    val designTheme = tokens.designTheme
+    val activeProvider = lyricsState.activeProvider
+    val providerCount = lyricsState.lyricsProviders.size
+    val isFetching = lyricsState.isLoadingLyricsProviders || lyricsState.lyricsLoading
+
+    val buttonShape = when (designTheme) {
+        DesignTheme.CRIMSON_RELIQUARY -> RoundedCornerShape(10.dp)
+        DesignTheme.MATERIAL_3 -> RoundedCornerShape(14.dp)
+        DesignTheme.BASIC -> CircleShape
+    }
+    val containerColor = when (designTheme) {
+        DesignTheme.CRIMSON_RELIQUARY -> Color(0xFF1C0E14).copy(alpha = 0.78f)
+        DesignTheme.MATERIAL_3 -> Color.White.copy(alpha = 0.16f)
+        DesignTheme.BASIC -> Color.White.copy(alpha = 0.15f)
+    }
+    val borderColor = when (designTheme) {
+        DesignTheme.CRIMSON_RELIQUARY -> tokens.petalLavender.copy(alpha = 0.52f)
+        DesignTheme.MATERIAL_3 -> Color.White.copy(alpha = 0.24f)
+        DesignTheme.BASIC -> Color.White.copy(alpha = 0.26f)
+    }
+    val iconTint = when (designTheme) {
+        DesignTheme.CRIMSON_RELIQUARY -> tokens.petalLavender
+        else -> Color.White
+    }
+
+    val labelText = activeProvider?.providerName?.takeIf { it.isNotBlank() }
+        ?: strings.lyricsProviderAction
+
+    Surface(
+        onClick = onClick,
+        shape = buttonShape,
+        color = containerColor,
+        border = BorderStroke(if (designTheme == DesignTheme.CRIMSON_RELIQUARY) 1.dp else 0.75.dp, borderColor),
+        modifier = modifier
+            .heightIn(min = if (compact) 34.dp else 38.dp)
+            .widthIn(max = if (compact) 114.dp else 148.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = if (compact) 10.dp else 12.dp,
+                vertical = if (compact) 6.dp else 7.dp,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (isFetching && activeProvider == null) {
+                CircularProgressIndicator(
+                    color = iconTint,
+                    strokeWidth = 1.75.dp,
+                    modifier = Modifier.size(13.dp),
+                )
+            } else {
+                Icon(
+                    imageVector = SonataIcons.LyricsQuote,
+                    contentDescription = strings.lyricsProviderButtonCd,
+                    tint = iconTint,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            Text(
+                text = labelText,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = if (compact) 11.5.sp else 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (providerCount > 1) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(
+                            if (designTheme == DesignTheme.CRIMSON_RELIQUARY) {
+                                tokens.petalLavender.copy(alpha = 0.24f)
+                            } else {
+                                Color.White.copy(alpha = 0.22f)
+                            },
+                        )
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = providerCount.toString(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = Color.White,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Theme-consistent modal bottom sheet listing every lyric provider fetched in parallel
+ * for the current track, with sync badges, line counts, active selection checkmark,
+ * and live provider switching.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun LyricsProviderPickerSheet(
+    lyricsState: LyricsUiState,
+    onSelectProvider: (String) -> Unit,
+    onDismiss: () -> Unit,
+    providerOrder: List<String> = SonataPreferences.DEFAULT_LYRICS_PROVIDER_ORDER,
+    onReorderProviders: (List<String>) -> Unit = {},
+) {
+    val tokens = LocalLunariaColors.current
+    val strings = LocalSonataStrings.current
+    val designTheme = tokens.designTheme
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    val containerColor = when (designTheme) {
+        DesignTheme.CRIMSON_RELIQUARY -> Color(0xFF120A0D)
+        DesignTheme.MATERIAL_3 -> tokens.eclipseSurface
+        DesignTheme.BASIC -> Color(0xFF14151A)
+    }
+    val contentColor = when (designTheme) {
+        DesignTheme.MATERIAL_3 -> tokens.onSurfacePrimary
+        else -> Color.White
+    }
+    val mutedColor = when (designTheme) {
+        DesignTheme.MATERIAL_3 -> tokens.onSurfaceSecondary
+        else -> Color.White.copy(alpha = 0.68f)
+    }
+    val accentColor = when (designTheme) {
+        DesignTheme.CRIMSON_RELIQUARY -> tokens.petalLavender
+        DesignTheme.MATERIAL_3 -> tokens.petalLavender
+        DesignTheme.BASIC -> Color.White
+    }
+    val cardShape = when (designTheme) {
+        DesignTheme.CRIMSON_RELIQUARY -> RoundedCornerShape(14.dp)
+        DesignTheme.MATERIAL_3 -> RoundedCornerShape(18.dp)
+        DesignTheme.BASIC -> RoundedCornerShape(14.dp)
+    }
+    val sheetTitleFont = if (designTheme == DesignTheme.CRIMSON_RELIQUARY) FontFamily.Serif else FontFamily.Default
+
+    val orderedIds = remember(providerOrder, lyricsState.lyricsProviders) {
+        val base = SonataPreferences.sanitizeLyricsProviderOrder(providerOrder).toMutableList()
+        for (p in lyricsState.lyricsProviders) {
+            val clean = p.providerId.trim().lowercase()
+            if (clean.isNotEmpty() && base.none { it.equals(clean, ignoreCase = true) }) {
+                base.add(clean)
+            }
+        }
+        base.toList()
+    }
+    val providersById = remember(lyricsState.lyricsProviders) {
+        lyricsState.lyricsProviders.associateBy { it.providerId.trim().lowercase() }
+    }
+    val isDefaultOrder = orderedIds.take(SonataPreferences.DEFAULT_LYRICS_PROVIDER_ORDER.size) ==
+        SonataPreferences.DEFAULT_LYRICS_PROVIDER_ORDER
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = containerColor,
+        contentColor = contentColor,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 22.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = strings.lyricsProviderSheetTitle,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontFamily = sheetTitleFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 20.sp,
+                        ),
+                        color = contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = strings.lyricsProviderPriorityHint,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                        color = mutedColor,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                if (!isDefaultOrder) {
+                    TextButton(
+                        onClick = { onReorderProviders(SonataPreferences.DEFAULT_LYRICS_PROVIDER_ORDER) },
+                    ) {
+                        Text(
+                            text = strings.lyricsProviderResetOrder,
+                            color = accentColor,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(contentColor.copy(alpha = 0.10f))
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = SonataIcons.Close,
+                        contentDescription = strings.close,
+                        tint = contentColor.copy(alpha = 0.85f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            if (lyricsState.isLoadingLyricsProviders || lyricsState.lyricsLoading) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(cardShape)
+                        .background(accentColor.copy(alpha = 0.10f))
+                        .border(0.75.dp, accentColor.copy(alpha = 0.24f), cardShape)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        color = accentColor,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = if (lyricsState.lyricsProviders.isEmpty()) {
+                            strings.lyricsProviderLoading
+                        } else {
+                            strings.lyricsProviderFetchingMore
+                        },
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                        color = contentColor.copy(alpha = 0.90f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            val activeId = lyricsState.activeProvider?.providerId?.trim()?.lowercase()
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                itemsIndexed(
+                    items = orderedIds,
+                    key = { _, id -> id },
+                ) { index, providerId ->
+                    val provider = providersById[providerId]
+                    val isSelected = provider != null && providerId == activeId
+                    LyricsProviderPriorityRow(
+                        rank = index + 1,
+                        providerId = providerId,
+                        provider = provider,
+                        isSelected = isSelected,
+                        canMoveUp = index > 0,
+                        canMoveDown = index < orderedIds.lastIndex,
+                        shape = cardShape,
+                        contentColor = contentColor,
+                        mutedColor = mutedColor,
+                        accentColor = accentColor,
+                        designTheme = designTheme,
+                        onSelect = {
+                            if (provider != null) {
+                                onSelectProvider(provider.providerId)
+                                onDismiss()
+                            }
+                        },
+                        onMoveUp = {
+                            if (index > 0) {
+                                val next = orderedIds.toMutableList()
+                                val item = next.removeAt(index)
+                                next.add(index - 1, item)
+                                onReorderProviders(next)
+                            }
+                        },
+                        onMoveDown = {
+                            if (index < orderedIds.lastIndex) {
+                                val next = orderedIds.toMutableList()
+                                val item = next.removeAt(index)
+                                next.add(index + 1, item)
+                                onReorderProviders(next)
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LyricsProviderPriorityRow(
+    rank: Int,
+    providerId: String,
+    provider: LyricsProviderResult?,
+    isSelected: Boolean,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    shape: RoundedCornerShape,
+    contentColor: Color,
+    mutedColor: Color,
+    accentColor: Color,
+    designTheme: DesignTheme,
+    onSelect: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+) {
+    val strings = LocalSonataStrings.current
+    val available = provider != null && provider.lines.isNotEmpty()
+    val displayName = provider?.providerName?.takeIf { it.isNotBlank() }
+        ?: lyricsProviderDisplayName(providerId)
+
+    val rowBg = when {
+        isSelected && designTheme == DesignTheme.BASIC -> Color.White.copy(alpha = 0.14f)
+        isSelected -> accentColor.copy(alpha = 0.16f)
+        !available -> contentColor.copy(alpha = 0.03f)
+        designTheme == DesignTheme.MATERIAL_3 -> contentColor.copy(alpha = 0.05f)
+        else -> Color.White.copy(alpha = 0.06f)
+    }
+    val rowBorder = when {
+        isSelected && designTheme == DesignTheme.BASIC -> Color.White.copy(alpha = 0.42f)
+        isSelected -> accentColor.copy(alpha = 0.58f)
+        else -> contentColor.copy(alpha = if (available) 0.12f else 0.06f)
+    }
+
+    Surface(
+        onClick = onSelect,
+        enabled = available,
+        shape = shape,
+        color = rowBg,
+        border = BorderStroke(if (isSelected) 1.dp else 0.75.dp, rowBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (rank == 1) accentColor.copy(alpha = 0.22f) else contentColor.copy(alpha = 0.08f),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = rank.toString(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = if (rank == 1) {
+                        if (designTheme == DesignTheme.BASIC) Color.White else accentColor
+                    } else {
+                        mutedColor
+                    },
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = displayName,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 15.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                        ),
+                        color = if (available) contentColor else mutedColor.copy(alpha = 0.65f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (isSelected) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(accentColor.copy(alpha = 0.22f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = strings.lyricsProviderActive,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = if (designTheme == DesignTheme.BASIC) Color.White else accentColor,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                if (provider != null && provider.lines.isNotEmpty()) {
+                    val syncBadgeLabel = when {
+                        provider.isWordSynced -> strings.lyricsSyncWordSynced
+                        provider.isSynced -> strings.lyricsSyncLineSynced
+                        else -> strings.lyricsSyncPlain
+                    }
+                    val syncBadgeBg = when {
+                        provider.isWordSynced -> accentColor.copy(alpha = 0.20f)
+                        provider.isSynced -> contentColor.copy(alpha = 0.14f)
+                        else -> contentColor.copy(alpha = 0.08f)
+                    }
+                    val syncBadgeFg = when {
+                        provider.isWordSynced -> if (designTheme == DesignTheme.BASIC) Color.White else accentColor
+                        provider.isSynced -> contentColor.copy(alpha = 0.90f)
+                        else -> mutedColor
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(syncBadgeBg)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = syncBadgeLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = syncBadgeFg,
+                                maxLines = 1,
+                            )
+                        }
+                        Text(
+                            text = strings.lyricsProviderLineCount(provider.lines.size),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = mutedColor,
+                            maxLines = 1,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = strings.lyricsProviderUnavailableShort,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = mutedColor.copy(alpha = 0.62f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
+            ) {
+                IconButton(
+                    onClick = onMoveUp,
+                    enabled = canMoveUp,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowUp,
+                        contentDescription = strings.lyricsProviderMoveUpCd,
+                        tint = if (canMoveUp) contentColor.copy(alpha = 0.85f) else mutedColor.copy(alpha = 0.25f),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                IconButton(
+                    onClick = onMoveDown,
+                    enabled = canMoveDown,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = strings.lyricsProviderMoveDownCd,
+                        tint = if (canMoveDown) contentColor.copy(alpha = 0.85f) else mutedColor.copy(alpha = 0.25f),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
         }
     }
 }

@@ -149,10 +149,22 @@ fn format_direct_or_cipher(format: &Value) -> (Option<String>, Option<String>) {
     (raw_url, sig_cipher)
 }
 
-pub fn parse_innertube_video_formats(
+struct RawVideoCandidate {
+    quality_label: String,
+    height: u32,
+    fps: u32,
+    raw_url: Option<String>,
+    sig_cipher: Option<String>,
+    mime_type: String,
+    bitrate_bps: u64,
+    is_muxed: bool,
+}
+
+fn collect_grouped_video_candidates(
     payload: &Value,
-) -> Option<(Vec<VideoQualityStream>, Option<String>, String)> {
-    let audio = parse_innertube_best_audio(payload);
+    has_audio: bool,
+    allow_cipher: bool,
+) -> std::collections::HashMap<(u32, bool), RawVideoCandidate> {
     let adaptive = payload
         .pointer("/streamingData/adaptiveFormats")
         .and_then(Value::as_array)
@@ -164,11 +176,11 @@ pub fn parse_innertube_video_formats(
         .cloned()
         .unwrap_or_default();
 
-    let mut by_bucket: std::collections::HashMap<(u32, bool), VideoQualityStream> =
+    let mut grouped: std::collections::HashMap<(u32, bool), RawVideoCandidate> =
         std::collections::HashMap::new();
 
     for (is_muxed, list) in [(false, &adaptive), (true, &muxed)] {
-        if !is_muxed && audio.is_none() {
+        if !is_muxed && !has_audio {
             continue;
         }
         for format in list {
@@ -180,14 +192,10 @@ pub fn parse_innertube_video_formats(
             if !mime.starts_with("video/") {
                 continue;
             }
-            let Some(url) = format
-                .get("url")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|u| u.starts_with("https://"))
-            else {
+            let (raw_url, sig_cipher) = format_direct_or_cipher(format);
+            if raw_url.is_none() && (!allow_cipher || sig_cipher.is_none()) {
                 continue;
-            };
+            }
             let height = format
                 .get("height")
                 .and_then(Value::as_u64)
@@ -205,17 +213,18 @@ pub fn parse_innertube_video_formats(
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("{height}p"));
             let bitrate_bps = format.get("bitrate").and_then(Value::as_u64).unwrap_or(0);
-            let cand = VideoQualityStream {
+            let cand = RawVideoCandidate {
                 quality_label,
                 height,
                 fps,
-                video_url: url.to_string(),
+                raw_url,
+                sig_cipher,
                 mime_type: mime.to_string(),
                 bitrate_bps,
                 is_muxed,
             };
             let key = (height, is_muxed);
-            let replace = match by_bucket.get(&key) {
+            let replace = match grouped.get(&key) {
                 None => true,
                 Some(existing) => {
                     let c_rank = video_codec_rank(&cand.mime_type);
@@ -232,25 +241,17 @@ pub fn parse_innertube_video_formats(
                 }
             };
             if replace {
-                by_bucket.insert(key, cand);
+                grouped.insert(key, cand);
             }
         }
     }
+    grouped
+}
 
-    let mut best_by_height: std::collections::HashMap<u32, VideoQualityStream> =
-        std::collections::HashMap::new();
-    for ((height, is_muxed), stream) in by_bucket {
-        match best_by_height.get(&height) {
-            None => {
-                best_by_height.insert(height, stream);
-            }
-            Some(existing) if existing.is_muxed && !is_muxed => {
-                best_by_height.insert(height, stream);
-            }
-            _ => {}
-        }
-    }
-
+fn finalize_video_qualities(
+    best_by_height: std::collections::HashMap<u32, VideoQualityStream>,
+    audio: Option<ResolvedStream>,
+) -> Option<(Vec<VideoQualityStream>, Option<String>, String)> {
     let mut qualities: Vec<VideoQualityStream> = best_by_height.into_values().collect();
     if qualities.is_empty() {
         return None;
@@ -263,14 +264,52 @@ pub fn parse_innertube_video_formats(
     Some((qualities, audio_url, audio_badge))
 }
 
+async fn send_innertube_json(req: reqwest::RequestBuilder) -> Option<Value> {
+    let response = req.send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    crate::providers::read_response_json_limited(response, MAX_INNERTUBE_JSON_BYTES, "innertube")
+        .await
+        .ok()
+}
+
+pub fn parse_innertube_video_formats(
+    payload: &Value,
+) -> Option<(Vec<VideoQualityStream>, Option<String>, String)> {
+    let audio = parse_innertube_best_audio(payload);
+    let grouped = collect_grouped_video_candidates(payload, audio.is_some(), false);
+    let mut best_by_height: std::collections::HashMap<u32, VideoQualityStream> =
+        std::collections::HashMap::new();
+    for ((height, is_muxed), cand) in grouped {
+        if let Some(existing) = best_by_height.get(&height) {
+            if !existing.is_muxed || is_muxed {
+                continue;
+            }
+        }
+        let Some(video_url) = cand.raw_url else {
+            continue;
+        };
+        best_by_height.insert(
+            height,
+            VideoQualityStream {
+                quality_label: cand.quality_label,
+                height: cand.height,
+                fps: cand.fps,
+                video_url,
+                mime_type: cand.mime_type,
+                bitrate_bps: cand.bitrate_bps,
+                is_muxed: cand.is_muxed,
+            },
+        );
+    }
+    finalize_video_qualities(best_by_height, audio)
+}
+
 impl StreamResolver {
     pub async fn resolve_youtube_video_id(&self, track: &Track) -> Option<String> {
         match track.source {
-            ProviderSource::YouTubeMusic
-                if !track.is_extension() && !track.id.is_empty() && !track.id.contains(' ') =>
-            {
-                Some(track.id.clone())
-            }
+            ProviderSource::YouTubeMusic if track.is_ytm_native() => Some(track.id.clone()),
             _ => {
                 let query = format!("{} {}", track.artist, clean_search_title(&track.title));
                 self.ytm
@@ -393,17 +432,7 @@ impl StreamResolver {
         if let Some(visitor) = visitor_data {
             req = req.header("X-Goog-Visitor-Id", visitor);
         }
-        let response = req.send().await.ok()?;
-        if !response.status().is_success() {
-            return None;
-        }
-        crate::providers::read_response_json_limited(
-            response,
-            MAX_INNERTUBE_JSON_BYTES,
-            "innertube",
-        )
-        .await
-        .ok()
+        send_innertube_json(req).await
     }
 
     async fn send_visionos_player(
@@ -425,41 +454,19 @@ impl StreamResolver {
         if let Some(visitor) = visitor_data {
             req = req.header("X-Goog-Visitor-Id", visitor);
         }
-        let response = req.send().await.ok()?;
-        if !response.status().is_success() {
-            return None;
-        }
-        crate::providers::read_response_json_limited(
-            response,
-            MAX_INNERTUBE_JSON_BYTES,
-            "innertube",
-        )
-        .await
-        .ok()
+        send_innertube_json(req).await
     }
 
     async fn send_ios_player(&self, video_id: &str, timeout: Duration) -> Option<Value> {
         let body = build_ios_player_body(video_id);
-        let response = self
+        let req = self
             .http
             .post(PLAYER_API)
             .header("User-Agent", IOS_USER_AGENT)
             .header("Content-Type", "application/json")
             .json(&body)
-            .timeout(timeout)
-            .send()
-            .await
-            .ok()?;
-        if !response.status().is_success() {
-            return None;
-        }
-        crate::providers::read_response_json_limited(
-            response,
-            MAX_INNERTUBE_JSON_BYTES,
-            "innertube",
-        )
-        .await
-        .ok()
+            .timeout(timeout);
+        send_innertube_json(req).await
     }
 
     async fn post_innertube_visionos(
@@ -483,8 +490,11 @@ impl StreamResolver {
             .send_visionos_player(video_id, visitor_data, Duration::from_millis(3200))
             .await?;
         let effective_fast_start = prefer_fast_start && self.profile().uses_bounded_fast_start();
-        let (priority, average_bps, mut stream) =
-            parse_innertube_audio_candidate(&payload, effective_fast_start)?;
+        let (priority, average_bps, mut stream) = parse_innertube_audio_candidate_for_tier(
+            &payload,
+            effective_fast_start,
+            self.quality_tier(),
+        )?;
         apply_innertube_stream_headers(&mut stream, VISIONOS_USER_AGENT, None);
         Some((priority, average_bps, stream))
     }
@@ -544,9 +554,7 @@ impl StreamResolver {
         use_cookies: bool,
     ) -> Option<ResolvedStream> {
         let video_id = match track.source {
-            ProviderSource::YouTubeMusic if !track.id.is_empty() && !track.id.contains(' ') => {
-                track.id.clone()
-            }
+            ProviderSource::YouTubeMusic if track.is_ytm_native() => track.id.clone(),
             _ => {
                 let query = format!("{} {}", track.artist, clean_search_title(&track.title));
                 let results = self.ytm.search_songs(&query).await.ok()?;
@@ -582,6 +590,7 @@ impl StreamResolver {
     }
 
     /// Select Opus before ranking formats so higher bitrate AAC cannot displace it.
+    /// Falls back to the full YouTube Music resolver when an Opus-only stream is unavailable.
     pub async fn resolve_youtube_opus(&self, track: &Track) -> Option<ResolvedStream> {
         let video_id = self.resolve_youtube_video_id(track).await?;
         if self.cookies.has_ytm_auth() {
@@ -590,13 +599,18 @@ impl StreamResolver {
             }
         }
         let visitor = self.ensure_visitor_data().await;
-        let mut payload = self
+        if let Some(mut payload) = self
             .send_visionos_player(&video_id, visitor.as_deref(), Duration::from_millis(3200))
-            .await?;
-        retain_opus(&mut payload);
-        let mut stream = parse_innertube_best_audio(&payload)?;
-        apply_innertube_stream_headers(&mut stream, VISIONOS_USER_AGENT, None);
-        Some(stream)
+            .await
+        {
+            retain_opus(&mut payload);
+            if let Some(mut stream) = parse_innertube_best_audio(&payload) {
+                apply_innertube_stream_headers(&mut stream, VISIONOS_USER_AGENT, None);
+                return Some(stream);
+            }
+        }
+        self.resolve_youtube_best_innertube(track, self.cookies.has_ytm_auth())
+            .await
     }
 
     async fn post_innertube_tv_authenticated(
@@ -624,8 +638,13 @@ impl StreamResolver {
         if opus_only {
             retain_opus(&mut payload);
         }
+        let tier = if opus_only {
+            StreamQualityTier::Lossless
+        } else {
+            self.quality_tier()
+        };
         let (_, _, mut stream) = self
-            .parse_innertube_ciphered_audio_candidate(&payload, &prepared, false)
+            .parse_innertube_ciphered_audio_candidate_for_tier(&payload, &prepared, false, tier)
             .await?;
 
         apply_innertube_stream_headers(
@@ -636,114 +655,31 @@ impl StreamResolver {
         Some(stream)
     }
 
+    #[allow(dead_code)]
     pub(super) async fn parse_innertube_ciphered_audio_candidate(
         &self,
         payload: &Value,
         prepared: &PreparedPlayerJs,
         prefer_fast_start: bool,
     ) -> Option<(u8, u64, ResolvedStream)> {
-        let formats = payload
-            .pointer("/streamingData/adaptiveFormats")?
-            .as_array()?;
-        let duration_secs = payload
-            .pointer("/videoDetails/lengthSeconds")
-            .and_then(Value::as_str)
-            .and_then(|value| value.parse::<u64>().ok());
+        self.parse_innertube_ciphered_audio_candidate_for_tier(
+            payload,
+            prepared,
+            prefer_fast_start,
+            self.quality_tier(),
+        )
+        .await
+    }
 
-        struct RawCipherCandidate {
-            priority: u8,
-            average_bps: u64,
-            format_id: String,
-            raw_url: Option<String>,
-            signature_cipher: Option<String>,
-            codec: String,
-            average_kbps: Option<u32>,
-            content_length: Option<u64>,
-        }
-
-        let mut candidates: Vec<RawCipherCandidate> = Vec::new();
-        let mut available_itags: Vec<u64> = Vec::new();
-
-        for format in formats {
-            let Some(itag) = format.get("itag").and_then(Value::as_u64) else {
-                continue;
-            };
-            let mime = format.get("mimeType").and_then(Value::as_str).unwrap_or("");
-            if !mime.starts_with("audio/") {
-                continue;
-            }
-            available_itags.push(itag);
-            let priority = match (prefer_fast_start, itag) {
-                (false, 774) => 0,
-                (false, 141) => 1,
-                (false, 251) => 2,
-                (false, 328 | 380) => 3,
-                (false, 140) => 4,
-                (false, 250) => 5,
-                (false, 249) => 6,
-                (false, 139) => 7,
-                (false, _) => 8,
-                (true, 140) => 0,
-                (true, 251) => 1,
-                (true, 141) => 2,
-                (true, 774) => 3,
-                (true, 328 | 380) => 4,
-                (true, 250) => 5,
-                (true, 249) => 6,
-                (true, 139) => 7,
-                (true, _) => 8,
-            };
-            let raw_url = format
-                .get("url")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|u| u.starts_with("https://"))
-                .map(str::to_string);
-            let signature_cipher = format
-                .get("signatureCipher")
-                .or_else(|| format.get("cipher"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            if raw_url.is_none() && signature_cipher.is_none() {
-                continue;
-            }
-            let content_length = format
-                .get("contentLength")
-                .and_then(Value::as_str)
-                .and_then(|value| value.parse::<u64>().ok());
-            let average_bps = format
-                .get("averageBitrate")
-                .and_then(Value::as_u64)
-                .or_else(|| {
-                    let bytes = content_length?;
-                    let duration = duration_secs?;
-                    (duration > 0).then(|| bytes.saturating_mul(8) / duration)
-                });
-            let average_kbps = average_bps.map(|bps| (bps as f64 / 1000.0).round() as u32);
-            let codec = if mime.to_ascii_lowercase().contains("opus") {
-                "OPUS"
-            } else {
-                "AAC"
-            };
-            candidates.push(RawCipherCandidate {
-                priority,
-                average_bps: average_bps.unwrap_or(0),
-                format_id: itag.to_string(),
-                raw_url,
-                signature_cipher,
-                codec: codec.to_string(),
-                average_kbps,
-                content_length,
-            });
-        }
-
-        candidates.sort_by(|a, b| {
-            a.priority
-                .cmp(&b.priority)
-                .then_with(|| b.average_bps.cmp(&a.average_bps))
-        });
+    pub(super) async fn parse_innertube_ciphered_audio_candidate_for_tier(
+        &self,
+        payload: &Value,
+        prepared: &PreparedPlayerJs,
+        prefer_fast_start: bool,
+        tier: StreamQualityTier,
+    ) -> Option<(u8, u64, ResolvedStream)> {
+        let (candidates, available_itags) =
+            collect_audio_candidates(payload, prefer_fast_start, true, tier)?;
 
         for candidate in candidates {
             let Some(deciphered_url) = self
@@ -764,24 +700,11 @@ impl StreamResolver {
                 client = "TVHTML5",
                 "selected InnerTube authenticated audio format"
             );
-            let url = if prefer_fast_start && self.profile().uses_bounded_fast_start() {
-                bounded_fast_start_url(deciphered_url, candidate.content_length)
-            } else {
-                deciphered_url
-            };
-            return Some((
-                candidate.priority,
-                candidate.average_bps,
-                ResolvedStream {
-                    url,
-                    badge: audio_quality_badge(
-                        ProviderSource::YouTubeMusic,
-                        &candidate.format_id,
-                        &candidate.codec,
-                        candidate.average_kbps,
-                    ),
-                    headers: Vec::new(),
-                },
+            let apply_fast_start = prefer_fast_start && self.profile().uses_bounded_fast_start();
+            return Some(build_audio_resolved_stream(
+                &candidate,
+                deciphered_url,
+                apply_fast_start,
             ));
         }
 
@@ -839,24 +762,15 @@ impl StreamResolver {
         if let Some(auth) = self.cookies.ytm_sapisidhash() {
             req = req.header("Authorization", auth);
         }
-        let response = req.send().await.ok()?;
-        if !response.status().is_success() {
-            return None;
-        }
-        let payload: Value = crate::providers::read_response_json_limited(
-            response,
-            MAX_INNERTUBE_JSON_BYTES,
-            "innertube",
-        )
-        .await
-        .ok()?;
+        let payload = send_innertube_json(req).await?;
+        let tier = self.quality_tier();
         let mut stream = if let Some(ref p) = prepared {
-            self.parse_innertube_ciphered_audio_candidate(&payload, p, false)
+            self.parse_innertube_ciphered_audio_candidate_for_tier(&payload, p, false, tier)
                 .await
                 .map(|(_, _, s)| s)
-                .or_else(|| parse_innertube_best_audio(&payload))?
+                .or_else(|| parse_innertube_audio_for_tier(&payload, false, tier))?
         } else {
-            parse_innertube_best_audio(&payload)?
+            parse_innertube_audio_for_tier(&payload, false, tier)?
         };
         apply_innertube_stream_headers(&mut stream, ua, Some("https://music.youtube.com"));
         Some(stream)
@@ -892,18 +806,8 @@ impl StreamResolver {
                 req = req.header("X-Origin", "https://music.youtube.com");
             }
         }
-        let response = req.send().await.ok()?;
-        if !response.status().is_success() {
-            return None;
-        }
-        let payload: Value = crate::providers::read_response_json_limited(
-            response,
-            MAX_INNERTUBE_JSON_BYTES,
-            "innertube",
-        )
-        .await
-        .ok()?;
-        let mut stream = parse_innertube_best_audio(&payload)?;
+        let payload = send_innertube_json(req).await?;
+        let mut stream = parse_innertube_audio_for_tier(&payload, false, self.quality_tier())?;
         apply_innertube_stream_headers(
             &mut stream,
             user_agent,
@@ -917,30 +821,19 @@ impl StreamResolver {
         body: &Value,
         user_agent: &str,
     ) -> Option<ResolvedStream> {
-        let response = self
+        let req = self
             .http
             .post(PLAYER_API)
             .header("User-Agent", user_agent)
             .header("Content-Type", "application/json")
             .json(body)
-            .timeout(Duration::from_millis(3200))
-            .send()
-            .await
-            .ok()?;
-        if !response.status().is_success() {
-            return None;
-        }
-        let payload: Value = crate::providers::read_response_json_limited(
-            response,
-            MAX_INNERTUBE_JSON_BYTES,
-            "innertube",
-        )
-        .await
-        .ok()?;
+            .timeout(Duration::from_millis(3200));
+        let payload = send_innertube_json(req).await?;
+        let tier = self.quality_tier();
         let mut stream = if self.profile().uses_bounded_fast_start() {
-            parse_innertube_fast_audio(&payload)?
+            parse_innertube_audio_for_tier(&payload, true, tier)?
         } else {
-            parse_innertube_best_audio(&payload)?
+            parse_innertube_audio_for_tier(&payload, false, tier)?
         };
         apply_innertube_stream_headers(&mut stream, user_agent, None);
         Some(stream)
@@ -953,106 +846,17 @@ impl StreamResolver {
         prepared: Option<&PreparedPlayerJs>,
         headers: Vec<(String, String)>,
     ) -> Option<ResolvedMusicVideo> {
-        let adaptive = payload
-            .pointer("/streamingData/adaptiveFormats")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let muxed = payload
-            .pointer("/streamingData/formats")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-
+        let tier = self.quality_tier();
         let audio = if let Some(prep) = prepared {
-            self.parse_innertube_ciphered_audio_candidate(payload, prep, false)
+            self.parse_innertube_ciphered_audio_candidate_for_tier(payload, prep, false, tier)
                 .await
                 .map(|(_, _, s)| s)
-                .or_else(|| parse_innertube_best_audio(payload))
+                .or_else(|| parse_innertube_audio_for_tier(payload, false, tier))
         } else {
-            parse_innertube_best_audio(payload)
+            parse_innertube_audio_for_tier(payload, false, tier)
         };
-
-        struct RawVideoCandidate {
-            quality_label: String,
-            height: u32,
-            fps: u32,
-            raw_url: Option<String>,
-            sig_cipher: Option<String>,
-            mime_type: String,
-            bitrate_bps: u64,
-            is_muxed: bool,
-        }
-
-        let mut grouped: std::collections::HashMap<(u32, bool), RawVideoCandidate> =
-            std::collections::HashMap::new();
-
-        for (is_muxed, list) in [(false, &adaptive), (true, &muxed)] {
-            if !is_muxed && audio.is_none() {
-                continue;
-            }
-            for format in list {
-                let mime = format
-                    .get("mimeType")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                if !mime.starts_with("video/") {
-                    continue;
-                }
-                let (raw_url, sig_cipher) = format_direct_or_cipher(format);
-                if raw_url.is_none() && (sig_cipher.is_none() || prepared.is_none()) {
-                    continue;
-                }
-                let height = format
-                    .get("height")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-                    .min(4320) as u32;
-                if height < 144 {
-                    continue;
-                }
-                let fps = format.get("fps").and_then(Value::as_u64).unwrap_or(30) as u32;
-                let quality_label = format
-                    .get("qualityLabel")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("{height}p"));
-                let bitrate_bps = format.get("bitrate").and_then(Value::as_u64).unwrap_or(0);
-                let key = (height, is_muxed);
-                let cand = RawVideoCandidate {
-                    quality_label,
-                    height,
-                    fps,
-                    raw_url,
-                    sig_cipher,
-                    mime_type: mime.to_string(),
-                    bitrate_bps,
-                    is_muxed,
-                };
-                let replace = match grouped.get(&key) {
-                    None => true,
-                    Some(existing) => {
-                        let c_rank = video_codec_rank(&cand.mime_type);
-                        let e_rank = video_codec_rank(&existing.mime_type);
-                        (
-                            c_rank,
-                            std::cmp::Reverse(cand.fps),
-                            std::cmp::Reverse(cand.bitrate_bps),
-                        ) < (
-                            e_rank,
-                            std::cmp::Reverse(existing.fps),
-                            std::cmp::Reverse(existing.bitrate_bps),
-                        )
-                    }
-                };
-                if replace {
-                    grouped.insert(key, cand);
-                }
-            }
-        }
+        let grouped =
+            collect_grouped_video_candidates(payload, audio.is_some(), prepared.is_some());
 
         let mut best_by_height: std::collections::HashMap<u32, VideoQualityStream> =
             std::collections::HashMap::new();
@@ -1085,15 +889,7 @@ impl StreamResolver {
             );
         }
 
-        let mut qualities: Vec<VideoQualityStream> = best_by_height.into_values().collect();
-        if qualities.is_empty() {
-            return None;
-        }
-        qualities.sort_by(|a, b| b.height.cmp(&a.height).then_with(|| b.fps.cmp(&a.fps)));
-        let (audio_url, audio_badge) = match audio {
-            Some(a) => (Some(a.url), a.badge),
-            None => (None, "AAC".to_string()),
-        };
+        let (qualities, audio_url, audio_badge) = finalize_video_qualities(best_by_height, audio)?;
         Some(ResolvedMusicVideo {
             video_id: video_id.to_string(),
             qualities,
@@ -1193,45 +989,84 @@ impl StreamResolver {
 }
 
 pub fn parse_innertube_best_audio(payload: &Value) -> Option<ResolvedStream> {
-    parse_innertube_audio(payload, false)
+    parse_innertube_audio_for_tier(payload, false, StreamQualityTier::Lossless)
 }
 
+#[allow(dead_code)]
 pub(super) fn parse_innertube_fast_audio(payload: &Value) -> Option<ResolvedStream> {
-    parse_innertube_audio(payload, true)
+    parse_innertube_audio_for_tier(payload, true, StreamQualityTier::Lossless)
 }
 
-struct AudioCandidate {
+struct RawAudioCandidate {
     priority: u8,
     average_bps: u64,
     format_id: String,
-    url: String,
+    raw_url: Option<String>,
+    signature_cipher: Option<String>,
     codec: String,
     average_kbps: Option<u32>,
     content_length: Option<u64>,
 }
 
-fn retain_opus(payload: &mut Value) {
-    if let Some(formats) = payload
-        .pointer_mut("/streamingData/adaptiveFormats")
-        .and_then(Value::as_array_mut)
-    {
-        formats.retain(|format| {
-            format
-                .get("mimeType")
-                .and_then(Value::as_str)
-                .is_some_and(|mime| mime.to_ascii_lowercase().contains("opus"))
-        });
+fn audio_itag_priority(prefer_fast_start: bool, itag: u64) -> u8 {
+    match (prefer_fast_start, itag) {
+        (false, 774) => 0,
+        (false, 141) => 1,
+        (false, 251) => 2,
+        (false, 328 | 380) => 3,
+        (false, 140) => 4,
+        (false, 250) => 5,
+        (false, 249) => 6,
+        (false, 139) => 7,
+        (false, _) => 8,
+        (true, 140) => 0,
+        (true, 251) => 1,
+        (true, 141) => 2,
+        (true, 774) => 3,
+        (true, 328 | 380) => 4,
+        (true, 250) => 5,
+        (true, 249) => 6,
+        (true, 139) => 7,
+        (true, _) => 8,
     }
 }
 
-fn parse_innertube_audio(payload: &Value, prefer_fast_start: bool) -> Option<ResolvedStream> {
-    parse_innertube_audio_candidate(payload, prefer_fast_start).map(|(_, _, stream)| stream)
+fn audio_itag_priority_for_tier(tier: StreamQualityTier, prefer_fast_start: bool, itag: u64) -> u8 {
+    match tier {
+        StreamQualityTier::Lossless | StreamQualityTier::High => {
+            audio_itag_priority(prefer_fast_start, itag)
+        }
+        StreamQualityTier::Medium => match itag {
+            140 => 0,
+            251 => 1,
+            250 => 2,
+            249 => 3,
+            139 => 4,
+            328 | 380 => 5,
+            141 => 6,
+            774 => 7,
+            _ => 8,
+        },
+        StreamQualityTier::Low => match itag {
+            249 => 0,
+            139 => 1,
+            250 => 2,
+            140 => 3,
+            251 => 4,
+            328 | 380 => 5,
+            141 => 6,
+            774 => 7,
+            _ => 8,
+        },
+    }
 }
 
-fn parse_innertube_audio_candidate(
+fn collect_audio_candidates(
     payload: &Value,
     prefer_fast_start: bool,
-) -> Option<(u8, u64, ResolvedStream)> {
+    allow_cipher: bool,
+    tier: StreamQualityTier,
+) -> Option<(Vec<RawAudioCandidate>, Vec<u64>)> {
     let formats = payload
         .pointer("/streamingData/adaptiveFormats")?
         .as_array()?;
@@ -1239,8 +1074,9 @@ fn parse_innertube_audio_candidate(
         .pointer("/videoDetails/lengthSeconds")
         .and_then(Value::as_str)
         .and_then(|value| value.parse::<u64>().ok());
-    let mut best = None;
-    let mut available_itags: Vec<u64> = Vec::new();
+
+    let mut candidates = Vec::new();
+    let mut available_itags = Vec::new();
 
     for format in formats {
         let Some(itag) = format.get("itag").and_then(Value::as_u64) else {
@@ -1251,34 +1087,10 @@ fn parse_innertube_audio_candidate(
             continue;
         }
         available_itags.push(itag);
-        let priority = match (prefer_fast_start, itag) {
-            (false, 774) => 0,
-            (false, 141) => 1,
-            (false, 251) => 2,
-            (false, 328 | 380) => 3,
-            (false, 140) => 4,
-            (false, 250) => 5,
-            (false, 249) => 6,
-            (false, 139) => 7,
-            (false, _) => 8,
-            (true, 140) => 0,
-            (true, 251) => 1,
-            (true, 141) => 2,
-            (true, 774) => 3,
-            (true, 328 | 380) => 4,
-            (true, 250) => 5,
-            (true, 249) => 6,
-            (true, 139) => 7,
-            (true, _) => 8,
-        };
-        let Some(url) = format
-            .get("url")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|url| url.starts_with("https://"))
-        else {
+        let (raw_url, signature_cipher) = format_direct_or_cipher(format);
+        if raw_url.is_none() && (!allow_cipher || signature_cipher.is_none()) {
             continue;
-        };
+        }
         let content_length = format
             .get("contentLength")
             .and_then(Value::as_str)
@@ -1297,58 +1109,95 @@ fn parse_innertube_audio_candidate(
         } else {
             "AAC"
         };
-        let candidate = AudioCandidate {
-            priority,
+        candidates.push(RawAudioCandidate {
+            priority: audio_itag_priority_for_tier(tier, prefer_fast_start, itag),
             average_bps: average_bps.unwrap_or(0),
             format_id: itag.to_string(),
-            url: url.to_string(),
+            raw_url,
+            signature_cipher,
             codec: codec.to_string(),
             average_kbps,
             content_length,
-        };
-        if best.as_ref().is_none_or(|current: &AudioCandidate| {
-            candidate.priority < current.priority
-                || (candidate.priority == current.priority
-                    && candidate.average_bps > current.average_bps)
-        }) {
-            best = Some(candidate);
-        }
+        });
     }
 
-    let AudioCandidate {
-        priority,
-        average_bps,
-        format_id,
-        url,
-        codec,
-        average_kbps,
-        content_length,
-    } = best?;
-    tracing::info!(
-        selected_itag = %format_id,
-        codec = %codec,
-        average_kbps = ?average_kbps,
-        available_itags = ?available_itags,
-        "selected InnerTube audio format"
-    );
-    let url = if prefer_fast_start {
-        bounded_fast_start_url(url, content_length)
+    candidates.sort_by(|a, b| {
+        a.priority
+            .cmp(&b.priority)
+            .then_with(|| b.average_bps.cmp(&a.average_bps))
+    });
+    Some((candidates, available_itags))
+}
+
+fn build_audio_resolved_stream(
+    candidate: &RawAudioCandidate,
+    url: String,
+    apply_fast_start: bool,
+) -> (u8, u64, ResolvedStream) {
+    let url = if apply_fast_start {
+        bounded_fast_start_url(url, candidate.content_length)
     } else {
         url
     };
-    Some((
-        priority,
-        average_bps,
+    (
+        candidate.priority,
+        candidate.average_bps,
         ResolvedStream {
             url,
             badge: audio_quality_badge(
                 ProviderSource::YouTubeMusic,
-                &format_id,
-                &codec,
-                average_kbps,
+                &candidate.format_id,
+                &candidate.codec,
+                candidate.average_kbps,
             ),
             headers: Vec::new(),
         },
+    )
+}
+
+fn retain_opus(payload: &mut Value) {
+    if let Some(formats) = payload
+        .pointer_mut("/streamingData/adaptiveFormats")
+        .and_then(Value::as_array_mut)
+    {
+        formats.retain(|format| {
+            format
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .is_some_and(|mime| mime.to_ascii_lowercase().contains("opus"))
+        });
+    }
+}
+
+pub(super) fn parse_innertube_audio_for_tier(
+    payload: &Value,
+    prefer_fast_start: bool,
+    tier: StreamQualityTier,
+) -> Option<ResolvedStream> {
+    parse_innertube_audio_candidate_for_tier(payload, prefer_fast_start, tier)
+        .map(|(_, _, stream)| stream)
+}
+
+fn parse_innertube_audio_candidate_for_tier(
+    payload: &Value,
+    prefer_fast_start: bool,
+    tier: StreamQualityTier,
+) -> Option<(u8, u64, ResolvedStream)> {
+    let (candidates, available_itags) =
+        collect_audio_candidates(payload, prefer_fast_start, false, tier)?;
+    let candidate = candidates.into_iter().next()?;
+    let url = candidate.raw_url.clone()?;
+    tracing::info!(
+        selected_itag = %candidate.format_id,
+        codec = %candidate.codec,
+        average_kbps = ?candidate.average_kbps,
+        available_itags = ?available_itags,
+        "selected InnerTube audio format"
+    );
+    Some(build_audio_resolved_stream(
+        &candidate,
+        url,
+        prefer_fast_start,
     ))
 }
 
@@ -1490,6 +1339,47 @@ mod tests {
                     "https://music.youtube.com/".to_string()
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn youtube_audio_selection_respects_quality_tier() {
+        let payload = json!({
+            "streamingData": {
+                "adaptiveFormats": [
+                    {"itag": 774, "mimeType": "audio/webm; codecs=opus", "averageBitrate": 256000, "url": "https://audio.test/774"},
+                    {"itag": 141, "mimeType": "audio/mp4; codecs=mp4a.40.2", "averageBitrate": 256000, "url": "https://audio.test/141"},
+                    {"itag": 251, "mimeType": "audio/webm; codecs=opus", "averageBitrate": 160000, "url": "https://audio.test/251"},
+                    {"itag": 140, "mimeType": "audio/mp4; codecs=mp4a.40.2", "averageBitrate": 128000, "url": "https://audio.test/140"},
+                    {"itag": 250, "mimeType": "audio/webm; codecs=opus", "averageBitrate": 70000, "url": "https://audio.test/250"},
+                    {"itag": 249, "mimeType": "audio/webm; codecs=opus", "averageBitrate": 50000, "url": "https://audio.test/249"}
+                ]
+            }
+        });
+
+        assert_eq!(
+            parse_innertube_audio_for_tier(&payload, false, StreamQualityTier::Lossless)
+                .unwrap()
+                .url,
+            "https://audio.test/774"
+        );
+        assert_eq!(
+            parse_innertube_audio_for_tier(&payload, false, StreamQualityTier::High)
+                .unwrap()
+                .url,
+            "https://audio.test/774"
+        );
+        assert_eq!(
+            parse_innertube_audio_for_tier(&payload, false, StreamQualityTier::Medium)
+                .unwrap()
+                .url,
+            "https://audio.test/140"
+        );
+        assert_eq!(
+            parse_innertube_audio_for_tier(&payload, false, StreamQualityTier::Low)
+                .unwrap()
+                .url,
+            "https://audio.test/249"
         );
     }
 }

@@ -4,7 +4,7 @@ import { HorizontalScroller } from "@/components/HorizontalScroller";
 import { MediaCard } from "@/components/MediaCard";
 import { TrackRow } from "@/components/TrackRow";
 import { Button } from "@/components/ui/button";
-import { getStrings } from "@/lib/i18n";
+import { getStrings } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useSonataStore } from "@/store/useSonataStore";
 

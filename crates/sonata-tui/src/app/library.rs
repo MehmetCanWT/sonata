@@ -17,7 +17,10 @@ use sonata_core::providers::servers::ServerKind;
 use sonata_core::providers::spotify::extract_playlist_id;
 use sonata_core::providers::{Playlist, ProviderSource, Track};
 use sonata_runtime::config::{AppConfig, ProviderMode};
-use sonata_runtime::downloads::LIKED_MUSIC_COLLECTION_ID;
+use sonata_runtime::downloads::{
+    download_track_into_store, fetch_liked_tracks_for_sync, sync_liked_tracks_into_store,
+    DownloadTrackContext, LIKED_MUSIC_COLLECTION_ID,
+};
 use sonata_runtime::player::SessionCommand;
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
@@ -101,7 +104,7 @@ impl App {
             liked,
         });
     }
-    pub fn cycle_provider_mode(&mut self, forward: bool) {
+    pub(crate) fn cycle_provider_mode(&mut self, forward: bool) {
         let next = if forward {
             self.config.provider_mode.next()
         } else {
@@ -118,7 +121,7 @@ impl App {
         );
     }
 
-    pub fn step_cache_limit(&mut self, forward: bool) {
+    pub(crate) fn step_cache_limit(&mut self, forward: bool) {
         self.config.cache_limit_gb =
             AppConfig::step_cache_limit_gb(self.config.cache_limit_gb, forward);
         self.save_config_async();
@@ -149,7 +152,7 @@ impl App {
         };
     }
 
-    pub fn trigger_search(&mut self) {
+    pub(crate) fn trigger_search(&mut self) {
         let q = self.search_query.trim().to_string();
         if q.is_empty() {
             return;
@@ -293,7 +296,7 @@ impl App {
         });
     }
 
-    pub fn activate_sidebar_selection(&mut self) {
+    pub(crate) fn activate_sidebar_selection(&mut self) {
         let Some(entry) = self.sidebar_items.get(self.sidebar_idx).cloned() else {
             return;
         };
@@ -491,6 +494,13 @@ impl App {
                                 )
                                 .await
                         }
+                        ProviderSource::Tidal
+                        | ProviderSource::Qobuz
+                        | ProviderSource::Deezer
+                        | ProviderSource::Extension => Err(anyhow::anyhow!(
+                            "Playlist source {:?} is not supported in TUI library loader",
+                            pl.source
+                        )),
                     };
                     match res {
                         Ok(()) => {
@@ -533,7 +543,7 @@ impl App {
         }
     }
 
-    pub fn import_spotify_playlist(&mut self, input: &str) {
+    pub(crate) fn import_spotify_playlist(&mut self, input: &str) {
         let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         let Some(id) = extract_playlist_id(input) else {
@@ -580,7 +590,7 @@ impl App {
         });
     }
 
-    pub fn playlist_add_targets_for_selected(&self) -> Vec<TuiPlaylistAddTarget> {
+    pub(crate) fn playlist_add_targets_for_selected(&self) -> Vec<TuiPlaylistAddTarget> {
         let Some(track) = self.selected_or_playing_track() else {
             return Vec::new();
         };
@@ -593,7 +603,7 @@ impl App {
         )
     }
 
-    pub fn playlist_add_target_count_for_selected(&self) -> usize {
+    pub(crate) fn playlist_add_target_count_for_selected(&self) -> usize {
         let Some(track_id) = self.selected_or_playing_track_id() else {
             return 0;
         };
@@ -606,7 +616,7 @@ impl App {
         )
     }
 
-    pub fn toggle_like_selected(&mut self) {
+    pub(crate) fn toggle_like_selected(&mut self) {
         let Some(track) = self.selected_or_playing_track() else {
             return;
         };
@@ -697,7 +707,7 @@ impl App {
         });
     }
 
-    pub fn open_add_to_playlist_modal(&mut self) {
+    pub(crate) fn open_add_to_playlist_modal(&mut self) {
         let s = sonata_runtime::i18n::strings(self.config.language);
         if self.selected_or_playing_track().is_none() {
             self.status_line = s.select_track_first.to_string();
@@ -710,7 +720,7 @@ impl App {
         self.modal = ActiveModal::AddToPlaylist(0);
     }
 
-    pub fn confirm_add_to_playlist(&mut self, pl_idx: usize) {
+    pub(crate) fn confirm_add_to_playlist(&mut self, pl_idx: usize) {
         let targets = self.playlist_add_targets_for_selected();
         let Some(target) = targets.get(pl_idx).cloned() else {
             return;
@@ -783,7 +793,7 @@ impl App {
         });
     }
 
-    pub fn remove_selected_from_playlist(&mut self) {
+    pub(crate) fn remove_selected_from_playlist(&mut self) {
         let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         let Some(pl_id) = self.current_playlist_id.clone() else {
@@ -864,7 +874,7 @@ impl App {
         });
     }
 
-    pub fn create_ytm_playlist(&mut self, title: &str) {
+    pub(crate) fn create_ytm_playlist(&mut self, title: &str) {
         if self.config.personal_only_mode {
             self.create_personal_playlist(title);
             return;
@@ -906,7 +916,7 @@ impl App {
         });
     }
 
-    pub fn create_personal_playlist(&mut self, name: &str) {
+    pub(crate) fn create_personal_playlist(&mut self, name: &str) {
         let trimmed = name.trim().to_string();
         if trimmed.is_empty() {
             return;
@@ -947,7 +957,7 @@ impl App {
         });
     }
 
-    pub fn rename_personal_playlist(&mut self, playlist_id: &str, name: &str) {
+    pub(crate) fn rename_personal_playlist(&mut self, playlist_id: &str, name: &str) {
         let trimmed = name.trim().to_string();
         if trimmed.is_empty() {
             return;
@@ -988,7 +998,7 @@ impl App {
         });
     }
 
-    pub fn delete_personal_playlist(&mut self, playlist_id: &str) {
+    pub(crate) fn delete_personal_playlist(&mut self, playlist_id: &str) {
         let paths = self.paths.clone();
         let pid = playlist_id.to_string();
         let tx = self.tx.clone();
@@ -1031,7 +1041,7 @@ impl App {
         });
     }
 
-    pub fn add_track_to_personal_playlist(&mut self, playlist_id: &str, track: Track) {
+    pub(crate) fn add_track_to_personal_playlist(&mut self, playlist_id: &str, track: Track) {
         let title = track.title.clone();
         let paths = self.paths.clone();
         let pid = playlist_id.to_string();
@@ -1069,7 +1079,11 @@ impl App {
         });
     }
 
-    pub fn remove_track_from_personal_playlist(&mut self, playlist_id: &str, track_id: &str) {
+    pub(crate) fn remove_track_from_personal_playlist(
+        &mut self,
+        playlist_id: &str,
+        track_id: &str,
+    ) {
         let paths = self.paths.clone();
         let pid = playlist_id.to_string();
         let tid = track_id.to_string();
@@ -1170,7 +1184,7 @@ impl App {
         None
     }
 
-    pub fn import_playlist_from_path(&mut self, raw_path: &str) {
+    pub(crate) fn import_playlist_from_path(&mut self, raw_path: &str) {
         let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         let trimmed = raw_path.trim();
@@ -1219,7 +1233,7 @@ impl App {
         });
     }
 
-    pub fn export_active_playlist(&mut self, format: &str) {
+    pub(crate) fn export_active_playlist(&mut self, format: &str) {
         let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         let Some((name, tracks)) = self.active_playlist_export_target() else {
@@ -1255,7 +1269,7 @@ impl App {
         });
     }
 
-    pub fn deduplicate_active_personal_playlist(&mut self) {
+    pub(crate) fn deduplicate_active_personal_playlist(&mut self) {
         let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         let Some(pid) = self.active_personal_playlist_id() else {
@@ -1302,7 +1316,7 @@ impl App {
         });
     }
 
-    pub fn scan_local_music(&mut self) {
+    pub(crate) fn scan_local_music(&mut self) {
         if !self.config.local_music_enabled {
             self.local_scanning = false;
             self.local_scan = Default::default();
@@ -1325,7 +1339,7 @@ impl App {
         });
     }
 
-    pub fn probe_all_server_health(&self) {
+    pub(crate) fn probe_all_server_health(&self) {
         for profile in self.server_profiles.iter().filter(|p| p.enabled).cloned() {
             let client = self.server_client.clone();
             let tx = self.tx.clone();
@@ -1339,7 +1353,7 @@ impl App {
         }
     }
 
-    pub fn probe_server_health(&mut self, server_id: &str) {
+    pub(crate) fn probe_server_health(&mut self, server_id: &str) {
         let Some(profile) = self
             .server_profiles
             .iter()
@@ -1366,7 +1380,7 @@ impl App {
         });
     }
 
-    pub fn run_server_speed_test(&mut self, server_id: &str) {
+    pub(crate) fn run_server_speed_test(&mut self, server_id: &str) {
         let Some(profile) = self
             .server_profiles
             .iter()
@@ -1389,7 +1403,7 @@ impl App {
         });
     }
 
-    pub fn refresh_account(&mut self) {
+    pub(crate) fn refresh_account(&mut self) {
         let s = sonata_runtime::i18n::strings(self.config.language);
         if self.config.personal_only_mode {
             self.status_line = s.personal_only_signin_skipped.to_string();
@@ -1407,7 +1421,7 @@ impl App {
         self.start_background_init();
     }
 
-    pub fn refresh_downloads(&self) {
+    pub(crate) fn refresh_downloads(&self) {
         let Some(store) = self.download_store.clone() else {
             return;
         };
@@ -1417,7 +1431,7 @@ impl App {
         });
     }
 
-    pub fn toggle_download_selected_track(&mut self) {
+    pub(crate) fn toggle_download_selected_track(&mut self) {
         let Some(track) = self.selected_or_playing_track() else {
             return;
         };
@@ -1464,19 +1478,18 @@ impl App {
         tokio::spawn(async move {
             let tid = track.id.clone();
             let title = track.title.clone();
-            let res = download_tui_track_into_store(
-                &store,
-                &resolver,
-                &http,
-                cache_db.as_ref(),
-                &track,
-                None,
+            let ctx = DownloadTrackContext {
+                store: &store,
+                resolver: &resolver,
+                http: &http,
+                cache_db: cache_db.as_ref(),
                 hifi,
                 limit_bytes,
                 lang,
-            )
-            .await
-            .map_err(|e| sonata_core::redaction::sensitive_text(&e.to_string()));
+            };
+            let res = download_track_into_store(&ctx, &track, None)
+                .await
+                .map_err(|e| sonata_core::redaction::sensitive_text(&e.to_string()));
             let _ = tx.send(AppEvent::TrackDownloadFinished {
                 track_id: tid,
                 title,
@@ -1485,7 +1498,7 @@ impl App {
         });
     }
 
-    pub fn toggle_download_visible_collection(&mut self) {
+    pub(crate) fn toggle_download_visible_collection(&mut self) {
         let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         let Some(store) = self.download_store.clone() else {
@@ -1564,7 +1577,7 @@ impl App {
         self.enqueue_synced_collection_tracks(norm_id, title, source, artwork_url, tracks);
     }
 
-    pub fn enqueue_synced_collection_tracks(
+    pub(crate) fn enqueue_synced_collection_tracks(
         &mut self,
         norm_id: String,
         title: String,
@@ -1636,22 +1649,19 @@ impl App {
         let tx = self.tx.clone();
         let task_col_id = norm_id.clone();
         let handle = tokio::spawn(async move {
+            let ctx = DownloadTrackContext {
+                store: &store,
+                resolver: &resolver,
+                http: &http,
+                cache_db: cache_db.as_ref(),
+                hifi,
+                limit_bytes,
+                lang,
+            };
             let mut saved = 0usize;
             let mut errors = 0usize;
             for (track, col_ref) in to_download {
-                match download_tui_track_into_store(
-                    &store,
-                    &resolver,
-                    &http,
-                    cache_db.as_ref(),
-                    &track,
-                    Some(col_ref),
-                    hifi,
-                    limit_bytes,
-                    lang,
-                )
-                .await
-                {
+                match download_track_into_store(&ctx, &track, Some(col_ref)).await {
                     Ok(()) => saved += 1,
                     Err(_) => errors += 1,
                 }
@@ -1667,7 +1677,7 @@ impl App {
         self.collection_download_tasks.insert(norm_id, handle);
     }
 
-    pub fn reconcile_synced_collection_if_enabled(
+    pub(crate) fn reconcile_synced_collection_if_enabled(
         &mut self,
         collection_id: &str,
         title: String,
@@ -1710,7 +1720,7 @@ impl App {
         }
     }
 
-    pub fn clear_all_downloads(&mut self) {
+    pub(crate) fn clear_all_downloads(&mut self) {
         let Some(store) = self.download_store.clone() else {
             return;
         };
@@ -1733,7 +1743,7 @@ impl App {
         });
     }
 
-    pub fn step_downloads_limit(&mut self, forward: bool) {
+    pub(crate) fn step_downloads_limit(&mut self, forward: bool) {
         const STEPS: &[u8] = &[0, 1, 2, 5, 10, 20, 50, 100];
         let cur = self.config.downloads_limit_gb;
         let idx = STEPS
@@ -1766,7 +1776,7 @@ impl App {
         }
     }
 
-    pub fn toggle_auto_download_liked(&mut self) {
+    pub(crate) fn toggle_auto_download_liked(&mut self) {
         self.config.auto_download_liked = !self.config.auto_download_liked;
         self.save_config_async();
         let s = sonata_runtime::i18n::strings(self.config.language);
@@ -1805,7 +1815,7 @@ impl App {
             })
     }
 
-    pub fn trigger_auto_download_liked_track(&mut self, track: Track) {
+    pub(crate) fn trigger_auto_download_liked_track(&mut self, track: Track) {
         if !self.config.auto_download_liked
             || self.config.personal_only_mode
             || !self.downloading_track_ids.insert(track.id.clone())
@@ -1842,19 +1852,18 @@ impl App {
                 });
                 return;
             };
-            let res = download_tui_track_into_store(
-                &store,
-                &resolver,
-                &http,
-                cache_db.as_ref(),
-                &track,
-                Some(col_ref),
+            let ctx = DownloadTrackContext {
+                store: &store,
+                resolver: &resolver,
+                http: &http,
+                cache_db: cache_db.as_ref(),
                 hifi,
                 limit_bytes,
                 lang,
-            )
-            .await
-            .map_err(|e| sonata_core::redaction::sensitive_text(&e.to_string()));
+            };
+            let res = download_track_into_store(&ctx, &track, Some(col_ref))
+                .await
+                .map_err(|e| sonata_core::redaction::sensitive_text(&e.to_string()));
             let _ = tx.send(AppEvent::TrackDownloadFinished {
                 track_id: tid,
                 title,
@@ -1863,7 +1872,7 @@ impl App {
         });
     }
 
-    pub fn detach_liked_track_and_prune(&mut self, track_id: String) {
+    pub(crate) fn detach_liked_track_and_prune(&mut self, track_id: String) {
         if !self.config.auto_download_liked {
             return;
         }
@@ -1882,7 +1891,11 @@ impl App {
         });
     }
 
-    pub fn sync_liked_music_auto_downloads(&mut self, tracks: Vec<Track>, prune_removed: bool) {
+    pub(crate) fn sync_liked_music_auto_downloads(
+        &mut self,
+        tracks: Vec<Track>,
+        prune_removed: bool,
+    ) {
         if !self.config.auto_download_liked || self.config.personal_only_mode || tracks.is_empty() {
             return;
         }
@@ -1917,24 +1930,36 @@ impl App {
                 });
                 return;
             };
-            sync_tui_liked_tracks_into_store(
-                &store,
-                &resolver,
-                &http,
-                cache_db.as_ref(),
-                &tx,
-                title,
-                tracks,
-                prune_removed,
+            let artwork_url = tracks.first().and_then(|t| t.thumbnail_url.clone());
+            let ctx = DownloadTrackContext {
+                store: &store,
+                resolver: &resolver,
+                http: &http,
+                cache_db: cache_db.as_ref(),
                 hifi,
                 limit_bytes,
                 lang,
+            };
+            let (saved, errors) = sync_liked_tracks_into_store(
+                &ctx,
+                &title,
+                artwork_url,
+                tracks,
+                prune_removed,
+                |_, _, _| {},
             )
             .await;
+            let _ = tx.send(AppEvent::CollectionDownloadFinished {
+                collection_id: Some(LIKED_MUSIC_COLLECTION_ID.to_string()),
+                title,
+                track_ids,
+                saved,
+                errors,
+            });
         });
     }
 
-    pub fn trigger_auto_download_liked_sync(&mut self) {
+    pub(crate) fn trigger_auto_download_liked_sync(&mut self) {
         if !self.config.auto_download_liked || self.config.personal_only_mode {
             return;
         }
@@ -1962,65 +1987,42 @@ impl App {
             else {
                 return;
             };
-            let mut fetched: Vec<Track> = Vec::new();
-            let live_ok = if ytm.is_authenticated() {
-                ytm.invalidate_cache(Some(LIKED_MUSIC_COLLECTION_ID)).await;
-                ytm.fetch_playlist_tracks_progressive(LIKED_MUSIC_COLLECTION_ID, |batch, _| {
-                    fetched.extend(batch);
-                })
-                .await
-                .is_ok()
-            } else {
-                false
-            };
-
-            let tracks = if live_ok && !fetched.is_empty() {
-                if let Some(db) = cache_db.clone() {
-                    let tracks_clone = fetched.clone();
-                    let title_clone = title.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        db.put_playlist("YTM:VLLM", &title_clone, &tracks_clone);
-                    })
-                    .await;
-                }
-                fetched
-            } else if let Some(cached) = match cache_db.clone() {
-                Some(db) => tokio::task::spawn_blocking(move || {
-                    db.get_playlist("YTM:VLLM").map(|(_, t, _)| t)
-                })
-                .await
-                .ok()
-                .flatten(),
-                None => None,
-            }
-            .filter(|v| !v.is_empty())
-            {
-                cached
-            } else {
-                in_memory_vllm.unwrap_or_default()
-            };
-
+            let (tracks, live_ok) =
+                fetch_liked_tracks_for_sync(&ytm, cache_db.clone(), &title, in_memory_vllm).await;
             if tracks.is_empty() {
                 return;
             }
-            sync_tui_liked_tracks_into_store(
-                &store,
-                &resolver,
-                &http,
-                cache_db.as_ref(),
-                &tx,
-                title,
-                tracks,
-                live_ok,
+            let track_ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
+            let artwork_url = tracks.first().and_then(|t| t.thumbnail_url.clone());
+            let ctx = DownloadTrackContext {
+                store: &store,
+                resolver: &resolver,
+                http: &http,
+                cache_db: cache_db.as_ref(),
                 hifi,
                 limit_bytes,
                 lang,
+            };
+            let (saved, errors) = sync_liked_tracks_into_store(
+                &ctx,
+                &title,
+                artwork_url,
+                tracks,
+                live_ok,
+                |_, _, _| {},
             )
             .await;
+            let _ = tx.send(AppEvent::CollectionDownloadFinished {
+                collection_id: Some(LIKED_MUSIC_COLLECTION_ID.to_string()),
+                title,
+                track_ids,
+                saved,
+                errors,
+            });
         });
     }
 
-    pub fn set_downloads_dir(&mut self, dir: Option<std::path::PathBuf>) {
+    pub(crate) fn set_downloads_dir(&mut self, dir: Option<std::path::PathBuf>) {
         let dir = dir.filter(|p| !p.as_os_str().is_empty());
         self.config.downloads_dir = dir;
         self.save_config_async();
@@ -2037,7 +2039,7 @@ impl App {
         });
     }
 
-    pub fn toggle_discord_rpc(&mut self) {
+    pub(crate) fn toggle_discord_rpc(&mut self) {
         self.config.discord_rpc_enabled = !self.config.discord_rpc_enabled;
         self.save_config_async();
         self.discord_rpc
@@ -2055,7 +2057,7 @@ impl App {
         );
     }
 
-    pub fn test_server_form(&mut self, form: &ServerFormState) {
+    pub(crate) fn test_server_form(&mut self, form: &ServerFormState) {
         let mut profile = build_tui_server_profile(form);
         let tx = self.tx.clone();
         self.status_line =
@@ -2069,7 +2071,7 @@ impl App {
         });
     }
 
-    pub fn save_server_form(&mut self, form: &ServerFormState) {
+    pub(crate) fn save_server_form(&mut self, form: &ServerFormState) {
         let mut profile = build_tui_server_profile(form);
         let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
@@ -2098,7 +2100,7 @@ impl App {
         });
     }
 
-    pub fn toggle_server_enabled(&mut self, server_id: &str) {
+    pub(crate) fn toggle_server_enabled(&mut self, server_id: &str) {
         let mut changed = None;
         if let Some(profile) = self.server_profiles.iter_mut().find(|p| p.id == server_id) {
             profile.enabled = !profile.enabled;
@@ -2122,7 +2124,7 @@ impl App {
         }
     }
 
-    pub fn remove_server_profile(&mut self, server_id: &str) {
+    pub(crate) fn remove_server_profile(&mut self, server_id: &str) {
         let before = self.server_profiles.len();
         self.server_profiles.retain(|p| p.id != server_id);
         if self.server_profiles.len() == before {
@@ -2145,7 +2147,10 @@ impl App {
         });
     }
 
-    pub fn open_server_browser(&mut self, profile: sonata_core::providers::servers::ServerProfile) {
+    pub(crate) fn open_server_browser(
+        &mut self,
+        profile: sonata_core::providers::servers::ServerProfile,
+    ) {
         let tab = if profile.kind == sonata_core::providers::servers::ServerKind::WebDav {
             ServerBrowserTab::Libraries
         } else {
@@ -2166,7 +2171,7 @@ impl App {
         self.load_server_browse(profile.id, None, None);
     }
 
-    pub fn load_server_browse(
+    pub(crate) fn load_server_browse(
         &mut self,
         server_id: String,
         library_id: Option<String>,
@@ -2295,7 +2300,7 @@ impl App {
         });
     }
 
-    pub fn activate_server_browser_item(&mut self) {
+    pub(crate) fn activate_server_browser_item(&mut self) {
         let ActiveModal::ServerBrowser(st) = self.modal.clone() else {
             return;
         };
@@ -2565,371 +2570,6 @@ async fn resolve_or_open_tui_download_store(
     Some(store)
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn sync_tui_liked_tracks_into_store(
-    store: &sonata_runtime::downloads::DownloadStore,
-    resolver: &sonata_runtime::process::LinuxStreamResolver,
-    http: &reqwest::Client,
-    cache_db: Option<&sonata_core::cache::CacheDb>,
-    tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
-    title: String,
-    tracks: Vec<Track>,
-    prune_removed: bool,
-    hifi: bool,
-    limit_bytes: Option<u64>,
-    lang: sonata_runtime::i18n::AppLanguage,
-) {
-    let liked_ids: HashSet<String> = tracks.iter().map(|t| t.id.clone()).collect();
-    if prune_removed {
-        if let Ok(existing_ids) = store
-            .list_collection_track_ids_async(LIKED_MUSIC_COLLECTION_ID.to_string())
-            .await
-        {
-            for existing_id in existing_ids {
-                if !liked_ids.contains(&existing_id) {
-                    let _ = store
-                        .detach_collection_and_prune_if_orphaned_async(
-                            existing_id,
-                            LIKED_MUSIC_COLLECTION_ID.to_string(),
-                        )
-                        .await;
-                }
-            }
-        }
-    }
-
-    let artwork_url = tracks.first().and_then(|t| t.thumbnail_url.clone());
-    let _ = store
-        .mark_collection_synced_async(sonata_runtime::downloads::DownloadCollectionRef {
-            collection_id: LIKED_MUSIC_COLLECTION_ID.to_string(),
-            title: title.clone(),
-            source: ProviderSource::YouTubeMusic,
-            artwork_url: artwork_url.clone(),
-            position: 0,
-        })
-        .await;
-    let track_ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
-    let mut saved = 0usize;
-    let mut errors = 0usize;
-    for (idx, track) in tracks.iter().enumerate() {
-        let col_ref = sonata_runtime::downloads::DownloadCollectionRef {
-            collection_id: LIKED_MUSIC_COLLECTION_ID.to_string(),
-            title: title.clone(),
-            source: ProviderSource::YouTubeMusic,
-            artwork_url: artwork_url.clone(),
-            position: idx,
-        };
-        match download_tui_track_into_store(
-            store,
-            resolver,
-            http,
-            cache_db,
-            track,
-            Some(col_ref),
-            hifi,
-            limit_bytes,
-            lang,
-        )
-        .await
-        {
-            Ok(()) => saved += 1,
-            Err(_) => errors += 1,
-        }
-    }
-    let _ = tx.send(AppEvent::CollectionDownloadFinished {
-        collection_id: Some(LIKED_MUSIC_COLLECTION_ID.to_string()),
-        title,
-        track_ids,
-        saved,
-        errors,
-    });
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn download_tui_track_into_store(
-    store: &sonata_runtime::downloads::DownloadStore,
-    resolver: &sonata_runtime::process::LinuxStreamResolver,
-    http: &reqwest::Client,
-    cache_db: Option<&sonata_core::cache::CacheDb>,
-    track: &Track,
-    collection: Option<sonata_runtime::downloads::DownloadCollectionRef>,
-    hifi: bool,
-    limit_bytes: Option<u64>,
-    lang: sonata_runtime::i18n::AppLanguage,
-) -> anyhow::Result<()> {
-    if store.get_track_async(track.id.clone()).await?.is_some() {
-        if let Some(col) = collection {
-            store
-                .attach_track_to_collection_async(track.id.clone(), col)
-                .await?;
-        } else {
-            store.mark_manual_download_async(track.id.clone()).await?;
-        }
-        return Ok(());
-    }
-    let mut resolved = resolver.resolve_fast(track).await?;
-    if !track.is_self_hosted() && hifi {
-        if let Some(upgraded) = resolver.resolve_hifi_upgrade(track, &resolved, true).await {
-            resolved = upgraded;
-        }
-    }
-    let artwork_url = match track
-        .thumbnail_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|u| !u.is_empty())
-    {
-        Some(url) => Some(sonata_core::media::upscale_artwork_url(url)),
-        None => sonata_runtime::media::resolve_track_cover(http, cache_db, track)
-            .await
-            .map(|(url, _)| url),
-    };
-    let artwork_bytes = if let Some(ref art_url) = artwork_url {
-        let mut req = http.get(art_url);
-        if urls_same_origin(art_url, &resolved.url) {
-            for (k, v) in &resolved.headers {
-                if let (Ok(name), Ok(val)) = (
-                    reqwest::header::HeaderName::from_bytes(k.as_bytes()),
-                    reqwest::header::HeaderValue::from_str(v),
-                ) {
-                    req = req.header(name, val);
-                }
-            }
-        }
-        match req.send().await {
-            Ok(resp) if resp.status().is_success() => {
-                read_bounded_bytes(resp, MAX_DOWNLOAD_ARTWORK_BYTES).await
-            }
-            _ => None,
-        }
-    } else {
-        None
-    };
-    let badge = if resolved.badge.trim().is_empty() {
-        track
-            .audio_badge
-            .clone()
-            .unwrap_or_else(|| sonata_runtime::i18n::strings(lang).badge_audio.to_string())
-    } else {
-        resolved.badge.clone()
-    };
-    let bitrate_kbps = badge
-        .split_whitespace()
-        .find_map(|tok| tok.strip_suffix("kbps").and_then(|n| n.parse::<u32>().ok()));
-
-    if resolved.url.starts_with("http://") || resolved.url.starts_with("https://") {
-        let mut header_map = reqwest::header::HeaderMap::new();
-        for (k, v) in &resolved.headers {
-            if let (Ok(name), Ok(val)) = (
-                reqwest::header::HeaderName::from_bytes(k.as_bytes()),
-                reqwest::header::HeaderValue::from_str(v),
-            ) {
-                header_map.insert(name, val);
-            }
-        }
-        let resp = http
-            .get(&resolved.url)
-            .headers(header_map)
-            .timeout(std::time::Duration::from_secs(180))
-            .send()
-            .await?;
-        if !resp.status().is_success() {
-            anyhow::bail!("HTTP {}", resp.status().as_u16());
-        }
-        let content_type = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let container = infer_tui_container(&resolved.url, content_type.as_deref(), &badge);
-        let staging_dir = store.root().join("audio");
-        let mut staged =
-            stream_response_to_staging_file(resp, &staging_dir, MAX_DOWNLOAD_AUDIO_BYTES).await?;
-        let staged_path = staged.path().to_path_buf();
-        store
-            .adopt_track_from_file_async(
-                sonata_runtime::downloads::DownloadTrackInput {
-                    track: track.clone(),
-                    artwork_url,
-                    audio_badge: badge,
-                    container,
-                    bitrate_kbps,
-                    collection,
-                },
-                staged_path,
-                artwork_bytes,
-            )
-            .await?;
-        staged.disarm();
-    } else {
-        let src_path = std::path::PathBuf::from(&resolved.url);
-        let container = infer_tui_container(&resolved.url, None, &badge);
-        store
-            .save_track_from_file_async(
-                sonata_runtime::downloads::DownloadTrackInput {
-                    track: track.clone(),
-                    artwork_url,
-                    audio_badge: badge,
-                    container,
-                    bitrate_kbps,
-                    collection,
-                },
-                src_path,
-                artwork_bytes,
-            )
-            .await?;
-    }
-    if let Some(limit) = limit_bytes {
-        let _ = store.prune_to_limit_async(limit).await;
-    }
-    Ok(())
-}
-
-const MAX_DOWNLOAD_AUDIO_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_DOWNLOAD_ARTWORK_BYTES: usize = 16 * 1024 * 1024;
-
-struct StagingFileGuard(Option<std::path::PathBuf>);
-
-impl StagingFileGuard {
-    fn path(&self) -> &std::path::Path {
-        self.0
-            .as_deref()
-            .unwrap_or_else(|| std::path::Path::new(""))
-    }
-
-    fn disarm(&mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for StagingFileGuard {
-    fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-}
-
-async fn read_bounded_bytes(mut resp: reqwest::Response, max_bytes: usize) -> Option<Vec<u8>> {
-    if resp
-        .content_length()
-        .is_some_and(|len| len > max_bytes as u64)
-    {
-        return None;
-    }
-    let mut out = Vec::new();
-    loop {
-        match resp.chunk().await {
-            Ok(Some(chunk)) => {
-                if out.len().saturating_add(chunk.len()) > max_bytes {
-                    return None;
-                }
-                out.extend_from_slice(&chunk);
-            }
-            Ok(None) => break,
-            Err(_) => return None,
-        }
-    }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
-}
-
-async fn stream_response_to_staging_file(
-    mut resp: reqwest::Response,
-    staging_dir: &std::path::Path,
-    max_bytes: u64,
-) -> anyhow::Result<StagingFileGuard> {
-    use tokio::io::AsyncWriteExt as _;
-
-    if let Some(len) = resp.content_length() {
-        if len > max_bytes {
-            anyhow::bail!(
-                "download size ({len} bytes) exceeds {} MiB limit",
-                max_bytes / (1024 * 1024)
-            );
-        }
-    }
-
-    let dir_owned = staging_dir.to_path_buf();
-    tokio::task::spawn_blocking(move || sonata_core::auth::ensure_private_dir(&dir_owned))
-        .await
-        .map_err(|e| anyhow::anyhow!("staging dir task failed: {e}"))??;
-
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp_path = staging_dir.join(format!("stream.{}.{nanos}.{seq}.tmp", std::process::id()));
-    let guard = StagingFileGuard(Some(tmp_path.clone()));
-
-    let mut opts = tokio::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    opts.mode(0o600);
-    let mut file = opts.open(&tmp_path).await?;
-
-    let mut written: u64 = 0;
-    while let Some(chunk) = resp.chunk().await? {
-        written = written.saturating_add(chunk.len() as u64);
-        if written > max_bytes {
-            drop(file);
-            anyhow::bail!(
-                "download exceeded {} MiB safety limit",
-                max_bytes / (1024 * 1024)
-            );
-        }
-        file.write_all(&chunk).await?;
-    }
-    file.flush().await?;
-    file.sync_all().await?;
-    drop(file);
-
-    if written == 0 {
-        anyhow::bail!("downloaded audio payload is empty");
-    }
-    Ok(guard)
-}
-
-fn infer_tui_container(url: &str, content_type: Option<&str>, badge: &str) -> String {
-    if let Some(ct) = content_type {
-        let low = ct.to_ascii_lowercase();
-        if low.contains("flac") {
-            return "flac".to_string();
-        }
-        if low.contains("mpeg") || low.contains("mp3") {
-            return "mp3".to_string();
-        }
-        if low.contains("ogg") || low.contains("opus") {
-            return "opus".to_string();
-        }
-        if low.contains("mp4") || low.contains("aac") || low.contains("m4a") {
-            return "m4a".to_string();
-        }
-    }
-    let path_part = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
-    for ext in [
-        "flac", "opus", "ogg", "m4a", "mp4", "mp3", "aac", "wav", "webm",
-    ] {
-        if path_part.ends_with(&format!(".{ext}")) {
-            return ext.to_string();
-        }
-    }
-    if badge.to_ascii_uppercase().contains("FLAC") {
-        "flac".to_string()
-    } else if badge.to_ascii_uppercase().contains("OPUS") {
-        "opus".to_string()
-    } else if badge.to_ascii_uppercase().contains("MP3") {
-        "mp3".to_string()
-    } else {
-        "m4a".to_string()
-    }
-}
-
 pub(crate) fn upsert_tui_server_profile(
     profiles: &mut Vec<sonata_core::providers::servers::ServerProfile>,
     profile: sonata_core::providers::servers::ServerProfile,
@@ -2939,19 +2579,6 @@ pub(crate) fn upsert_tui_server_profile(
     } else {
         profiles.push(profile);
     }
-}
-
-pub(crate) fn urls_same_origin(a: &str, b: &str) -> bool {
-    let (Ok(ua), Ok(ub)) = (reqwest::Url::parse(a), reqwest::Url::parse(b)) else {
-        return false;
-    };
-    let (Some(ha), Some(hb)) = (ua.host_str(), ub.host_str()) else {
-        return false;
-    };
-    ua.scheme().eq_ignore_ascii_case(ub.scheme())
-        && ha.eq_ignore_ascii_case(hb)
-        && ua.port_or_known_default().is_some()
-        && ua.port_or_known_default() == ub.port_or_known_default()
 }
 
 pub(super) async fn emit_tui_downloads_loaded(
@@ -2977,32 +2604,8 @@ pub(super) async fn emit_tui_downloads_loaded(
 
 #[cfg(test)]
 mod tests {
-    use super::{upsert_tui_server_profile, urls_same_origin};
+    use super::upsert_tui_server_profile;
     use sonata_core::providers::servers::ServerProfile;
-
-    #[test]
-    fn tui_same_origin_blocks_foreign_artwork_cdns() {
-        assert!(urls_same_origin(
-            "https://music.example.com/Items/1/Images/Primary",
-            "https://music.example.com/Audio/1/universal"
-        ));
-        assert!(!urls_same_origin(
-            "https://is1-ssl.mzstatic.com/image/thumb/cover.jpg",
-            "https://music.example.com/Audio/1/universal"
-        ));
-        assert!(!urls_same_origin(
-            "https://music.example.com:8443/cover.jpg",
-            "https://music.example.com/Audio/1/universal"
-        ));
-        assert!(!urls_same_origin(
-            "http://music.example.com/cover.jpg",
-            "https://music.example.com/Audio/1/universal"
-        ));
-        assert!(!urls_same_origin(
-            "https://music.example.com/cover.jpg",
-            "/tmp/local.flac"
-        ));
-    }
 
     fn sample_profile(id: &str, name: &str, enabled: bool) -> ServerProfile {
         ServerProfile {

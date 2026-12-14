@@ -155,6 +155,9 @@ impl StreamResolver {
             let mut cache = self.cache.lock().await;
             cache.remove(track_id);
             cache.remove(&format!("yt:{track_id}"));
+            for tier in ["lossless", "high", "medium", "low"] {
+                cache.remove(&format!("yt:{tier}:{track_id}"));
+            }
             cache.remove(&format!("hifi:{track_id}"));
             if !track_id.starts_with("jio:") {
                 cache.remove(&format!("jio:{track_id}"));

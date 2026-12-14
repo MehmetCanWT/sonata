@@ -12,7 +12,7 @@ use std::time::Instant;
 use tachyonfx::{fx, CellFilter, Duration as FxDuration, EffectManager, Interpolation, Motion};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd, Default)]
-pub enum EffectKey {
+pub(crate) enum EffectKey {
     #[default]
     Startup,
     TrackList,
@@ -22,7 +22,7 @@ pub enum EffectKey {
 }
 
 /// Snapshot of UI regions and state signals used to trigger and clip `tachyonfx` transitions.
-pub struct FxFrameContext<'a> {
+pub(crate) struct FxFrameContext<'a> {
     pub screen_area: Rect,
     pub tracks_area: Rect,
     pub lyrics_area: Rect,
@@ -34,7 +34,7 @@ pub struct FxFrameContext<'a> {
     pub theme: &'a TuiTheme,
 }
 
-pub struct UiEffects {
+pub(crate) struct UiEffects {
     manager: EffectManager<EffectKey>,
     last_frame: Instant,
     started: bool,
@@ -51,7 +51,7 @@ impl Default for UiEffects {
 }
 
 impl UiEffects {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             manager: EffectManager::default(),
             last_frame: Instant::now(),
@@ -64,12 +64,12 @@ impl UiEffects {
     }
 
     /// Returns true while any `tachyonfx` transition is actively running.
-    pub fn is_running(&self) -> bool {
+    pub(crate) fn is_running(&self) -> bool {
         self.manager.is_running()
     }
 
     /// Detects UI state changes, queues corresponding region-scoped effects, and renders them into `buf`.
-    pub fn sync_and_render(&mut self, ctx: &FxFrameContext<'_>, buf: &mut Buffer) {
+    pub(crate) fn sync_and_render(&mut self, ctx: &FxFrameContext<'_>, buf: &mut Buffer) {
         let now = Instant::now();
         let elapsed_ms = now
             .saturating_duration_since(self.last_frame)
@@ -192,7 +192,7 @@ impl UiEffects {
     }
 }
 
-pub fn is_modal_open(modal: &ActiveModal) -> bool {
+pub(crate) fn is_modal_open(modal: &ActiveModal) -> bool {
     !matches!(modal, ActiveModal::None)
 }
 

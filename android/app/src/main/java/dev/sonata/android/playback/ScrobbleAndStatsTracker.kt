@@ -114,6 +114,10 @@ class ScrobbleAndStatsTracker {
             trackId.startsWith("smb:") -> "SMB"
             trackId.startsWith("webdav:") -> "DAV"
             trackId.startsWith("jiosaavn:") -> "JIO"
+            trackId.startsWith("tidal:") -> "TDL"
+            trackId.startsWith("qobuz:") -> "QBZ"
+            trackId.startsWith("deezer:") -> "DZR"
+            trackId.startsWith("ext:") -> "EXT"
             else -> "YTM"
         }
     }

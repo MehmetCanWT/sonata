@@ -5,6 +5,7 @@
 <br/><br/>
 
 [![Latest release](https://img.shields.io/github/v/release/MehmetCanWT/sonata?style=for-the-badge&color=B79CED&labelColor=0d1117)](https://github.com/MehmetCanWT/sonata/releases/latest)
+[![Active Users](https://img.shields.io/endpoint?url=https%3A%2F%2Fsonata-stats.trwinner9.workers.dev%2Fv1%2Fbadge.json&style=for-the-badge&labelColor=0d1117)](PRIVACY.md)
 [![License](https://img.shields.io/github/license/MehmetCanWT/sonata?style=for-the-badge&color=8F96D9&labelColor=0d1117)](LICENSE)
 [![Downloads](https://img.shields.io/github/downloads/MehmetCanWT/sonata/total?style=for-the-badge&color=7C6CE0&labelColor=0d1117)](https://github.com/MehmetCanWT/sonata/releases)
 [![Engine](https://img.shields.io/badge/Engine-Rust%20%2B%20UniFFI-f97316?style=for-the-badge&labelColor=0d1117)](#architecture)
@@ -17,14 +18,14 @@
 
 ### Aesthetic Cross-Platform Music Player — Android, Desktop (Linux, macOS, Windows) &amp; Terminal
 
-[**Download**](#download) · [**Screenshots**](#screenshots) · [**Features**](#features) · [**Local &amp; Cloud Sources**](docs/local-and-cloud-sources.md) · [**Docs**](#documentation) · [**Build from Source**](#build-from-source) · [**Privacy**](PRIVACY.md) · [**Disclaimer**](#disclaimer)
+[**Download**](#download) · [**Screenshots**](#screenshots) · [**Features**](#features) · [**Local &amp; Cloud Sources**](docs/local-and-cloud-sources.md) · [**Docs**](#documentation) · [**Build from Source**](#build-from-source) · [**Privacy**](PRIVACY.md) · [**Terms**](TERMS.md) · [**Disclaimer**](#disclaimer)
 
 <br/>
 
 </div>
 
 > [!IMPORTANT]
-> Sonata is an independent open-source music client and is not affiliated with, endorsed by, or connected to Google, YouTube Music, or Spotify in any way. Use it at your own discretion.
+> Sonata is an independent open-source music client and is not affiliated with, endorsed by, or connected to Google, YouTube Music, Tidal, Qobuz, Deezer, Spotify, or JioSaavn in any way. Use it at your own discretion.
 
 ---
 
@@ -36,33 +37,31 @@
   <tr>
     <td width="50%" valign="top">
 
-#### Playback &amp; High-Fidelity Audio
-- **Native Extreme Audio** — authenticated `TVHTML5` InnerTube client + zero-AST JS cipher unlocks **`itag=774` (~256–321 kbps Opus Extreme)** and **`itag=141` (256 kbps AAC Extreme)** across Android, Desktop, and Terminal.
-- **Optional JioSaavn Module** — opt-in 320 kbps AAC source in *Settings → Audio Quality* that searches in parallel and seamlessly hot-swaps playback when a strictly higher bitrate is found, while still attributing playback to YouTube Music.
-- **Background Quality Upgrades (Online, Cached &amp; Offline)** — cached and offline-downloaded tracks continue checking for higher-tier streams respecting your selected quality tier and upgrade seamlessly at playback position.
-- **Explicit Preference &amp; Offline Downloads** — prefers explicit recordings over edited versions, supports configurable download quality tiers (`Highest` to `Data Saver`) with internal/external storage selection, and auto-recovers mid-track stream drops.
+#### Multi-Provider Streaming &amp; Hi-Res Lossless Audio
+- **4 Native Streaming Providers** — sign in directly to **YouTube Music** (`TVHTML5` `itag=774` Opus Extreme / `itag=141` AAC Extreme), **Deezer** (native Hi-Res FLAC up to **24-bit / 192 kHz**, liked songs, saved albums, followed artists, custom playlist covers, `log.listen` history &amp; algorithmic Home/Flow), **Tidal** (lossless/Hi-Res, favorites &amp; playlists), and **Qobuz** (lossless/Hi-Res FLAC &amp; favorites) with strict **provider isolation** — switching or signing out never leaks another service's playlists, pins, or history.
+- **Full Library Sync &amp; Direct Playlist Management** — create, edit, upload custom covers, and **delete playlists directly from Sonata** across YouTube Music, Deezer, Tidal, and Qobuz. Remote playback automatically syncs history and likes back to your active streaming service, while local/self-hosted playback stays **strictly local**.
+- **Smart Offline Downloads &amp; Auto-FLAC Upgrade** — download in `Lossless FLAC` down to `Data Saver` (automatically leveraging enabled extensions and JioSaavn when active), toggle **Auto-Upgrade Lossy Downloads to FLAC** on or off, and configure **Smart Offline Sync intervals** (`1h / 3h / 6h / 12h / 24h`) with internal/external storage support.
+- **10-Band Studio EQ, Automix &amp; Audio Pipeline** — 64-bit RBJ biquad parametric/graphic studio EQ (with AutoEQ import), beat-aligned dual-deck Automix &amp; `0–12s` crossfade, and a live 4-stage **Audio Pipeline Inspector** showing source codec/bitrate, DSP chain, and Android public output transport &amp; hardware profile (Bluetooth/USB/Speaker route, sample rate, channel mask).
 
-#### Cross-Platform Ecosystem &amp; Sync
-- **Android (Phone &amp; Tablet)** — native Jetpack Compose + Media3 ExoPlayer client backed by async Rust (`sonata-core` via UniFFI), adaptive portrait/landscape split layouts, home-screen widget, and **60 / 90 / 120 Hz** support.
-- **Full YouTube Music Attribution, Playlist Editing & Sync** — reports playback (`report_playback`), playlist metadata &amp; custom cover uploads, and likes across Android, Desktop, and Terminal so Listening History and Replay stay accurate, paired with an in-app **Listening History** view.
+#### Cross-Platform Ecosystem
+- **Android (`GMS` &amp; `FOSS` Flavors, Phone, Tablet &amp; Wear OS)** — native Jetpack Compose + Media3 ExoPlayer client backed by async Rust (`sonata-core` via UniFFI), adaptive portrait/landscape layouts, 3 home-screen music widgets with synced lyrics, Android Auto, Wear OS session sync, and **60 / 90 / 120 Hz** pacing.
 - **Cross-Platform Desktop (`sonata-desktop`)** — Tauri v2 (Linux, macOS, Windows) with a React 19 + TypeScript + Tailwind CSS v4 + shadcn/ui matte obsidian interface, Dark &amp; Light modes, 60 FPS interpolated word-synced immersive lyrics, MPRIS2 / OS media controls (`souvlaki`), System Tray, and `en`/`tr`/`ru` UI localization.
 - **Terminal Client (`sonata`)** — ultra-fast Ratatui TUI (Linux &amp; macOS) with Kitty/Ghostty/WezTerm/iTerm2/Sixel/Halfblock artwork, animated motion covers, 60 FPS character-by-character lyrics with `tachyonfx` transitions, `en`/`tr`/`ru` localization, and responsive Mini Mode.
 
     </td>
     <td width="50%" valign="top">
 
-#### Android Design Systems &amp; Crystal-Clear Liquid Glass
-- **Three Android Design Systems (`System`, `Light` &amp; True-Black `Dark`)** — choose monochrome editorial **Basic**, gothic **Crimson Reliquary**, or native **Material 3** while retaining adaptive portrait/landscape layouts and theme-specific chrome. Desktop (`sonata-desktop`) uses a matte obsidian Dark &amp; Light interface.
-- **Duotone Mood Sleeves &amp; 15 Procedural Animations** — duotone mood artwork paired with 15 looping procedural animated mood covers (*Feeling Blue*, *Heartbreak*, *Energy*, *Focus*, and more) driven by a shared frame clock.
-- **Visual Share Cards (`SonataShareSheet`)** — artwork-palette-matched preview cards tailored per Song, Album, Playlist, and Artist with one-tap **Share Link**, **Share Image**, and **Save Image** (`Pictures/Sonata`).
-- **Animated Album Covers (Canvas) &amp; Word-Synced Lyrics** — Apple Music HLS / Tidal / Community Canvas motion covers plus multi-provider word-synced &amp; dual-voice karaoke lyrics (`lrc.red` TTML, BetterLyrics, LyricsPlus, LRCLIB, KuGou, NetEase, QQ Music, YTM, Genius) with live translation, romanization, and per-track timing offsets.
-- **Sonata Connect, Android Auto &amp; Music/Video Mode** — LAN device handoff (UDP `45389` / TCP `45390`) with 6-digit PIN &amp; interactive Approve/Reject pairing, Android Auto `MediaLibraryService`, optional Music/Video mode up to 1080p, and gapless + `0–12s` crossfade.
-- **Discord Rich Presence, Scrobbling &amp; Stats** — official Sonata Discord RPC across Desktop and Android, Last.fm &amp; ListenBrainz scrobbling, and on-device SQLite Listening Stats.
+#### Android Design Systems &amp; Full-Bleed Artwork
+- **Three Polished Android Design Systems (`System`, `Light` &amp; True-Black `Dark`)** — monochrome editorial **Basic**, gothic **Crimson Reliquary**, and **Material 3 Expressive** (tonal `secondaryContainer` active pills, hairline card surfaces, refined mini player, and active provider pill).
+- **Full-Bleed Edge-to-Edge Artwork (Default ON)** — full-bleed Playlist, Album, and Artist hero covers across **all three themes** (with automatic 2×2 track collage fallbacks) plus full-screen Now Playing cover art enabled by default.
+- **Duotone Mood Sleeves &amp; Visual Share Cards** — 15 looping procedural animated mood covers paired with palette-matched visual share cards (`SonataShareSheet`) and animated lyric video export (`LyricVideoExporter`).
+- **Animated Album Covers (Canvas) &amp; Word-Synced Lyrics** — Apple Music HLS / Tidal / Community Canvas motion covers plus multi-provider word-synced &amp; dual-voice karaoke lyrics (`lrc.red` TTML, BetterLyrics, LyricsPlus, LRCLIB, KuGou, NetEase, QQ Music, YTM, Genius) with live translation, romanization, custom lyric fonts, and per-track timing offsets.
+- **Sonata Connect, Discord RPC, Scrobbling &amp; Stats** — LAN device handoff (UDP `45389` / TCP `45390`) with 6-digit PIN &amp; Approve/Reject pairing, official Sonata Discord Rich Presence, Last.fm &amp; ListenBrainz scrobbling, and on-device SQLite Listening Stats.
 
-#### Controls, Privacy &amp; Security
-- **Categorized Settings &amp; Audio Pipeline** — searchable 9-category settings menu, playback speed, silence skip, sleep timer with fade-out, 4-stage Audio Pipeline inspector, multilingual UI (`English`, `Turkish`, `Russian` — following system locale on Android), and one-tap WebView **Account Switching**.
-- **Zero Trackers, Keystore Encryption &amp; Sandboxed Cipher** — no ads, no analytics, no Firebase or Google Play Services, `AndroidKeyStore` AES-256-GCM secret encryption, sandboxed JS cipher execution (`deno` / Node `--permission`), reproducible APKs (`dependenciesInfo` disabled; `REQUEST_INSTALL_PACKAGES` used solely for user-initiated GitHub Releases APK updates), and `0o600`/`0o700` private credential handling ([PRIVACY.md](PRIVACY.md)).
-- **Local &amp; Self-Hosted Sources + Personal Only Mode** — browse and stream directly from **Local Music** folders (with junk exclusion &amp; SAF folder picker), **Jellyfin**, **Subsonic / Navidrome**, **WebDAV**, and **SMB2/SMB3** (`smbj`) shares with embedded FLAC tags, `artist.json`/`artist.nfo`, folder cover art, sidecar `.lrc` lyrics, live `kbps` quality telemetry, and full offline/personal network isolation ([docs/local-and-cloud-sources.md](docs/local-and-cloud-sources.md)).
+#### Controls, Local Sources &amp; Transparent Privacy
+- **Polished Categorized Settings** — searchable 9-category settings with tonal icon badges, localized streaming account switcher (`en`/`tr`/`ru`), playback speed, silence skip, sleep timer with fade-out, and flavor-tagged version telemetry.
+- **Local &amp; Self-Hosted Sources + Personal Only Mode** — browse and stream directly from **Local Music** folders (with junk exclusion &amp; SAF folder picker), **Jellyfin**, **Subsonic / Navidrome**, **WebDAV**, and **SMB2/SMB3** (`smbj`) shares with embedded FLAC tags, `artist.json`/`artist.nfo`, folder cover art, sidecar `.ttml`/`.lrc` lyrics, live `kbps` telemetry, and full offline/personal network isolation ([docs/local-and-cloud-sources.md](docs/local-and-cloud-sources.md)).
+- **Zero Ad/Analytics SDKs + Opt-Out Deduplicated Active User Counter** — no ad networks, no Firebase, no Crashlytics, `AndroidKeyStore` AES-256-GCM encryption, sandboxed JS cipher, reproducible APKs (`dependenciesInfo` disabled), plus a transparent opt-out **Anonymous Active User Counter** (both `GMS` &amp; `FOSS`, SHA-256 `ANDROID_ID` deduplication so 1 device = 1 count, toggleable in *Settings → Data &amp; Updates*; backed by our open-source Cloudflare Worker + D1 in [`website/worker/`](website/worker/README.md)). See [PRIVACY.md](PRIVACY.md) and [TERMS.md](TERMS.md).
 - **Built-in Updates** — GitHub Releases update alerts across Android, Desktop, and Terminal, plus in-app arm64 APK auto-download &amp; `PackageInstaller` launch on Android.
 
     </td>
@@ -104,16 +103,17 @@
   <tr>
     <td width="50%" valign="top">
 
-#### Android (Mobile &amp; Tablet, `arm64-v8a`)
+#### Android (Mobile, Tablet &amp; Wear OS, `arm64-v8a`)
+- **Two Side-by-Side Flavors:** **`GMS`** (`dev.sonata.android`, includes Wear OS Data Layer support) and **`FOSS`** (`dev.sonata.android.foss`, zero proprietary libraries).
 - **Obtainium (Auto-Updates):** Add `https://github.com/MehmetCanWT/sonata` with APK filter `Sonata-.*-arm64\.apk$`.
-- **Direct APK:** Grab the latest signed **`Sonata-v1.1.1-arm64.apk`** from [GitHub Releases](https://github.com/MehmetCanWT/sonata/releases/latest).
+- **Direct APK:** Grab the latest signed **`GMS`** or **`FOSS`** APK from [GitHub Releases](https://github.com/MehmetCanWT/sonata/releases/latest).
 
     </td>
     <td width="50%" valign="top">
 
 #### Desktop (Linux, macOS, Windows) &amp; Terminal
-- **Linux Packages &amp; AppImage:** Download **`.deb`**, **`.rpm`**, **`.tar.gz`**, or **`Sonata-v1.1.1-x86_64.AppImage`** from [GitHub Releases](https://github.com/MehmetCanWT/sonata/releases/latest) (`--tui` launches the terminal client).
-- **macOS (`arm64`) &amp; Windows (`x64`):** Download Desktop (**`Sonata-v1.1.1-macos-arm64.dmg`** / **`.app.tar.gz`** or **`Sonata-v1.1.1-windows-x64-setup.exe`** / **`.msi`** / portable **`.exe`**) or the macOS Terminal TUI (**`sonata-v1.1.1-macos-arm64.tar.gz`**; install runtime dependencies via `brew install mpv yt-dlp ffmpeg`, with Kitty/Ghostty/WezTerm/iTerm2 artwork support) from [GitHub Releases](https://github.com/MehmetCanWT/sonata/releases/latest).
+- **Linux Packages &amp; AppImage:** Download **`.deb`**, **`.rpm`**, **`.tar.gz`**, or **`AppImage`** from [GitHub Releases](https://github.com/MehmetCanWT/sonata/releases/latest) (`--tui` launches the terminal client).
+- **macOS (`arm64`) &amp; Windows (`x64`):** Download Desktop (**`.dmg`** / **`.app.tar.gz`** or **`-setup.exe`** / **`.msi`** / portable **`.exe`**) or the macOS Terminal TUI (**`sonata-*-macos-arm64.tar.gz`**; install runtime dependencies via `brew install mpv yt-dlp ffmpeg`) from [GitHub Releases](https://github.com/MehmetCanWT/sonata/releases/latest).
 - **One-Line Installer:**
   ```sh
   # Terminal client (sonata)
@@ -142,11 +142,12 @@
 
 | Crate / Folder | Role |
 |---|---|
-| `crates/sonata-core` | Portable Rust engine (auth, Hi-Fi cipher &amp; stream resolution, YTM/Spotify/JioSaavn providers, multi-provider TTML/YRC/KRC/LRCLIB lyrics, SQLite WAL cache, motion media discovery, redaction, updater) |
-| `crates/sonata-runtime` | Shared desktop/TUI runtime adapter (Linux, macOS, Windows) (`mpv` IPC, `PlaybackSession`, browser cookie extraction, `yt-dlp` fast-start/recovery, `ffmpeg` motion decoding, `en`/`tr`/`ru` i18n, XDG TOML config, Hyprland IPC) |
-| `crates/sonata-android` + `android/` | Cancellable async UniFFI Rust bridge (`libsonata_android.so`) + Jetpack Compose / Media3 ExoPlayer Android app (`Basic`, `Crimson Reliquary`, and `Material 3` design systems across `System`, `Light`, and true-black `Dark`, `en`/`tr`/`ru` i18n, YTM playlist/cover editor, Android Auto, Sonata Connect, Discord RPC, Scrobbling &amp; Stats, Share Sheet, Widget, in-app APK updater) + release Baseline Profile and Macrobenchmark module |
+| `crates/sonata-core` | Portable Rust engine (auth, Hi-Fi cipher &amp; stream resolution, YouTube Music / Deezer / Tidal / Qobuz / Spotify / JioSaavn providers, multi-provider TTML/YRC/KRC/LRCLIB lyrics, SQLite WAL cache, motion media discovery, redaction, updater) |
+| `crates/sonata-runtime` | Shared desktop/TUI runtime adapter (Linux, macOS, Windows) (`mpv` IPC, `PlaybackSession`, shared Linux download pipeline &amp; MPRIS2 server, browser cookie extraction, `yt-dlp` fast-start/recovery, `ffmpeg` motion decoding, `en`/`tr`/`ru` i18n, XDG TOML config, Hyprland IPC) |
+| `crates/sonata-android` + `android/` | Cancellable async UniFFI Rust bridge (`libsonata_android.so`) + Jetpack Compose / Media3 ExoPlayer Android app (`Basic`, `Crimson Reliquary`, and `Material 3 Expressive` design systems across `System`, `Light`, and true-black `Dark`, `GMS`/`FOSS` flavors, `en`/`tr`/`ru` i18n, multi-provider playlist/cover/delete editor, Smart Offline Sync, Active User Counter, 10-band Studio EQ, Automix, Android Auto, Wear OS, Sonata Connect, Discord RPC, Scrobbling &amp; Stats, Share Sheet, 3 Widgets, in-app APK updater) + Baseline Profile and Macrobenchmark module |
 | `crates/sonata-desktop` + `desktop-ui/` | Cross-platform Tauri v2 desktop client (Linux, macOS, Windows) with React + Tailwind CSS v4 + shadcn/ui matte obsidian UI, MPRIS2 / `souvlaki` media controls &amp; system tray |
 | `crates/sonata-tui` | Ratatui terminal client (Linux &amp; macOS) with Kitty/Ghostty/WezTerm/iTerm2/Sixel/Halfblock artwork, `tachyonfx` transitions &amp; 60 FPS synced lyrics |
+| `website/` + `website/worker/` | Product landing site (Vite + React + Tailwind) and open-source Cloudflare Worker + D1 deduplicated active user counter API |
 
 ### Build Commands
 
@@ -154,10 +155,10 @@
 # Rust workspace (Desktop & Terminal TUI — Linux / macOS)
 cargo build --release --locked -p sonata-tui -p sonata-desktop
 
-# Android native library + release APK (JDK 21, Android SDK 35, NDK 27.2.12479018, cargo-ndk)
+# Android native library + release APKs (JDK 21, Android SDK 35, NDK 27.2.12479018, cargo-ndk)
 rustup target add aarch64-linux-android
 cargo ndk -t arm64-v8a -P 31 -o android/app/src/main/jniLibs build -p sonata-android --release --locked
-cd android && ./gradlew :app:assembleRelease --console=plain
+cd android && ./gradlew :app:assembleGmsRelease :app:assembleFossRelease --console=plain
 ```
 
 ### Verification Suite
@@ -165,9 +166,9 @@ cd android && ./gradlew :app:assembleRelease --console=plain
 ```sh
 ./scripts/check_boundaries.sh
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo clippy --workspace --all-targets --all-features --locked -- -W unreachable_pub -D warnings
 cargo test --offline -p sonata-core -p sonata-runtime -p sonata-desktop -p sonata-tui -p sonata-android
-cd android && ./gradlew testFossDebugUnitTest testGmsDebugUnitTest --console=plain
+cd android && ./gradlew testFossDebugUnitTest testGmsDebugUnitTest :app:lintFossDebug :app:lintGmsDebug --console=plain
 ```
 
 </details>
@@ -181,11 +182,13 @@ cd android && ./gradlew testFossDebugUnitTest testGmsDebugUnitTest --console=pla
 | Guide | Topic |
 |---|---|
 | [Third-Party Integrations](docs/integrations.md) | MPRIS2 `sonata:motionArtUrl`, structured `$XDG_RUNTIME_DIR/sonata/now_playing.json` (`schema_version = 2`) &amp; `lyrics.json` for Waybar / Quickshell / widgets |
-| [Local &amp; Cloud Sources](docs/local-and-cloud-sources.md) | Folder structure, Personal Only Mode, Jellyfin / Subsonic / WebDAV / SMB metadata, `artist.json`/`artist.nfo`, artwork, `.lrc` lyrics &amp; FLAC `kbps` / `itag` badges |
+| [Local &amp; Cloud Sources](docs/local-and-cloud-sources.md) | Folder structure, Personal Only Mode, Jellyfin / Subsonic / WebDAV / SMB metadata, `artist.json`/`artist.nfo`, artwork, `.ttml`/`.lrc` lyrics &amp; FLAC `kbps` / `itag` badges |
 | [Flatpak &amp; Flathub](docs/flathub.md) | `dev.sonata.Desktop` sandbox permissions, offline `cargo-sources.json` generation &amp; Flathub validation |
 | [Cross-Platform Feature Guide](docs/cross-platform.md) | Feature matrix across Android, Desktop (`sonata-desktop` — Linux, macOS, Windows), and Terminal (`sonata` — Linux &amp; macOS) |
 | [Architecture](docs/architecture.md) | Workspace crate boundaries, UniFFI bridge &amp; playback session internals |
-| [Privacy Policy](PRIVACY.md) | Local storage, `0o600`/`0o700` credentials &amp; zero-telemetry guarantees |
+| [Active User Counter Worker](website/worker/README.md) | Self-hostable Cloudflare Worker + D1 schema (`PRIMARY KEY (device_hash)`) powering deduplicated active device counts |
+| [Privacy Policy](PRIVACY.md) | Local storage, `0o600`/`0o700` credentials, zero ad/analytics SDKs &amp; opt-out deduplicated active user counter |
+| [Terms of Service](TERMS.md) | MIT open-source license, BYO third-party streaming account compliance, extensions disclaimer &amp; warranty limits |
 
 </div>
 
@@ -195,11 +198,11 @@ cd android && ./gradlew testFossDebugUnitTest testGmsDebugUnitTest --console=pla
 
 <h1><a id="disclaimer"></a>Disclaimer &amp; Legal Notice</h1>
 
-Sonata is an independent, community-driven third-party audio player and client. It is **not** associated with Google LLC, YouTube Music, Spotify AB, JioSaavn, or any of their parent companies.
+Sonata is an independent, community-driven third-party audio player and client. It is **not** associated with Google LLC, YouTube Music, Tidal, Qobuz, Deezer, Spotify AB, JioSaavn, or any of their parent companies.
 
 - **Extensions.** Sonata does not host media. Users choose which third-party extensions to install. The project does not control or endorse their services or content.
-- **Responsibility.** Use only content and services you have permission to access. You are responsible for your use of extensions and for following applicable laws and service terms. See the [MIT License](LICENSE) for warranty and liability limits.
-- **Privacy:** All session cookies and caches are stored locally on your device with restricted permissions (`0o600`/`0o700`) and are never transmitted to any third-party telemetry server. See [PRIVACY.md](PRIVACY.md).
+- **Responsibility.** Use only content and services you have permission to access. You are responsible for your use of extensions and for following applicable laws and service terms. See [TERMS.md](TERMS.md) and the [MIT License](LICENSE) for warranty and liability limits.
+- **Privacy:** All session cookies and caches are stored locally on your device with restricted permissions (`0o600`/`0o700`). Sonata contains zero ad or analytics SDKs; the optional active user counter is strictly SHA-256 deduplicated and can be disabled anytime in Settings. See [PRIVACY.md](PRIVACY.md).
 
 </div>
 

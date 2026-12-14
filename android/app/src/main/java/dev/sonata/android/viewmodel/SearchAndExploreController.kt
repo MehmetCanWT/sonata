@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeShelf
 import uniffi.sonata_android.AndroidPlaylist
 import uniffi.sonata_android.AndroidServerKind
@@ -63,6 +64,7 @@ internal class SearchAndExploreController(
     private val onHomeLibraryPlaylistsFetched: (List<AndroidPlaylist>?) -> Unit,
     private val onHomeLikedTracksFetched: (List<AndroidTrack>) -> Unit,
     private val onHomeHistoryFetched: (List<AndroidTrack>) -> Unit,
+    private val onHomeSavedAlbumsAndArtistsFetched: (List<AndroidHomeCard>, List<AndroidHomeCard>) -> Unit = { _, _ -> },
     private val onHomeDisplayShelvesUpdated: (List<AndroidHomeShelf>) -> Unit,
     private val onPersonalOnlyFeedCleared: () -> Unit,
     private val onEnsureActiveTrackFromHome: (shelves: List<AndroidHomeShelf>, firstTracks: List<AndroidTrack>) -> Unit,
@@ -76,6 +78,7 @@ internal class SearchAndExploreController(
     private val signedInHintProvider: () -> Boolean = { false },
     private val signedInHintRecorder: (Boolean) -> Unit = {},
     private val languageCodeProvider: () -> String = { "en" },
+    private val activeProviderKeyProvider: () -> String = { "ytm" },
     private val onExtensionVerificationRequired: (String, String) -> Unit = { _, _ -> },
 ) {
     internal val _searchState = MutableStateFlow(SearchUiState())
@@ -540,6 +543,7 @@ internal class SearchAndExploreController(
                     )
                 }
                 val signedIn = runCatching { engine.isSignedIn() }.getOrDefault(false)
+                val requestProviderKey = activeProviderKeyProvider()
                 signedInHintRecorder(signedIn)
 
                 // Launch Home FIRST so Explore / playlists / history never contend with critical Home paint.
@@ -622,7 +626,11 @@ internal class SearchAndExploreController(
                 if (signedIn) {
                     launch {
                         runSuspendCatching { engine.getAccountProfile() }
-                            .onSuccess { profile -> onHomeProfileFetched(profile) }
+                            .onSuccess { profile ->
+                                if (activeProviderKeyProvider() == requestProviderKey) {
+                                    onHomeProfileFetched(profile)
+                                }
+                            }
                             .onFailure { err -> Log.w("SonataLibrary", "Profile fetch failed: ${err.message}") }
                     }
                     launch {
@@ -641,12 +649,18 @@ internal class SearchAndExploreController(
                                 }
                                 .getOrNull() ?: playlists
                         }
-                        onHomeLibraryPlaylistsFetched(playlists)
+                        if (activeProviderKeyProvider() == requestProviderKey) {
+                            onHomeLibraryPlaylistsFetched(playlists)
+                        }
                     }
                     launch {
                         delay(200L)
                         runSuspendCatching { engine.fetchListeningHistory() }
-                            .onSuccess { history -> onHomeHistoryFetched(history) }
+                            .onSuccess { history ->
+                                if (activeProviderKeyProvider() == requestProviderKey) {
+                                    onHomeHistoryFetched(history)
+                                }
+                            }
                             .onFailure { err ->
                                 handleRateLimitIfNeeded(err)
                                 Log.w("SonataLibrary", "Listening history fetch failed: ${err.message}")
@@ -654,15 +668,48 @@ internal class SearchAndExploreController(
                     }
                     launch {
                         delay(250L)
-                        runSuspendCatching { engine.fetchCollectionTracks("VLLM") }
-                            .onSuccess { likedTracks -> onHomeLikedTracksFetched(likedTracks) }
+                        val likedCollectionId = likedCollectionIdForProvider(requestProviderKey)
+                        runSuspendCatching { engine.fetchCollectionTracks(likedCollectionId) }
+                            .onSuccess { likedTracks ->
+                                if (activeProviderKeyProvider() == requestProviderKey) {
+                                    onHomeLikedTracksFetched(likedTracks)
+                                }
+                            }
                             .onFailure { err ->
                                 handleRateLimitIfNeeded(err)
                                 Log.w("SonataLibrary", "Liked music cover fetch failed: ${err.message}")
                             }
                     }
+                    launch {
+                        delay(300L)
+                        val (savedAlbums, followedArtists) = coroutineScope {
+                            val albumsDeferred = async {
+                                runSuspendCatching { engine.fetchSavedAlbums() }
+                                    .onFailure { err ->
+                                        handleRateLimitIfNeeded(err)
+                                        Log.w("SonataLibrary", "Saved albums fetch failed: ${err.message}")
+                                    }
+                                    .getOrDefault(emptyList())
+                            }
+                            val artistsDeferred = async {
+                                runSuspendCatching { engine.fetchFollowedArtists() }
+                                    .onFailure { err ->
+                                        handleRateLimitIfNeeded(err)
+                                        Log.w("SonataLibrary", "Followed artists fetch failed: ${err.message}")
+                                    }
+                                    .getOrDefault(emptyList())
+                            }
+                            albumsDeferred.await() to artistsDeferred.await()
+                        }
+                        if (activeProviderKeyProvider() == requestProviderKey) {
+                            onHomeSavedAlbumsAndArtistsFetched(savedAlbums, followedArtists)
+                        }
+                    }
                 } else {
-                    onHomeLibraryPlaylistsFetched(null)
+                    if (activeProviderKeyProvider() == requestProviderKey) {
+                        onHomeLibraryPlaylistsFetched(null)
+                        onHomeSavedAlbumsAndArtistsFetched(emptyList(), emptyList())
+                    }
                 }
 
                 homeJob.join()
@@ -930,6 +977,7 @@ internal class SearchAndExploreController(
             cacheDir = dir,
             signedIn = signedInHintProvider(),
             langCode = languageCodeProvider(),
+            providerKey = activeProviderKeyProvider(),
         ) ?: return
         val disliked = dislikedTrackIdsProvider()
         val shelves = filterDislikedFromShelves(snap.shelves, disliked)
@@ -968,6 +1016,7 @@ internal class SearchAndExploreController(
             exploreShelves = st.exploreShelves,
             moodCategories = st.moodCategories,
             homeMoodChips = st.homeMoodChips,
+            providerKey = activeProviderKeyProvider(),
         )
     }
 

@@ -63,6 +63,12 @@ data class CommonStrings(
     val newPlaylist: String,
     val createPlaylist: String,
     val editPlaylist: String,
+    val deletePlaylist: String,
+    val deletePlaylistConfirmTitle: String,
+    val deletePlaylistConfirmMessage: (String) -> String,
+    val deleteAction: String,
+    val playlistDeletedStatus: (String) -> String,
+    val failedDeletePlaylist: String,
     val playlistName: String,
     val playlistDescription: String,
     val playlistPrivacy: String,
@@ -386,6 +392,8 @@ data class PlayerStrings(
     val extensionApplyGrant: String,
     val extensionSessionVerified: String,
     val extensionVerificationFailed: String,
+    val extensionVerifyAction: String,
+    val extensionVerifyBannerSubtitle: String,
 
     val downloadFailedShort: String,
     val downloadFailedNamed: (String) -> String,
@@ -527,10 +535,26 @@ data class SettingsStrings(
     val includeExtensionsDownloadsDesc: String,
     val autoDownloadPlayedFlac: String,
     val autoDownloadPlayedFlacDesc: String,
+    val autoUpgradeDownloadsToFlac: String,
+    val autoUpgradeDownloadsToFlacDesc: String,
+    val hdrStreamingAccounts: String,
+    val providerActiveTag: String,
+    val providerUseAction: String,
+    val hdrAnonymousUsageStats: String,
+    val anonymousUsageStatsTitle: String,
+    val anonymousUsageStatsDesc: String,
+    val anonymousUsageStatsFooter: String,
     val wifiOnlyDownloads: String,
     val wifiOnlyDownloadsDesc: String,
     val autoDownloadLiked: String,
     val autoDownloadLikedDesc: String,
+    val updateDownloadsFlac: String,
+    val updateDownloadsFlacDesc: String,
+    val updateDownloadsScanning: (Int) -> String,
+    val updateDownloadsProgress: (Int, Int, Int) -> String,
+    val updateDownloadsUpgraded: (Int) -> String,
+    val updateDownloadsNoFlacFound: (Int) -> String,
+    val updateDownloadsAlreadyFlac: String,
     val hdrVideoDownloads: String,
     val footerVideoDownloads: String,
     val downloadVideosIfAvailable: String,
@@ -629,7 +653,6 @@ data class SettingsStrings(
     val signInYtmTitle: String,
     val signInYtmDesc: String,
     val hdrAboutUpdates: String,
-    val footerAboutUpdates: String,
     val sonataVersion: String,
     val downloadUpdateVersion: (String) -> String,
     val openReleaseApk: String,
@@ -760,6 +783,8 @@ data class SmartSyncStrings(
     val smartSyncWifiOnly: String,
     val smartSyncWifiOnlyDesc: String,
     val smartSyncStorageLimit: String,
+    val smartSyncIntervalLabel: String,
+    val smartSyncIntervalHoursChip: (Int) -> String,
     val smartSyncStorageUsage: (String, Int) -> String,
     val smartSyncNow: String,
     val smartSyncCancel: String,
@@ -782,6 +807,12 @@ data class DiscordStrings(
     val discordSignInCompleting: String,
     val discordSignInVerifying: String,
     val discordSignInVerifyFailed: String,
+    val discordTokenTab: String,
+    val discordWebTab: String,
+    val discordManualTokenTitle: String,
+    val discordManualTokenHint: String,
+    val discordManualTokenLabel: String,
+    val discordManualTokenInvalid: String,
     val discordSignInAction: String,
     val discordSignInActionDesc: String,
     val discordSignOutAction: String,
@@ -894,6 +925,8 @@ data class AudioOutputStrings(
     val qualityHighPrecision: String,
     val dspActiveEffects: String,
     val dspPlaybackSpeed: (String) -> String,
+    val fieldTransport: String,
+    val fieldOutputCodecHw: String,
 )
 
 data class OnboardingStrings(
@@ -907,6 +940,11 @@ data class OnboardingStrings(
     val connectYouTubeSubtitle: String,
     val signInWithGoogle: String,
     val skipSignIn: String,
+    val localModeTitle: String = "Local Mode",
+    val localModeSubtitle: String = "Play device files & self-hosted servers without any streaming account",
+    val orSignInWithService: String = "Or sign in with a streaming service",
+    val streamingServicesTitle: String = "Choose how you listen",
+    val streamingServicesSubtitle: String = "Go 100% local or connect YouTube Music, Tidal, or Qobuz. Each service stays completely isolated.",
     val displayNameSettingTitle: String,
     val displayNameSettingDesc: String,
     val showWelcomeScreen: String,
@@ -961,6 +999,7 @@ data class SettingsV2Strings(
     val catIntegrations: String,
     val catDataUpdates: String,
     val catWearOs: String,
+    val catExtensions: String,
     val wearPairingStatusTitle: String,
     val wearPairedCount: (Int) -> String,
     val wearNotPaired: String,
@@ -968,6 +1007,107 @@ data class SettingsV2Strings(
     val wearFossOnlyNote: String,
     val wearSyncActionSubtitle: String,
 )
+
+data class AccountArtistsStrings(
+    val followedArtistsTitle: String,
+    val followedArtistsSubtitle: String,
+    val followedArtistsCount: (Int) -> String,
+    val followedArtistsEmptyTitle: String,
+    val followedArtistsEmptySubtitle: String,
+    val followedArtistsSignInHint: String,
+    val unfollow: String,
+    val followArtistCd: (String) -> String,
+    val unfollowArtistCd: (String) -> String,
+    val followedArtistStatus: (String) -> String,
+    val unfollowedArtistStatus: (String) -> String,
+    val artistFollowUpdateFailed: String,
+    val streamingPlatformsTitle: String,
+    val streamingPlatformsSubtitle: String,
+    val providerStatusActive: String,
+    val providerStatusSwitch: String,
+    val providerStatusSignIn: String,
+    val providerStatusConnected: String,
+    val releasesCount: (Int) -> String,
+)
+
+data class LyricsProviderStrings(
+    val lyricsProviderAction: String,
+    val lyricsProviderButtonCd: String,
+    val lyricsProviderSheetTitle: String,
+    val lyricsProviderSheetSubtitle: String,
+    val lyricsProviderLoading: String,
+    val lyricsProviderFetchingMore: String,
+    val lyricsSyncWordSynced: String,
+    val lyricsSyncLineSynced: String,
+    val lyricsSyncPlain: String,
+    val lyricsSyncAuto: String,
+    val lyricsProviderLineCount: (Int) -> String,
+    val lyricsProviderEmpty: String,
+    val lyricsProviderNoLyricsFrom: (String) -> String,
+    val lyricsProviderActive: String,
+    val lyricsProviderSelectedCd: String,
+    val lyricsProviderPriorityHint: String,
+    val lyricsProviderMoveUpCd: String,
+    val lyricsProviderMoveDownCd: String,
+    val lyricsProviderUnavailableShort: String,
+    val lyricsProviderResetOrder: String,
+)
+
+data class ProviderAuthAndDownloadStrings(
+    val extensionTokenAction: String,
+    val providerAuthDeezerSubtitle: String,
+    val providerAuthTidalSubtitle: String,
+    val providerAuthYtmSubtitle: String,
+    val providerAuthChoosePlatformTitle: String,
+    val providerAuthChoosePlatformSubtitle: String,
+    val providerAuthSwitchAccount: String,
+    val providerAuthConnectedBadge: String,
+    val providerAuthAutoDetected: String,
+    val providerAuthArlCookie: String,
+    val providerAuthWebSignIn: String,
+    val providerAuthArlToken: String,
+    val providerAuthDeezerArlHint: String,
+    val providerAuthDeezerArlLabel: String,
+    val providerAuthQobuzSubtitle: String,
+    val providerAuthWebSso: String,
+    val providerAuthEmailPassword: String,
+    val providerAuthEmailOrUsername: String,
+    val providerAuthPassword: String,
+    val providerAuthQobuzTokenLabel: String,
+    val providerAuthDeviceCode: String,
+    val providerAuthOpenTidalLink: String,
+    val providerAuthWaitingConfirmation: String,
+    val providerAuthStartFailed: (String) -> String,
+    val providerAuthFailed: (String) -> String,
+    val providerAuthDeviceStartFailed: (String) -> String,
+    val providerAuthTokenFailed: (String) -> String,
+    val dlLosslessFlac: String,
+    val dlLosslessFlacDesc: String,
+    val dlLosslessFlacSize: String,
+    val dlHighestDesc: String,
+    val dlHighestSize: String,
+    val dlHighDesc: String,
+    val dlHighSize: String,
+    val dlStandardDesc: String,
+    val dlStandardSize: String,
+    val dlLowDesc: String,
+    val dlLowSize: String,
+    val moodFeelingBlue: String,
+    val moodHeartbreak: String,
+)
+
+private fun ruPlural(count: Int, one: String, few: String, many: String): String {
+    val abs = kotlin.math.abs(count)
+    val mod100 = abs % 100
+    val mod10 = abs % 10
+    val word = when {
+        mod100 in 11..14 -> many
+        mod10 == 1 -> one
+        mod10 in 2..4 -> few
+        else -> many
+    }
+    return "$count $word"
+}
 
 private val EnglishThemeOverhaulStrings = ThemeOverhaulStrings(
     themeBasicName = "Basic",
@@ -1043,6 +1183,8 @@ private val EnglishAudioOutputStrings = AudioOutputStrings(
     qualityHighPrecision = "32-bit Float / High",
     dspActiveEffects = "Active Effects",
     dspPlaybackSpeed = { speed -> "Playback Speed ($speed)" },
+    fieldTransport = "Transport",
+    fieldOutputCodecHw = "Output Codec / HW",
 )
 
 private val EnglishOnboardingStrings = OnboardingStrings(
@@ -1056,6 +1198,11 @@ private val EnglishOnboardingStrings = OnboardingStrings(
     connectYouTubeSubtitle = "Sync your playlists, liked songs, and personalized mixes seamlessly.",
     signInWithGoogle = "Sign in with Google",
     skipSignIn = "Skip sign in",
+    localModeTitle = "Local Mode",
+    localModeSubtitle = "Use local files & self-hosted servers offline with zero cloud tracking",
+    orSignInWithService = "Or sign in with a streaming service",
+    streamingServicesTitle = "Choose your music source",
+    streamingServicesSubtitle = "Start in Local Mode or connect YouTube Music, Tidal, or Qobuz. Your feeds and history stay isolated per service.",
     displayNameSettingTitle = "Display Name",
     displayNameSettingDesc = "Shown on your device label and Listen Together sessions",
     showWelcomeScreen = "Show Welcome Screen",
@@ -1110,6 +1257,7 @@ private val EnglishSettingsV2Strings = SettingsV2Strings(
     catIntegrations = "Integrations",
     catDataUpdates = "Data & Updates",
     catWearOs = "Wear OS",
+    catExtensions = "Extensions",
     wearPairingStatusTitle = "Watch Status",
     wearPairedCount = { n -> if (n == 1) "1 paired device" else "$n paired devices" },
     wearNotPaired = "No watch paired",
@@ -1208,6 +1356,8 @@ private val TurkishAudioOutputStrings = AudioOutputStrings(
     qualityHighPrecision = "32-bit Float / Yüksek",
     dspActiveEffects = "Etkin Efektler",
     dspPlaybackSpeed = { speed -> "Çalma Hızı ($speed)" },
+    fieldTransport = "Aktarım",
+    fieldOutputCodecHw = "Çıkış Kodeği / Donanım",
 )
 
 private val TurkishOnboardingStrings = OnboardingStrings(
@@ -1221,6 +1371,11 @@ private val TurkishOnboardingStrings = OnboardingStrings(
     connectYouTubeSubtitle = "Çalma listelerinizi, beğendiğiniz şarkıları ve size özel miksleri senkronize edin.",
     signInWithGoogle = "Google ile Giriş Yap",
     skipSignIn = "Girişi atla",
+    localModeTitle = "Yerel Mod",
+    localModeSubtitle = "Cihaz dosyaları ve kendi sunucularınla hesap bağlamadan dinle",
+    orSignInWithService = "Veya bir müzik servisiyle giriş yap",
+    streamingServicesTitle = "Müzik kaynağını seç",
+    streamingServicesSubtitle = "Yerel Mod ile başla ya da YouTube Music, Tidal veya Qobuz bağla. Her servisin akışı ve geçmişi tamamen ayrı kalır.",
     displayNameSettingTitle = "Görünen Ad",
     displayNameSettingDesc = "Cihaz etiketinizde ve Birlikte Dinle oturumlarında gösterilir",
     showWelcomeScreen = "Karşılama Ekranını Göster",
@@ -1275,6 +1430,7 @@ private val TurkishSettingsV2Strings = SettingsV2Strings(
     catIntegrations = "Entegrasyonlar",
     catDataUpdates = "Veri ve Güncellemeler",
     catWearOs = "Wear OS",
+    catExtensions = "Eklentiler",
     wearPairingStatusTitle = "Saat Durumu",
     wearPairedCount = { n -> "$n eşleşmiş cihaz" },
     wearNotPaired = "Eşleşmiş saat yok",
@@ -1341,6 +1497,8 @@ private val RussianAudioOutputStrings = AudioOutputStrings(
     qualityHighPrecision = "32-бит Float / Высокое",
     dspActiveEffects = "Активные эффекты",
     dspPlaybackSpeed = { speed -> "Скорость ($speed)" },
+    fieldTransport = "Транспорт",
+    fieldOutputCodecHw = "Кодек вывода / Оборудование",
 )
 
 private val RussianOnboardingStrings = OnboardingStrings(
@@ -1354,6 +1512,11 @@ private val RussianOnboardingStrings = OnboardingStrings(
     connectYouTubeSubtitle = "Синхронизируйте плейлисты, любимые треки и персональные миксы.",
     signInWithGoogle = "Войти через Google",
     skipSignIn = "Пропустить вход",
+    localModeTitle = "Локальный режим",
+    localModeSubtitle = "Слушайте файлы устройства и личные серверы без облачных аккаунтов",
+    orSignInWithService = "Или войдите через музыкальный сервис",
+    streamingServicesTitle = "Выберите источник музыки",
+    streamingServicesSubtitle = "Начните в локальном режиме или подключите YouTube Music, Tidal или Qobuz. Ленты и история полностью изолированы.",
     displayNameSettingTitle = "Отображаемое имя",
     displayNameSettingDesc = "Используется для имени устройства и совместного прослушивания",
     showWelcomeScreen = "Показать экран приветствия",
@@ -1408,12 +1571,277 @@ private val RussianSettingsV2Strings = SettingsV2Strings(
     catIntegrations = "Интеграции",
     catDataUpdates = "Данные и обновления",
     catWearOs = "Wear OS",
+    catExtensions = "Расширения",
     wearPairingStatusTitle = "Статус часов",
     wearPairedCount = { n -> "Подключено устройств: $n" },
     wearNotPaired = "Часы не подключены",
     wearDataLayerActive = { names -> "Подключено: $names" },
     wearFossOnlyNote = "Синхронизация Wear OS Data Layer доступна в сборке GMS или через локальную сеть Wi-Fi.",
     wearSyncActionSubtitle = "Передача сессии YouTube Music и привязки Connect по 6-значному PIN-коду",
+)
+
+private val EnglishAccountArtistsStrings = AccountArtistsStrings(
+    followedArtistsTitle = "Followed Artists",
+    followedArtistsSubtitle = "Artists you follow on your active streaming service",
+    followedArtistsCount = { count -> if (count == 1) "1 artist" else "$count artists" },
+    followedArtistsEmptyTitle = "No followed artists yet",
+    followedArtistsEmptySubtitle = "Follow artists you love and they will appear here across your account.",
+    followedArtistsSignInHint = "Sign in to sync and manage your followed artists.",
+    unfollow = "Unfollow",
+    followArtistCd = { name -> "Follow $name" },
+    unfollowArtistCd = { name -> "Unfollow $name" },
+    followedArtistStatus = { name -> "Following $name" },
+    unfollowedArtistStatus = { name -> "Unfollowed $name" },
+    artistFollowUpdateFailed = "Could not update artist follow status",
+    streamingPlatformsTitle = "Streaming Platforms",
+    streamingPlatformsSubtitle = "Switch your active catalog or connect an account",
+    providerStatusActive = "Active",
+    providerStatusSwitch = "Switch",
+    providerStatusSignIn = "Sign in",
+    providerStatusConnected = "Connected",
+    releasesCount = { count -> if (count == 1) "1 release" else "$count releases" },
+)
+
+private val TurkishAccountArtistsStrings = AccountArtistsStrings(
+    followedArtistsTitle = "Takip Edilen Sanatçılar",
+    followedArtistsSubtitle = "Aktif müzik servisinde takip ettiğin sanatçılar",
+    followedArtistsCount = { count -> "$count sanatçı" },
+    followedArtistsEmptyTitle = "Henüz takip edilen sanatçı yok",
+    followedArtistsEmptySubtitle = "Sevdiğin sanatçıları takip et, hesabınla birlikte burada görünsünler.",
+    followedArtistsSignInHint = "Takip ettiğin sanatçıları senkronize etmek ve yönetmek için giriş yap.",
+    unfollow = "Takibi bırak",
+    followArtistCd = { name -> "$name sanatçısını takip et" },
+    unfollowArtistCd = { name -> "$name takibini bırak" },
+    followedArtistStatus = { name -> "$name takip ediliyor" },
+    unfollowedArtistStatus = { name -> "$name takipten çıkarıldı" },
+    artistFollowUpdateFailed = "Sanatçı takip durumu güncellenemedi",
+    streamingPlatformsTitle = "Müzik Platformları",
+    streamingPlatformsSubtitle = "Aktif kataloğunu değiştir veya hesap bağla",
+    providerStatusActive = "Aktif",
+    providerStatusSwitch = "Geç",
+    providerStatusSignIn = "Giriş yap",
+    providerStatusConnected = "Bağlı",
+    releasesCount = { count -> "$count yayın" },
+)
+
+private val RussianAccountArtistsStrings = AccountArtistsStrings(
+    followedArtistsTitle = "Отслеживаемые исполнители",
+    followedArtistsSubtitle = "Исполнители, на которых вы подписаны в активном сервисе",
+    followedArtistsCount = { count -> ruPlural(count, "исполнитель", "исполнителя", "исполнителей") },
+    followedArtistsEmptyTitle = "Пока нет отслеживаемых исполнителей",
+    followedArtistsEmptySubtitle = "Подпишитесь на любимых исполнителей, и они появятся здесь.",
+    followedArtistsSignInHint = "Войдите, чтобы синхронизировать подписки на исполнителей.",
+    unfollow = "Отписаться",
+    followArtistCd = { name -> "Подписаться на $name" },
+    unfollowArtistCd = { name -> "Отписаться от $name" },
+    followedArtistStatus = { name -> "Вы подписались на $name" },
+    unfollowedArtistStatus = { name -> "Вы отписались от $name" },
+    artistFollowUpdateFailed = "Не удалось обновить статус подписки",
+    streamingPlatformsTitle = "Стриминговые платформы",
+    streamingPlatformsSubtitle = "Переключите активный каталог или подключите аккаунт",
+    providerStatusActive = "Активен",
+    providerStatusSwitch = "Переключить",
+    providerStatusSignIn = "Войти",
+    providerStatusConnected = "Подключён",
+    releasesCount = { count -> ruPlural(count, "релиз", "релиза", "релизов") },
+)
+
+private val EnglishLyricsProviderStrings = LyricsProviderStrings(
+    lyricsProviderAction = "Provider",
+    lyricsProviderButtonCd = "Choose lyrics provider",
+    lyricsProviderSheetTitle = "Lyrics Provider",
+    lyricsProviderSheetSubtitle = "Select timed lyrics from available providers",
+    lyricsProviderLoading = "Checking lyrics providers…",
+    lyricsProviderFetchingMore = "Checking more providers…",
+    lyricsSyncWordSynced = "Word-synced",
+    lyricsSyncLineSynced = "Synced",
+    lyricsSyncPlain = "Plain",
+    lyricsSyncAuto = "Auto",
+    lyricsProviderLineCount = { count -> if (count == 1) "1 line" else "$count lines" },
+    lyricsProviderEmpty = "No lyrics returned by any provider",
+    lyricsProviderNoLyricsFrom = { provider -> "No lyrics from $provider" },
+    lyricsProviderActive = "Active",
+    lyricsProviderSelectedCd = "Selected provider",
+    lyricsProviderPriorityHint = "Reorder providers by priority. Top provider is used first; if unavailable, Sonata falls back down the list.",
+    lyricsProviderMoveUpCd = "Move provider up",
+    lyricsProviderMoveDownCd = "Move provider down",
+    lyricsProviderUnavailableShort = "No lyrics for this track",
+    lyricsProviderResetOrder = "Reset order",
+)
+
+private val TurkishLyricsProviderStrings = LyricsProviderStrings(
+    lyricsProviderAction = "Kaynak",
+    lyricsProviderButtonCd = "Şarkı sözü kaynağını seç",
+    lyricsProviderSheetTitle = "Şarkı Sözü Kaynağı",
+    lyricsProviderSheetSubtitle = "Mevcut kaynaklardan eşzamanlı şarkı sözü seç",
+    lyricsProviderLoading = "Şarkı sözü kaynakları aranıyor…",
+    lyricsProviderFetchingMore = "Diğer kaynaklar kontrol ediliyor…",
+    lyricsSyncWordSynced = "Kelime Eşzamanlı",
+    lyricsSyncLineSynced = "Eşzamanlı",
+    lyricsSyncPlain = "Düz metin",
+    lyricsSyncAuto = "Otomatik",
+    lyricsProviderLineCount = { count -> "$count satır" },
+    lyricsProviderEmpty = "Hiçbir kaynaktan şarkı sözü bulunamadı",
+    lyricsProviderNoLyricsFrom = { provider -> "$provider kaynağında söz bulunamadı" },
+    lyricsProviderActive = "Aktif",
+    lyricsProviderSelectedCd = "Seçili kaynak",
+    lyricsProviderPriorityHint = "Sağlayıcıları önceliğe göre sırala. En üstteki kullanılır; yoksa sıradakine geçilir.",
+    lyricsProviderMoveUpCd = "Yukarı taşı",
+    lyricsProviderMoveDownCd = "Aşağı taşı",
+    lyricsProviderUnavailableShort = "Bu şarkıda söz yok",
+    lyricsProviderResetOrder = "Sırayı sıfırla",
+)
+
+private val RussianLyricsProviderStrings = LyricsProviderStrings(
+    lyricsProviderAction = "Источник",
+    lyricsProviderButtonCd = "Выбрать источник текста",
+    lyricsProviderSheetTitle = "Источник текста",
+    lyricsProviderSheetSubtitle = "Выберите синхронизированный текст из доступных источников",
+    lyricsProviderLoading = "Поиск источников текста…",
+    lyricsProviderFetchingMore = "Проверка других источников…",
+    lyricsSyncWordSynced = "По словам",
+    lyricsSyncLineSynced = "Синхронный",
+    lyricsSyncPlain = "Обычный",
+    lyricsSyncAuto = "Авто",
+    lyricsProviderLineCount = { count -> ruPlural(count, "строка", "строки", "строк") },
+    lyricsProviderEmpty = "Ни один источник не вернул текст",
+    lyricsProviderNoLyricsFrom = { provider -> "Нет текста от $provider" },
+    lyricsProviderActive = "Активен",
+    lyricsProviderSelectedCd = "Выбранный источник",
+    lyricsProviderPriorityHint = "Настройте порядок источников. Используется верхний; если текста нет, Sonata перейдёт к следующему.",
+    lyricsProviderMoveUpCd = "Переместить выше",
+    lyricsProviderMoveDownCd = "Переместить ниже",
+    lyricsProviderUnavailableShort = "Нет текста для этого трека",
+    lyricsProviderResetOrder = "Сбросить порядок",
+)
+
+private val EnglishProviderAuthAndDownloadStrings = ProviderAuthAndDownloadStrings(
+    extensionTokenAction = "Token",
+    providerAuthDeezerSubtitle = "Hi-Fi / FLAC Account",
+    providerAuthTidalSubtitle = "Hi-Res FLAC / Lossless",
+    providerAuthYtmSubtitle = "YouTube Music Catalog",
+    providerAuthChoosePlatformTitle = "Choose a Platform",
+    providerAuthChoosePlatformSubtitle = "Select the music service you want to sign in with",
+    providerAuthSwitchAccount = "Switch Account",
+    providerAuthConnectedBadge = "Connected",
+    providerAuthAutoDetected = "Existing session detected, signing in…",
+    providerAuthArlCookie = "ARL Cookie",
+    providerAuthWebSignIn = "Web Sign-In",
+    providerAuthArlToken = "ARL Token",
+    providerAuthDeezerArlHint = "Paste your Deezer `arl` cookie value from deezer.com browser cookies to sign in directly.",
+    providerAuthDeezerArlLabel = "Deezer ARL Token",
+    providerAuthQobuzSubtitle = "Hi-Res FLAC Account",
+    providerAuthWebSso = "Web / SSO",
+    providerAuthEmailPassword = "Email & Password",
+    providerAuthEmailOrUsername = "Email or Username",
+    providerAuthPassword = "Password",
+    providerAuthQobuzTokenLabel = "User Auth Token (user_auth_token)",
+    providerAuthDeviceCode = "Device Code",
+    providerAuthOpenTidalLink = "Open link.tidal.com",
+    providerAuthWaitingConfirmation = "Waiting for confirmation…",
+    providerAuthStartFailed = { provider -> "Could not start $provider sign-in" },
+    providerAuthFailed = { provider -> "$provider sign-in failed" },
+    providerAuthDeviceStartFailed = { provider -> "Could not start $provider device sign-in" },
+    providerAuthTokenFailed = { provider -> "$provider token sign-in failed" },
+    dlLosslessFlac = "Lossless FLAC",
+    dlLosslessFlacDesc = "Lossless FLAC via enabled stream extensions, with fallback to highest built-in quality",
+    dlLosslessFlacSize = "~25–45 MB / song",
+    dlHighestDesc = "Best available AAC 320 kbps or Extreme Opus",
+    dlHighestSize = "~8.5 MB / song",
+    dlHighDesc = "High-bitrate Opus / AAC",
+    dlHighSize = "~5.5 MB / song",
+    dlStandardDesc = "Balanced audio quality and storage use",
+    dlStandardSize = "~3.6 MB / song",
+    dlLowDesc = "Smallest file size for large offline libraries",
+    dlLowSize = "~1.8 MB / song",
+    moodFeelingBlue = "Feeling Blue",
+    moodHeartbreak = "Heartbreak",
+)
+
+private val TurkishProviderAuthAndDownloadStrings = ProviderAuthAndDownloadStrings(
+    extensionTokenAction = "Jeton",
+    providerAuthDeezerSubtitle = "Hi-Fi / FLAC Hesabı",
+    providerAuthTidalSubtitle = "Hi-Res FLAC / Kayıpsız",
+    providerAuthYtmSubtitle = "YouTube Music Kataloğu",
+    providerAuthChoosePlatformTitle = "Platform Seçin",
+    providerAuthChoosePlatformSubtitle = "Giriş yapmak istediğiniz müzik servisini seçin",
+    providerAuthSwitchAccount = "Farklı Hesap",
+    providerAuthConnectedBadge = "Bağlı",
+    providerAuthAutoDetected = "Açık oturum algılandı, giriş yapılıyor…",
+    providerAuthArlCookie = "ARL Çerezi",
+    providerAuthWebSignIn = "Web Girişi",
+    providerAuthArlToken = "ARL Jetonu",
+    providerAuthDeezerArlHint = "Doğrudan giriş yapmak için deezer.com tarayıcı çerezlerinden Deezer `arl` değerini yapıştır.",
+    providerAuthDeezerArlLabel = "Deezer ARL Jetonu",
+    providerAuthQobuzSubtitle = "Hi-Res FLAC Hesabı",
+    providerAuthWebSso = "Web / SSO",
+    providerAuthEmailPassword = "E-posta ve Parola",
+    providerAuthEmailOrUsername = "E-posta veya Kullanıcı Adı",
+    providerAuthPassword = "Parola",
+    providerAuthQobuzTokenLabel = "Kullanıcı Jetonu (user_auth_token)",
+    providerAuthDeviceCode = "Cihaz Kodu",
+    providerAuthOpenTidalLink = "link.tidal.com'u Aç",
+    providerAuthWaitingConfirmation = "Onay bekleniyor…",
+    providerAuthStartFailed = { provider -> "$provider girişi başlatılamadı" },
+    providerAuthFailed = { provider -> "$provider girişi başarısız" },
+    providerAuthDeviceStartFailed = { provider -> "$provider cihaz girişi başlatılamadı" },
+    providerAuthTokenFailed = { provider -> "$provider jeton girişi başarısız" },
+    dlLosslessFlac = "Kayıpsız FLAC",
+    dlLosslessFlacDesc = "Etkin akış eklentileriyle kayıpsız FLAC; bulunamazsa en yüksek yerleşik kalite",
+    dlLosslessFlacSize = "~25–45 MB / parça",
+    dlHighestDesc = "Mevcut en iyi 320 kbps AAC veya Extreme Opus",
+    dlHighestSize = "~8,5 MB / parça",
+    dlHighDesc = "Yüksek bit hızlı Opus / AAC",
+    dlHighSize = "~5,5 MB / parça",
+    dlStandardDesc = "Dengeli ses kalitesi ve depolama kullanımı",
+    dlStandardSize = "~3,6 MB / parça",
+    dlLowDesc = "Büyük çevrimdışı arşivler için en küçük dosya boyutu",
+    dlLowSize = "~1,8 MB / parça",
+    moodFeelingBlue = "Hüzünlü",
+    moodHeartbreak = "Kalp Kırıklığı",
+)
+
+private val RussianProviderAuthAndDownloadStrings = ProviderAuthAndDownloadStrings(
+    extensionTokenAction = "Токен",
+    providerAuthDeezerSubtitle = "Аккаунт Hi-Fi / FLAC",
+    providerAuthTidalSubtitle = "Hi-Res FLAC / Без потерь",
+    providerAuthYtmSubtitle = "Каталог YouTube Music",
+    providerAuthChoosePlatformTitle = "Выберите платформу",
+    providerAuthChoosePlatformSubtitle = "Выберите музыкальный сервис для входа",
+    providerAuthSwitchAccount = "Другой аккаунт",
+    providerAuthConnectedBadge = "Подключено",
+    providerAuthAutoDetected = "Найдена активная сессия, выполняется вход…",
+    providerAuthArlCookie = "Cookie ARL",
+    providerAuthWebSignIn = "Вход через веб",
+    providerAuthArlToken = "Токен ARL",
+    providerAuthDeezerArlHint = "Вставьте значение cookie `arl` с сайта deezer.com из браузера для прямого входа.",
+    providerAuthDeezerArlLabel = "Токен Deezer ARL",
+    providerAuthQobuzSubtitle = "Аккаунт Hi-Res FLAC",
+    providerAuthWebSso = "Веб / SSO",
+    providerAuthEmailPassword = "Почта и пароль",
+    providerAuthEmailOrUsername = "Email или имя пользователя",
+    providerAuthPassword = "Пароль",
+    providerAuthQobuzTokenLabel = "Токен авторизации (user_auth_token)",
+    providerAuthDeviceCode = "Код устройства",
+    providerAuthOpenTidalLink = "Открыть link.tidal.com",
+    providerAuthWaitingConfirmation = "Ожидание подтверждения…",
+    providerAuthStartFailed = { provider -> "Не удалось начать вход в $provider" },
+    providerAuthFailed = { provider -> "Ошибка входа в $provider" },
+    providerAuthDeviceStartFailed = { provider -> "Не удалось начать вход по коду $provider" },
+    providerAuthTokenFailed = { provider -> "Ошибка входа по токену $provider" },
+    dlLosslessFlac = "Без потерь (FLAC)",
+    dlLosslessFlacDesc = "FLAC без потерь через подключённые расширения с откатом к максимальному встроенному качеству",
+    dlLosslessFlacSize = "~25–45 МБ / трек",
+    dlHighestDesc = "Лучший доступный AAC 320 кбит/с или Extreme Opus",
+    dlHighestSize = "~8,5 МБ / трек",
+    dlHighDesc = "Высокий битрейт Opus / AAC",
+    dlHighSize = "~5,5 МБ / трек",
+    dlStandardDesc = "Баланс качества звука и объёма памяти",
+    dlStandardSize = "~3,6 МБ / трек",
+    dlLowDesc = "Минимальный размер файла для больших офлайн-библиотек",
+    dlLowSize = "~1,8 МБ / трек",
+    moodFeelingBlue = "Грусть",
+    moodHeartbreak = "Разбитое сердце",
 )
 
 /**
@@ -1439,6 +1867,9 @@ data class SonataStrings(
     val overhaulExtra: OverhaulExtraStrings = EnglishOverhaulExtraStrings,
     val settingsV2: SettingsV2Strings = EnglishSettingsV2Strings,
     val widget: WidgetStrings = EnglishWidgetStrings,
+    val accountArtists: AccountArtistsStrings = EnglishAccountArtistsStrings,
+    val lyricsProvider: LyricsProviderStrings = EnglishLyricsProviderStrings,
+    val providerAuth: ProviderAuthAndDownloadStrings = EnglishProviderAuthAndDownloadStrings,
 ) {
     val tabHome: String get() = common.tabHome
     val tabExplore: String get() = common.tabExplore
@@ -1497,6 +1928,12 @@ data class SonataStrings(
     val newPlaylist: String get() = common.newPlaylist
     val createPlaylist: String get() = common.createPlaylist
     val editPlaylist: String get() = common.editPlaylist
+    val deletePlaylist: String get() = common.deletePlaylist
+    val deletePlaylistConfirmTitle: String get() = common.deletePlaylistConfirmTitle
+    val deletePlaylistConfirmMessage: (String) -> String get() = common.deletePlaylistConfirmMessage
+    val deleteAction: String get() = common.deleteAction
+    val playlistDeletedStatus: (String) -> String get() = common.playlistDeletedStatus
+    val failedDeletePlaylist: String get() = common.failedDeletePlaylist
     val playlistName: String get() = common.playlistName
     val playlistDescription: String get() = common.playlistDescription
     val playlistPrivacy: String get() = common.playlistPrivacy
@@ -1822,6 +2259,8 @@ data class SonataStrings(
     val extensionApplyGrant: String get() = player.extensionApplyGrant
     val extensionSessionVerified: String get() = player.extensionSessionVerified
     val extensionVerificationFailed: String get() = player.extensionVerificationFailed
+    val extensionVerifyAction: String get() = player.extensionVerifyAction
+    val extensionVerifyBannerSubtitle: String get() = player.extensionVerifyBannerSubtitle
 
     val downloadFailedShort: String get() = player.downloadFailedShort
     val downloadFailedNamed: (String) -> String get() = player.downloadFailedNamed
@@ -1974,10 +2413,26 @@ data class SonataStrings(
     val includeExtensionsDownloadsDesc: String get() = settings.includeExtensionsDownloadsDesc
     val autoDownloadPlayedFlac: String get() = settings.autoDownloadPlayedFlac
     val autoDownloadPlayedFlacDesc: String get() = settings.autoDownloadPlayedFlacDesc
+    val autoUpgradeDownloadsToFlac: String get() = settings.autoUpgradeDownloadsToFlac
+    val autoUpgradeDownloadsToFlacDesc: String get() = settings.autoUpgradeDownloadsToFlacDesc
+    val hdrStreamingAccounts: String get() = settings.hdrStreamingAccounts
+    val providerActiveTag: String get() = settings.providerActiveTag
+    val providerUseAction: String get() = settings.providerUseAction
+    val hdrAnonymousUsageStats: String get() = settings.hdrAnonymousUsageStats
+    val anonymousUsageStatsTitle: String get() = settings.anonymousUsageStatsTitle
+    val anonymousUsageStatsDesc: String get() = settings.anonymousUsageStatsDesc
+    val anonymousUsageStatsFooter: String get() = settings.anonymousUsageStatsFooter
     val wifiOnlyDownloads: String get() = settings.wifiOnlyDownloads
     val wifiOnlyDownloadsDesc: String get() = settings.wifiOnlyDownloadsDesc
     val autoDownloadLiked: String get() = settings.autoDownloadLiked
     val autoDownloadLikedDesc: String get() = settings.autoDownloadLikedDesc
+    val updateDownloadsFlac: String get() = settings.updateDownloadsFlac
+    val updateDownloadsFlacDesc: String get() = settings.updateDownloadsFlacDesc
+    fun updateDownloadsScanning(count: Int): String = settings.updateDownloadsScanning(count)
+    fun updateDownloadsProgress(checked: Int, total: Int, upgraded: Int): String = settings.updateDownloadsProgress(checked, total, upgraded)
+    fun updateDownloadsUpgraded(count: Int): String = settings.updateDownloadsUpgraded(count)
+    fun updateDownloadsNoFlacFound(count: Int): String = settings.updateDownloadsNoFlacFound(count)
+    val updateDownloadsAlreadyFlac: String get() = settings.updateDownloadsAlreadyFlac
     val hdrSmartOfflineSync: String get() = smartSync.hdrSmartOfflineSync
     val footerSmartOfflineSync: String get() = smartSync.footerSmartOfflineSync
     val smartOfflineSync: String get() = smartSync.smartOfflineSync
@@ -1989,6 +2444,8 @@ data class SonataStrings(
     val smartSyncWifiOnly: String get() = smartSync.smartSyncWifiOnly
     val smartSyncWifiOnlyDesc: String get() = smartSync.smartSyncWifiOnlyDesc
     val smartSyncStorageLimit: String get() = smartSync.smartSyncStorageLimit
+    val smartSyncIntervalLabel: String get() = smartSync.smartSyncIntervalLabel
+    fun smartSyncIntervalHoursChip(hours: Int): String = smartSync.smartSyncIntervalHoursChip(hours)
     fun smartSyncStorageUsage(used: String, limitGb: Int): String = smartSync.smartSyncStorageUsage(used, limitGb)
     val smartSyncNow: String get() = smartSync.smartSyncNow
     val smartSyncCancel: String get() = smartSync.smartSyncCancel
@@ -2097,7 +2554,6 @@ data class SonataStrings(
     val signInYtmTitle: String get() = settings.signInYtmTitle
     val signInYtmDesc: String get() = settings.signInYtmDesc
     val hdrAboutUpdates: String get() = settings.hdrAboutUpdates
-    val footerAboutUpdates: String get() = settings.footerAboutUpdates
     val sonataVersion: String get() = settings.sonataVersion
     val downloadUpdateVersion: (String) -> String get() = settings.downloadUpdateVersion
     val openReleaseApk: String get() = settings.openReleaseApk
@@ -2220,6 +2676,12 @@ data class SonataStrings(
     val discordSignInCompleting: String get() = discord.discordSignInCompleting
     val discordSignInVerifying: String get() = discord.discordSignInVerifying
     val discordSignInVerifyFailed: String get() = discord.discordSignInVerifyFailed
+    val discordTokenTab: String get() = discord.discordTokenTab
+    val discordWebTab: String get() = discord.discordWebTab
+    val discordManualTokenTitle: String get() = discord.discordManualTokenTitle
+    val discordManualTokenHint: String get() = discord.discordManualTokenHint
+    val discordManualTokenLabel: String get() = discord.discordManualTokenLabel
+    val discordManualTokenInvalid: String get() = discord.discordManualTokenInvalid
     val discordSignInAction: String get() = discord.discordSignInAction
     val discordSignInActionDesc: String get() = discord.discordSignInActionDesc
     val discordSignOutAction: String get() = discord.discordSignOutAction
@@ -2256,6 +2718,85 @@ data class SonataStrings(
     val discordWebViewUnavailableBody: String get() = discord.discordWebViewUnavailableBody
     val discordWebViewLoadErrorTitle: String get() = discord.discordWebViewLoadErrorTitle
     val discordWebViewLoadErrorBody: String get() = discord.discordWebViewLoadErrorBody
+    val followedArtistsTitle: String get() = accountArtists.followedArtistsTitle
+    val followedArtistsSubtitle: String get() = accountArtists.followedArtistsSubtitle
+    val followedArtistsCount: (Int) -> String get() = accountArtists.followedArtistsCount
+    val followedArtistsEmptyTitle: String get() = accountArtists.followedArtistsEmptyTitle
+    val followedArtistsEmptySubtitle: String get() = accountArtists.followedArtistsEmptySubtitle
+    val followedArtistsSignInHint: String get() = accountArtists.followedArtistsSignInHint
+    val unfollow: String get() = accountArtists.unfollow
+    val followArtistCd: (String) -> String get() = accountArtists.followArtistCd
+    val unfollowArtistCd: (String) -> String get() = accountArtists.unfollowArtistCd
+    val followedArtistStatus: (String) -> String get() = accountArtists.followedArtistStatus
+    val unfollowedArtistStatus: (String) -> String get() = accountArtists.unfollowedArtistStatus
+    val artistFollowUpdateFailed: String get() = accountArtists.artistFollowUpdateFailed
+    val streamingPlatformsTitle: String get() = accountArtists.streamingPlatformsTitle
+    val streamingPlatformsSubtitle: String get() = accountArtists.streamingPlatformsSubtitle
+    val providerStatusActive: String get() = accountArtists.providerStatusActive
+    val providerStatusSwitch: String get() = accountArtists.providerStatusSwitch
+    val providerStatusSignIn: String get() = accountArtists.providerStatusSignIn
+    val providerStatusConnected: String get() = accountArtists.providerStatusConnected
+    val releasesCount: (Int) -> String get() = accountArtists.releasesCount
+    val lyricsProviderAction: String get() = lyricsProvider.lyricsProviderAction
+    val lyricsProviderButtonCd: String get() = lyricsProvider.lyricsProviderButtonCd
+    val lyricsProviderSheetTitle: String get() = lyricsProvider.lyricsProviderSheetTitle
+    val lyricsProviderSheetSubtitle: String get() = lyricsProvider.lyricsProviderSheetSubtitle
+    val lyricsProviderLoading: String get() = lyricsProvider.lyricsProviderLoading
+    val lyricsProviderFetchingMore: String get() = lyricsProvider.lyricsProviderFetchingMore
+    val lyricsSyncWordSynced: String get() = lyricsProvider.lyricsSyncWordSynced
+    val lyricsSyncLineSynced: String get() = lyricsProvider.lyricsSyncLineSynced
+    val lyricsSyncPlain: String get() = lyricsProvider.lyricsSyncPlain
+    val lyricsSyncAuto: String get() = lyricsProvider.lyricsSyncAuto
+    val lyricsProviderLineCount: (Int) -> String get() = lyricsProvider.lyricsProviderLineCount
+    val lyricsProviderEmpty: String get() = lyricsProvider.lyricsProviderEmpty
+    val lyricsProviderNoLyricsFrom: (String) -> String get() = lyricsProvider.lyricsProviderNoLyricsFrom
+    val lyricsProviderActive: String get() = lyricsProvider.lyricsProviderActive
+    val lyricsProviderSelectedCd: String get() = lyricsProvider.lyricsProviderSelectedCd
+    val lyricsProviderPriorityHint: String get() = lyricsProvider.lyricsProviderPriorityHint
+    val lyricsProviderMoveUpCd: String get() = lyricsProvider.lyricsProviderMoveUpCd
+    val lyricsProviderMoveDownCd: String get() = lyricsProvider.lyricsProviderMoveDownCd
+    val lyricsProviderUnavailableShort: String get() = lyricsProvider.lyricsProviderUnavailableShort
+    val lyricsProviderResetOrder: String get() = lyricsProvider.lyricsProviderResetOrder
+    val extensionTokenAction: String get() = providerAuth.extensionTokenAction
+    val providerAuthDeezerSubtitle: String get() = providerAuth.providerAuthDeezerSubtitle
+    val providerAuthTidalSubtitle: String get() = providerAuth.providerAuthTidalSubtitle
+    val providerAuthYtmSubtitle: String get() = providerAuth.providerAuthYtmSubtitle
+    val providerAuthChoosePlatformTitle: String get() = providerAuth.providerAuthChoosePlatformTitle
+    val providerAuthChoosePlatformSubtitle: String get() = providerAuth.providerAuthChoosePlatformSubtitle
+    val providerAuthSwitchAccount: String get() = providerAuth.providerAuthSwitchAccount
+    val providerAuthConnectedBadge: String get() = providerAuth.providerAuthConnectedBadge
+    val providerAuthAutoDetected: String get() = providerAuth.providerAuthAutoDetected
+    val providerAuthArlCookie: String get() = providerAuth.providerAuthArlCookie
+    val providerAuthWebSignIn: String get() = providerAuth.providerAuthWebSignIn
+    val providerAuthArlToken: String get() = providerAuth.providerAuthArlToken
+    val providerAuthDeezerArlHint: String get() = providerAuth.providerAuthDeezerArlHint
+    val providerAuthDeezerArlLabel: String get() = providerAuth.providerAuthDeezerArlLabel
+    val providerAuthQobuzSubtitle: String get() = providerAuth.providerAuthQobuzSubtitle
+    val providerAuthWebSso: String get() = providerAuth.providerAuthWebSso
+    val providerAuthEmailPassword: String get() = providerAuth.providerAuthEmailPassword
+    val providerAuthEmailOrUsername: String get() = providerAuth.providerAuthEmailOrUsername
+    val providerAuthPassword: String get() = providerAuth.providerAuthPassword
+    val providerAuthQobuzTokenLabel: String get() = providerAuth.providerAuthQobuzTokenLabel
+    val providerAuthDeviceCode: String get() = providerAuth.providerAuthDeviceCode
+    val providerAuthOpenTidalLink: String get() = providerAuth.providerAuthOpenTidalLink
+    val providerAuthWaitingConfirmation: String get() = providerAuth.providerAuthWaitingConfirmation
+    val providerAuthStartFailed: (String) -> String get() = providerAuth.providerAuthStartFailed
+    val providerAuthFailed: (String) -> String get() = providerAuth.providerAuthFailed
+    val providerAuthDeviceStartFailed: (String) -> String get() = providerAuth.providerAuthDeviceStartFailed
+    val providerAuthTokenFailed: (String) -> String get() = providerAuth.providerAuthTokenFailed
+    val dlLosslessFlac: String get() = providerAuth.dlLosslessFlac
+    val dlLosslessFlacDesc: String get() = providerAuth.dlLosslessFlacDesc
+    val dlLosslessFlacSize: String get() = providerAuth.dlLosslessFlacSize
+    val dlHighestDesc: String get() = providerAuth.dlHighestDesc
+    val dlHighestSize: String get() = providerAuth.dlHighestSize
+    val dlHighDesc: String get() = providerAuth.dlHighDesc
+    val dlHighSize: String get() = providerAuth.dlHighSize
+    val dlStandardDesc: String get() = providerAuth.dlStandardDesc
+    val dlStandardSize: String get() = providerAuth.dlStandardSize
+    val dlLowDesc: String get() = providerAuth.dlLowDesc
+    val dlLowSize: String get() = providerAuth.dlLowSize
+    val moodFeelingBlue: String get() = providerAuth.moodFeelingBlue
+    val moodHeartbreak: String get() = providerAuth.moodHeartbreak
 }
 
 val EnglishSonataStrings = SonataStrings(
@@ -2319,6 +2860,12 @@ val EnglishSonataStrings = SonataStrings(
         newPlaylist = "New Playlist",
         createPlaylist = "Create Playlist",
         editPlaylist = "Edit Playlist",
+        deletePlaylist = "Delete Playlist",
+        deletePlaylistConfirmTitle = "Delete playlist?",
+        deletePlaylistConfirmMessage = { name -> "Permanently delete \"$name\" from your account and library?" },
+        deleteAction = "Delete",
+        playlistDeletedStatus = { name -> "Deleted \"$name\"" },
+        failedDeletePlaylist = "Failed to delete playlist",
         playlistName = "Playlist name",
         playlistDescription = "Description (optional)",
         playlistPrivacy = "Privacy",
@@ -2670,6 +3217,8 @@ val EnglishSonataStrings = SonataStrings(
         extensionApplyGrant = "Apply",
         extensionSessionVerified = "Extension session verified",
         extensionVerificationFailed = "Extension verification failed. Please try again.",
+        extensionVerifyAction = "Verify",
+        extensionVerifyBannerSubtitle = "Tap to renew lossless session",
         downloadFailedShort = "Download failed",
         downloadFailedNamed = { msg -> "Download failed: $msg" },
         downloadedNamed = { title -> "Downloaded $title" },
@@ -2802,17 +3351,33 @@ val EnglishSonataStrings = SonataStrings(
         showTotalDurationDesc = "Display remaining time alongside total track duration",
         playerBackdrop = "Player Backdrop",
         hdrQualitySources = "Quality & Sources",
-        footerQualitySources = "Average song size assumes a ~3.5 minute track. Enabling Include JioSaavn lets offline downloads pick 320 kbps AAC when higher than YouTube Music.",
+        footerQualitySources = "Average song size assumes a ~3.5 minute track. Enabled stream extensions and JioSaavn are included automatically when resolving downloads.",
         includeJioSaavnDownloads = "Include JioSaavn",
         includeJioSaavnDownloadsDesc = "Search JioSaavn 320 kbps AAC when resolving highest-quality downloads",
         includeExtensionsDownloads = "Include Extensions in Downloads",
         includeExtensionsDownloadsDesc = "Use enabled stream extensions (e.g. Lossless FLAC) when downloading tracks",
         autoDownloadPlayedFlac = "Auto-Download Played FLAC Tracks",
         autoDownloadPlayedFlacDesc = "Save every played Lossless/FLAC track offline automatically (still cached on disk when off)",
+        autoUpgradeDownloadsToFlac = "Auto-Upgrade Lossy Downloads to FLAC",
+        autoUpgradeDownloadsToFlacDesc = "Periodically check downloaded Opus/AAC tracks and upgrade to FLAC when available",
+        hdrStreamingAccounts = "Streaming Accounts",
+        providerActiveTag = "Active",
+        providerUseAction = "Use",
+        hdrAnonymousUsageStats = "Community & Usage",
+        anonymousUsageStatsTitle = "Anonymous Active User Counter",
+        anonymousUsageStatsDesc = "Send a deduplicated anonymous daily ping (no account, device ID, or listening data) so the Sonata website can display active user counts.",
+        anonymousUsageStatsFooter = "Works identically on GMS and FOSS builds. Uses a one-way salted SHA-256 hash so each device is counted once. Disable anytime to stop pings immediately.",
         wifiOnlyDownloads = "Download over Wi-Fi only",
         wifiOnlyDownloadsDesc = "Avoid mobile data usage for offline tracks",
         autoDownloadLiked = "Auto-download liked songs",
         autoDownloadLikedDesc = "Save tracks offline automatically when starred",
+        updateDownloadsFlac = "Update Downloads",
+        updateDownloadsFlacDesc = "Scan downloaded Opus tracks now and upgrade any with FLAC available",
+        updateDownloadsScanning = { count -> "Checking $count tracks for FLAC…" },
+        updateDownloadsProgress = { checked, total, upgraded -> "Checked $checked / $total · $upgraded upgraded to FLAC" },
+        updateDownloadsUpgraded = { count -> "Upgraded $count downloads to FLAC" },
+        updateDownloadsNoFlacFound = { count -> "Checked $count tracks — no new FLAC versions found" },
+        updateDownloadsAlreadyFlac = "All downloaded tracks are already FLAC",
         hdrVideoDownloads = "Music Video Downloads",
         footerVideoDownloads = "When enabled, tracks with an official YouTube Music video also download the video stream for offline Video mode playback.",
         downloadVideosIfAvailable = "Download videos if available",
@@ -2911,7 +3476,6 @@ val EnglishSonataStrings = SonataStrings(
         signInYtmTitle = "Sign In to YouTube Music",
         signInYtmDesc = "Open secure in-app browser sign-in",
         hdrAboutUpdates = "About & Updates",
-        footerAboutUpdates = "Sonata Android is 100% open-source with zero trackers or proprietary analytics SDKs.",
         sonataVersion = "Sonata Version",
         downloadUpdateVersion = { ver -> "Download Update ($ver)" },
         openReleaseApk = "Open release APK download",
@@ -2980,6 +3544,12 @@ val EnglishSonataStrings = SonataStrings(
         discordSignInCompleting = "Completing sign-in...",
         discordSignInVerifying = "Verifying Discord session...",
         discordSignInVerifyFailed = "Could not verify Discord session. Tap Retry to check again.",
+        discordTokenTab = "Token",
+        discordWebTab = "Web",
+        discordManualTokenTitle = "Sign in with Discord Token",
+        discordManualTokenHint = "Paste your Discord account token to connect Rich Presence directly without WebView.",
+        discordManualTokenLabel = "Discord Token",
+        discordManualTokenInvalid = "Invalid or expired Discord token.",
         discordSignInAction = "Sign In to Discord",
         discordSignInActionDesc = "Connect your Discord account for mobile Rich Presence",
         discordSignOutAction = "Sign Out of Discord",
@@ -3087,6 +3657,8 @@ val EnglishSonataStrings = SonataStrings(
         smartSyncWifiOnly = "Sync on Wi-Fi only",
         smartSyncWifiOnlyDesc = "Pause background sync on metered mobile networks",
         smartSyncStorageLimit = "Storage budget",
+        smartSyncIntervalLabel = "Sync interval",
+        smartSyncIntervalHoursChip = { h -> if (h == 1) "1h" else "${h}h" },
         smartSyncStorageUsage = { used, limitGb -> "$used / $limitGb GB" },
         smartSyncNow = "Sync now",
         smartSyncCancel = "Cancel sync",
@@ -3100,7 +3672,16 @@ val EnglishSonataStrings = SonataStrings(
     ),
     servers = EnglishServerStrings,
     themes = EnglishThemeOverhaulStrings,
+    lyricShare = EnglishLyricShareStrings,
+    audioOutput = EnglishAudioOutputStrings,
+    onboarding = EnglishOnboardingStrings,
+    fontPicker = EnglishFontPickerStrings,
+    overhaulExtra = EnglishOverhaulExtraStrings,
+    settingsV2 = EnglishSettingsV2Strings,
     widget = EnglishWidgetStrings,
+    accountArtists = EnglishAccountArtistsStrings,
+    lyricsProvider = EnglishLyricsProviderStrings,
+    providerAuth = EnglishProviderAuthAndDownloadStrings,
 )
 
 val TurkishSonataStrings = SonataStrings(
@@ -3164,6 +3745,12 @@ val TurkishSonataStrings = SonataStrings(
         newPlaylist = "Yeni Liste",
         createPlaylist = "Çalma Listesi Oluştur",
         editPlaylist = "Çalma Listesini Düzenle",
+        deletePlaylist = "Çalma Listesini Sil",
+        deletePlaylistConfirmTitle = "Çalma listesi silinsin mi?",
+        deletePlaylistConfirmMessage = { name -> "\"$name\" hesabından ve kitaplığından kalıcı olarak silinecek." },
+        deleteAction = "Sil",
+        playlistDeletedStatus = { name -> "\"$name\" silindi" },
+        failedDeletePlaylist = "Çalma listesi silinemedi",
         playlistName = "Liste adı",
         playlistDescription = "Açıklama (isteğe bağlı)",
         playlistPrivacy = "Gizlilik",
@@ -3506,6 +4093,8 @@ val TurkishSonataStrings = SonataStrings(
         extensionApplyGrant = "Uygula",
         extensionSessionVerified = "Eklenti oturumu doğrulandı",
         extensionVerificationFailed = "Eklenti doğrulaması başarısız. Lütfen tekrar deneyin.",
+        extensionVerifyAction = "Doğrula",
+        extensionVerifyBannerSubtitle = "Kayıpsız oturumu yenilemek için dokun",
         downloadFailedShort = "İndirme başarısız",
         downloadFailedNamed = { msg -> "İndirme başarısız: $msg" },
         downloadedNamed = { title -> "$title indirildi" },
@@ -3638,17 +4227,33 @@ val TurkishSonataStrings = SonataStrings(
         showTotalDurationDesc = "İlerleme çubuğunda kalan süre yerine toplam süreyi göster",
         playerBackdrop = "Oynatıcı Arka Planı",
         hdrQualitySources = "Kalite ve Kaynaklar",
-        footerQualitySources = "Ortalama boyut ~3,5 dakikalık parça varsayar. JioSaavn Dahil Et açıldığında indirmelerde uygunsa 320 kbps AAC seçilir.",
+        footerQualitySources = "Ortalama boyut ~3,5 dakikalık parça varsayar. Açık stream eklentileri ve JioSaavn indirmelerde otomatik olarak dahil edilir.",
         includeJioSaavnDownloads = "JioSaavn Dahil Et",
         includeJioSaavnDownloadsDesc = "En yüksek kaliteli indirmelerde JioSaavn 320 kbps AAC ara",
         includeExtensionsDownloads = "İndirmelere Eklentileri Dahil Et",
         includeExtensionsDownloadsDesc = "Şarkı indirirken açık stream eklentilerini (Lossless FLAC vb.) kullan",
         autoDownloadPlayedFlac = "Çalınan FLAC Parçaları Otomatik İndir",
         autoDownloadPlayedFlacDesc = "Kayıpsız/FLAC çalan her parçayı kalıcı indirir (kapalıysa da önbelleğe alınır)",
+        autoUpgradeDownloadsToFlac = "İndirmeleri Otomatik FLAC'a Yükselt",
+        autoUpgradeDownloadsToFlacDesc = "İndirilen Opus/AAC parçaları arka planda kontrol edip FLAC sürümü varsa yükselt",
+        hdrStreamingAccounts = "Müzik Hesapları",
+        providerActiveTag = "Aktif",
+        providerUseAction = "Kullan",
+        hdrAnonymousUsageStats = "Topluluk ve Kullanım",
+        anonymousUsageStatsTitle = "Anonim Aktif Kullanıcı Sayacı",
+        anonymousUsageStatsDesc = "Web sitesinde aktif kullanıcı sayısını göstermek için günde en fazla bir kez anonim sinyal gönderir (hesap, dinleme geçmişi veya kişisel veri içermez).",
+        anonymousUsageStatsFooter = "GMS ve FOSS sürümlerinde aynı şekilde çalışır. Tek yönlü tuzlu SHA-256 özeti ile her cihaz yalnızca bir kez sayılır. İstediğin zaman kapatabilirsin.",
         wifiOnlyDownloads = "Yalnızca Wi-Fi ile indir",
         wifiOnlyDownloadsDesc = "Çevrimdışı parçalar için mobil veri kullanımını önle",
         autoDownloadLiked = "Beğenilenleri otomatik indir",
         autoDownloadLikedDesc = "Beğenilen parçaları otomatik olarak çevrimdışı kaydet",
+        updateDownloadsFlac = "İndirmeleri Güncelle",
+        updateDownloadsFlacDesc = "İndirilen Opus şarkıları hemen tara ve FLAC sürümü olanları yükselt",
+        updateDownloadsScanning = { count -> "$count şarkı FLAC için taranıyor…" },
+        updateDownloadsProgress = { checked, total, upgraded -> "$checked / $total tarandı · $upgraded FLAC'a yükseltildi" },
+        updateDownloadsUpgraded = { count -> "$count indirme FLAC olarak güncellendi" },
+        updateDownloadsNoFlacFound = { count -> "$count şarkı tarandı — yeni FLAC sürümü bulunamadı" },
+        updateDownloadsAlreadyFlac = "İndirilen tüm şarkılar zaten FLAC",
         hdrVideoDownloads = "Müzik Videosu İndirmeleri",
         footerVideoDownloads = "Açık olduğunda resmi YouTube Music videosu bulunan parçalar çevrimdışı Video modu için video akışını da indirir.",
         downloadVideosIfAvailable = "Varsa videoları da indir",
@@ -3747,7 +4352,6 @@ val TurkishSonataStrings = SonataStrings(
         signInYtmTitle = "YouTube Music ile Giriş Yap",
         signInYtmDesc = "Güvenli uygulama içi tarayıcıyla oturum aç",
         hdrAboutUpdates = "Hakkında ve Güncellemeler",
-        footerAboutUpdates = "Sonata Android %100 açık kaynaklıdır; izleyici veya analitik SDK içermez.",
         sonataVersion = "Sonata Sürümü",
         downloadUpdateVersion = { ver -> "Güncellemeyi İndir ($ver)" },
         openReleaseApk = "Sürüm APK indirmesini aç",
@@ -3816,6 +4420,12 @@ val TurkishSonataStrings = SonataStrings(
         discordSignInCompleting = "Giriş tamamlanıyor...",
         discordSignInVerifying = "Discord oturumu doğrulanıyor...",
         discordSignInVerifyFailed = "Discord oturumu doğrulanamadı. Tekrar kontrol etmek için Yeniden Dene'ye dokunun.",
+        discordTokenTab = "Token",
+        discordWebTab = "Web",
+        discordManualTokenTitle = "Discord Token ile Giriş Yap",
+        discordManualTokenHint = "WebView kullanmadan Rich Presence bağlamak için Discord hesap token'ınızı yapıştırın.",
+        discordManualTokenLabel = "Discord Token",
+        discordManualTokenInvalid = "Geçersiz veya süresi dolmuş Discord token'ı.",
         discordSignInAction = "Discord ile Giriş Yap",
         discordSignInActionDesc = "Mobil Rich Presence için Discord hesabınızı bağlayın",
         discordSignOutAction = "Discord Çıkışı Yap",
@@ -3923,6 +4533,8 @@ val TurkishSonataStrings = SonataStrings(
         smartSyncWifiOnly = "Yalnızca Wi-Fi ile eşitle",
         smartSyncWifiOnlyDesc = "Tarifeli mobil ağlarda arka plan eşitlemesini duraklat",
         smartSyncStorageLimit = "Depolama sınırı",
+        smartSyncIntervalLabel = "Eşitleme aralığı",
+        smartSyncIntervalHoursChip = { h -> "${h} sa" },
         smartSyncStorageUsage = { used, limitGb -> "$used / $limitGb GB" },
         smartSyncNow = "Şimdi eşitle",
         smartSyncCancel = "Eşitlemeyi iptal et",
@@ -3943,6 +4555,9 @@ val TurkishSonataStrings = SonataStrings(
     overhaulExtra = TurkishOverhaulExtraStrings,
     settingsV2 = TurkishSettingsV2Strings,
     widget = TurkishWidgetStrings,
+    accountArtists = TurkishAccountArtistsStrings,
+    lyricsProvider = TurkishLyricsProviderStrings,
+    providerAuth = TurkishProviderAuthAndDownloadStrings,
 )
 
 val RussianSonataStrings = SonataStrings(
@@ -4006,6 +4621,12 @@ val RussianSonataStrings = SonataStrings(
         newPlaylist = "Новый плейлист",
         createPlaylist = "Создать плейлист",
         editPlaylist = "Изменить плейлист",
+        deletePlaylist = "Удалить плейлист",
+        deletePlaylistConfirmTitle = "Удалить плейлист?",
+        deletePlaylistConfirmMessage = { name -> "Удалить «$name» из аккаунта и медиатеки навсегда?" },
+        deleteAction = "Удалить",
+        playlistDeletedStatus = { name -> "Удалено: «$name»" },
+        failedDeletePlaylist = "Не удалось удалить плейлист",
         playlistName = "Название плейлиста",
         playlistDescription = "Описание (необязательно)",
         playlistPrivacy = "Приватность",
@@ -4395,6 +5016,8 @@ val RussianSonataStrings = SonataStrings(
         extensionApplyGrant = "Применить",
         extensionSessionVerified = "Сессия расширения подтверждена",
         extensionVerificationFailed = "Проверка расширения не удалась. Попробуйте снова.",
+        extensionVerifyAction = "Подтвердить",
+        extensionVerifyBannerSubtitle = "Нажмите, чтобы обновить сессию FLAC",
         downloadFailedShort = "Ошибка загрузки",
         downloadFailedNamed = { msg -> "Ошибка загрузки: $msg" },
         downloadedNamed = { title -> "Скачано: $title" },
@@ -4527,17 +5150,33 @@ val RussianSonataStrings = SonataStrings(
         showTotalDurationDesc = "Показывать полную длительность трека вместо остатка",
         playerBackdrop = "Фон плеера",
         hdrQualitySources = "Качество и источники",
-        footerQualitySources = "Средний размер рассчитан для ~3,5 мин трека. При включении JioSaavn загрузки выбирают 320 kbps AAC, если доступно.",
+        footerQualitySources = "Средний размер рассчитан для ~3,5 мин трека. Активные потоковые расширения и JioSaavn автоматически участвуют в загрузках.",
         includeJioSaavnDownloads = "Включить JioSaavn",
         includeJioSaavnDownloadsDesc = "Искать 320 kbps AAC в JioSaavn для наивысшего качества",
         includeExtensionsDownloads = "Включить расширения в загрузки",
         includeExtensionsDownloadsDesc = "Использовать активные потоковые расширения (Lossless FLAC) при загрузке",
         autoDownloadPlayedFlac = "Автозагрузка проигрываемых FLAC",
         autoDownloadPlayedFlacDesc = "Автоматически сохранять каждый Lossless/FLAC трек офлайн (кешируется даже при выкл.)",
+        autoUpgradeDownloadsToFlac = "Автообновление загрузок до FLAC",
+        autoUpgradeDownloadsToFlacDesc = "Периодически проверять скачанные Opus/AAC треки и обновлять до FLAC при наличии",
+        hdrStreamingAccounts = "Стриминговые аккаунты",
+        providerActiveTag = "Активен",
+        providerUseAction = "Выбрать",
+        hdrAnonymousUsageStats = "Сообщество и статистика",
+        anonymousUsageStatsTitle = "Анонимный счётчик пользователей",
+        anonymousUsageStatsDesc = "Отправляет анонимный ежедневный сигнал для счётчика на сайте (без аккаунта, истории и личных данных).",
+        anonymousUsageStatsFooter = "Работает одинаково в сборках GMS и FOSS. Односторонний SHA-256 хэш гарантирует учёт каждого устройства только один раз.",
         wifiOnlyDownloads = "Загрузка только по Wi-Fi",
         wifiOnlyDownloadsDesc = "Не расходовать мобильный трафик при скачивании",
         autoDownloadLiked = "Автозагрузка лайков",
         autoDownloadLikedDesc = "Автоматически скачивать понравившиеся треки",
+        updateDownloadsFlac = "Обновить загрузки",
+        updateDownloadsFlacDesc = "Проверить скачанные Opus-треки сейчас и обновить до FLAC при наличии",
+        updateDownloadsScanning = { count -> "Проверка FLAC для $count треков…" },
+        updateDownloadsProgress = { checked, total, upgraded -> "Проверено $checked / $total · обновлено до FLAC: $upgraded" },
+        updateDownloadsUpgraded = { count -> "Обновлено до FLAC: $count" },
+        updateDownloadsNoFlacFound = { count -> "Проверено $count треков — новых версий FLAC не найдено" },
+        updateDownloadsAlreadyFlac = "Все загруженные треки уже в FLAC",
         hdrVideoDownloads = "Загрузка видеоклипов",
         footerVideoDownloads = "Если включено, для треков с клипом на YouTube Music также сохраняется видео для офлайн-режима.",
         downloadVideosIfAvailable = "Скачивать видео, если доступно",
@@ -4636,7 +5275,6 @@ val RussianSonataStrings = SonataStrings(
         signInYtmTitle = "Войти в YouTube Music",
         signInYtmDesc = "Открыть встроенный браузер для входа",
         hdrAboutUpdates = "О приложении и обновления",
-        footerAboutUpdates = "Sonata Android — полностью открытый клиент без трекеров и рекламных SDK.",
         sonataVersion = "Версия Sonata",
         downloadUpdateVersion = { ver -> "Скачать обновление ($ver)" },
         openReleaseApk = "Открыть загрузку APK",
@@ -4705,6 +5343,12 @@ val RussianSonataStrings = SonataStrings(
         discordSignInCompleting = "Завершение входа...",
         discordSignInVerifying = "Проверка сессии Discord...",
         discordSignInVerifyFailed = "Не удалось проверить сессию Discord. Нажмите «Повторить».",
+        discordTokenTab = "Токен",
+        discordWebTab = "Веб",
+        discordManualTokenTitle = "Вход по токену Discord",
+        discordManualTokenHint = "Вставьте токен аккаунта Discord, чтобы подключить Rich Presence напрямую без WebView.",
+        discordManualTokenLabel = "Токен Discord",
+        discordManualTokenInvalid = "Недействительный или истекший токен Discord.",
         discordSignInAction = "Войти в Discord",
         discordSignInActionDesc = "Подключите аккаунт Discord для мобильного Rich Presence",
         discordSignOutAction = "Выйти из Discord",
@@ -4812,6 +5456,8 @@ val RussianSonataStrings = SonataStrings(
         smartSyncWifiOnly = "Синхронизация только по Wi-Fi",
         smartSyncWifiOnlyDesc = "Ставить на паузу в мобильных сетях",
         smartSyncStorageLimit = "Лимит памяти",
+        smartSyncIntervalLabel = "Интервал синхронизации",
+        smartSyncIntervalHoursChip = { h -> "${h} ч" },
         smartSyncStorageUsage = { used, limitGb -> "$used / $limitGb ГБ" },
         smartSyncNow = "Синхронизировать",
         smartSyncCancel = "Отменить",
@@ -4832,6 +5478,9 @@ val RussianSonataStrings = SonataStrings(
     overhaulExtra = RussianOverhaulExtraStrings,
     settingsV2 = RussianSettingsV2Strings,
     widget = RussianWidgetStrings,
+    accountArtists = RussianAccountArtistsStrings,
+    lyricsProvider = RussianLyricsProviderStrings,
+    providerAuth = RussianProviderAuthAndDownloadStrings,
 )
 
 /**
@@ -4905,6 +5554,8 @@ fun localizeMoodTitle(raw: String, strings: SonataStrings): String {
         "feel good" -> strings.moodFeelGood
         "romance" -> strings.moodRomance
         "sad" -> strings.moodSad
+        "feeling blue" -> strings.moodFeelingBlue
+        "heartbreak" -> strings.moodHeartbreak
         "chill" -> strings.moodChill
         "podcasts" -> strings.moodPodcasts
         "charts" -> strings.charts

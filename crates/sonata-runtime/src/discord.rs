@@ -333,6 +333,12 @@ fn derive_listen_url(track: &Track) -> Option<String> {
         ProviderSource::YouTubeMusic => {
             is_valid_ytm_track_id(id).then(|| format!("https://music.youtube.com/watch?v={id}"))
         }
+        ProviderSource::Tidal => sonata_core::providers::parse_tidal_track_id(id)
+            .map(|clean| format!("https://tidal.com/browse/track/{clean}")),
+        ProviderSource::Qobuz => sonata_core::providers::parse_qobuz_track_id(id)
+            .map(|clean| format!("https://open.qobuz.com/track/{clean}")),
+        ProviderSource::Deezer => sonata_core::providers::parse_deezer_track_id(id)
+            .map(|clean| format!("https://www.deezer.com/track/{clean}")),
         ProviderSource::Spotify => {
             let clean = id.strip_prefix("spotify:track:").unwrap_or(id);
             if clean.chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -341,6 +347,7 @@ fn derive_listen_url(track: &Track) -> Option<String> {
                 None
             }
         }
+        ProviderSource::Extension => None,
     }
 }
 

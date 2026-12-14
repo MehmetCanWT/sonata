@@ -1588,6 +1588,167 @@ fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
+fn percent_decode_lossy(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn has_parent_traversal(path_str: &str) -> bool {
+    path_str
+        .split(['/', '\\'])
+        .any(|seg| seg == ".." || seg.contains('\0'))
+}
+
+/// Returns `true` when `track_id` contains null bytes, raw filesystem paths, `file://` URIs, or
+/// parent-directory traversal inside `local:` / `smb:` identifiers.
+pub fn is_malformed_local_or_smb_id(track_id: &str) -> bool {
+    if track_id.contains('\0')
+        || track_id.starts_with("file://")
+        || track_id.starts_with('/')
+        || track_id.starts_with('\\')
+    {
+        return true;
+    }
+    if let Some(rest) = track_id.strip_prefix("local:") {
+        let decoded = percent_decode_lossy(rest);
+        return rest.starts_with("file://")
+            || decoded.starts_with("file://")
+            || has_parent_traversal(rest)
+            || has_parent_traversal(&decoded);
+    }
+    if let Some(rest) = track_id.strip_prefix("smb:") {
+        if rest.starts_with("file://") || rest.starts_with('/') || rest.starts_with('\\') {
+            return true;
+        }
+        let Some((server_id, rel_path)) = rest.split_once(':') else {
+            return true;
+        };
+        if server_id.is_empty() || rel_path.is_empty() {
+            return true;
+        }
+        let decoded = percent_decode_lossy(rel_path);
+        return rel_path.starts_with("file://")
+            || decoded.starts_with("file://")
+            || rel_path.starts_with('/')
+            || decoded.starts_with('/')
+            || rel_path.starts_with('\\')
+            || decoded.starts_with('\\')
+            || has_parent_traversal(rel_path)
+            || has_parent_traversal(&decoded);
+    }
+    false
+}
+
+/// Validates a track ID received from a remote Sonata Connect `TransferQueue` request
+/// against pre-canonicalized local roots and enabled SMB server profiles.
+pub fn is_safe_transfer_track_id_with_canon_roots(
+    track_id: &str,
+    personal_only_mode: bool,
+    canon_local_roots: &[PathBuf],
+    server_profiles: &[sonata_core::providers::servers::ServerProfile],
+) -> bool {
+    if track_id.is_empty() || is_malformed_local_or_smb_id(track_id) {
+        return false;
+    }
+    if let Some(rest) = track_id.strip_prefix("local:") {
+        if personal_only_mode || canon_local_roots.is_empty() {
+            return false;
+        }
+        let decoded = percent_decode_lossy(rest);
+        let Ok(canon_target) = std::fs::canonicalize(&decoded) else {
+            return false;
+        };
+        return canon_local_roots
+            .iter()
+            .any(|canon_root| canon_target.starts_with(canon_root));
+    }
+    if let Some(rest) = track_id.strip_prefix("smb:") {
+        if personal_only_mode {
+            return false;
+        }
+        let Some((server_id, _rel_path)) = rest.split_once(':') else {
+            return false;
+        };
+        return server_profiles.iter().any(|p| {
+            p.enabled
+                && p.kind == sonata_core::providers::servers::ServerKind::Smb
+                && p.id == server_id
+        });
+    }
+    true
+}
+
+/// Returns `true` when `track` is well-formed and permitted under the active Personal Only setting.
+pub fn can_play_track_in_mode(
+    track: &sonata_core::providers::Track,
+    personal_only_mode: bool,
+    is_downloaded: bool,
+) -> bool {
+    if is_malformed_local_or_smb_id(&track.id) {
+        return false;
+    }
+    !personal_only_mode || sonata_core::playlists::is_personal_track_id(&track.id) || is_downloaded
+}
+
+/// Filters a Connect `TransferQueue` track list for path safety, configured roots, and
+/// Personal Only Mode, preserving the target start track index when retained.
+pub fn filter_transfer_tracks(
+    tracks: Vec<sonata_core::providers::Track>,
+    start_index: usize,
+    personal_only_mode: bool,
+    downloaded_track_ids: &std::collections::HashSet<String>,
+    local_roots: &[PathBuf],
+    server_profiles: &[sonata_core::providers::servers::ServerProfile],
+) -> Option<(Vec<sonata_core::providers::Track>, usize)> {
+    if tracks.is_empty() {
+        return None;
+    }
+    let has_local = tracks.iter().any(|t| t.id.starts_with("local:"));
+    let canon_roots: Vec<PathBuf> = if has_local && !personal_only_mode {
+        local_roots
+            .iter()
+            .filter_map(|root| std::fs::canonicalize(root).ok())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let target_id = tracks.get(start_index).map(|t| t.id.clone());
+    let filtered: Vec<sonata_core::providers::Track> = tracks
+        .into_iter()
+        .filter(|t| {
+            is_safe_transfer_track_id_with_canon_roots(
+                &t.id,
+                personal_only_mode,
+                &canon_roots,
+                server_profiles,
+            ) && can_play_track_in_mode(t, personal_only_mode, downloaded_track_ids.contains(&t.id))
+        })
+        .collect();
+    if filtered.is_empty() {
+        return None;
+    }
+    let mapped_idx = target_id
+        .and_then(|id| filtered.iter().position(|t| t.id == id))
+        .unwrap_or(0);
+    Some((filtered, mapped_idx))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

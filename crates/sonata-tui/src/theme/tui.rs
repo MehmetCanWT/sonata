@@ -5,7 +5,7 @@
 use super::{RgbColor, Theme};
 
 impl Theme {
-    pub fn catppuccin_mocha() -> Self {
+    pub(crate) fn catppuccin_mocha() -> Self {
         Self {
             name: "Catppuccin Mocha".into(),
             transparent_bg: None,
@@ -26,7 +26,7 @@ impl Theme {
         }
     }
 
-    pub fn ghostty_dark() -> Self {
+    pub(crate) fn ghostty_dark() -> Self {
         Self {
             name: "Ghostty Dark".into(),
             transparent_bg: None,
@@ -47,7 +47,7 @@ impl Theme {
         }
     }
 
-    pub fn tokyo_night() -> Self {
+    pub(crate) fn tokyo_night() -> Self {
         Self {
             name: "Tokyo Night".into(),
             transparent_bg: None,
@@ -68,7 +68,7 @@ impl Theme {
         }
     }
 
-    pub fn gruvbox_dark() -> Self {
+    pub(crate) fn gruvbox_dark() -> Self {
         Self {
             name: "Gruvbox Dark".into(),
             transparent_bg: None,
@@ -89,7 +89,7 @@ impl Theme {
         }
     }
 
-    pub fn rose_pine() -> Self {
+    pub(crate) fn rose_pine() -> Self {
         Self {
             name: "Rosé Pine".into(),
             transparent_bg: None,
@@ -110,7 +110,7 @@ impl Theme {
         }
     }
 
-    pub fn nord() -> Self {
+    pub(crate) fn nord() -> Self {
         Self {
             name: "Nord".into(),
             transparent_bg: None,

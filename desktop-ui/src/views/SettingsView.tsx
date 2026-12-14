@@ -33,7 +33,7 @@ import {
   resolveDeviceDisplayName,
   resolveEqPresetDisplayLabel,
 } from "@/lib/audioPipeline";
-import { getStrings } from "@/lib/i18n";
+import { getStrings } from "@/i18n";
 import { createLeadingTrailingThrottle } from "@/lib/timing";
 import { cn } from "@/lib/utils";
 import { useSonataStore } from "@/store/useSonataStore";

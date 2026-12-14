@@ -5,6 +5,7 @@ package dev.sonata.android.ui.themes.material3
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -64,8 +66,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import dev.sonata.android.LibrarySourceTab
-import dev.sonata.android.SignInBanner
 import dev.sonata.android.SonataViewModel
+import dev.sonata.android.viewmodel.belongsToActiveProviderOrPersonal
+import dev.sonata.android.viewmodel.displayName
+import dev.sonata.android.viewmodel.toKey
 import dev.sonata.android.TrackScrollActivity
 import dev.sonata.android.buildVisibleLibrarySourceTabs
 import dev.sonata.android.data.AppLanguage
@@ -82,6 +86,9 @@ import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.sourcesStrings
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberLayoutBoundsHolder
+import dev.sonata.android.ui.themes.ThemedCreatePersonalPlaylistDialog
+import dev.sonata.android.ui.themes.rememberThemedLibraryDerivedState
+import dev.sonata.android.ui.themes.rememberThemedSearchDerivedState
 import dev.sonata.android.viewmodel.AuthUiState
 import dev.sonata.android.viewmodel.HomeExploreUiState
 import dev.sonata.android.viewmodel.LibraryUiState
@@ -128,7 +135,7 @@ internal fun Material3LibraryScreen(
     connectDeviceLabel: String?,
     onOpenStats: () -> Unit,
     onOpenConnect: () -> Unit,
-    onOpenDislikedSongs: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") onOpenDislikedSongs: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -150,149 +157,45 @@ internal fun Material3LibraryScreen(
     var showCreatePersonalDialog by remember { mutableStateOf(false) }
     var newPersonalPlaylistName by remember { mutableStateOf("") }
 
-    val downloadsPlaylist = remember(latestDownloadCoverUrl, strings) {
-        AndroidPlaylist(
-            id = SonataViewModel.DOWNLOADS_PLAYLIST_ID,
-            name = strings.downloads,
-            thumbnailUrl = latestDownloadCoverUrl,
-        )
-    }
-    val pinnedIdSet = remember(libraryState.pinnedCollections) {
-        libraryState.pinnedCollections.mapTo(HashSet()) { normalizeCollectionId(it.id) }
-    }
-    val combinedPlaylists = remember(
-        selectedTab,
-        downloadsPlaylist,
-        libraryState.playlists,
-        libraryState.pinnedCollections,
-        pinnedIdSet,
-        serversState.personalOnlyMode,
-    ) {
-        val baseById = LinkedHashMap<String, AndroidPlaylist>().apply {
-            if (!serversState.personalOnlyMode) {
-                put(normalizeCollectionId(downloadsPlaylist.id), downloadsPlaylist)
-            }
-            libraryState.playlists.forEach { pl ->
-                val norm = normalizeCollectionId(pl.id)
-                if (norm.isNotBlank() && norm != normalizeCollectionId(SonataViewModel.DOWNLOADS_PLAYLIST_ID)) {
-                    putIfAbsent(norm, pl)
-                }
-            }
-        }
-        val ordered = ArrayList<AndroidPlaylist>(libraryState.pinnedCollections.size + baseById.size)
-        val addedKeys = HashSet<String>()
-        libraryState.pinnedCollections.forEach { pinned ->
-            val norm = normalizeCollectionId(pinned.id)
-            if (norm.isNotBlank() && addedKeys.add(norm)) {
-                val base = baseById[norm]
-                val resolved = if (base != null) {
-                    if (base.thumbnailUrl.isNullOrBlank() && !pinned.coverUrl.isNullOrBlank()) {
-                        base.copy(thumbnailUrl = pinned.coverUrl)
-                    } else {
-                        base
-                    }
-                } else {
-                    AndroidPlaylist(
-                        id = pinned.id,
-                        name = pinned.title,
-                        thumbnailUrl = pinned.coverUrl,
-                        isOwned = false,
-                    )
-                }
-                ordered.add(resolved)
-            }
-        }
-        baseById.forEach { (norm, pl) ->
-            if (norm !in pinnedIdSet && addedKeys.add(norm)) ordered.add(pl)
-        }
-        filterPlaylistsForSourceTab(selectedTab, ordered, serversState.personalOnlyMode)
-    }
-
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val playlistColumns = ((screenWidthDp - 32) / 160).coerceIn(2, 5)
-    val playlistRows = remember(combinedPlaylists, playlistColumns) { combinedPlaylists.chunked(playlistColumns) }
-
-    val activeServerKind = when (selectedTab) {
-        LibrarySourceTab.JELLYFIN -> AndroidServerKind.JELLYFIN
-        LibrarySourceTab.SUBSONIC -> AndroidServerKind.SUBSONIC
-        LibrarySourceTab.SMB -> AndroidServerKind.SMB
-        LibrarySourceTab.WEB_DAV -> AndroidServerKind.WEB_DAV
-        else -> null
-    }
-    LaunchedEffect(selectedTab, serversState.servers) {
-        if (activeServerKind != null) {
-            serversState.servers.filter { it.enabled && it.kind == activeServerKind }.forEach { srv ->
-                onLoadServerSource(srv.id)
-            }
+    val activeProviderKey = authState.activeProvider.toKey()
+    val libDerived = rememberThemedLibraryDerivedState(
+        selectedTab = selectedTab,
+        libraryState = libraryState,
+        serversState = serversState,
+        homeShelves = homeShelves,
+        homeTracks = homeTracks,
+        latestDownloadCoverUrl = latestDownloadCoverUrl,
+        onLoadServerSource = onLoadServerSource,
+        activeProviderKey = activeProviderKey,
+    )
+    val visibleSavedAlbums = remember(libraryState.savedAlbums, serversState.personalOnlyMode, activeProviderKey) {
+        if (serversState.personalOnlyMode) {
+            emptyList()
+        } else {
+            libraryState.savedAlbums.filter { belongsToActiveProviderOrPersonal(it.id, activeProviderKey) }
         }
     }
+    val pinnedIdSet = libDerived.pinnedIdSet
+    val playlistColumns = libDerived.playlistColumns
+    val playlistRows = libDerived.playlistRows
+    val visibleTracks = libDerived.visibleTracks
+    val libraryArtists = libDerived.libraryArtists
 
     if (showCreatePersonalDialog) {
-        AlertDialog(
-            onDismissRequest = { showCreatePersonalDialog = false },
-            title = { Text(srcStrings.addPersonalPlaylist) },
-            text = {
-                OutlinedTextField(
-                    value = newPersonalPlaylistName,
-                    onValueChange = { newPersonalPlaylistName = it },
-                    placeholder = { Text(strings.playlistName) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val trimmed = newPersonalPlaylistName.trim()
-                        if (trimmed.isNotEmpty()) {
-                            onCreatePersonalPlaylist(trimmed)
-                            newPersonalPlaylistName = ""
-                            showCreatePersonalDialog = false
-                        }
-                    },
-                ) {
-                    Text(strings.create)
+        ThemedCreatePersonalPlaylistDialog(
+            title = srcStrings.addPersonalPlaylist,
+            value = newPersonalPlaylistName,
+            onValueChange = { newPersonalPlaylistName = it },
+            onConfirm = {
+                val trimmed = newPersonalPlaylistName.trim()
+                if (trimmed.isNotEmpty()) {
+                    onCreatePersonalPlaylist(trimmed)
+                    newPersonalPlaylistName = ""
+                    showCreatePersonalDialog = false
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { showCreatePersonalDialog = false }) {
-                    Text(strings.cancel)
-                }
-            },
+            onDismiss = { showCreatePersonalDialog = false },
         )
-    }
-
-    val visibleTracks = remember(selectedTab, homeTracks, serversState.personalOnlyMode, serversState.localMusicLibrary.tracks) {
-        if (selectedTab == LibrarySourceTab.LOCAL) {
-            serversState.localMusicLibrary.tracks.map { it.toAndroidTrack() }
-        } else {
-            filterTracksForSourceTab(selectedTab, homeTracks, serversState.personalOnlyMode)
-        }
-    }
-
-    val libraryArtists = remember(libraryState.recentArtistCards, libraryState.lastPlayedTracks, homeShelves, serversState.personalOnlyMode, strings) {
-        val merged = linkedMapOf<String, AndroidHomeCard>()
-        if (!serversState.personalOnlyMode) {
-            libraryState.recentArtistCards.forEach { c ->
-                val k = c.title.trim().lowercase()
-                if (k.isNotBlank()) merged.putIfAbsent(k, c)
-            }
-        }
-        libraryState.lastPlayedTracks.take(12).forEach { track ->
-            val artist = track.artist.substringBefore(",").substringBefore("&").trim()
-            val key = artist.lowercase()
-            if (key.isNotBlank() && !merged.containsKey(key)) {
-                merged[key] = AndroidHomeCard(
-                    kind = AndroidHomeCardKind.ARTIST,
-                    id = "",
-                    title = artist,
-                    subtitle = strings.recentlyPlayedFallback,
-                    thumbnailUrl = track.thumbnailUrl,
-                    track = null,
-                )
-            }
-        }
-        merged.values.take(12)
     }
 
     TrackScrollActivity(listState)
@@ -324,7 +227,7 @@ internal fun Material3LibraryScreen(
                         val selected = tab == selectedTab
                         val label = when (tab) {
                             LibrarySourceTab.ALL -> srcStrings.tabAll
-                            LibrarySourceTab.YOUTUBE -> srcStrings.tabYouTube
+                            LibrarySourceTab.YOUTUBE -> authState.activeProvider.displayName()
                             LibrarySourceTab.LOCAL -> srcStrings.tabLocal
                             LibrarySourceTab.JELLYFIN -> "Jellyfin"
                             LibrarySourceTab.SUBSONIC -> "Subsonic"
@@ -344,12 +247,6 @@ internal fun Material3LibraryScreen(
                         )
                     }
                 }
-            }
-        }
-
-        if (!authState.signedIn && !serversState.personalOnlyMode) {
-            item(key = "m3_lib_signin") {
-                SignInBanner(onSignIn = onSignIn, modifier = Modifier.padding(vertical = 6.dp))
             }
         }
 
@@ -398,18 +295,44 @@ internal fun Material3LibraryScreen(
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    M3TonalPillButton(
-                        icon = SonataIcons.ThumbDown,
-                        label = strings.dislikedSongs,
-                        onClick = onOpenDislikedSongs,
-                        modifier = Modifier.weight(1f),
-                    )
                     if (hasServers) {
                         M3TonalPillButton(
                             icon = SonataIcons.Settings,
                             label = strings.servers.serversTab,
                             onClick = { onOpenServers(null) },
                             modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (visibleSavedAlbums.isNotEmpty() && (selectedTab == LibrarySourceTab.ALL || selectedTab == LibrarySourceTab.YOUTUBE)) {
+            item(key = "m3_lib_albums_hdr") {
+                SonataSectionDivider(modifier = Modifier.padding(vertical = 2.dp))
+                M3SectionHeader(title = strings.albums)
+            }
+            item(key = "m3_lib_albums_row") {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(visibleSavedAlbums, key = { "m3alb_${it.id}" }) { album ->
+                        M3GalleryCard(
+                            title = album.title,
+                            subtitle = album.subtitle,
+                            artworkUrl = album.thumbnailUrl,
+                            onClick = {
+                                onOpenPlaylist(
+                                    AndroidPlaylist(
+                                        id = album.id,
+                                        name = album.title,
+                                        thumbnailUrl = album.thumbnailUrl,
+                                        isOwned = false,
+                                    ),
+                                )
+                            },
+                            onLongClick = null,
                         )
                     }
                 }
@@ -547,12 +470,18 @@ private fun M3TonalPillButton(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val haptics = LocalHapticFeedback.current
     Row(
         modifier = modifier
+            .heightIn(min = 46.dp)
             .clip(CircleShape)
             .background(scheme.surfaceContainerHigh)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.35f), CircleShape)
+            .clickable {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
@@ -560,9 +489,9 @@ private fun M3TonalPillButton(
             imageVector = icon,
             contentDescription = label,
             tint = scheme.primary,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(18.dp),
         )
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(7.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
@@ -597,60 +526,26 @@ internal fun Material3SearchScreen(
 ) {
     val scheme = MaterialTheme.colorScheme
     val strings = LocalSonataStrings.current
-    val primarySegmentLabel = remember(serversState.personalOnlyMode, appLanguage) {
-        if (serversState.personalOnlyMode) sourcesStrings(appLanguage).tabLocal else "YouTube"
-    }
+    val haptics = LocalHapticFeedback.current
     val hasEnabledServers = remember(serversState.servers, searchState.serverSearchResult) {
         serversState.servers.any { it.enabled } || searchState.serverSearchResult != null
     }
     var selectedSegment by remember(hasEnabledServers, serversState.personalOnlyMode) { mutableIntStateOf(0) }
-    val segments = remember(strings, hasEnabledServers, primarySegmentLabel) {
-        if (hasEnabledServers) {
-            listOf(primarySegmentLabel, strings.servers.serversTab, strings.libraryHeading, strings.playlists)
-        } else {
-            listOf(primarySegmentLabel, strings.libraryHeading, strings.playlists)
-        }
-    }
-    val isExtensionSearchActive = !searchState.selectedExtensionProviderId.isNullOrBlank()
-    val activeKey = if (isExtensionSearchActive) {
-        "YOUTUBE"
-    } else if (hasEnabledServers) {
-        when (selectedSegment) {
-            0 -> "YOUTUBE"
-            1 -> "SERVERS"
-            2 -> "LIBRARY"
-            else -> "PLAYLISTS"
-        }
-    } else {
-        when (selectedSegment) {
-            0 -> "YOUTUBE"
-            1 -> "LIBRARY"
-            else -> "PLAYLISTS"
-        }
-    }
-
-    val recentTracks = remember(libraryState.lastPlayedTracks, homeState.tracks, serversState.personalOnlyMode) {
-        val pool = if (serversState.personalOnlyMode) {
-            libraryState.lastPlayedTracks.filter { isPersonalTrackId(it.id) }
-        } else {
-            libraryState.lastPlayedTracks + homeState.tracks
-        }
-        pool.filter { !it.thumbnailUrl.isNullOrBlank() }.distinctBy { it.id }.take(6)
-    }
-
-    val filteredLibTracks = remember(serversState.localMusicLibrary.tracks, libraryState.lastPlayedTracks, searchState.query) {
-        val pool = (serversState.localMusicLibrary.tracks.map { it.toAndroidTrack() } + libraryState.lastPlayedTracks).distinctBy { it.id }
-        if (searchState.query.isBlank()) pool
-        else pool.filter {
-            it.title.contains(searchState.query, ignoreCase = true) ||
-                it.artist.contains(searchState.query, ignoreCase = true) ||
-                it.album.contains(searchState.query, ignoreCase = true)
-        }
-    }
-    val filteredPlaylists = remember(libraryState.playlists, searchState.query) {
-        if (searchState.query.isBlank()) libraryState.playlists
-        else libraryState.playlists.filter { it.name.contains(searchState.query, ignoreCase = true) }
-    }
+    val searchDerived = rememberThemedSearchDerivedState(
+        selectedSegment = selectedSegment,
+        hasEnabledServers = hasEnabledServers,
+        searchState = searchState,
+        homeState = homeState,
+        libraryState = libraryState,
+        serversState = serversState,
+        appLanguage = appLanguage,
+    )
+    val segments = searchDerived.segments
+    val isExtensionSearchActive = searchDerived.isExtensionSearchActive
+    val activeKey = searchDerived.activeKey
+    val recentTracks = searchDerived.recentTracks
+    val filteredLibTracks = searchDerived.filteredLibTracks
+    val filteredPlaylists = searchDerived.filteredPlaylists
 
     TrackScrollActivity(listState)
 
@@ -696,13 +591,22 @@ internal fun Material3SearchScreen(
                                 onClick = { onSearchQuery(chip) },
                                 label = { Text(chip) },
                                 trailingIcon = {
-                                    Icon(
-                                        imageVector = SonataIcons.Close,
-                                        contentDescription = strings.remove,
+                                    Box(
                                         modifier = Modifier
-                                            .size(14.dp)
-                                            .clickable { onRemoveRecentSearch(chip) },
-                                    )
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onRemoveRecentSearch(chip)
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = SonataIcons.Close,
+                                            contentDescription = strings.remove,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
                                 },
                                 shape = RoundedCornerShape(12.dp),
                             )
@@ -746,9 +650,19 @@ internal fun Material3SearchScreen(
                         itemsIndexed(segments) { idx, label ->
                             FilterChip(
                                 selected = idx == selectedSegment,
-                                onClick = { selectedSegment = idx },
+                                onClick = {
+                                    if (idx != selectedSegment) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        selectedSegment = idx
+                                    }
+                                },
                                 label = { Text(label) },
                                 shape = RoundedCornerShape(12.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = scheme.surfaceContainer,
+                                    selectedContainerColor = scheme.secondaryContainer,
+                                    selectedLabelColor = scheme.onSecondaryContainer,
+                                ),
                             )
                         }
                     }
@@ -841,17 +755,26 @@ internal fun Material3SearchScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = PAGE_GUTTER, vertical = 4.dp)
+                                .heightIn(min = 52.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(scheme.surfaceContainer)
+                                .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.30f), RoundedCornerShape(16.dp))
                                 .clickable {
-                                    onOpenAlbumOrPlaylist(card.id, card.title, card.thumbnailUrl, card.subtitle, "Album")
+                                    onOpenAlbumOrPlaylist(card.id, card.title, card.thumbnailUrl, card.subtitle, strings.albumLabel)
                                 }
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(SonataIcons.MusicNote, contentDescription = null, tint = scheme.primary)
                             Spacer(Modifier.width(12.dp))
-                            Text(card.title, style = MaterialTheme.typography.titleMedium, color = scheme.onSurface, modifier = Modifier.weight(1f))
+                            Text(
+                                text = card.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = scheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
                             Icon(SonataIcons.ChevronRight, contentDescription = null, tint = scheme.onSurfaceVariant)
                         }
                     }
@@ -888,15 +811,24 @@ internal fun Material3SearchScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = PAGE_GUTTER, vertical = 4.dp)
+                                .heightIn(min = 52.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(scheme.surfaceContainer)
+                                .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.30f), RoundedCornerShape(16.dp))
                                 .clickable { onOpenPlaylist(pl) }
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(SonataIcons.TabLibrary, contentDescription = null, tint = scheme.primary)
                             Spacer(Modifier.width(12.dp))
-                            Text(pl.name, style = MaterialTheme.typography.titleMedium, color = scheme.onSurface, modifier = Modifier.weight(1f))
+                            Text(
+                                text = pl.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = scheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
                             Icon(SonataIcons.ChevronRight, contentDescription = null, tint = scheme.onSurfaceVariant)
                         }
                     }

@@ -20,7 +20,7 @@ use crate::cache::CacheDb;
 use crate::error::CoreError;
 use crate::paths::CorePaths;
 use crate::providers::ytmusic::YtMusicClient;
-use crate::providers::{ProviderSource, Track};
+use crate::providers::{ProviderSource, StreamQualityTier, Track};
 use anyhow::Result;
 use cache::cached_audio_stream_async;
 use reqwest::Client;
@@ -90,6 +90,7 @@ pub struct StreamResolver {
     extension_manager: Arc<std::sync::RwLock<Option<Arc<crate::extensions::ExtensionManager>>>>,
     paths: CorePaths,
     profile: Arc<std::sync::RwLock<ResolverProfile>>,
+    quality_tier: Arc<std::sync::RwLock<StreamQualityTier>>,
 }
 
 impl StreamResolver {
@@ -117,6 +118,7 @@ impl StreamResolver {
             extension_manager: Arc::new(std::sync::RwLock::new(None)),
             paths,
             profile: Arc::new(std::sync::RwLock::new(profile)),
+            quality_tier: Arc::new(std::sync::RwLock::new(StreamQualityTier::Lossless)),
         }
     }
 
@@ -140,6 +142,23 @@ impl StreamResolver {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         update(&mut guard);
+    }
+
+    /// Returns the active audio quality ceiling enforced across stream resolution.
+    pub fn quality_tier(&self) -> StreamQualityTier {
+        *self
+            .quality_tier
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Sets the active audio quality ceiling for subsequent stream resolutions.
+    pub fn set_quality_tier(&self, tier: StreamQualityTier) {
+        let mut guard = self
+            .quality_tier
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = tier;
     }
 
     /// Attaches a user-installed extension manager for `.sflx` stream resolution.
@@ -270,8 +289,8 @@ impl StreamResolver {
             .resolve_youtube_best_innertube(track, self.cookies.has_ytm_auth())
             .await
             .ok_or_else(|| anyhow::anyhow!("Failed to recover stream for \"{}\"", track.title))?;
-        self.put_cached(format!("yt:{}", track.id), stream.clone())
-            .await;
+        let key = format!("yt:{}:{}", self.quality_tier().as_key(), track.id);
+        self.put_cached(key, stream.clone()).await;
         Ok(stream)
     }
 
@@ -307,15 +326,20 @@ impl StreamResolver {
     #[tracing::instrument(level = "debug", skip(self, track), fields(track_id = %track.id, provider = ?track.source))]
     pub async fn resolve_fast(&self, track: &Track) -> Result<ResolvedStream> {
         let profile = self.profile();
-        if profile.cache_enabled() {
+        let tier = self.quality_tier();
+        if profile.cache_enabled()
+            && matches!(tier, StreamQualityTier::Lossless | StreamQualityTier::High)
+        {
             if let Some(local) = cached_audio_stream_async(&self.paths, &track.id).await {
-                tracing::debug!(
-                    "[sonata:resolver] cache-hit=local track_id={} source=local badge={}",
-                    track.id,
-                    local.badge
-                );
-                self.cache_average_bitrate(&track.id, &local.badge).await;
-                return Ok(local);
+                if tier == StreamQualityTier::Lossless || !is_lossless_badge(&local.badge) {
+                    tracing::debug!(
+                        "[sonata:resolver] cache-hit=local track_id={} source=local badge={}",
+                        track.id,
+                        local.badge
+                    );
+                    self.cache_average_bitrate(&track.id, &local.badge).await;
+                    return Ok(local);
+                }
             }
         }
         if track.is_extension() {
@@ -355,7 +379,7 @@ impl StreamResolver {
             return Ok(stream);
         }
 
-        let key = format!("yt:{}", track.id);
+        let key = format!("yt:{}:{}", tier.as_key(), track.id);
         if let Some(stream) = self.get_cached_fresh(&key).await {
             self.cache_average_bitrate(&track.id, &stream.badge).await;
             return Ok(stream);
@@ -379,6 +403,10 @@ impl StreamResolver {
         current: &ResolvedStream,
         allow_hifi: bool,
     ) -> Option<ResolvedStream> {
+        let tier = self.quality_tier();
+        if matches!(tier, StreamQualityTier::Medium | StreamQualityTier::Low) {
+            return None;
+        }
         let lower_cur = current.badge.to_ascii_lowercase();
         if track.is_extension()
             || lower_cur.starts_with("ext")
@@ -388,7 +416,7 @@ impl StreamResolver {
         {
             return None;
         }
-        if allow_hifi {
+        if allow_hifi && tier == StreamQualityTier::Lossless {
             if let Some(mgr) = self.extension_manager() {
                 if let Ok(Some(ext_stream)) = mgr.resolve_lossless_stream_for_track(track).await {
                     if ext_stream.url != current.url {
@@ -410,7 +438,10 @@ impl StreamResolver {
             return None;
         }
         if let Some(local) = cached_audio_stream_async(&self.paths, &track.id).await {
-            if local.url != current.url && should_upgrade_candidate(&current.badge, &local.badge) {
+            if (tier == StreamQualityTier::Lossless || !is_lossless_badge(&local.badge))
+                && local.url != current.url
+                && should_upgrade_candidate(&current.badge, &local.badge)
+            {
                 return Some(local);
             }
         }
@@ -531,6 +562,15 @@ impl StreamResolver {
         drop(guard);
         result
     }
+}
+
+fn is_lossless_badge(badge: &str) -> bool {
+    let lower = badge.to_ascii_lowercase();
+    lower.contains("flac")
+        || lower.contains("alac")
+        || lower.contains("lossless")
+        || lower.contains("hi-res")
+        || lower.contains("hi-fi")
 }
 
 #[cfg(test)]

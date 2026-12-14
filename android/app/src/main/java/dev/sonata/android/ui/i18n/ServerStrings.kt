@@ -161,7 +161,7 @@ val TurkishServerStrings = ServerStrings(
     editServer = "Sunucuyu Düzenle",
     deleteServer = "Sunucuyu Sil",
     deleteServerConfirmTitle = "Müzik Sunucusunu Kaldır",
-    deleteServerConfirmBody = { name -> "\"$name\" sunucusunu ve kayıtlı kimlik bilgilerini bu cihazdan kaldırılsın mı?" },
+    deleteServerConfirmBody = { name -> "\"$name\" sunucusu ve kayıtlı kimlik bilgileri bu cihazdan kaldırılsın mı?" },
     testConnection = "Bağlantıyı Test Et",
     testingConnection = "Test ediliyor...",
     connectionOk = { detail -> "Bağlandı: $detail" },
@@ -275,8 +275,28 @@ val RussianServerStrings = ServerStrings(
     emptyFolder = "Здесь нет аудиофайлов или вложенных папок",
     emptyServerSection = "В этом разделе ничего не найдено",
     serverSearchEmpty = "На подключённых серверах ничего не найдено",
-    serverTracksCount = { count -> "$count треков" },
-    serverAlbumsCount = { count -> "$count альбомов" },
+    serverTracksCount = { count ->
+        val mod100 = kotlin.math.abs(count) % 100
+        val mod10 = kotlin.math.abs(count) % 10
+        val word = when {
+            mod100 in 11..14 -> "треков"
+            mod10 == 1 -> "трек"
+            mod10 in 2..4 -> "трека"
+            else -> "треков"
+        }
+        "$count $word"
+    },
+    serverAlbumsCount = { count ->
+        val mod100 = kotlin.math.abs(count) % 100
+        val mod10 = kotlin.math.abs(count) % 10
+        val word = when {
+            mod100 in 11..14 -> "альбомов"
+            mod10 == 1 -> "альбом"
+            mod10 in 2..4 -> "альбома"
+            else -> "альбомов"
+        }
+        "$count $word"
+    },
     serverStatusConnected = "Активен",
     serverStatusDisabled = "Отключён",
     footerServers = "Пароли, API-ключи и токены серверов хранятся локально на устройстве и исключены из резервных копий настроек.",

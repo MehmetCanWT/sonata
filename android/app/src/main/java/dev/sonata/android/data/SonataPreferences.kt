@@ -168,7 +168,7 @@ enum class DownloadQualityTier(
         title = "Lossless FLAC (with extension support)",
         detail = "Lossless FLAC via enabled stream extensions, with fallback to highest built-in quality",
         approxMbPerSong = "~25–45 MB / song",
-        maxBitrateKbps = 1411,
+        maxBitrateKbps = 9216,
     ),
     HIGHEST(
         title = "Highest (320 kbps / Extreme)",
@@ -258,7 +258,7 @@ data class SonataSettingsState(
     val animatedArtworkCellular: Boolean = true,
     val artworkTintedPages: Boolean = true,
     val fullScreenCoverArt: Boolean = true,
-    val fullScreenDetailCover: Boolean = false,
+    val fullScreenDetailCover: Boolean = true,
     val showTotalDuration: Boolean = false,
     val hideLyricsPreview: Boolean = false,
     val playerBackdropMode: PlayerBackdropMode = PlayerBackdropMode.ARTWORK_MESH,
@@ -302,12 +302,14 @@ data class SonataSettingsState(
     val lyricsOffsetMs: Long = 0L,
     val prioritizeWordSync: Boolean = true,
     val lyricFontId: String = SonataPreferences.DEFAULT_LYRIC_FONT_ID,
+    val lyricsProviderOrder: List<String> = SonataPreferences.DEFAULT_LYRICS_PROVIDER_ORDER,
 
     // Downloads
     val downloadQuality: DownloadQualityTier = DownloadQualityTier.HIGH,
     val downloadIncludeJioSaavn: Boolean = true,
     val downloadIncludeExtensions: Boolean = true,
     val autoDownloadPlayedFlac: Boolean = false,
+    val autoUpgradeDownloadsToFlac: Boolean = false,
     val downloadStorageLocation: DownloadStorageLocation = DownloadStorageLocation.INTERNAL,
     val wifiOnlyDownloads: Boolean = true,
     val exportDownloads: Boolean = false,
@@ -319,6 +321,10 @@ data class SonataSettingsState(
     val smartSyncLikedSongs: Boolean = true,
     val smartSyncWifiOnly: Boolean = true,
     val smartSyncStorageLimitGb: Int = DEFAULT_STORAGE_LIMIT_GB,
+    val smartSyncIntervalHours: Int = DEFAULT_SMART_SYNC_INTERVAL_HOURS,
+
+    // Data & Privacy
+    val anonymousUsageStatsEnabled: Boolean = true,
 
     // Miscellaneous
     val hideStatusBarInPlayer: Boolean = false,
@@ -638,29 +644,6 @@ class SonataPreferences(
     }
 
     /**
-     * Marks first-launch onboarding as completed or pending (for Settings replay).
-     */
-    fun setOnboardingCompleted(completed: Boolean) {
-        update { it.copy(onboardingCompleted = completed) }
-    }
-
-    /**
-     * Updates the user's display name shown in Listen Together and device labels.
-     */
-    fun setUserDisplayName(name: String) {
-        val normalized = normalizeUserDisplayName(name)
-        update { it.copy(userDisplayName = normalized) }
-    }
-
-    /**
-     * Updates the active lyric font identifier (`"system"`, `"sonata_sans"`, or installed font ID).
-     */
-    fun setLyricFontId(fontId: String) {
-        val normalized = normalizeLyricFontId(fontId)
-        update { it.copy(lyricFontId = normalized) }
-    }
-
-    /**
      * Enables or disables Last.fm scrobbling.
      */
     fun setLastFmEnabled(enabled: Boolean) {
@@ -835,6 +818,9 @@ class SonataPreferences(
                 lyricsOffsetMs = prefs.getLong(KEY_LYRICS_OFFSET_MS, defaults.lyricsOffsetMs),
                 prioritizeWordSync = prefs.getBoolean(KEY_PRIORITIZE_WORD_SYNC, defaults.prioritizeWordSync),
                 lyricFontId = prefs.getString(KEY_LYRIC_FONT_ID, null) ?: defaults.lyricFontId,
+                lyricsProviderOrder = parseLyricsProviderOrder(
+                    prefs.getString(KEY_LYRICS_PROVIDER_ORDER, null),
+                ),
 
                 downloadQuality = parseEnum(prefs.getString(KEY_DOWNLOAD_QUALITY, null), defaults.downloadQuality),
                 downloadIncludeJioSaavn = prefs.getBoolean(
@@ -848,6 +834,10 @@ class SonataPreferences(
                 autoDownloadPlayedFlac = prefs.getBoolean(
                     KEY_AUTO_DOWNLOAD_PLAYED_FLAC,
                     defaults.autoDownloadPlayedFlac,
+                ),
+                autoUpgradeDownloadsToFlac = prefs.getBoolean(
+                    KEY_AUTO_UPGRADE_DOWNLOADS_TO_FLAC,
+                    defaults.autoUpgradeDownloadsToFlac,
                 ),
                 downloadStorageLocation = parseEnum(
                     prefs.getString(KEY_DOWNLOAD_STORAGE_LOCATION, null),
@@ -888,6 +878,13 @@ class SonataPreferences(
                     KEY_SMART_SYNC_STORAGE_LIMIT_GB,
                     defaults.smartSyncStorageLimitGb,
                 ).coerceIn(MIN_STORAGE_LIMIT_GB, MAX_STORAGE_LIMIT_GB),
+                smartSyncIntervalHours = sanitizeSmartSyncIntervalHours(
+                    prefs.getInt(KEY_SMART_SYNC_INTERVAL_HOURS, defaults.smartSyncIntervalHours),
+                ),
+                anonymousUsageStatsEnabled = prefs.getBoolean(
+                    KEY_ANONYMOUS_USAGE_STATS_ENABLED,
+                    defaults.anonymousUsageStatsEnabled,
+                ),
 
                 hideStatusBarInPlayer = prefs.getBoolean(
                     KEY_HIDE_STATUS_BAR_IN_PLAYER,
@@ -1001,10 +998,15 @@ class SonataPreferences(
             .putLong(KEY_LYRICS_OFFSET_MS, state.lyricsOffsetMs)
             .putBoolean(KEY_PRIORITIZE_WORD_SYNC, state.prioritizeWordSync)
             .putString(KEY_LYRIC_FONT_ID, state.lyricFontId)
+            .putString(
+                KEY_LYRICS_PROVIDER_ORDER,
+                encodeLyricsProviderOrder(state.lyricsProviderOrder),
+            )
             .putString(KEY_DOWNLOAD_QUALITY, state.downloadQuality.name)
             .putBoolean(KEY_DOWNLOAD_INCLUDE_JIOSAAVN, state.downloadIncludeJioSaavn)
             .putBoolean(KEY_DOWNLOAD_INCLUDE_EXTENSIONS, state.downloadIncludeExtensions)
             .putBoolean(KEY_AUTO_DOWNLOAD_PLAYED_FLAC, state.autoDownloadPlayedFlac)
+            .putBoolean(KEY_AUTO_UPGRADE_DOWNLOADS_TO_FLAC, state.autoUpgradeDownloadsToFlac)
             .putString(KEY_DOWNLOAD_STORAGE_LOCATION, state.downloadStorageLocation.name)
             .putBoolean(KEY_WIFI_ONLY_DOWNLOADS, state.wifiOnlyDownloads)
             .putBoolean(KEY_EXPORT_DOWNLOADS, state.exportDownloads)
@@ -1019,6 +1021,11 @@ class SonataPreferences(
                 KEY_SMART_SYNC_STORAGE_LIMIT_GB,
                 state.smartSyncStorageLimitGb.coerceIn(MIN_STORAGE_LIMIT_GB, MAX_STORAGE_LIMIT_GB),
             )
+            .putInt(
+                KEY_SMART_SYNC_INTERVAL_HOURS,
+                sanitizeSmartSyncIntervalHours(state.smartSyncIntervalHours),
+            )
+            .putBoolean(KEY_ANONYMOUS_USAGE_STATS_ENABLED, state.anonymousUsageStatsEnabled)
             .putBoolean(KEY_HIDE_STATUS_BAR_IN_PLAYER, state.hideStatusBarInPlayer)
             .putBoolean(KEY_HIDE_SONG_STATUS, state.hideSongStatus)
             .putBoolean(KEY_STOP_MUSIC_ON_CLOSE, state.stopMusicOnClose)
@@ -1236,6 +1243,9 @@ class SonataPreferences(
                         ),
                         lyricFontId = settingsObj.optString(KEY_LYRIC_FONT_ID, defaults.lyricFontId)
                             .ifBlank { defaults.lyricFontId },
+                        lyricsProviderOrder = parseLyricsProviderOrderJsonArray(
+                            settingsObj.optJSONArray(KEY_LYRICS_PROVIDER_ORDER),
+                        ),
 
                         downloadQuality = parseEnum(
                             settingsObj.optString(KEY_DOWNLOAD_QUALITY),
@@ -1252,6 +1262,10 @@ class SonataPreferences(
                         autoDownloadPlayedFlac = settingsObj.optBoolean(
                             KEY_AUTO_DOWNLOAD_PLAYED_FLAC,
                             defaults.autoDownloadPlayedFlac,
+                        ),
+                        autoUpgradeDownloadsToFlac = settingsObj.optBoolean(
+                            KEY_AUTO_UPGRADE_DOWNLOADS_TO_FLAC,
+                            defaults.autoUpgradeDownloadsToFlac,
                         ),
                         downloadStorageLocation = parseEnum(
                             settingsObj.optString(KEY_DOWNLOAD_STORAGE_LOCATION),
@@ -1298,6 +1312,16 @@ class SonataPreferences(
                             KEY_SMART_SYNC_STORAGE_LIMIT_GB,
                             defaults.smartSyncStorageLimitGb,
                         ).coerceIn(MIN_STORAGE_LIMIT_GB, MAX_STORAGE_LIMIT_GB),
+                        smartSyncIntervalHours = sanitizeSmartSyncIntervalHours(
+                            settingsObj.optInt(
+                                KEY_SMART_SYNC_INTERVAL_HOURS,
+                                defaults.smartSyncIntervalHours,
+                            ),
+                        ),
+                        anonymousUsageStatsEnabled = settingsObj.optBoolean(
+                            KEY_ANONYMOUS_USAGE_STATS_ENABLED,
+                            defaults.anonymousUsageStatsEnabled,
+                        ),
 
                         hideStatusBarInPlayer = settingsObj.optBoolean(
                             KEY_HIDE_STATUS_BAR_IN_PLAYER,
@@ -1794,6 +1818,53 @@ class SonataPreferences(
         private const val MAX_LOCAL_MIN_DURATION_SEC = 600
         internal const val DEFAULT_CONNECT_DEVICE_NAME = "Sonata Android"
         internal const val DEFAULT_LYRIC_FONT_ID = "system"
+        internal val DEFAULT_LYRICS_PROVIDER_ORDER: List<String> = listOf(
+            "netease",
+            "lrclib",
+            "lrcred",
+            "unison",
+            "lrccx",
+            "ttml",
+            "lyricsplus",
+            "betterlyrics",
+            "kugou",
+            "qqmusic",
+            "megalobiz",
+            "genius",
+            "lyricsovh",
+            "extension",
+            "server",
+            "ytmusic",
+        )
+
+        internal fun sanitizeLyricsProviderOrder(order: List<String>?): List<String> {
+            val out = LinkedHashSet<String>()
+            order.orEmpty().forEach { raw ->
+                val clean = raw.trim().lowercase(Locale.ROOT)
+                if (clean.isNotEmpty() && clean.length <= 32) {
+                    out.add(clean)
+                }
+            }
+            DEFAULT_LYRICS_PROVIDER_ORDER.forEach { out.add(it) }
+            return out.toList()
+        }
+
+        internal fun encodeLyricsProviderOrder(order: List<String>): String =
+            JSONArray().apply { sanitizeLyricsProviderOrder(order).forEach { put(it) } }.toString()
+
+        internal fun parseLyricsProviderOrder(raw: String?): List<String> {
+            if (raw.isNullOrBlank()) return DEFAULT_LYRICS_PROVIDER_ORDER
+            val parsed = runCatching {
+                val arr = JSONArray(raw)
+                List(arr.length()) { idx -> arr.optString(idx, "") }
+            }.getOrNull()
+            return sanitizeLyricsProviderOrder(parsed)
+        }
+
+        internal fun parseLyricsProviderOrderJsonArray(arr: JSONArray?): List<String> {
+            if (arr == null) return DEFAULT_LYRICS_PROVIDER_ORDER
+            return sanitizeLyricsProviderOrder(List(arr.length()) { idx -> arr.optString(idx, "") })
+        }
         internal const val MAX_USER_DISPLAY_NAME_LENGTH = 48
         private const val MAX_LYRIC_FONT_ID_LENGTH = 64
 
@@ -1864,11 +1935,13 @@ class SonataPreferences(
         private const val KEY_LYRICS_OFFSET_MS = "lyrics_offset_ms"
         private const val KEY_PRIORITIZE_WORD_SYNC = "prioritize_word_sync"
         private const val KEY_LYRIC_FONT_ID = "lyric_font_id"
+        private const val KEY_LYRICS_PROVIDER_ORDER = "lyrics_provider_order"
 
         private const val KEY_DOWNLOAD_QUALITY = "download_quality"
         private const val KEY_DOWNLOAD_INCLUDE_JIOSAAVN = "download_include_jiosaavn"
         private const val KEY_DOWNLOAD_INCLUDE_EXTENSIONS = "download_include_extensions"
         private const val KEY_AUTO_DOWNLOAD_PLAYED_FLAC = "auto_download_played_flac"
+        private const val KEY_AUTO_UPGRADE_DOWNLOADS_TO_FLAC = "auto_upgrade_downloads_to_flac"
         private const val KEY_DOWNLOAD_STORAGE_LOCATION = "download_storage_location"
         private const val KEY_WIFI_ONLY_DOWNLOADS = "wifi_only_downloads"
         private const val KEY_EXPORT_DOWNLOADS = "export_downloads"
@@ -1880,6 +1953,8 @@ class SonataPreferences(
         private const val KEY_SMART_SYNC_LIKED_SONGS = "smart_sync_liked_songs"
         private const val KEY_SMART_SYNC_WIFI_ONLY = "smart_sync_wifi_only"
         private const val KEY_SMART_SYNC_STORAGE_LIMIT_GB = "smart_sync_storage_limit_gb"
+        private const val KEY_SMART_SYNC_INTERVAL_HOURS = "smart_sync_interval_hours"
+        private const val KEY_ANONYMOUS_USAGE_STATS_ENABLED = "anonymous_usage_stats_enabled"
 
         private const val KEY_HIDE_STATUS_BAR_IN_PLAYER = "hide_status_bar_in_player"
         private const val KEY_HIDE_SONG_STATUS = "hide_song_status"
@@ -1972,11 +2047,16 @@ class SonataPreferences(
                 put(KEY_LYRICS_OFFSET_MS, current.lyricsOffsetMs)
                 put(KEY_PRIORITIZE_WORD_SYNC, current.prioritizeWordSync)
                 put(KEY_LYRIC_FONT_ID, current.lyricFontId)
+                put(
+                    KEY_LYRICS_PROVIDER_ORDER,
+                    JSONArray().apply { sanitizeLyricsProviderOrder(current.lyricsProviderOrder).forEach { put(it) } },
+                )
 
                 put(KEY_DOWNLOAD_QUALITY, current.downloadQuality.name)
                 put(KEY_DOWNLOAD_INCLUDE_JIOSAAVN, current.downloadIncludeJioSaavn)
                 put(KEY_DOWNLOAD_INCLUDE_EXTENSIONS, current.downloadIncludeExtensions)
                 put(KEY_AUTO_DOWNLOAD_PLAYED_FLAC, current.autoDownloadPlayedFlac)
+                put(KEY_AUTO_UPGRADE_DOWNLOADS_TO_FLAC, current.autoUpgradeDownloadsToFlac)
                 put(KEY_DOWNLOAD_STORAGE_LOCATION, current.downloadStorageLocation.name)
                 put(KEY_WIFI_ONLY_DOWNLOADS, current.wifiOnlyDownloads)
                 put(KEY_EXPORT_DOWNLOADS, current.exportDownloads)
@@ -1991,6 +2071,11 @@ class SonataPreferences(
                     KEY_SMART_SYNC_STORAGE_LIMIT_GB,
                     current.smartSyncStorageLimitGb.coerceIn(MIN_STORAGE_LIMIT_GB, MAX_STORAGE_LIMIT_GB),
                 )
+                put(
+                    KEY_SMART_SYNC_INTERVAL_HOURS,
+                    sanitizeSmartSyncIntervalHours(current.smartSyncIntervalHours),
+                )
+                put(KEY_ANONYMOUS_USAGE_STATS_ENABLED, current.anonymousUsageStatsEnabled)
 
                 put(KEY_HIDE_STATUS_BAR_IN_PLAYER, current.hideStatusBarInPlayer)
                 put(KEY_HIDE_SONG_STATUS, current.hideSongStatus)

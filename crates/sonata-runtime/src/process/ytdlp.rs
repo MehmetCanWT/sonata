@@ -805,10 +805,10 @@ impl LinuxStreamResolver {
             format!("https://music.youtube.com/watch?v={id}")
         } else {
             match track.source {
-                ProviderSource::YouTubeMusic => {
+                ProviderSource::YouTubeMusic if track.is_ytm_native() => {
                     format!("https://music.youtube.com/watch?v={}", track.id)
                 }
-                ProviderSource::Spotify => {
+                _ => {
                     let query = format!("{} {}", track.artist, clean_search_title(&track.title));
                     if let Ok(results) = self.core.ytm_client().search_songs(&query).await {
                         if let Some(best) = pick_best_ytm_match(track, &results) {
@@ -845,7 +845,7 @@ impl LinuxStreamResolver {
         let format_selector = match (track.source, prefer_fast_start) {
             (ProviderSource::YouTubeMusic, true) => "140/251/141/774",
             (ProviderSource::YouTubeMusic, false) => "774/141/251/140",
-            (ProviderSource::Spotify, _) => {
+            (_, _) => {
                 "bestaudio[acodec=flac]/bestaudio[acodec=opus]/bestaudio[acodec=aac]/bestaudio/best"
             }
         };
@@ -853,7 +853,7 @@ impl LinuxStreamResolver {
             ProviderSource::YouTubeMusic => {
                 "%(acodec)s|%(abr)s|%(audio_ext)s|%(format_id)s|%(url)s|%(http_headers)j"
             }
-            ProviderSource::Spotify => "%(acodec)s|%(abr)s|%(audio_ext)s|%(format_id)s|%(url)s",
+            _ => "%(acodec)s|%(abr)s|%(audio_ext)s|%(format_id)s|%(url)s",
         };
         let mut cookie_guard = None;
         let cookie_path = if use_cookies {

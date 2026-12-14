@@ -13,8 +13,11 @@ android {
     compileSdk = 35
     ndkVersion = "27.2.12479018"
 
-    val appVersionName = (project.findProperty("sonataVersion") as String?)?.trim().takeIf { !it.isNullOrEmpty() } ?: "1.1.7"
-    val appVersionCode = (project.findProperty("sonataVersionCode") as String?)?.toIntOrNull() ?: 10107
+    val appVersionName = (project.findProperty("sonataVersion") as String?)?.trim().takeIf { !it.isNullOrEmpty() } ?: "1.1.8"
+    val appVersionCode = (project.findProperty("sonataVersionCode") as String?)?.toIntOrNull() ?: 10108
+    val sonataStatsUrl = (project.findProperty("sonataStatsUrl") as String?)?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?: "https://sonata-stats.trwinner9.workers.dev/v1/heartbeat"
 
     defaultConfig {
         applicationId = "dev.sonata.android"
@@ -23,6 +26,7 @@ android {
         versionCode = appVersionCode
         versionName = appVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "SONATA_STATS_URL", "\"$sonataStatsUrl\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -36,10 +40,12 @@ android {
             isDefault = true
             applicationIdSuffix = ".foss"
             manifestPlaceholders["appLabel"] = "Sonata FOSS"
+            buildConfigField("String", "SONATA_FLAVOR", "\"foss\"")
         }
         create("gms") {
             dimension = "distribution"
             manifestPlaceholders["appLabel"] = "Sonata"
+            buildConfigField("String", "SONATA_FLAVOR", "\"gms\"")
         }
     }
 
@@ -117,6 +123,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -210,6 +217,7 @@ dependencies {
 
     implementation("androidx.media3:media3-exoplayer:1.6.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.6.1")
+    implementation("androidx.media3:media3-exoplayer-dash:1.6.1")
     implementation("androidx.media3:media3-database:1.6.1")
     implementation("androidx.media3:media3-session:1.6.1")
 

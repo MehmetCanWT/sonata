@@ -180,20 +180,6 @@ fun SourcesHubContent(
                 secondaryText = secondaryText,
                 onCheckedChange = onToggleJioSaavn,
             )
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = dividerColor,
-                modifier = Modifier.padding(start = 16.dp),
-            )
-            SourcesSwitchRow(
-                title = src.attributePersonalToYtmTitle,
-                subtitle = src.attributePersonalToYtmDescription,
-                checked = settings.attributePersonalToYtm,
-                enabled = !settings.personalOnlyMode && signedIn,
-                primaryText = primaryText,
-                secondaryText = secondaryText,
-                onCheckedChange = onToggleAttributePersonalToYtm,
-            )
         }
         Spacer(Modifier.height(14.dp))
     }

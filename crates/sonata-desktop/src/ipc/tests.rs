@@ -17,87 +17,13 @@ use super::system::{
 use super::*;
 use crate::backend::{NavTarget, SnapshotRevisions};
 use sonata_core::lyrics::{LyricLine, LyricVoice, LyricsState};
-use sonata_core::providers::local::LocalScanResult;
 use sonata_core::providers::servers::{ServerKind, ServerProfile};
-use sonata_core::providers::ytmusic::RichSearchResult;
 use sonata_core::providers::ProviderSource;
-use sonata_core::stats::{StatsSummary, StatsWindow};
-use sonata_runtime::config::{AppConfig, CustomEqPreset, NormalizationMode};
-use sonata_runtime::discord::DiscordRpcStatus;
+use sonata_runtime::config::{CustomEqPreset, NormalizationMode};
 use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry};
-use std::collections::{HashMap, HashSet};
 
 fn sample_desktop_snapshot() -> DesktopSnapshot {
     DesktopSnapshot {
-        snapshot_revision: 0,
-        revisions: SnapshotRevisions::default(),
-        config: AppConfig::default(),
-        active_nav: NavTarget::Home,
-        status_line: String::new(),
-        available_browsers: Vec::new(),
-        signed_in_browser: None,
-        user_profile: None,
-        user_avatar_path: None,
-        signing_in: false,
-        sign_in_error: None,
-        ytm_playlists: Vec::new(),
-        library_albums: Vec::new(),
-        library_artists: Vec::new(),
-        library_extras_loading: false,
-        home_chips: Vec::new(),
-        active_home_chip: None,
-        home_shelves: Vec::new(),
-        home_loading: false,
-        home_error: None,
-        explore_shelves: Vec::new(),
-        mood_tiles: Vec::new(),
-        explore_loading: false,
-        mood_page_title: String::new(),
-        mood_page_shelves: Vec::new(),
-        mood_page_loading: false,
-        shelf_detail: None,
-        radio_shelves: Vec::new(),
-        radio_loading: false,
-        history_tracks: Vec::new(),
-        history_loading: false,
-        last_played_tracks: Vec::new(),
-        recent_searches: Vec::new(),
-        search_suggestions: Vec::new(),
-        search_query: String::new(),
-        search_results: Vec::new(),
-        search_rich: RichSearchResult::default(),
-        search_loading: false,
-        playlist_id: None,
-        playlist_heading: String::new(),
-        playlist_subtitle: String::new(),
-        playlist_cover_url: None,
-        playlist_editable: false,
-        playlist_tracks: Vec::new(),
-        playlist_loading: false,
-        album_detail: None,
-        album_loading: false,
-        album_error: None,
-        artist_page: None,
-        artist_banner_url: None,
-        artist_loading: false,
-        artist_error: None,
-        liked_track_ids: HashSet::new(),
-        queue: Vec::new(),
-        current_index: None,
-        paused: true,
-        muted: false,
-        position_secs: 0.0,
-        duration_secs: 0.0,
-        volume: 80,
-        shuffle: false,
-        repeat: RepeatMode::Off,
-        autoplay: true,
-        stream_badge: String::new(),
-        upgrading_quality: false,
-        loading_track: false,
-        playback_speed: 1.0,
-        skip_silence: false,
-        bit_transparent_dsp: true,
         audio_devices: vec![AudioOutputDevice {
             name: "auto".to_string(),
             description: "Auto".to_string(),
@@ -109,60 +35,24 @@ fn sample_desktop_snapshot() -> DesktopSnapshot {
             exclusive_supported: true,
             ..AudioPipelineTelemetry::default()
         },
-        sleep_timer_remaining_secs: None,
-        video_mode: false,
-        video_loading: false,
-        music_video_candidate: None,
-        available_video_qualities: Vec::new(),
-        lyrics: LyricsState::Idle,
-        lyrics_offset_ms: 0,
-        translated_lyrics: None,
-        romanized_lyrics: None,
-        art_path: None,
-        motion_cover_path: None,
-        ambient_rgb: (0, 0, 0),
-        spotify_notice: None,
-        update_info: None,
-        checking_updates: false,
-        downloaded_tracks: Vec::new(),
-        downloaded_collections: Vec::new(),
-        synced_collection_ids: HashSet::new(),
-        downloaded_track_ids: HashSet::new(),
-        downloading_track_ids: HashSet::new(),
-        downloads_total_bytes: 0,
-        discord_status: DiscordRpcStatus::Disconnected,
-        server_profiles: Vec::new(),
-        server_statuses: HashMap::new(),
-        server_health: HashMap::new(),
-        server_speed_tests: HashMap::new(),
-        server_speed_testing: HashSet::new(),
-        active_server_id: None,
-        server_libraries: Vec::new(),
-        server_artists: Vec::new(),
-        server_albums: Vec::new(),
-        server_playlists: Vec::new(),
-        server_tracks: Vec::new(),
-        server_current_folder: None,
-        server_loading: false,
-        server_test_result: None,
-        local_scan: LocalScanResult::default(),
-        local_scanning: false,
-        personal_playlists: Vec::new(),
-        scrobble_status: Default::default(),
-        stats_window: StatsWindow::Week,
-        stats_summary: StatsSummary::default(),
-        stats_loading: false,
-        connect_running: false,
-        connect_http_port: None,
-        connect_pin: None,
-        connect_paired_devices: Vec::new(),
-        connect_pending_pair: None,
-        connect_error: None,
-        automix_models_ready: false,
-        automix_models_downloading: false,
-        automix_models_total_bytes: 0,
-        automix_models_error: None,
-        mixing_state: None,
+        ..DesktopSnapshot::test_sample()
+    }
+}
+
+fn sample_ipc_track(id: impl Into<String>, title: &str) -> Track {
+    Track {
+        id: id.into(),
+        title: title.to_string(),
+        artist: "Test Artist".to_string(),
+        album: String::new(),
+        album_id: None,
+        duration_secs: None,
+        thumbnail_url: None,
+        liked: false,
+        set_video_id: None,
+        audio_badge: None,
+        is_explicit: false,
+        source: ProviderSource::YouTubeMusic,
     }
 }
 
@@ -821,18 +711,9 @@ fn playlist_import_dedup_export_dtos_deserialize_and_format_command_works() {
     ));
 
     let track = Track {
-        id: "test-track-1".to_string(),
-        title: "Test Song".to_string(),
-        artist: "Test Artist".to_string(),
         album: "Test Album".to_string(),
-        album_id: None,
         duration_secs: Some(210),
-        thumbnail_url: None,
-        liked: false,
-        set_video_id: None,
-        audio_badge: None,
-        is_explicit: false,
-        source: ProviderSource::YouTubeMusic,
+        ..sample_ipc_track("test-track-1", "Test Song")
     };
 
     let m3u8 = format_playlist_export(
@@ -903,22 +784,15 @@ fn automix_dtos_serialize_defaults_and_track_fingerprint() {
 #[test]
 fn sanitize_ui_track_strips_unproxied_self_hosted_urls_and_keeps_local_or_public() {
     let mut raw_self_hosted = Track {
-        id: sonata_core::providers::servers::encode_server_item_id(
-            ServerKind::Jellyfin,
-            "jf-1",
-            "99",
-        ),
-        title: "Track 99".to_string(),
-        artist: "Test Artist".to_string(),
-        album: String::new(),
-        album_id: None,
-        duration_secs: None,
         thumbnail_url: Some("https://jf.example/Items/99/Images/Primary".to_string()),
-        source: ProviderSource::YouTubeMusic,
-        audio_badge: None,
-        set_video_id: None,
-        liked: false,
-        is_explicit: false,
+        ..sample_ipc_track(
+            sonata_core::providers::servers::encode_server_item_id(
+                ServerKind::Jellyfin,
+                "jf-1",
+                "99",
+            ),
+            "Track 99",
+        )
     };
     assert!(sanitize_ui_track(&raw_self_hosted).thumbnail_url.is_none());
 
@@ -929,18 +803,8 @@ fn sanitize_ui_track_strips_unproxied_self_hosted_urls_and_keeps_local_or_public
     );
 
     let ytm_track = Track {
-        id: "test-track-1".to_string(),
-        title: "YTM".to_string(),
-        artist: "Test Artist".to_string(),
-        album: String::new(),
-        album_id: None,
-        duration_secs: None,
         thumbnail_url: Some("https://lh3.googleusercontent.com/cover".to_string()),
-        source: ProviderSource::YouTubeMusic,
-        audio_badge: None,
-        set_video_id: None,
-        liked: false,
-        is_explicit: false,
+        ..sample_ipc_track("test-track-1", "YTM")
     };
     assert_eq!(
         sanitize_ui_track(&ytm_track).thumbnail_url.as_deref(),

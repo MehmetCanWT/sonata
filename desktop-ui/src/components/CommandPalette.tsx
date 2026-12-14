@@ -48,7 +48,7 @@ import {
   NORMALIZATION_MODES,
   normalizeEqBands,
 } from "@/lib/audioPipeline";
-import { getStrings, type UiStrings } from "@/lib/i18n";
+import { getStrings, type UiStrings } from "@/i18n";
 import { readPlaylistImportFile } from "@/lib/ipc";
 import { cn } from "@/lib/utils";
 import { type ActiveModal, useSonataStore } from "@/store/useSonataStore";
@@ -61,7 +61,7 @@ import type {
   UiSnapshotDto,
 } from "@/types/sonata";
 
-export type CommandPaletteSectionId =
+type CommandPaletteSectionId =
   | "search"
   | "playlists"
   | "songs"
@@ -69,7 +69,7 @@ export type CommandPaletteSectionId =
   | "themeNav"
   | "playback";
 
-export type CommandPaletteIconKind =
+type CommandPaletteIconKind =
   | "search"
   | "playlist"
   | "song"
@@ -102,7 +102,7 @@ export type CommandPaletteIconKind =
   | "repeat"
   | "mute";
 
-export type CommandPaletteAction =
+type CommandPaletteAction =
   | { type: "search"; query: string }
   | { type: "dispatch"; cmd: BackendCmdDto }
   | { type: "navigate"; target: NavTargetDto }
@@ -113,7 +113,7 @@ export type CommandPaletteAction =
   | { type: "toggleMiniMode" }
   | { type: "importPlaylist" };
 
-export interface CommandPaletteItem {
+interface CommandPaletteItem {
   id: string;
   section: CommandPaletteSectionId;
   label: string;
@@ -743,7 +743,7 @@ export function buildCommandPaletteSections({
   return sections;
 }
 
-export function flattenCommandPaletteItems(
+function flattenCommandPaletteItems(
   sections: readonly CommandPaletteSection[],
 ): CommandPaletteItem[] {
   return sections.flatMap((sec) => sec.items);

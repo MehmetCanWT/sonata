@@ -235,7 +235,9 @@ fun AudioOutputSheet(
     }
 
     val pipelineSummaryText = if (audioPipelineInfo.sampleRateHz > 0) {
-        val bits = if (audioPipelineInfo.bitDepthBits > 0) audioPipelineInfo.bitDepthBits else 16
+        val bits = audioPipelineInfo.bitDepthBits.takeIf { it > 0 }
+            ?: dev.sonata.android.data.pcmEncodingToBitDepth(audioPipelineInfo.decoderOutputEncoding).takeIf { it > 0 }
+            ?: 16
         outStrings.pcmSummary(bits, audioPipelineInfo.sampleRateLabel)
     } else {
         strings.pipelineSourceIdle

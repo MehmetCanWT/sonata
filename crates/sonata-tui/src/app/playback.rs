@@ -7,28 +7,32 @@
 //! 3. **Terminal Graphics & Export**: renders Kitty inline images and writes deduplicated
 //!    `$XDG_RUNTIME_DIR/sonata/now_playing.json` state.
 
-use super::{
-    tui_track_source_tag, ActiveModal, App, AppEvent, ExportFingerprint, SelectedEqPreset,
-};
+use super::{ActiveModal, App, AppEvent, ExportFingerprint, SelectedEqPreset};
 use base64::Engine as _;
 use ratatui_image::picker::ProtocolType;
-use sonata_core::lyrics::{lrclib, romanize_lyrics_state, translate_lyrics_state, LyricsState};
+use sonata_core::lyrics::{lrclib, LyricsState};
 use sonata_core::player::RepeatMode;
 use sonata_core::providers::Track;
-use sonata_core::redaction::sensitive_text;
-use sonata_core::scrobble::{should_scrobble, ScrobbleTrack, ScrobbleTracker};
+use sonata_core::scrobble::{ScrobbleTrack, ScrobbleTracker};
 use sonata_runtime::config::{
     detect_eq_preset, resolve_builtin_eq_preset_bands, sanitize_audio_device,
     sanitize_crossfade_secs, sanitize_eq_bands, AppConfig, EqPreset, DEFAULT_AUDIO_DEVICE,
     EQ_BAND_COUNT, EQ_MAX_DB, EQ_MIN_DB, MAX_CROSSFADE_SECS,
 };
 use sonata_runtime::media;
-use sonata_runtime::player::{mpv::audio_backend_supports_exclusive, SessionCommand, SessionEvent};
+pub(crate) use sonata_runtime::player::merge_measured_audio_badge;
+use sonata_runtime::player::{
+    discord_config_from as shared_discord_config_from,
+    discord_track_info as shared_discord_track_info, mpv::audio_backend_supports_exclusive,
+    now_unix_secs, spawn_lyrics_transforms, spawn_record_finalized_listen,
+    spawn_scrobble_now_playing, spawn_scrobble_submit, ActiveListenSession, SessionCommand,
+    SessionEvent,
+};
 use std::io::Write;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-pub const PLAYBACK_SPEED_PRESETS: &[f64] = &[0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
-pub const SLEEP_TIMER_PRESET_SECS: &[Option<u64>] = &[
+pub(crate) const PLAYBACK_SPEED_PRESETS: &[f64] = &[0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+pub(crate) const SLEEP_TIMER_PRESET_SECS: &[Option<u64>] = &[
     None,
     Some(15 * 60),
     Some(30 * 60),
@@ -40,33 +44,8 @@ fn eq_curves_match(a: &[f32; EQ_BAND_COUNT], b: &[f32; EQ_BAND_COUNT]) -> bool {
     a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() < 0.05)
 }
 
-/// Preserves source context tags (e.g., `Cached`, `Offline`, `JioSaavn`, `Jellyfin`) when
-/// replacing an initial stream badge with live measured `mpv` codec/bitrate/bit-depth telemetry.
-pub fn merge_measured_audio_badge(existing_badge: &str, measured_badge: &str) -> String {
-    const SOURCE_TAGS: &[&str] = &[
-        "Cached", "Offline", "JioSaavn", "Jellyfin", "Subsonic", "WebDAV", "Video",
-    ];
-    let measured_trimmed = measured_badge.trim();
-    if measured_trimmed.is_empty() {
-        return existing_badge.to_string();
-    }
-    let mut parts: Vec<String> = vec![measured_trimmed.to_string()];
-    for token in existing_badge.split(" · ").map(str::trim) {
-        if SOURCE_TAGS
-            .iter()
-            .any(|tag| tag.eq_ignore_ascii_case(token))
-            && !parts
-                .iter()
-                .any(|p| p.to_ascii_lowercase().contains(&token.to_ascii_lowercase()))
-        {
-            parts.push(token.to_string());
-        }
-    }
-    parts.join(" · ")
-}
-
 /// Steps through the discrete playback speed presets (`0.75x..=2.0x`).
-pub fn step_speed_preset(current: f64, forward: bool) -> f64 {
+pub(crate) fn step_speed_preset(current: f64, forward: bool) -> f64 {
     let idx = PLAYBACK_SPEED_PRESETS
         .iter()
         .enumerate()
@@ -86,7 +65,7 @@ pub fn step_speed_preset(current: f64, forward: bool) -> f64 {
 }
 
 /// Cycles through `Off`, `15m`, `30m`, `45m`, and `60m` sleep timer presets.
-pub fn next_sleep_preset(current_remaining_secs: Option<u64>, forward: bool) -> Option<u64> {
+pub(crate) fn next_sleep_preset(current_remaining_secs: Option<u64>, forward: bool) -> Option<u64> {
     let idx = match current_remaining_secs {
         None | Some(0) => 0,
         Some(rem) => SLEEP_TIMER_PRESET_SECS
@@ -106,7 +85,7 @@ pub fn next_sleep_preset(current_remaining_secs: Option<u64>, forward: bool) -> 
 }
 
 /// Formats remaining sleep-timer seconds as `MM:SS` (or `H:MM:SS` if >= 1 hour).
-pub fn format_sleep_countdown(secs: u64) -> String {
+pub(crate) fn format_sleep_countdown(secs: u64) -> String {
     let hours = secs / 3600;
     let mins = (secs % 3600) / 60;
     let rem_secs = secs % 60;
@@ -135,13 +114,10 @@ async fn resolve_art_path_async(
 
 impl App {
     fn now_unix_secs() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0)
+        now_unix_secs()
     }
 
-    pub fn start_listen_tracking(&mut self, play_seq: u64, track: &Track) {
+    pub(crate) fn start_listen_tracking(&mut self, play_seq: u64, track: &Track) {
         let now_unix = Self::now_unix_secs();
         let scrobble_track = ScrobbleTrack::from_track(track);
         self.scrobble_tracker = Some(ScrobbleTracker::start(
@@ -149,162 +125,88 @@ impl App {
             scrobble_track.clone(),
             now_unix,
         ));
-        self.active_listen_session = Some(super::TuiListenSession {
+        self.active_listen_session = Some(ActiveListenSession::start(
             play_seq,
-            track: track.clone(),
-            started_at_unix: now_unix,
-            accumulated_secs: 0.0,
-            last_tick: Some(Instant::now()),
-            stats_recorded: false,
-        });
-        if self.scrobble_config.any_configured()
-            && !scrobble_track.title.trim().is_empty()
-            && !scrobble_track.artist.trim().is_empty()
-        {
-            let client = self.scrobble_client.clone();
-            let cfg = self.scrobble_config.clone();
-            let tx = self.tx.clone();
-            tokio::spawn(async move {
-                match client.update_now_playing(&cfg, &scrobble_track).await {
-                    Ok(()) => {
-                        let _ = tx.send(AppEvent::ScrobbleError(None));
-                    }
-                    Err(err) => {
-                        let safe = sensitive_text(&err.to_string());
-                        tracing::debug!(client = "tui", error = %safe, "scrobble now-playing failed");
-                        let _ = tx.send(AppEvent::ScrobbleError(Some(safe)));
-                    }
-                }
-            });
-        }
+            track.clone(),
+            now_unix,
+        ));
+        let tx = self.tx.clone();
+        spawn_scrobble_now_playing(
+            self.scrobble_client.clone(),
+            self.scrobble_config.clone(),
+            scrobble_track,
+            "tui",
+            move |err| {
+                let _ = tx.send(AppEvent::ScrobbleError(err));
+            },
+        );
     }
 
-    pub fn pause_listen_tracking(&mut self) {
+    pub(crate) fn pause_listen_tracking(&mut self) {
         if let Some(ref mut sess) = self.active_listen_session {
-            if let Some(prev) = sess.last_tick.take() {
-                let delta = prev.elapsed().as_secs_f64().clamp(0.0, 2.0);
-                sess.accumulated_secs += delta;
-            }
+            sess.pause();
         }
     }
 
-    pub fn resume_listen_tracking(&mut self) {
+    pub(crate) fn resume_listen_tracking(&mut self) {
         if let Some(ref mut sess) = self.active_listen_session {
-            if sess.last_tick.is_none() {
-                sess.last_tick = Some(Instant::now());
-            }
+            sess.resume();
         }
     }
 
-    pub fn advance_listen_tracking(&mut self) {
+    pub(crate) fn advance_listen_tracking(&mut self) {
         if self.playback.paused || self.playback.loading_track {
             return;
         }
-        let delta = match self.active_listen_session.as_mut() {
-            Some(sess) if sess.play_seq == self.play_seq => {
-                let now = Instant::now();
-                let delta = sess
-                    .last_tick
-                    .map(|prev| {
-                        now.saturating_duration_since(prev)
-                            .as_secs_f64()
-                            .clamp(0.0, 2.0)
-                    })
-                    .unwrap_or(0.0);
-                sess.last_tick = Some(now);
-                sess.accumulated_secs += delta;
-                delta
-            }
-            _ => return,
+        let Some(delta) = self
+            .active_listen_session
+            .as_mut()
+            .and_then(|sess| sess.advance(self.play_seq))
+        else {
+            return;
         };
         if let Some(tracker) = self.scrobble_tracker.as_mut() {
             if let Some((strack, started_at)) = tracker.advance(delta) {
-                if self.scrobble_config.any_configured() {
-                    let client = self.scrobble_client.clone();
-                    let cfg = self.scrobble_config.clone();
-                    let track_owned = strack.clone();
-                    let tx = self.tx.clone();
-                    tokio::spawn(async move {
-                        match client.scrobble(&cfg, &track_owned, Some(started_at)).await {
-                            Ok(()) => {
-                                let _ = tx.send(AppEvent::ScrobbleError(None));
-                            }
-                            Err(err) => {
-                                let safe = sensitive_text(&err.to_string());
-                                tracing::debug!(client = "tui", error = %safe, "scrobble submit failed");
-                                let _ = tx.send(AppEvent::ScrobbleError(Some(safe)));
-                            }
-                        }
-                    });
-                }
+                let tx = self.tx.clone();
+                spawn_scrobble_submit(
+                    self.scrobble_client.clone(),
+                    self.scrobble_config.clone(),
+                    strack.clone(),
+                    started_at,
+                    "tui",
+                    move |err| {
+                        let _ = tx.send(AppEvent::ScrobbleError(err));
+                    },
+                );
             }
         }
     }
 
-    pub fn finalize_listen_stats(&mut self) {
-        self.pause_listen_tracking();
-        let Some(ref mut sess) = self.active_listen_session else {
+    pub(crate) fn finalize_listen_stats(&mut self) {
+        let Some(finalized) = self
+            .active_listen_session
+            .as_mut()
+            .and_then(ActiveListenSession::finalize_if_eligible)
+        else {
             return;
         };
-        if sess.stats_recorded {
-            return;
-        }
-        let played_secs = sess.accumulated_secs.round() as u64;
-        let duration_secs = sess.track.duration_secs.unwrap_or(0);
-        if !should_scrobble(sess.track.duration_secs, played_secs) {
-            return;
-        }
-        sess.stats_recorded = true;
-        let ytm_watchtime_track = (!self.config.personal_only_mode
-            && self.ytm.is_authenticated()
-            && !sess.track.id.is_empty()
-            && !sess.track.id.starts_with("local:")
-            && !sess.track.id.starts_with("jiosaavn:")
-            && sonata_core::providers::servers::parse_server_item_id(&sess.track.id).is_none())
-        .then(|| {
-            (
-                self.ytm.clone(),
-                sess.track.id.clone(),
-                sess.track.duration_secs,
-            )
-        });
-        if let Some((ytm, vid, dur)) = ytm_watchtime_track {
-            tokio::spawn(async move {
-                let _ = ytm.report_watchtime(&vid, played_secs, dur).await;
-            });
-        }
-        let Some(db) = self.stats_db.clone() else {
-            return;
-        };
-        let track = sess.track.clone();
-        let started_at = sess.started_at_unix;
-        let source_tag = tui_track_source_tag(&track).to_string();
         let refresh_win =
             matches!(self.modal, ActiveModal::ListeningStats(_)).then_some(self.stats_window);
         let tx = self.tx.clone();
-        tokio::task::spawn_blocking(move || {
-            if let Err(err) = db.record_play(
-                &track.id,
-                &track.title,
-                &track.artist,
-                &track.album,
-                &source_tag,
-                duration_secs,
-                played_secs,
-                started_at,
-            ) {
-                tracing::debug!(client = "tui", error = %err, "failed to record listening stat");
-                return;
-            }
-            if let Some(window) = refresh_win {
-                if let Ok(summary) = db.query_summary(window) {
-                    let _ = tx.send(AppEvent::StatsLoaded { window, summary });
-                }
-            }
-        });
+        spawn_record_finalized_listen(
+            finalized,
+            self.config.personal_only_mode,
+            &self.ytm,
+            self.stats_db.clone(),
+            refresh_win,
+            "tui",
+            move |window, summary| {
+                let _ = tx.send(AppEvent::StatsLoaded { window, summary });
+            },
+        );
     }
 
-    pub fn toggle_gapless(&mut self) {
+    pub(crate) fn toggle_gapless(&mut self) {
         self.config.gapless_enabled = !self.config.gapless_enabled;
         self.save_config_async();
         self.enqueue_session_cmd(SessionCommand::SetGapless(self.config.gapless_enabled));
@@ -320,7 +222,7 @@ impl App {
         );
     }
 
-    pub fn step_crossfade(&mut self, forward: bool) {
+    pub(crate) fn step_crossfade(&mut self, forward: bool) {
         let cur = sanitize_crossfade_secs(self.config.crossfade_secs);
         let next = if forward {
             if cur >= MAX_CROSSFADE_SECS {
@@ -344,7 +246,7 @@ impl App {
         };
     }
 
-    pub fn toggle_automix(&mut self) {
+    pub(crate) fn toggle_automix(&mut self) {
         self.config.automix_enabled = !self.config.automix_enabled;
         self.save_config_async();
         self.enqueue_session_cmd(SessionCommand::SetAutomix(self.config.automix_enabled));
@@ -356,7 +258,7 @@ impl App {
         };
     }
 
-    pub fn trigger_automix_models_action(&mut self) {
+    pub(crate) fn trigger_automix_models_action(&mut self) {
         let s = sonata_runtime::i18n::strings(self.config.language);
         if self.automix_downloading {
             self.status_line = s.automix_models_downloading_notice.to_string();
@@ -377,7 +279,7 @@ impl App {
         });
     }
 
-    pub fn delete_automix_models(&mut self) {
+    pub(crate) fn delete_automix_models(&mut self) {
         let s = sonata_runtime::i18n::strings(self.config.language);
         match self.automix_service.delete_models() {
             Ok(_) => {
@@ -391,7 +293,12 @@ impl App {
         }
     }
 
-    pub fn set_equalizer(&mut self, enabled: bool, bands_db: [f32; EQ_BAND_COUNT], persist: bool) {
+    pub(crate) fn set_equalizer(
+        &mut self,
+        enabled: bool,
+        bands_db: [f32; EQ_BAND_COUNT],
+        persist: bool,
+    ) {
         let sanitized = sanitize_eq_bands(bands_db);
         self.config.eq_enabled = enabled;
         self.config.eq_bands_db = sanitized;
@@ -407,7 +314,7 @@ impl App {
         });
     }
 
-    pub fn toggle_equalizer(&mut self) {
+    pub(crate) fn toggle_equalizer(&mut self) {
         let next_enabled = !self.config.eq_enabled;
         self.set_equalizer(next_enabled, self.config.eq_bands_db, true);
         let s = sonata_runtime::i18n::strings(self.config.language);
@@ -418,7 +325,7 @@ impl App {
         );
     }
 
-    pub fn adjust_eq_band(&mut self, band: usize, delta_db: f32) {
+    pub(crate) fn adjust_eq_band(&mut self, band: usize, delta_db: f32) {
         if band >= EQ_BAND_COUNT || !delta_db.is_finite() {
             return;
         }
@@ -428,7 +335,7 @@ impl App {
         self.set_equalizer(self.config.eq_enabled, bands, false);
     }
 
-    pub fn resolve_selected_eq_preset(&self) -> Option<SelectedEqPreset> {
+    pub(crate) fn resolve_selected_eq_preset(&self) -> Option<SelectedEqPreset> {
         let current = sanitize_eq_bands(self.config.eq_bands_db);
         if let Some(ref active_name) = self.active_eq_preset {
             if let Some(bands) = self.config.resolve_eq_preset_bands(active_name) {
@@ -453,7 +360,7 @@ impl App {
             .map(|preset| SelectedEqPreset::Custom(preset.name.clone()))
     }
 
-    pub fn display_eq_preset_name(&self, canonical: &str) -> String {
+    pub(crate) fn display_eq_preset_name(&self, canonical: &str) -> String {
         let trimmed = canonical.trim();
         for preset in EqPreset::BUILTIN {
             if preset.label().eq_ignore_ascii_case(trimmed) {
@@ -463,7 +370,7 @@ impl App {
         crate::ui::sanitize_tui_text(trimmed)
     }
 
-    pub fn current_eq_preset_label(&self) -> String {
+    pub(crate) fn current_eq_preset_label(&self) -> String {
         match self.resolve_selected_eq_preset() {
             Some(SelectedEqPreset::Builtin(preset)) => {
                 preset.label_for(self.config.language).to_string()
@@ -473,7 +380,7 @@ impl App {
         }
     }
 
-    pub fn cycle_eq_preset(&mut self, forward: bool) {
+    pub(crate) fn cycle_eq_preset(&mut self, forward: bool) {
         let mut presets: Vec<(String, [f32; EQ_BAND_COUNT])> =
             Vec::with_capacity(EqPreset::BUILTIN.len() + self.config.custom_eq_presets.len());
         for preset in EqPreset::BUILTIN {
@@ -522,7 +429,7 @@ impl App {
         );
     }
 
-    pub fn reset_eq_flat(&mut self) {
+    pub(crate) fn reset_eq_flat(&mut self) {
         let bands = [0.0; EQ_BAND_COUNT];
         self.active_eq_preset = Some("Flat".to_string());
         self.set_equalizer(self.config.eq_enabled, bands, true);
@@ -530,7 +437,7 @@ impl App {
         self.status_line = format!("{}: {}", s.equalizer, s.eq_preset_flat);
     }
 
-    pub fn select_custom_eq_preset(&mut self, idx: usize) {
+    pub(crate) fn select_custom_eq_preset(&mut self, idx: usize) {
         let Some(preset) = self.config.custom_eq_presets.get(idx).cloned() else {
             return;
         };
@@ -548,22 +455,22 @@ impl App {
         );
     }
 
-    pub fn open_equalizer_modal(&mut self) {
+    pub(crate) fn open_equalizer_modal(&mut self) {
         self.eq_save_input = None;
         self.modal = ActiveModal::Equalizer { selected_band: 0 };
     }
 
-    pub fn close_equalizer_modal(&mut self) {
+    pub(crate) fn close_equalizer_modal(&mut self) {
         self.eq_save_input = None;
         self.flush_config();
         self.modal = ActiveModal::None;
     }
 
-    pub fn open_eq_save_prompt(&mut self) {
+    pub(crate) fn open_eq_save_prompt(&mut self) {
         self.eq_save_input = Some(String::new());
     }
 
-    pub fn save_custom_eq_preset(&mut self, name: &str) -> bool {
+    pub(crate) fn save_custom_eq_preset(&mut self, name: &str) -> bool {
         let bands = sanitize_eq_bands(self.config.eq_bands_db);
         let s = sonata_runtime::i18n::strings(self.config.language);
         match self.config.upsert_custom_eq_preset(name, bands) {
@@ -585,7 +492,7 @@ impl App {
         }
     }
 
-    pub fn delete_selected_custom_eq_preset(&mut self) -> bool {
+    pub(crate) fn delete_selected_custom_eq_preset(&mut self) -> bool {
         let s = sonata_runtime::i18n::strings(self.config.language);
         match self.resolve_selected_eq_preset() {
             Some(SelectedEqPreset::Builtin(_)) => {
@@ -615,7 +522,7 @@ impl App {
         }
     }
 
-    pub fn effective_active_audio_device(&self) -> String {
+    pub(crate) fn effective_active_audio_device(&self) -> String {
         let active = self.audio_pipeline.active_device.trim();
         if !active.is_empty() {
             sanitize_audio_device(active)
@@ -624,7 +531,7 @@ impl App {
         }
     }
 
-    pub fn audio_device_label(&self, device_id: &str) -> String {
+    pub(crate) fn audio_device_label(&self, device_id: &str) -> String {
         let s = sonata_runtime::i18n::strings(self.config.language);
         let sanitized = sanitize_audio_device(device_id);
         if sanitized == DEFAULT_AUDIO_DEVICE {
@@ -637,7 +544,7 @@ impl App {
             .unwrap_or_else(|| crate::ui::sanitize_tui_text(&sanitized))
     }
 
-    pub fn toggle_device_auto_eq(&mut self) {
+    pub(crate) fn toggle_device_auto_eq(&mut self) {
         let next = !self.config.device_auto_eq_enabled;
         self.config.device_auto_eq_enabled = next;
         self.save_config_async();
@@ -652,7 +559,7 @@ impl App {
         }
     }
 
-    pub fn cycle_active_device_eq_binding(&mut self, forward: bool) {
+    pub(crate) fn cycle_active_device_eq_binding(&mut self, forward: bool) {
         let device_id = self.effective_active_audio_device();
         let mut candidates: Vec<Option<String>> =
             Vec::with_capacity(1 + EqPreset::BUILTIN.len() + self.config.custom_eq_presets.len());
@@ -707,7 +614,7 @@ impl App {
         }
     }
 
-    pub fn apply_auto_eq_for_active_device(&mut self) -> bool {
+    pub(crate) fn apply_auto_eq_for_active_device(&mut self) -> bool {
         let device_id = self.effective_active_audio_device();
         if self.last_auto_eq_device.as_deref() == Some(device_id.as_str()) {
             return false;
@@ -729,7 +636,7 @@ impl App {
         true
     }
 
-    pub fn step_normalization_mode(&mut self, forward: bool) {
+    pub(crate) fn step_normalization_mode(&mut self, forward: bool) {
         let next = if forward {
             self.config.normalization_mode.next()
         } else {
@@ -746,7 +653,7 @@ impl App {
         );
     }
 
-    pub fn is_bit_transparent_dsp(&self) -> bool {
+    pub(crate) fn is_bit_transparent_dsp(&self) -> bool {
         let crossfade = if self.video_mode || self.config.audio_exclusive {
             0
         } else {
@@ -767,7 +674,7 @@ impl App {
         )
     }
 
-    pub fn handle_session_event(&mut self, event: SessionEvent) {
+    pub(crate) fn handle_session_event(&mut self, event: SessionEvent) {
         match event {
             SessionEvent::SessionRestored {
                 mut queue,
@@ -948,10 +855,7 @@ impl App {
                                     }
                                 });
                             }
-                        } else if !track
-                            .id
-                            .starts_with(sonata_core::providers::jiosaavn::ID_PREFIX)
-                        {
+                        } else if track.is_ytm_native() {
                             let ytm = self.ytm.clone();
                             let vid = track.id.clone();
                             let duration = track.duration_secs;
@@ -1131,13 +1035,7 @@ impl App {
                     && !self.playback.queue.is_empty()
                 {
                     let play_seq = self.play_seq;
-                    let is_ytm_seed = |t: &Track| {
-                        !t.id.is_empty()
-                            && !t.id.starts_with("local:")
-                            && !t.id.starts_with("jiosaavn:")
-                            && sonata_core::providers::servers::parse_server_item_id(&t.id)
-                                .is_none()
-                    };
+                    let is_ytm_seed = |t: &Track| t.is_ytm_native();
                     let mut seeds: Vec<String> = Vec::new();
                     if let Some(first) = self.playback.queue.iter().find(|t| is_ytm_seed(t)) {
                         seeds.push(first.id.clone());
@@ -1292,7 +1190,7 @@ impl App {
         }
     }
 
-    pub fn step_audio_device(&mut self, forward: bool) {
+    pub(crate) fn step_audio_device(&mut self, forward: bool) {
         if self.audio_devices.is_empty() {
             self.enqueue_session_cmd(SessionCommand::RefreshAudioDevices);
             let s = sonata_runtime::i18n::strings(self.config.language);
@@ -1346,13 +1244,13 @@ impl App {
         self.apply_auto_eq_for_active_device();
     }
 
-    pub fn refresh_audio_devices(&mut self) {
+    pub(crate) fn refresh_audio_devices(&mut self) {
         self.enqueue_session_cmd(SessionCommand::RefreshAudioDevices);
         let s = sonata_runtime::i18n::strings(self.config.language);
         self.status_line = format!("{}: {}", s.output_device, s.refresh);
     }
 
-    pub fn toggle_audio_exclusive(&mut self) {
+    pub(crate) fn toggle_audio_exclusive(&mut self) {
         let next = !self.config.audio_exclusive;
         self.config.audio_exclusive = next;
         self.audio_pipeline.audio_exclusive = next;
@@ -1373,7 +1271,7 @@ impl App {
         };
     }
 
-    pub fn now_playing_audio_telemetry(&self) -> media::NowPlayingAudioTelemetry {
+    pub(crate) fn now_playing_audio_telemetry(&self) -> media::NowPlayingAudioTelemetry {
         let audio_device = if self.audio_pipeline.active_device.trim().is_empty() {
             sanitize_audio_device(&self.config.audio_device)
         } else {
@@ -1392,14 +1290,14 @@ impl App {
         }
     }
 
-    pub fn sleep_timer_remaining_secs(&self) -> Option<u64> {
+    pub(crate) fn sleep_timer_remaining_secs(&self) -> Option<u64> {
         let deadline = self.sleep_timer_deadline?;
         let rem = deadline.saturating_duration_since(Instant::now());
         let secs = rem.as_secs() + u64::from(rem.subsec_nanos() > 0);
         (secs > 0).then_some(secs)
     }
 
-    pub fn set_playback_speed(&mut self, speed: f64) {
+    pub(crate) fn set_playback_speed(&mut self, speed: f64) {
         let sanitized = sonata_runtime::config::sanitize_playback_speed(speed);
         self.playback_speed = sanitized;
         self.config.playback_speed = sanitized;
@@ -1410,12 +1308,12 @@ impl App {
         self.status_line = format!("{}: {:.2}x", s.playback_speed, sanitized);
     }
 
-    pub fn step_playback_speed(&mut self, forward: bool) {
+    pub(crate) fn step_playback_speed(&mut self, forward: bool) {
         let next = step_speed_preset(self.playback_speed, forward);
         self.set_playback_speed(next);
     }
 
-    pub fn toggle_skip_silence(&mut self) {
+    pub(crate) fn toggle_skip_silence(&mut self) {
         self.config.skip_silence = !self.config.skip_silence;
         self.skip_silence = self.config.skip_silence && !self.video_mode;
         self.save_config_async();
@@ -1432,7 +1330,7 @@ impl App {
         );
     }
 
-    pub fn cycle_sleep_timer(&mut self, forward: bool) {
+    pub(crate) fn cycle_sleep_timer(&mut self, forward: bool) {
         let next = next_sleep_preset(self.sleep_timer_remaining_secs(), forward);
         self.sleep_timer_deadline = next.map(|secs| Instant::now() + Duration::from_secs(secs));
         self.enqueue_session_cmd(SessionCommand::SetSleepTimer(next));
@@ -1443,7 +1341,7 @@ impl App {
         };
     }
 
-    pub fn toggle_lyrics_translate(&mut self) {
+    pub(crate) fn toggle_lyrics_translate(&mut self) {
         self.config.lyrics_translate = !self.config.lyrics_translate;
         self.save_config_async();
         if !self.config.lyrics_translate {
@@ -1464,7 +1362,7 @@ impl App {
         );
     }
 
-    pub fn toggle_lyrics_romanize(&mut self) {
+    pub(crate) fn toggle_lyrics_romanize(&mut self) {
         self.config.lyrics_romanize = !self.config.lyrics_romanize;
         self.save_config_async();
         if !self.config.lyrics_romanize {
@@ -1486,7 +1384,7 @@ impl App {
     }
 
     /// Formats a signed lyrics offset millisecond value (`+200ms`, `-100ms`, `0ms`).
-    pub fn format_lyrics_offset_value(offset_ms: i32) -> String {
+    pub(crate) fn format_lyrics_offset_value(offset_ms: i32) -> String {
         if offset_ms == 0 {
             "0ms".to_string()
         } else {
@@ -1495,7 +1393,7 @@ impl App {
     }
 
     /// Loads `lyrics_offset_ms` from `CacheDb` for the currently active track and `video_mode`.
-    pub fn reload_lyrics_offset(&mut self) {
+    pub(crate) fn reload_lyrics_offset(&mut self) {
         let track_id = self.playback.current_track().map(|t| t.id.clone());
         self.reload_lyrics_offset_for_track_id(track_id.as_deref());
     }
@@ -1573,7 +1471,7 @@ impl App {
     }
 
     /// Steps the active track's persistent lyrics sync offset by `delta_ms` (`[-5000, +5000]`).
-    pub fn step_lyrics_offset(&mut self, delta_ms: i32) {
+    pub(crate) fn step_lyrics_offset(&mut self, delta_ms: i32) {
         let next = sonata_core::cache::clamp_lyric_offset_ms(
             self.lyrics_offset_ms.saturating_add(delta_ms),
         );
@@ -1581,67 +1479,47 @@ impl App {
     }
 
     /// Resets the active track's persistent lyrics sync offset to `0ms`.
-    pub fn reset_lyrics_offset(&mut self) {
+    pub(crate) fn reset_lyrics_offset(&mut self) {
         self.apply_lyrics_offset_update(0, true);
     }
 
-    pub fn refresh_lyrics_transforms(&mut self) {
-        if !self.config.lyrics_translate && !self.config.lyrics_romanize {
-            return;
-        }
-        let Some(track) = self.playback.current_track().cloned() else {
+    pub(crate) fn refresh_lyrics_transforms(&mut self) {
+        let Some(track_id) = self.playback.current_track().map(|t| t.id.clone()) else {
             return;
         };
-        if !matches!(
-            self.lyrics,
-            LyricsState::Synced(ref lines) if !lines.is_empty()
-        ) && !matches!(
-            self.lyrics,
-            LyricsState::Plain(ref lines) if !lines.is_empty()
-        ) {
-            return;
-        }
-        let play_seq = self.play_seq;
-        let lyrics_state = self.lyrics.clone();
-        let http = self.http.clone();
-        let paths = self.paths.clone();
-        let tx = self.tx.clone();
-
-        if self.config.lyrics_translate && self.translated_lyrics.is_none() {
-            let target_lang = self.config.language.code().to_string();
-            let track_id = track.id.clone();
-            let http_t = http.clone();
-            let paths_t = paths.clone();
-            let state_t = lyrics_state.clone();
-            let tx_t = tx.clone();
-            self.media_tasks.spawn(async move {
-                let res =
-                    translate_lyrics_state(&http_t, &paths_t, &track_id, &state_t, &target_lang)
-                        .await;
-                let lines = res.unwrap_or(None);
+        let translate_lang = (self.config.lyrics_translate && self.translated_lyrics.is_none())
+            .then(|| self.config.language.code().to_string());
+        let run_romanize = self.config.lyrics_romanize && self.romanized_lyrics.is_none();
+        let tx_t = self.tx.clone();
+        let tx_r = self.tx.clone();
+        spawn_lyrics_transforms(
+            &mut self.media_tasks,
+            self.play_seq,
+            track_id,
+            &self.lyrics,
+            &self.http,
+            &self.paths,
+            translate_lang,
+            run_romanize,
+            move |play_seq, track_id, target_lang, lines| {
                 let _ = tx_t.send(AppEvent::LyricsTranslated {
                     play_seq,
                     track_id,
                     target_lang,
                     lines,
                 });
-            });
-        }
-        if self.config.lyrics_romanize && self.romanized_lyrics.is_none() {
-            let track_id = track.id;
-            self.media_tasks.spawn(async move {
-                let res = romanize_lyrics_state(&http, &paths, &track_id, &lyrics_state).await;
-                let lines = res.unwrap_or(None);
-                let _ = tx.send(AppEvent::LyricsRomanized {
+            },
+            move |play_seq, track_id, lines| {
+                let _ = tx_r.send(AppEvent::LyricsRomanized {
                     play_seq,
                     track_id,
                     lines,
                 });
-            });
-        }
+            },
+        );
     }
 
-    pub fn toggle_hifi_substitution(&mut self) {
+    pub(crate) fn toggle_hifi_substitution(&mut self) {
         self.config.hifi_substitution = !self.config.hifi_substitution;
         self.save_config_async();
         self.enqueue_session_cmd(SessionCommand::UpdatePolicy {
@@ -1888,7 +1766,7 @@ impl App {
         }
     }
 
-    pub fn play_selected_track(&mut self) {
+    pub(crate) fn play_selected_track(&mut self) {
         let Some(selected) = self.track_table_state.selected() else {
             return;
         };
@@ -1926,7 +1804,7 @@ impl App {
         });
     }
 
-    pub fn clear_kitty_images(&mut self) {
+    pub(crate) fn clear_kitty_images(&mut self) {
         if self.picker.protocol_type() == ProtocolType::Kitty {
             let mut out = std::io::stdout();
             let _ = out.write_all(b"\x1b_Ga=d,d=A,q=2\x1b\\");
@@ -1940,7 +1818,7 @@ impl App {
         }
     }
 
-    pub fn sync_kitty_artwork(&mut self) {
+    pub(crate) fn sync_kitty_artwork(&mut self) {
         if self.picker.protocol_type() != ProtocolType::Kitty {
             return;
         }
@@ -2056,26 +1934,26 @@ impl App {
         self.kitty_drawn_track = Some(target);
     }
 
-    pub fn play_next_track(&mut self) {
+    pub(crate) fn play_next_track(&mut self) {
         self.enqueue_session_cmd(SessionCommand::Next);
     }
 
-    pub fn play_prev_track(&mut self) {
+    pub(crate) fn play_prev_track(&mut self) {
         self.enqueue_session_cmd(SessionCommand::Previous {
             restart_if_after_secs: None,
         });
     }
 
-    pub fn toggle_pause(&mut self) {
+    pub(crate) fn toggle_pause(&mut self) {
         self.enqueue_session_cmd(SessionCommand::TogglePause);
     }
 
-    pub fn toggle_mute(&mut self) {
+    pub(crate) fn toggle_mute(&mut self) {
         self.muted = !self.muted;
         self.enqueue_session_cmd(SessionCommand::ToggleMute);
     }
 
-    pub fn set_volume(&mut self, vol: u8, save_now: bool) {
+    pub(crate) fn set_volume(&mut self, vol: u8, save_now: bool) {
         let next = vol.min(100);
         if self.playback.volume == next {
             return;
@@ -2091,12 +1969,12 @@ impl App {
         self.enqueue_session_cmd(SessionCommand::SetVolume(next));
     }
 
-    pub fn adjust_volume(&mut self, delta: i8) {
+    pub(crate) fn adjust_volume(&mut self, delta: i8) {
         let next = (self.playback.volume as i16 + delta as i16).clamp(0, 100) as u8;
         self.set_volume(next, true);
     }
 
-    pub fn interpolated_position(&self) -> f64 {
+    pub(crate) fn interpolated_position(&self) -> f64 {
         let progress = self.session.progress();
         if progress.generation.value() == self.play_seq && progress.generation.value() > 0 {
             progress.interpolated_position()
@@ -2105,7 +1983,7 @@ impl App {
         }
     }
 
-    pub fn toggle_shuffle(&mut self) {
+    pub(crate) fn toggle_shuffle(&mut self) {
         self.playback.shuffle = !self.playback.shuffle;
         self.config.shuffle = self.playback.shuffle;
         self.save_config_async();
@@ -2122,7 +2000,7 @@ impl App {
         );
     }
 
-    pub fn cycle_repeat(&mut self) {
+    pub(crate) fn cycle_repeat(&mut self) {
         self.playback.repeat = self.playback.repeat.next();
         self.config.repeat_mode = self.playback.repeat;
         self.save_config_async();
@@ -2135,7 +2013,7 @@ impl App {
         );
     }
 
-    pub fn toggle_autoplay(&mut self) {
+    pub(crate) fn toggle_autoplay(&mut self) {
         self.config.autoplay = !self.config.autoplay;
         self.save_config_async();
         let s = sonata_runtime::i18n::strings(self.config.language);
@@ -2147,15 +2025,15 @@ impl App {
         .to_string();
     }
 
-    pub fn seek(&mut self, secs: f64) {
+    pub(crate) fn seek(&mut self, secs: f64) {
         self.enqueue_session_cmd(SessionCommand::SeekRelative(secs));
     }
 
-    pub fn seek_to(&mut self, secs: f64) {
+    pub(crate) fn seek_to(&mut self, secs: f64) {
         self.enqueue_session_cmd(SessionCommand::SeekAbsolute(secs));
     }
 
-    pub fn export_now_playing(&mut self) {
+    pub(crate) fn export_now_playing(&mut self) {
         let track = self.playback.current_track();
         let status = match track {
             None => "Stopped",
@@ -2224,14 +2102,12 @@ impl App {
         })
         .with_audio(audio_telemetry.clone());
 
-        let lyrics_key = format!(
-            "{track_id}|{}|{}|{:?}|{}|{}|{}",
-            export.lyrics.state,
-            export.lyrics.line_count,
-            export.lyrics.active_index,
+        let lyrics_key = media::build_lyrics_export_key(
+            track_id,
+            &export,
             self.translated_lyrics.is_some(),
             self.romanized_lyrics.is_some(),
-            self.lyrics_offset_ms,
+            i64::from(self.lyrics_offset_ms),
         );
         if self.last_lyrics_export_key.as_ref() != Some(&lyrics_key) {
             self.last_lyrics_export_key = Some(lyrics_key);
@@ -2246,25 +2122,18 @@ impl App {
             media::write_lyrics_export_bg(full_lyrics);
         }
 
-        let fingerprint = ExportFingerprint {
-            track_id: track_id.to_string(),
-            status: status.to_string(),
-            lyric: export.lyric.clone(),
-            lyric_index: export.lyrics.active_index,
-            lyric_word_index: export
-                .lyrics
-                .current
-                .as_ref()
-                .and_then(|c| c.active_word.as_ref().map(|w| w.index)),
-            lyrics_state: export.lyrics.state.clone(),
-            has_translation: self.translated_lyrics.is_some(),
-            has_romanization: self.romanized_lyrics.is_some(),
-            art_path: art_path.clone(),
-            motion_art_path: motion_art_path_str,
+        let fingerprint = ExportFingerprint::from_export(
+            track_id.to_string(),
+            status,
+            &export,
+            self.translated_lyrics.is_some(),
+            self.romanized_lyrics.is_some(),
+            art_path.clone(),
+            motion_art_path_str,
             pos_secs,
             dur_secs,
-            audio: audio_telemetry,
-        };
+            audio_telemetry,
+        );
         if self.last_exported_state.as_ref() == Some(&fingerprint) {
             return;
         }
@@ -2273,7 +2142,7 @@ impl App {
         self.sync_mpris(art_path.as_deref().map(std::path::PathBuf::from));
     }
 
-    pub fn sync_mpris(&self, art_path_override: Option<std::path::PathBuf>) {
+    pub(crate) fn sync_mpris(&self, art_path_override: Option<std::path::PathBuf>) {
         let track = self.playback.current_track().cloned();
         let art_path = art_path_override.or_else(|| self.resolved_art_path.clone());
         let snap = crate::mpris::TuiMprisSnapshot {
@@ -2295,33 +2164,21 @@ impl App {
             .send(crate::mpris::MprisUpdate::Sync(Box::new(snap)));
     }
 
-    pub fn clear_now_playing(&self) {
+    pub(crate) fn clear_now_playing(&self) {
         media::clear_now_playing();
     }
 
     pub(super) fn discord_config_from(
         config: &AppConfig,
     ) -> sonata_runtime::discord::DiscordConfig {
-        sonata_runtime::discord::DiscordConfig {
-            enabled: config.discord_rpc_enabled,
-            ..sonata_runtime::discord::DiscordConfig::default()
-        }
+        shared_discord_config_from(config)
     }
 
     fn discord_track_info(track: &Track) -> sonata_runtime::discord::DiscordTrackInfo {
-        let mut info = sonata_runtime::discord::DiscordTrackInfo::from_track(track);
-        if sonata_core::playlists::is_personal_track_id(&track.id)
-            || track.is_local()
-            || track.is_self_hosted()
-        {
-            info.listen_url = None;
-            info.buttons.clear();
-            info.artwork_url = None;
-        }
-        info
+        shared_discord_track_info(track, None)
     }
 
-    pub fn sync_discord_rpc(&self) {
+    pub(crate) fn sync_discord_rpc(&self) {
         let cfg = Self::discord_config_from(&self.config);
         if !cfg.enabled {
             self.discord_rpc.try_update_config(cfg);

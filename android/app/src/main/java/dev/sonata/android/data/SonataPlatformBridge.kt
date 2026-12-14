@@ -156,11 +156,4 @@ object SonataPlatformBridgeHolder {
             }
         }
     }
-
-    internal fun setForTesting(bridge: SonataPlatformBridge?) {
-        synchronized(this) {
-            instance?.release()
-            instance = bridge
-        }
-    }
 }

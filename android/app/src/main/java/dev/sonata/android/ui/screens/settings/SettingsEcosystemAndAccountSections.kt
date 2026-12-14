@@ -5,6 +5,7 @@
 package dev.sonata.android.ui.screens.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -36,7 +38,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.sonata.android.BuildConfig
 import dev.sonata.android.connect.ConnectUiState
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.AudioQualityTier
@@ -53,10 +58,17 @@ import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.EcosystemStrings
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.SonataStrings
+import dev.sonata.android.ui.screens.DeezerMarkGlyph
+import dev.sonata.android.ui.screens.QobuzMarkGlyph
+import dev.sonata.android.ui.screens.TidalMarkGlyph
+import dev.sonata.android.ui.screens.YouTubeMusicMarkGlyph
 import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.viewmodel.displayName
 import uniffi.sonata_android.AndroidAccountProfile
+import uniffi.sonata_android.AndroidCatalogProvider
 import uniffi.sonata_android.AndroidLastFmConfig
 import uniffi.sonata_android.AndroidListenBrainzConfig
+import uniffi.sonata_android.AndroidProviderAccountStatus
 import uniffi.sonata_android.AndroidScrobbleConfig
 import uniffi.sonata_android.AndroidUpdateInfo
 import java.util.Locale
@@ -500,6 +512,136 @@ internal fun DiscordCategoryContent(
 }
 
 @Composable
+internal fun StreamingPlatformsSwitcherSection(
+    signedIn: Boolean,
+    accountProfile: AndroidAccountProfile?,
+    activeProvider: AndroidCatalogProvider,
+    providerAccounts: List<AndroidProviderAccountStatus>,
+    cardBg: Color,
+    dividerColor: Color,
+    primaryText: Color,
+    secondaryText: Color,
+    accentTint: Color,
+    onSelectProvider: (AndroidCatalogProvider) -> Unit,
+    onSignInProvider: (AndroidCatalogProvider) -> Unit,
+    onSignOutProvider: (AndroidCatalogProvider) -> Unit,
+) {
+    val strings = LocalSonataStrings.current
+    val tokens = LocalLunariaColors.current
+    val accountByProvider = remember(providerAccounts) {
+        providerAccounts.associateBy { it.provider }
+    }
+    val activeStatus = accountByProvider[activeProvider]
+    val activeConnected = activeStatus?.signedIn ?: signedIn
+    val activeProfile = activeStatus?.profile ?: if (activeConnected) accountProfile else null
+    val tileShape = remember { RoundedCornerShape(14.dp) }
+    val inactiveTileBg = primaryText.copy(alpha = if (tokens.isDark) 0.06f else 0.04f)
+
+    SettingsGroup(
+        cardBg = cardBg,
+        dividerColor = dividerColor,
+        header = strings.streamingPlatformsTitle,
+        footer = strings.streamingPlatformsSubtitle,
+        secondaryText = secondaryText,
+    ) {
+        addRow(dividerStart = ROW_INSET) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(
+                    AndroidCatalogProvider.YOU_TUBE_MUSIC to "YTM",
+                    AndroidCatalogProvider.TIDAL to "Tidal",
+                    AndroidCatalogProvider.QOBUZ to "Qobuz",
+                    AndroidCatalogProvider.DEEZER to "Deezer",
+                ).forEach { (provider, shortLabel) ->
+                    val isActive = activeProvider == provider
+                    val isConnected = accountByProvider[provider]?.signedIn ?: (isActive && signedIn)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(tileShape)
+                            .background(
+                                if (isActive) accentTint.copy(alpha = if (tokens.isDark) 0.18f else 0.14f)
+                                else inactiveTileBg,
+                            )
+                            .border(
+                                width = if (isActive) 1.dp else 0.5.dp,
+                                color = if (isActive) accentTint.copy(alpha = 0.72f) else dividerColor.copy(alpha = 0.7f),
+                                shape = tileShape,
+                            )
+                            .clickable {
+                                if (isConnected) {
+                                    onSelectProvider(provider)
+                                } else {
+                                    onSignInProvider(provider)
+                                }
+                            }
+                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        when (provider) {
+                            AndroidCatalogProvider.YOU_TUBE_MUSIC ->
+                                YouTubeMusicMarkGlyph(modifier = Modifier.size(22.dp))
+                            AndroidCatalogProvider.TIDAL ->
+                                TidalMarkGlyph(modifier = Modifier.size(22.dp))
+                            AndroidCatalogProvider.QOBUZ ->
+                                QobuzMarkGlyph(modifier = Modifier.size(22.dp))
+                            AndroidCatalogProvider.DEEZER ->
+                                DeezerMarkGlyph(modifier = Modifier.size(22.dp))
+                        }
+                        Text(
+                            text = shortLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = primaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = when {
+                                isActive && isConnected -> strings.providerStatusActive
+                                isConnected -> strings.providerStatusSwitch
+                                else -> strings.providerStatusSignIn
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = if (isActive && isConnected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (isActive && isConnected) accentTint else secondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+        val activeSubtitle = when {
+            activeConnected -> activeProfile?.name?.ifBlank { strings.providerStatusConnected }
+                ?: strings.providerStatusConnected
+            else -> strings.notSignedInStatus
+        }
+        SettingsRow(
+            icon = SonataIcons.Person,
+            title = activeProvider.displayName(),
+            subtitle = activeSubtitle,
+            value = if (activeConnected) strings.signOut else strings.signIn,
+            avatarUrl = if (activeConnected) activeProfile?.avatarUrl else null,
+            primaryText = primaryText,
+            secondaryText = secondaryText,
+            showChevron = false,
+            onClick = {
+                if (activeConnected) onSignOutProvider(activeProvider) else onSignInProvider(activeProvider)
+            },
+        )
+    }
+}
+
+@Composable
 internal fun AccountCategoryContent(
     signedIn: Boolean,
     accountProfile: AndroidAccountProfile?,
@@ -514,47 +656,55 @@ internal fun AccountCategoryContent(
     onSignOut: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
+    activeProvider: AndroidCatalogProvider = AndroidCatalogProvider.YOU_TUBE_MUSIC,
+    providerAccounts: List<AndroidProviderAccountStatus> = emptyList(),
+    onSelectProvider: (AndroidCatalogProvider) -> Unit = {},
+    onSignInProvider: (AndroidCatalogProvider) -> Unit = { onSignIn() },
+    onSignOutProvider: (AndroidCatalogProvider) -> Unit = { onSignOut() },
 ) {
     val strings = LocalSonataStrings.current
+    val byProvider = remember(providerAccounts) { providerAccounts.associateBy { it.provider } }
     SettingsGroup(
         cardBg = cardBg,
         dividerColor = dividerColor,
-        header = strings.hdrYtmAccount,
+        header = strings.hdrStreamingAccounts,
         secondaryText = secondaryText,
     ) {
-        SettingsRow(
-            icon = SonataIcons.Person,
-            title = if (signedIn) {
-                accountProfile?.name?.takeIf { it.isNotBlank() } ?: strings.connectedStatus
-            } else {
-                strings.notSignedInStatus
-            },
-            subtitle = if (signedIn) {
-                accountProfile?.handle?.takeIf { it.isNotBlank() } ?: strings.ytmSessionActive
-            } else {
-                strings.signInYtmSettingsSubtitle
-            },
-            avatarUrl = if (signedIn) accountProfile?.avatarUrl else null,
-            primaryText = primaryText,
-            secondaryText = secondaryText,
-            showChevron = false,
-            onClick = if (signedIn) null else onSignIn,
-        )
-        if (signedIn) {
-            SettingsActionRow(
-                title = strings.signOut,
-                subtitle = strings.signOutDesc,
-                titleColor = LocalLunariaColors.current.destructive,
+        listOf(
+            AndroidCatalogProvider.YOU_TUBE_MUSIC,
+            AndroidCatalogProvider.TIDAL,
+            AndroidCatalogProvider.QOBUZ,
+            AndroidCatalogProvider.DEEZER,
+        ).forEach { provider ->
+            val status = byProvider[provider]
+            val isConnected = status?.signedIn ?: (provider == activeProvider && signedIn)
+            val isActive = provider == activeProvider
+            val prof = status?.profile ?: if (isActive) accountProfile else null
+            val subtitleText = when {
+                isConnected && isActive -> "${prof?.name?.ifBlank { strings.connectedStatus } ?: strings.connectedStatus} · ${strings.providerActiveTag}"
+                isConnected -> prof?.name?.ifBlank { strings.connectedStatus } ?: strings.connectedStatus
+                else -> strings.notSignedInStatus
+            }
+            SettingsRow(
+                icon = SonataIcons.Person,
+                title = provider.displayName(),
+                subtitle = subtitleText,
+                value = when {
+                    isConnected && isActive -> strings.signOut
+                    isConnected -> strings.providerUseAction
+                    else -> strings.signIn
+                },
+                avatarUrl = if (isConnected) prof?.avatarUrl else null,
+                primaryText = primaryText,
                 secondaryText = secondaryText,
-                onClick = onSignOut,
-            )
-        } else {
-            SettingsActionRow(
-                title = strings.signInYtmTitle,
-                subtitle = strings.signInYtmDesc,
-                titleColor = primaryText,
-                secondaryText = secondaryText,
-                onClick = onSignIn,
+                showChevron = false,
+                onClick = {
+                    when {
+                        !isConnected -> onSignInProvider(provider)
+                        !isActive -> onSelectProvider(provider)
+                        else -> onSignOutProvider(provider)
+                    }
+                },
             )
         }
     }
@@ -565,13 +715,12 @@ internal fun AccountCategoryContent(
         cardBg = cardBg,
         dividerColor = dividerColor,
         header = strings.hdrAboutUpdates,
-        footer = strings.footerAboutUpdates,
         secondaryText = secondaryText,
     ) {
         SettingsRow(
             icon = SonataIcons.Sparkles,
             title = strings.sonataVersion,
-            value = installedVersionName,
+            value = "$installedVersionName · ${BuildConfig.SONATA_FLAVOR.uppercase(Locale.ROOT)}",
             primaryText = primaryText,
             secondaryText = secondaryText,
             showChevron = false,
@@ -676,8 +825,8 @@ internal fun SettingsChoicePage(
                 DownloadQualityTier.entries.forEach { tier ->
                     SettingsChoiceRow(
                         title = downloadQualityShortLabel(tier, strings),
-                        subtitle = tier.detail,
-                        badge = tier.approxMbPerSong,
+                        subtitle = downloadQualityDetail(tier, strings),
+                        badge = downloadQualitySize(tier, strings),
                         selected = settings.downloadQuality == tier,
                         primaryText = primaryText,
                         secondaryText = secondaryText,

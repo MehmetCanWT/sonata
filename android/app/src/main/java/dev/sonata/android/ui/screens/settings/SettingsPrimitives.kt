@@ -73,12 +73,13 @@ import dev.sonata.android.ui.screens.SettingsCategory
 import dev.sonata.android.ui.theme.BasicPalette
 import java.util.Locale
 
-internal val GroupShape = RoundedCornerShape(14.dp)
+internal val GroupShape = RoundedCornerShape(16.dp)
 internal val GROUP_INSET = 16.dp
 internal val ROW_INSET = 16.dp
-internal val ICON_SIZE = 22.dp
-internal val ICON_GAP = 14.dp
-internal val TEXT_INSET = ROW_INSET + ICON_SIZE + ICON_GAP
+internal val ICON_SIZE = 20.dp
+internal val ICON_BADGE_SIZE = 32.dp
+internal val ICON_GAP = 12.dp
+internal val TEXT_INSET = ROW_INSET + ICON_BADGE_SIZE + ICON_GAP
 internal val IosSwitchGreen = Color(0xFF34C759)
 
 internal enum class SettingsChoiceKind(val title: String) {
@@ -113,11 +114,7 @@ internal fun SettingsCategory.localizedTitle(
     SettingsCategory.APPEARANCE -> strings.settingsV2.catAppearancePerf
     SettingsCategory.PLAYBACK -> strings.settingsV2.catPlaybackContent
     SettingsCategory.SOURCES -> sources.sourcesTitle
-    SettingsCategory.EXTENSIONS -> when (strings.settingsTitle) {
-        "Ayarlar" -> "Eklentiler"
-        "Настройки" -> "Расширения"
-        else -> "Extensions"
-    }
+    SettingsCategory.EXTENSIONS -> strings.settingsV2.catExtensions
     SettingsCategory.DOWNLOADS -> strings.settingsV2.catDownloadsStorage
     SettingsCategory.INTEGRATIONS -> strings.settingsV2.catIntegrations
     SettingsCategory.DATA_UPDATES -> strings.settingsV2.catDataUpdates
@@ -321,7 +318,7 @@ internal fun SettingsGroupScope.SettingsRow(
                 val req = rememberArtworkRequest(avatarUrl, 96, 96)
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(ICON_BADGE_SIZE)
                         .clip(CircleShape)
                         .background(secondaryText.copy(alpha = 0.2f)),
                     contentAlignment = Alignment.Center,
@@ -335,14 +332,22 @@ internal fun SettingsGroupScope.SettingsRow(
                         )
                     }
                 }
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(ICON_GAP))
             } else {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = primaryText,
-                    modifier = Modifier.size(ICON_SIZE),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(ICON_BADGE_SIZE)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(primaryText.copy(alpha = 0.08f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = primaryText,
+                        modifier = Modifier.size(ICON_SIZE),
+                    )
+                }
                 Spacer(Modifier.width(ICON_GAP))
             }
             Column(Modifier.weight(1f)) {
@@ -677,11 +682,27 @@ internal fun audioQualityDetail(tier: AudioQualityTier, strings: SonataStrings):
 }
 
 internal fun downloadQualityShortLabel(tier: DownloadQualityTier, strings: SonataStrings): String = when (tier) {
-    DownloadQualityTier.LOSSLESS_FLAC -> "Lossless FLAC"
+    DownloadQualityTier.LOSSLESS_FLAC -> strings.dlLosslessFlac
     DownloadQualityTier.HIGHEST -> strings.dlHighest
     DownloadQualityTier.HIGH -> strings.dlHigh
     DownloadQualityTier.STANDARD -> strings.dlStandard
     DownloadQualityTier.LOW -> strings.dlLow
+}
+
+internal fun downloadQualityDetail(tier: DownloadQualityTier, strings: SonataStrings): String = when (tier) {
+    DownloadQualityTier.LOSSLESS_FLAC -> strings.dlLosslessFlacDesc
+    DownloadQualityTier.HIGHEST -> strings.dlHighestDesc
+    DownloadQualityTier.HIGH -> strings.dlHighDesc
+    DownloadQualityTier.STANDARD -> strings.dlStandardDesc
+    DownloadQualityTier.LOW -> strings.dlLowDesc
+}
+
+internal fun downloadQualitySize(tier: DownloadQualityTier, strings: SonataStrings): String = when (tier) {
+    DownloadQualityTier.LOSSLESS_FLAC -> strings.dlLosslessFlacSize
+    DownloadQualityTier.HIGHEST -> strings.dlHighestSize
+    DownloadQualityTier.HIGH -> strings.dlHighSize
+    DownloadQualityTier.STANDARD -> strings.dlStandardSize
+    DownloadQualityTier.LOW -> strings.dlLowSize
 }
 
 internal fun videoDownloadQualityTitle(quality: VideoDownloadQuality, strings: SonataStrings): String = when (quality) {
@@ -714,13 +735,6 @@ internal fun downloadStorageDetail(loc: DownloadStorageLocation, strings: Sonata
     DownloadStorageLocation.INTERNAL -> strings.storageInternalDesc
     DownloadStorageLocation.EXTERNAL -> strings.storageExternalDesc
 }
-
-internal fun designThemeLabel(@Suppress("UNUSED_PARAMETER") design: DesignTheme): String = "Basic"
-
-internal fun designThemeDescription(
-    @Suppress("UNUSED_PARAMETER") design: DesignTheme,
-    strings: SonataStrings,
-): String = strings.themeBasicDesc
 
 internal fun backdropLabel(mode: PlayerBackdropMode, strings: SonataStrings): String = when (mode) {
     PlayerBackdropMode.ARTWORK_MESH -> strings.backdropMesh

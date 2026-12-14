@@ -6,10 +6,14 @@ import dev.sonata.android.data.computeLocalFileBitrateKbps
 import dev.sonata.android.data.computeMeasuredBitrateKbps
 import dev.sonata.android.data.formatBadgeSampleRate
 import dev.sonata.android.data.formatMeasuredAudioBadge
+import dev.sonata.android.data.formatPcmEncodingLabel
 import dev.sonata.android.data.isLosslessAudioCodec
 import dev.sonata.android.data.mergeStreamBadgeWithMeasurement
 import dev.sonata.android.data.normalizeAudioCodecLabel
+import dev.sonata.android.data.parseAlacBitDepthFromInitializationData
+import dev.sonata.android.data.parseFlacBitDepthFromInitializationData
 import dev.sonata.android.data.parseHttpContentBytes
+import dev.sonata.android.data.parseSourceBitDepthFromFormat
 import dev.sonata.android.data.pcmEncodingToBitDepth
 import dev.sonata.android.data.resolveMeasuredBitrateKbps
 import org.junit.Assert.assertEquals
@@ -380,5 +384,106 @@ class AudioQualityBadgeTest {
                 sourceLabel = "Jellyfin",
             ),
         )
+    }
+
+    @Test
+    fun formatCompactQualityBadgeKeepsLabelsShortAndHandlesLocalizedOfflineAndVideo() {
+        assertEquals(
+            "Offline · FLAC · Qobuz",
+            dev.sonata.android.data.formatCompactQualityBadge("Çevrimdışı · FLAC 1411kbps · 24-bit/96kHz · Qobuz"),
+        )
+        assertEquals(
+            "Offline · OPUS · YT Music",
+            dev.sonata.android.data.formatCompactQualityBadge("Çevrimdışı · OPUS 256kbps · Extreme · Cached"),
+        )
+        assertEquals(
+            "1080p · OPUS",
+            dev.sonata.android.data.formatCompactQualityBadge("1080p · OPUS 256kbps · Extreme"),
+        )
+        val clamped = dev.sonata.android.data.formatCompactQualityBadge(
+            "Some Unexpected Extremely Verbose Stream Diagnostic Label · Extra · More",
+        )
+        assertTrue("Expected compact badge <= 24 chars, got: $clamped", clamped.length <= 24)
+    }
+
+    private fun buildFlacStreamInfoBytes(sampleRateHz: Int, channels: Int, bitsPerSample: Int): ByteArray {
+        val info = ByteArray(34)
+        val bpsMinus1 = bitsPerSample - 1
+        val sr = sampleRateHz and 0xFFFFF
+        val chMinus1 = (channels - 1) and 0x07
+        info[10] = ((sr ushr 12) and 0xFF).toByte()
+        info[11] = ((sr ushr 4) and 0xFF).toByte()
+        info[12] = (((sr and 0x0F) shl 4) or (chMinus1 shl 1) or ((bpsMinus1 ushr 4) and 0x01)).toByte()
+        info[13] = ((bpsMinus1 and 0x0F) shl 4).toByte()
+        return info
+    }
+
+    @Test
+    fun parseFlacAndAlacBitDepthFromInitializationDataHandlesAllContainerLayouts() {
+        val info24_96 = buildFlacStreamInfoBytes(sampleRateHz = 96_000, channels = 2, bitsPerSample = 24)
+        val rawFlac24 = ByteArray(42).apply {
+            this[0] = 0x66
+            this[1] = 0x4C
+            this[2] = 0x61
+            this[3] = 0x43
+            this[4] = 0x80.toByte()
+            this[7] = 34
+            System.arraycopy(info24_96, 0, this, 8, 34)
+        }
+        assertEquals(24, parseFlacBitDepthFromInitializationData(listOf(rawFlac24)))
+
+        val info16_44 = buildFlacStreamInfoBytes(sampleRateHz = 44_100, channels = 2, bitsPerSample = 16)
+        val rawFlac16 = ByteArray(42).apply {
+            this[0] = 0x66
+            this[1] = 0x4C
+            this[2] = 0x61
+            this[3] = 0x43
+            this[4] = 0x00
+            this[7] = 34
+            System.arraycopy(info16_44, 0, this, 8, 34)
+        }
+        assertEquals(16, parseFlacBitDepthFromInitializationData(listOf(rawFlac16)))
+
+        val info24_192 = buildFlacStreamInfoBytes(sampleRateHz = 192_000, channels = 2, bitsPerSample = 24)
+        val dflaBlock = ByteArray(38).apply {
+            this[0] = 0x80.toByte()
+            this[3] = 34
+            System.arraycopy(info24_192, 0, this, 4, 34)
+        }
+        assertEquals(24, parseFlacBitDepthFromInitializationData(listOf(dflaBlock)))
+
+        val bare24_48 = buildFlacStreamInfoBytes(sampleRateHz = 48_000, channels = 2, bitsPerSample = 24)
+        assertEquals(24, parseFlacBitDepthFromInitializationData(listOf(bare24_48)))
+
+        val alacCookie24 = ByteArray(36).apply {
+            this[4] = 0x61
+            this[5] = 0x6C
+            this[6] = 0x61
+            this[7] = 0x63
+            this[16] = 0
+            this[17] = 24
+        }
+        assertEquals(24, parseAlacBitDepthFromInitializationData(listOf(alacCookie24)))
+
+        assertEquals(
+            24,
+            parseSourceBitDepthFromFormat(
+                sampleMimeType = "audio/flac",
+                codecs = null,
+                pcmEncoding = Format.NO_VALUE,
+                initializationData = listOf(rawFlac24),
+            ),
+        )
+        assertEquals(
+            0,
+            parseSourceBitDepthFromFormat(
+                sampleMimeType = "audio/opus",
+                codecs = "opus",
+                pcmEncoding = C.ENCODING_PCM_FLOAT,
+                initializationData = emptyList(),
+            ),
+        )
+        assertEquals("32-bit Float PCM", formatPcmEncodingLabel(C.ENCODING_PCM_FLOAT))
+        assertEquals("24-bit PCM", formatPcmEncodingLabel(C.ENCODING_PCM_24BIT))
     }
 }

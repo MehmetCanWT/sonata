@@ -92,6 +92,26 @@ impl CorePaths {
         self.config_dir.join("ytm_session.cookie")
     }
 
+    /// Path to the persisted native Tidal OAuth2 session JSON (`0o600`).
+    pub fn tidal_session_path(&self) -> PathBuf {
+        self.config_dir.join("tidal_session.json")
+    }
+
+    /// Path to the persisted native Qobuz session JSON (`0o600`).
+    pub fn qobuz_session_path(&self) -> PathBuf {
+        self.config_dir.join("qobuz_session.json")
+    }
+
+    /// Path to the persisted native Deezer session JSON (`0o600`).
+    pub fn deezer_session_path(&self) -> PathBuf {
+        self.config_dir.join("deezer_session.json")
+    }
+
+    /// Path to the persisted active catalog provider state JSON (`0o600`).
+    pub fn active_provider_path(&self) -> PathBuf {
+        self.config_dir.join("active_provider.json")
+    }
+
     /// Directory containing installed JS extension packages.
     pub fn extensions_dir(&self) -> PathBuf {
         self.config_dir.join("extensions")
@@ -204,6 +224,18 @@ mod tests {
         assert_eq!(
             paths.ytm_session_cookie_path(),
             PathBuf::from("/srv/files/sonata/ytm_session.cookie")
+        );
+        assert_eq!(
+            paths.tidal_session_path(),
+            PathBuf::from("/srv/files/sonata/tidal_session.json")
+        );
+        assert_eq!(
+            paths.qobuz_session_path(),
+            PathBuf::from("/srv/files/sonata/qobuz_session.json")
+        );
+        assert_eq!(
+            paths.active_provider_path(),
+            PathBuf::from("/srv/files/sonata/active_provider.json")
         );
         assert_eq!(
             paths.lyrics_cache_dir(),

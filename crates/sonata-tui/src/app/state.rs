@@ -30,10 +30,9 @@ use sonata_runtime::config::{
 };
 use sonata_runtime::hyprland;
 use sonata_runtime::player::{mpv::is_effective_eq_active, SessionCommand};
-use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SplitTarget {
+pub(crate) enum SplitTarget {
     LeftCol,
     RightCol,
     ArtLyrics,
@@ -41,7 +40,7 @@ pub enum SplitTarget {
 
 /// Clickable button actions inside active TUI modals and prompts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModalButtonAction {
+pub(crate) enum ModalButtonAction {
     ImageOkay,
     ImageDontShow,
     ImageExit,
@@ -80,7 +79,7 @@ pub enum ModalButtonAction {
 
 /// Interactive hit regions populated each frame by the currently active modal.
 #[derive(Debug, Clone, Default)]
-pub struct ModalMouseRects {
+pub(crate) struct ModalMouseRects {
     pub popup: Rect,
     pub close_btn: Rect,
     pub rows: Vec<(Rect, usize)>,
@@ -91,7 +90,7 @@ pub struct ModalMouseRects {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct UiRects {
+pub(crate) struct UiRects {
     pub search_bar: Rect,
     pub tracks_rows: Rect,
     pub sidebar_inner: Rect,
@@ -126,7 +125,7 @@ pub struct UiRects {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FocusPane {
+pub(crate) enum FocusPane {
     Sidebar,
     Tracks,
     SearchInput,
@@ -134,7 +133,7 @@ pub enum FocusPane {
 
 /// Active source tab shown at the top of the TUI Library sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TuiLibrarySource {
+pub(crate) enum TuiLibrarySource {
     YouTube,
     Local,
     Jellyfin,
@@ -144,7 +143,7 @@ pub enum TuiLibrarySource {
 }
 
 impl TuiLibrarySource {
-    pub fn from_server_kind(kind: ServerKind) -> Self {
+    pub(crate) fn from_server_kind(kind: ServerKind) -> Self {
         match kind {
             ServerKind::Jellyfin => Self::Jellyfin,
             ServerKind::Subsonic => Self::Subsonic,
@@ -153,7 +152,7 @@ impl TuiLibrarySource {
         }
     }
 
-    pub fn as_server_kind(self) -> Option<ServerKind> {
+    pub(crate) fn as_server_kind(self) -> Option<ServerKind> {
         match self {
             Self::Jellyfin => Some(ServerKind::Jellyfin),
             Self::Subsonic => Some(ServerKind::Subsonic),
@@ -165,7 +164,7 @@ impl TuiLibrarySource {
 }
 
 /// Computes active library source tabs for the current streaming/local/server configuration.
-pub fn compute_tui_library_sources(
+pub(crate) fn compute_tui_library_sources(
     streaming_enabled: bool,
     local_music_enabled: bool,
     server_profiles: &[ServerProfile],
@@ -190,21 +189,23 @@ pub fn compute_tui_library_sources(
     out
 }
 
-/// Returns `true` when `track` may be played in the current Personal Only Mode setting.
-pub fn can_play_tui_track(track: &Track, personal_only_mode: bool, is_downloaded: bool) -> bool {
-    !personal_only_mode || is_personal_track_id(&track.id) || is_downloaded
-}
+pub(crate) use sonata_runtime::connect::{
+    can_play_track_in_mode as can_play_tui_track,
+    filter_transfer_tracks as filter_tui_transfer_tracks,
+};
+pub(crate) use sonata_runtime::media::ExportFingerprint;
+pub(crate) use sonata_runtime::player::track_source_tag as tui_track_source_tag;
 
 /// Destination playlist item shown in the TUI Add-to-Playlist modal.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TuiPlaylistAddTarget {
+pub(crate) enum TuiPlaylistAddTarget {
     Personal(PersonalPlaylist),
     Ytm(Playlist),
 }
 
 /// Separates Personal Playlists from YouTube Music playlists, preventing local/server tracks
 /// from ever routing to YouTube Music playlist APIs.
-pub fn resolve_tui_playlist_add_targets(
+pub(crate) fn resolve_tui_playlist_add_targets(
     track: &Track,
     personal_playlists: &[PersonalPlaylist],
     ytm_playlists: &[Playlist],
@@ -227,7 +228,7 @@ pub fn resolve_tui_playlist_add_targets(
 }
 
 /// Counts available add-to-playlist targets without cloning playlists.
-pub fn count_tui_playlist_add_targets(
+pub(crate) fn count_tui_playlist_add_targets(
     track_id: &str,
     personal_playlists: &[PersonalPlaylist],
     ytm_playlists: &[Playlist],
@@ -246,12 +247,12 @@ pub fn count_tui_playlist_add_targets(
 
 /// Formats a compact server reachability badge from [`ServerHealthReport`].
 #[cfg(test)]
-pub fn format_tui_health_badge(report: &ServerHealthReport) -> String {
+pub(crate) fn format_tui_health_badge(report: &ServerHealthReport) -> String {
     format_tui_health_badge_for(sonata_runtime::i18n::AppLanguage::En, report)
 }
 
 /// Formats a localized server reachability badge from [`ServerHealthReport`].
-pub fn format_tui_health_badge_for(
+pub(crate) fn format_tui_health_badge_for(
     lang: sonata_runtime::i18n::AppLanguage,
     report: &ServerHealthReport,
 ) -> String {
@@ -260,12 +261,12 @@ pub fn format_tui_health_badge_for(
 
 /// Formats a compact speed test badge from [`ServerSpeedTestReport`].
 #[cfg(test)]
-pub fn format_tui_speed_badge(report: &ServerSpeedTestReport) -> String {
+pub(crate) fn format_tui_speed_badge(report: &ServerSpeedTestReport) -> String {
     format_tui_speed_badge_for(sonata_runtime::i18n::AppLanguage::En, report)
 }
 
 /// Formats a localized speed test badge from [`ServerSpeedTestReport`].
-pub fn format_tui_speed_badge_for(
+pub(crate) fn format_tui_speed_badge_for(
     lang: sonata_runtime::i18n::AppLanguage,
     report: &ServerSpeedTestReport,
 ) -> String {
@@ -280,7 +281,7 @@ pub fn format_tui_speed_badge_for(
 
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SidebarEntry {
+pub(crate) enum SidebarEntry {
     Search,
     Queue,
     Downloads,
@@ -294,14 +295,14 @@ pub enum SidebarEntry {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TextInputTarget {
+pub(crate) enum TextInputTarget {
     DownloadsDir,
     LocalMusicDir,
     ConnectDeviceName,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LastFmField {
+pub(crate) enum LastFmField {
     Enabled,
     Username,
     ApiKey,
@@ -310,7 +311,7 @@ pub enum LastFmField {
 }
 
 impl LastFmField {
-    pub fn next(self) -> Self {
+    pub(crate) fn next(self) -> Self {
         match self {
             Self::Enabled => Self::Username,
             Self::Username => Self::ApiKey,
@@ -320,7 +321,7 @@ impl LastFmField {
         }
     }
 
-    pub fn prev(self) -> Self {
+    pub(crate) fn prev(self) -> Self {
         match self {
             Self::Enabled => Self::SessionKey,
             Self::Username => Self::Enabled,
@@ -332,7 +333,7 @@ impl LastFmField {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LastFmFormState {
+pub(crate) struct LastFmFormState {
     pub enabled: bool,
     pub username: String,
     pub api_key: String,
@@ -342,7 +343,7 @@ pub struct LastFmFormState {
 }
 
 impl LastFmFormState {
-    pub fn from_config(cfg: &ScrobbleConfig) -> Self {
+    pub(crate) fn from_config(cfg: &ScrobbleConfig) -> Self {
         Self {
             enabled: cfg.lastfm.enabled,
             username: cfg.lastfm.username.clone(),
@@ -355,14 +356,14 @@ impl LastFmFormState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ListenBrainzField {
+pub(crate) enum ListenBrainzField {
     Enabled,
     Username,
     Token,
 }
 
 impl ListenBrainzField {
-    pub fn next(self) -> Self {
+    pub(crate) fn next(self) -> Self {
         match self {
             Self::Enabled => Self::Username,
             Self::Username => Self::Token,
@@ -370,7 +371,7 @@ impl ListenBrainzField {
         }
     }
 
-    pub fn prev(self) -> Self {
+    pub(crate) fn prev(self) -> Self {
         match self {
             Self::Enabled => Self::Token,
             Self::Username => Self::Enabled,
@@ -380,7 +381,7 @@ impl ListenBrainzField {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ListenBrainzFormState {
+pub(crate) struct ListenBrainzFormState {
     pub enabled: bool,
     pub username: String,
     pub token: String,
@@ -388,7 +389,7 @@ pub struct ListenBrainzFormState {
 }
 
 impl ListenBrainzFormState {
-    pub fn from_config(cfg: &ScrobbleConfig) -> Self {
+    pub(crate) fn from_config(cfg: &ScrobbleConfig) -> Self {
         Self {
             enabled: cfg.listenbrainz.enabled,
             username: cfg.listenbrainz.username.clone(),
@@ -399,13 +400,13 @@ impl ListenBrainzFormState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StatsModalState {
+pub(crate) struct StatsModalState {
     pub tab: usize,
     pub selected: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ServerFormField {
+pub(crate) enum ServerFormField {
     Kind,
     Name,
     BaseUrl,
@@ -419,7 +420,7 @@ pub enum ServerFormField {
 }
 
 impl ServerFormField {
-    pub fn next_for_kind(self, kind: ServerKind) -> Self {
+    pub(crate) fn next_for_kind(self, kind: ServerKind) -> Self {
         let is_smb = kind == ServerKind::Smb;
         match self {
             Self::Kind => Self::Name,
@@ -447,7 +448,7 @@ impl ServerFormField {
         }
     }
 
-    pub fn prev_for_kind(self, kind: ServerKind) -> Self {
+    pub(crate) fn prev_for_kind(self, kind: ServerKind) -> Self {
         let is_smb = kind == ServerKind::Smb;
         match self {
             Self::Kind => {
@@ -477,7 +478,7 @@ impl ServerFormField {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServerFormState {
+pub(crate) struct ServerFormState {
     pub editing_id: Option<String>,
     pub kind: ServerKind,
     pub name: String,
@@ -514,7 +515,7 @@ impl Default for ServerFormState {
 }
 
 impl ServerFormState {
-    pub fn from_profile(profile: &ServerProfile) -> Self {
+    pub(crate) fn from_profile(profile: &ServerProfile) -> Self {
         Self {
             editing_id: Some(profile.id.clone()),
             kind: profile.kind,
@@ -542,7 +543,7 @@ impl ServerFormState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ServerBrowserTab {
+pub(crate) enum ServerBrowserTab {
     Tracks,
     Playlists,
     Albums,
@@ -551,7 +552,7 @@ pub enum ServerBrowserTab {
 }
 
 impl ServerBrowserTab {
-    pub fn next(self) -> Self {
+    pub(crate) fn next(self) -> Self {
         match self {
             Self::Tracks => Self::Playlists,
             Self::Playlists => Self::Albums,
@@ -561,7 +562,7 @@ impl ServerBrowserTab {
         }
     }
 
-    pub fn prev(self) -> Self {
+    pub(crate) fn prev(self) -> Self {
         match self {
             Self::Tracks => Self::Libraries,
             Self::Playlists => Self::Tracks,
@@ -573,7 +574,7 @@ impl ServerBrowserTab {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServerBrowserState {
+pub(crate) struct ServerBrowserState {
     pub server_id: String,
     pub server_name: String,
     pub server_kind: sonata_core::providers::servers::ServerKind,
@@ -583,13 +584,13 @@ pub struct ServerBrowserState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SelectedEqPreset {
+pub(crate) enum SelectedEqPreset {
     Builtin(sonata_runtime::config::EqPreset),
     Custom(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ActiveModal {
+pub(crate) enum ActiveModal {
     None,
     ImageWarning(usize),
     ThemePicker(usize, String),
@@ -630,7 +631,7 @@ pub enum ActiveModal {
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub enum MprisCmd {
+pub(crate) enum MprisCmd {
     SetPaused(bool),
     TogglePause,
     Stop,
@@ -644,7 +645,7 @@ pub enum MprisCmd {
     Quit,
 }
 
-pub enum AppEvent {
+pub(crate) enum AppEvent {
     AuthReady {
         cookies: ExtractedCookies,
         ytm_playlists: Vec<Playlist>,
@@ -823,7 +824,7 @@ pub enum AppEvent {
 }
 
 #[derive(Clone)]
-pub enum TuiVisualRow {
+pub(crate) enum TuiVisualRow {
     Gap,
     Primary {
         line_idx: usize,
@@ -836,7 +837,7 @@ pub enum TuiVisualRow {
     },
 }
 
-pub struct TuiLyricsLayoutCache {
+pub(crate) struct TuiLyricsLayoutCache {
     pub play_seq: u64,
     pub lyrics_rev: u64,
     pub inner_width: u16,
@@ -848,32 +849,8 @@ pub struct TuiLyricsLayoutCache {
     pub focus_bounds: Vec<(usize, usize)>,
 }
 
-/// Maps a Sonata track to its canonical short source tag (`LOC`, `SMB`, `JFN`, `SUB`, `DAV`, `JIO`, `SPF`, `YTM`).
-pub fn tui_track_source_tag(track: &Track) -> &'static str {
-    if track.id.starts_with("local:") {
-        "LOC"
-    } else if track.id.starts_with("smb:") {
-        "SMB"
-    } else if track.id.starts_with("jellyfin:") {
-        "JFN"
-    } else if track.id.starts_with("subsonic:") {
-        "SUB"
-    } else if track.id.starts_with("webdav:") {
-        "DAV"
-    } else if track
-        .id
-        .starts_with(sonata_core::providers::jiosaavn::ID_PREFIX)
-    {
-        "JIO"
-    } else if track.source == ProviderSource::Spotify {
-        "SPF"
-    } else {
-        "YTM"
-    }
-}
-
 /// Converts a [`NormalizationMode`] into its Sonata Connect wire identifier.
-pub fn normalization_mode_wire(mode: NormalizationMode) -> &'static str {
+pub(crate) fn normalization_mode_wire(mode: NormalizationMode) -> &'static str {
     match mode {
         NormalizationMode::Off => "off",
         NormalizationMode::ReplayGainTrack => "replaygain_track",
@@ -883,7 +860,7 @@ pub fn normalization_mode_wire(mode: NormalizationMode) -> &'static str {
 }
 
 /// Parses a Sonata Connect normalization wire identifier into [`NormalizationMode`].
-pub fn parse_normalization_mode_wire(raw: &str) -> Option<NormalizationMode> {
+pub(crate) fn parse_normalization_mode_wire(raw: &str) -> Option<NormalizationMode> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "off" => Some(NormalizationMode::Off),
         "replaygain_track" => Some(NormalizationMode::ReplayGainTrack),
@@ -894,7 +871,7 @@ pub fn parse_normalization_mode_wire(raw: &str) -> Option<NormalizationMode> {
 }
 
 /// Builds a live [`ConnectStateSnapshot`] from current TUI playback state.
-pub fn build_tui_connect_snapshot(
+pub(crate) fn build_tui_connect_snapshot(
     device_name: &str,
     playback: &PlaybackState,
 ) -> ConnectStateSnapshot {
@@ -923,171 +900,8 @@ pub fn build_tui_connect_snapshot(
     }
 }
 
-fn percent_decode_lossy(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (
-                (bytes[i + 1] as char).to_digit(16),
-                (bytes[i + 2] as char).to_digit(16),
-            ) {
-                out.push(((hi << 4) | lo) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn has_parent_traversal(path_str: &str) -> bool {
-    path_str
-        .split(['/', '\\'])
-        .any(|seg| seg == ".." || seg.contains('\0'))
-}
-
-fn canonicalize_local_roots(local_roots: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
-    local_roots
-        .iter()
-        .filter_map(|root| std::fs::canonicalize(root).ok())
-        .collect()
-}
-
-fn is_safe_tui_transfer_track_id_with_canon_roots(
-    track_id: &str,
-    personal_only_mode: bool,
-    canon_local_roots: &[std::path::PathBuf],
-    server_profiles: &[ServerProfile],
-) -> bool {
-    if track_id.is_empty()
-        || track_id.contains('\0')
-        || track_id.starts_with("file://")
-        || track_id.starts_with('/')
-        || track_id.starts_with('\\')
-    {
-        return false;
-    }
-    if let Some(rest) = track_id.strip_prefix("local:") {
-        if personal_only_mode {
-            return false;
-        }
-        let decoded = percent_decode_lossy(rest);
-        if rest.starts_with("file://")
-            || decoded.starts_with("file://")
-            || rest.contains('\0')
-            || decoded.contains('\0')
-            || has_parent_traversal(rest)
-            || has_parent_traversal(&decoded)
-        {
-            return false;
-        }
-        if canon_local_roots.is_empty() {
-            return false;
-        }
-        let Ok(canon_target) = std::fs::canonicalize(&decoded) else {
-            return false;
-        };
-        return canon_local_roots
-            .iter()
-            .any(|canon_root| canon_target.starts_with(canon_root));
-    }
-    if let Some(rest) = track_id.strip_prefix("smb:") {
-        if personal_only_mode {
-            return false;
-        }
-        if rest.starts_with("file://")
-            || rest.starts_with('/')
-            || rest.starts_with('\\')
-            || rest.contains('\0')
-        {
-            return false;
-        }
-        let Some((server_id, rel_path)) = rest.split_once(':') else {
-            return false;
-        };
-        if server_id.is_empty() || rel_path.is_empty() {
-            return false;
-        }
-        let decoded = percent_decode_lossy(rel_path);
-        if rel_path.starts_with("file://")
-            || decoded.starts_with("file://")
-            || rel_path.starts_with('/')
-            || decoded.starts_with('/')
-            || rel_path.starts_with('\\')
-            || decoded.starts_with('\\')
-            || has_parent_traversal(rel_path)
-            || has_parent_traversal(&decoded)
-        {
-            return false;
-        }
-        return server_profiles
-            .iter()
-            .any(|p| p.enabled && p.kind == ServerKind::Smb && p.id == server_id);
-    }
-    true
-}
-
-/// Filters Connect `TransferQueue` tracks for safety, configured roots, and Personal Only Mode.
-pub fn filter_tui_transfer_tracks(
-    tracks: Vec<Track>,
-    start_index: usize,
-    personal_only_mode: bool,
-    downloaded_track_ids: &HashSet<String>,
-    local_roots: &[std::path::PathBuf],
-    server_profiles: &[ServerProfile],
-) -> Option<(Vec<Track>, usize)> {
-    if tracks.is_empty() {
-        return None;
-    }
-    let canon_roots = if !personal_only_mode && tracks.iter().any(|t| t.id.starts_with("local:")) {
-        canonicalize_local_roots(local_roots)
-    } else {
-        Vec::new()
-    };
-    let target_id = tracks.get(start_index).map(|t| t.id.clone());
-    let filtered: Vec<Track> = tracks
-        .into_iter()
-        .filter(|t| {
-            is_safe_tui_transfer_track_id_with_canon_roots(
-                &t.id,
-                personal_only_mode,
-                &canon_roots,
-                server_profiles,
-            ) && can_play_tui_track(t, personal_only_mode, downloaded_track_ids.contains(&t.id))
-        })
-        .collect();
-    if filtered.is_empty() {
-        return None;
-    }
-    let mapped_idx = target_id
-        .and_then(|id| filtered.iter().position(|t| t.id == id))
-        .unwrap_or(0);
-    Some((filtered, mapped_idx))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExportFingerprint {
-    pub(super) track_id: String,
-    pub(super) status: String,
-    pub(super) lyric: Option<String>,
-    pub(super) lyric_index: Option<usize>,
-    pub(super) lyric_word_index: Option<usize>,
-    pub(super) lyrics_state: String,
-    pub(super) has_translation: bool,
-    pub(super) has_romanization: bool,
-    pub(super) art_path: Option<String>,
-    pub(super) motion_art_path: Option<String>,
-    pub(super) pos_secs: u64,
-    pub(super) dur_secs: u64,
-    pub(super) audio: Option<sonata_runtime::media::NowPlayingAudioTelemetry>,
-}
-
 impl App {
-    pub fn active_library_sources(&self) -> Vec<TuiLibrarySource> {
+    pub(crate) fn active_library_sources(&self) -> Vec<TuiLibrarySource> {
         compute_tui_library_sources(
             self.config.streaming_enabled(),
             self.config.local_music_enabled,
@@ -1095,7 +909,7 @@ impl App {
         )
     }
 
-    pub fn cycle_library_source(&mut self, forward: bool) {
+    pub(crate) fn cycle_library_source(&mut self, forward: bool) {
         let sources = self.active_library_sources();
         if sources.is_empty() {
             return;
@@ -1123,7 +937,7 @@ impl App {
         self.status_line = format!("{}: {label}", s.sources);
     }
 
-    pub fn select_library_source(&mut self, source: TuiLibrarySource) {
+    pub(crate) fn select_library_source(&mut self, source: TuiLibrarySource) {
         if !self.active_library_sources().contains(&source) {
             return;
         }
@@ -1143,7 +957,7 @@ impl App {
         self.status_line = format!("{}: {label}", s.sources);
     }
 
-    pub fn rebuild_sidebar(&mut self) {
+    pub(crate) fn rebuild_sidebar(&mut self) {
         let sources = self.active_library_sources();
         if !sources.is_empty() && !sources.contains(&self.active_source) {
             self.active_source = sources[0];
@@ -1216,7 +1030,7 @@ impl App {
         }
     }
 
-    pub fn toggle_mini_mode(&mut self) {
+    pub(crate) fn toggle_mini_mode(&mut self) {
         let s = sonata_runtime::i18n::strings(self.config.language);
         self.mini_mode = !self.mini_mode;
         self.clear_kitty_images();
@@ -1227,20 +1041,20 @@ impl App {
         };
     }
 
-    pub fn effective_transparent_bg(&self) -> bool {
+    pub(crate) fn effective_transparent_bg(&self) -> bool {
         self.base_theme
             .transparent_bg
             .unwrap_or(self.config.transparent_bg)
     }
 
-    pub fn effective_hyprland_opacity(&self) -> f32 {
+    pub(crate) fn effective_hyprland_opacity(&self) -> f32 {
         self.base_theme
             .hyprland_opacity
             .unwrap_or(self.config.hyprland_opacity)
             .clamp(0.50, 1.00)
     }
 
-    pub fn ensure_hyprland_window(&mut self) -> Option<String> {
+    pub(crate) fn ensure_hyprland_window(&mut self) -> Option<String> {
         if hyprland::is_hyprland()
             && self.hyprland_window.is_none()
             && !self.hyprland_probe_inflight
@@ -1262,7 +1076,7 @@ impl App {
         self.hyprland_window.clone()
     }
 
-    pub fn sync_appearance(&mut self) {
+    pub(crate) fn sync_appearance(&mut self) {
         let transparent = self.effective_transparent_bg();
         self.theme = TuiTheme::from_core(&self.base_theme.with_transparency(transparent));
         if let Color::Rgb(r, g, b) = self.theme.bg {
@@ -1280,7 +1094,7 @@ impl App {
         }
     }
 
-    pub async fn restore_hyprland_opacity(&mut self) {
+    pub(crate) async fn restore_hyprland_opacity(&mut self) {
         if let Some(addr) = self.ensure_hyprland_window() {
             let _ = tokio::time::timeout(
                 std::time::Duration::from_millis(500),
@@ -1290,7 +1104,7 @@ impl App {
         }
     }
 
-    pub fn toggle_jiosaavn(&mut self) {
+    pub(crate) fn toggle_jiosaavn(&mut self) {
         self.config.jiosaavn_enabled = !self.config.jiosaavn_enabled;
         let effective = self.config.effective_jiosaavn_enabled();
         self.resolver
@@ -1314,7 +1128,7 @@ impl App {
         );
     }
 
-    pub fn toggle_personal_only_mode(&mut self) {
+    pub(crate) fn toggle_personal_only_mode(&mut self) {
         self.config.personal_only_mode = !self.config.personal_only_mode;
         let effective_jio = self.config.effective_jiosaavn_enabled();
         self.resolver
@@ -1343,7 +1157,7 @@ impl App {
         self.rebuild_sidebar();
     }
 
-    pub fn toggle_attribute_personal_to_ytm(&mut self) {
+    pub(crate) fn toggle_attribute_personal_to_ytm(&mut self) {
         self.config.scrobble_servers_to_ytm = !self.config.scrobble_servers_to_ytm;
         self.save_config_async();
         let i18n = sonata_runtime::i18n::strings(self.config.language);
@@ -1358,7 +1172,7 @@ impl App {
         );
     }
 
-    pub fn toggle_local_music_enabled(&mut self) {
+    pub(crate) fn toggle_local_music_enabled(&mut self) {
         self.config.local_music_enabled = !self.config.local_music_enabled;
         self.save_config_async();
         if self.config.local_music_enabled {
@@ -1373,7 +1187,7 @@ impl App {
         self.rebuild_sidebar();
     }
 
-    pub fn add_local_music_dir(&mut self, path: std::path::PathBuf) {
+    pub(crate) fn add_local_music_dir(&mut self, path: std::path::PathBuf) {
         let trimmed = path.to_string_lossy().trim().to_string();
         if trimmed.is_empty() {
             return;
@@ -1386,7 +1200,7 @@ impl App {
         self.scan_local_music();
     }
 
-    pub fn remove_local_music_dir(&mut self, idx: usize) {
+    pub(crate) fn remove_local_music_dir(&mut self, idx: usize) {
         if idx < self.config.local_music_dirs.len() {
             self.config.local_music_dirs.remove(idx);
             self.save_config_async();
@@ -1396,7 +1210,7 @@ impl App {
         }
     }
 
-    pub fn toggle_motion_covers(&mut self) {
+    pub(crate) fn toggle_motion_covers(&mut self) {
         self.config.motion_covers = !self.config.motion_covers;
         self.save_config_async();
         if !self.config.motion_covers {
@@ -1416,7 +1230,7 @@ impl App {
         );
     }
 
-    pub fn toggle_transparent_bg(&mut self) {
+    pub(crate) fn toggle_transparent_bg(&mut self) {
         self.config.transparent_bg = !self.config.transparent_bg;
         self.base_theme.transparent_bg = None;
         self.save_config_async();
@@ -1433,7 +1247,7 @@ impl App {
         );
     }
 
-    pub fn cycle_hyprland_opacity(&mut self, forward: bool) {
+    pub(crate) fn cycle_hyprland_opacity(&mut self, forward: bool) {
         let s = sonata_runtime::i18n::strings(self.config.language);
         if !hyprland::is_hyprland() {
             self.status_line = s.hyprland_opacity_locked_msg.to_string();
@@ -1468,7 +1282,7 @@ impl App {
         );
     }
 
-    pub fn cycle_theme(&mut self, forward: bool) {
+    pub(crate) fn cycle_theme(&mut self, forward: bool) {
         if self.themes.is_empty() {
             return;
         }
@@ -1493,14 +1307,14 @@ impl App {
         );
     }
 
-    pub fn apply_theme_by_index(&mut self, idx: usize) {
+    pub(crate) fn apply_theme_by_index(&mut self, idx: usize) {
         if let Some(t) = self.themes.get(idx).cloned() {
             self.base_theme = t;
             self.sync_appearance();
         }
     }
 
-    pub fn adjust_focused_pane_width(&mut self, delta_pct: i16) {
+    pub(crate) fn adjust_focused_pane_width(&mut self, delta_pct: i16) {
         match self.focus {
             FocusPane::Sidebar => {
                 let next = (self.config.right_pane_pct as i16 + delta_pct).clamp(14, 48) as u16;
@@ -1519,7 +1333,7 @@ impl App {
         }
     }
 
-    pub fn flush_config(&mut self) {
+    pub(crate) fn flush_config(&mut self) {
         if self.config_dirty {
             self.config_dirty = false;
             self.save_config_async();
@@ -1549,7 +1363,7 @@ impl App {
     }
 
     /// Collects human-readable labels for currently active DSP processing stages.
-    pub fn active_connect_dsp_stages(&self) -> Vec<String> {
+    pub(crate) fn active_connect_dsp_stages(&self) -> Vec<String> {
         let s = sonata_runtime::i18n::strings(self.config.language);
         let mut stages = Vec::new();
         let bands = sanitize_eq_bands(self.config.eq_bands_db);
@@ -1598,7 +1412,7 @@ impl App {
     }
 
     /// Builds a live [`ConnectStateSnapshot`] including audio settings and pipeline telemetry.
-    pub fn build_connect_state_snapshot(&self) -> ConnectStateSnapshot {
+    pub(crate) fn build_connect_state_snapshot(&self) -> ConnectStateSnapshot {
         let mut snapshot =
             build_tui_connect_snapshot(self.config.effective_connect_device_name(), &self.playback);
         let eq_preset = match self.resolve_selected_eq_preset() {

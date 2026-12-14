@@ -9,17 +9,17 @@ use crate::backend::UiWindowCmd;
 use crate::ipc::AppState;
 use tauri::{AppHandle, Manager, State};
 
-pub const MINI_WINDOW_WIDTH: f64 = 392.0;
-pub const MINI_WINDOW_HEIGHT: f64 = 132.0;
-pub const MINI_WINDOW_MIN_WIDTH: f64 = 340.0;
-pub const MINI_WINDOW_MIN_HEIGHT: f64 = 118.0;
-pub const FULL_WINDOW_MIN_WIDTH: f64 = 780.0;
-pub const FULL_WINDOW_MIN_HEIGHT: f64 = 540.0;
-pub const FULL_WINDOW_DEFAULT_WIDTH: f64 = 1280.0;
-pub const FULL_WINDOW_DEFAULT_HEIGHT: f64 = 820.0;
+pub(crate) const MINI_WINDOW_WIDTH: f64 = 392.0;
+pub(crate) const MINI_WINDOW_HEIGHT: f64 = 132.0;
+pub(crate) const MINI_WINDOW_MIN_WIDTH: f64 = 340.0;
+pub(crate) const MINI_WINDOW_MIN_HEIGHT: f64 = 118.0;
+pub(crate) const FULL_WINDOW_MIN_WIDTH: f64 = 780.0;
+pub(crate) const FULL_WINDOW_MIN_HEIGHT: f64 = 540.0;
+pub(crate) const FULL_WINDOW_DEFAULT_WIDTH: f64 = 1280.0;
+pub(crate) const FULL_WINDOW_DEFAULT_HEIGHT: f64 = 820.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SavedWindowBounds {
+pub(crate) struct SavedWindowBounds {
     pub width: f64,
     pub height: f64,
     pub x: Option<i32>,
@@ -28,7 +28,7 @@ pub struct SavedWindowBounds {
 }
 
 #[tauri::command]
-pub fn get_platform() -> &'static str {
+pub(crate) fn get_platform() -> &'static str {
     std::env::consts::OS
 }
 
@@ -86,7 +86,7 @@ fn is_tiling_wm() -> bool {
 }
 
 #[tauri::command]
-pub fn should_show_window_controls() -> bool {
+pub(crate) fn should_show_window_controls() -> bool {
     #[cfg(target_os = "macos")]
     {
         false
@@ -102,7 +102,7 @@ pub fn should_show_window_controls() -> bool {
 }
 
 #[tauri::command]
-pub fn window_minimize(app: AppHandle) -> Result<(), String> {
+pub(crate) fn window_minimize(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main") {
         win.minimize().map_err(|e| e.to_string())?;
     }
@@ -110,7 +110,7 @@ pub fn window_minimize(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn window_toggle_maximize(app: AppHandle) -> Result<(), String> {
+pub(crate) fn window_toggle_maximize(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main") {
         if win.is_maximized().unwrap_or(false) {
             win.unmaximize().map_err(|e| e.to_string())?;
@@ -122,7 +122,7 @@ pub fn window_toggle_maximize(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn window_close(state: State<'_, AppState>) -> Result<(), String> {
+pub(crate) fn window_close(state: State<'_, AppState>) -> Result<(), String> {
     let cmd = if crate::integrations::tray::is_tray_active() {
         UiWindowCmd::HideWindow
     } else {
@@ -133,7 +133,7 @@ pub fn window_close(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn window_start_dragging(app: AppHandle) -> Result<(), String> {
+pub(crate) fn window_start_dragging(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main") {
         win.start_dragging().map_err(|e| e.to_string())?;
     }
@@ -141,7 +141,10 @@ pub fn window_start_dragging(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn window_toggle_fullscreen(app: AppHandle, enabled: Option<bool>) -> Result<bool, String> {
+pub(crate) fn window_toggle_fullscreen(
+    app: AppHandle,
+    enabled: Option<bool>,
+) -> Result<bool, String> {
     if let Some(win) = app.get_webview_window("main") {
         let current = win.is_fullscreen().unwrap_or(false);
         let next = enabled.unwrap_or(!current);
@@ -199,7 +202,7 @@ pub(crate) fn resolve_restore_window_bounds(
 }
 
 #[tauri::command]
-pub fn window_set_mini_mode(
+pub(crate) fn window_set_mini_mode(
     app: AppHandle,
     state: State<'_, AppState>,
     enabled: bool,

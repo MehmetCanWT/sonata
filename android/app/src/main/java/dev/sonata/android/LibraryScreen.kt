@@ -92,6 +92,9 @@ import uniffi.sonata_android.AndroidTrack
 import dev.sonata.android.viewmodel.AuthUiState
 import dev.sonata.android.viewmodel.LibraryUiState
 import dev.sonata.android.viewmodel.ServersSourcesUiState
+import dev.sonata.android.viewmodel.belongsToActiveProviderOrPersonal
+import dev.sonata.android.viewmodel.displayName
+import dev.sonata.android.viewmodel.toKey
 
 
 enum class LibrarySourceTab {
@@ -341,31 +344,38 @@ internal fun LibraryTabContent(
             thumbnailUrl = latestDownloadCoverUrl,
         )
     }
-    val pinnedIdSet = remember(libraryState.pinnedCollections) {
-        libraryState.pinnedCollections.mapTo(HashSet()) { normalizeCollectionId(it.id) }
+    val activeProviderKey = authState.activeProvider.toKey()
+    val visiblePinnedCollections = remember(libraryState.pinnedCollections, activeProviderKey) {
+        libraryState.pinnedCollections.filter { belongsToActiveProviderOrPersonal(it.id, activeProviderKey) }
+    }
+    val pinnedIdSet = remember(visiblePinnedCollections) {
+        visiblePinnedCollections.mapTo(HashSet()) { normalizeCollectionId(it.id) }
     }
     val combinedPlaylists = remember(
         selectedTab,
         downloadsPlaylist,
         libraryState.playlists,
-        libraryState.pinnedCollections,
+        visiblePinnedCollections,
         pinnedIdSet,
         serversState.personalOnlyMode,
+        activeProviderKey,
     ) {
         val baseById = LinkedHashMap<String, AndroidPlaylist>().apply {
             if (!serversState.personalOnlyMode) {
                 put(normalizeCollectionId(downloadsPlaylist.id), downloadsPlaylist)
             }
-            libraryState.playlists.forEach { pl ->
-                val norm = normalizeCollectionId(pl.id)
-                if (norm.isNotBlank() && norm != normalizeCollectionId(SonataViewModel.DOWNLOADS_PLAYLIST_ID)) {
-                    putIfAbsent(norm, pl)
+            libraryState.playlists
+                .filter { belongsToActiveProviderOrPersonal(it.id, activeProviderKey) }
+                .forEach { pl ->
+                    val norm = normalizeCollectionId(pl.id)
+                    if (norm.isNotBlank() && norm != normalizeCollectionId(SonataViewModel.DOWNLOADS_PLAYLIST_ID)) {
+                        putIfAbsent(norm, pl)
+                    }
                 }
-            }
         }
-        val ordered = ArrayList<AndroidPlaylist>(libraryState.pinnedCollections.size + baseById.size)
+        val ordered = ArrayList<AndroidPlaylist>(visiblePinnedCollections.size + baseById.size)
         val addedKeys = HashSet<String>()
-        libraryState.pinnedCollections.forEach { pinned ->
+        visiblePinnedCollections.forEach { pinned ->
             val norm = normalizeCollectionId(pinned.id)
             if (norm.isNotBlank() && addedKeys.add(norm)) {
                 val base = baseById[norm]
@@ -396,9 +406,20 @@ internal fun LibraryTabContent(
     val playlistRows = remember(combinedPlaylists, playlistColumns) {
         combinedPlaylists.chunked(playlistColumns)
     }
-    val libraryArtists = remember(libraryState.recentArtistCards, libraryState.lastPlayedTracks, homeShelves, strings, serversState.personalOnlyMode) {
+    val libraryArtists = remember(
+        libraryState.followedArtists,
+        libraryState.recentArtistCards,
+        libraryState.lastPlayedTracks,
+        homeShelves,
+        strings,
+        serversState.personalOnlyMode,
+    ) {
         val merged = linkedMapOf<String, AndroidHomeCard>()
         if (!serversState.personalOnlyMode) {
+            libraryState.followedArtists.forEach { card ->
+                val key = card.title.trim().lowercase()
+                if (key.isNotBlank()) merged.putIfAbsent(key, card)
+            }
             libraryState.recentArtistCards.forEach { card ->
                 val key = card.title.trim().lowercase()
                 if (key.isNotBlank()) merged.putIfAbsent(key, card)
@@ -433,7 +454,14 @@ internal fun LibraryTabContent(
                     if (key.isNotBlank()) merged.putIfAbsent(key, card)
                 }
         }
-        merged.values.take(16)
+        merged.values.take(24)
+    }
+    val visibleSavedAlbums = remember(libraryState.savedAlbums, serversState.personalOnlyMode, activeProviderKey) {
+        if (serversState.personalOnlyMode) {
+            emptyList()
+        } else {
+            libraryState.savedAlbums.filter { belongsToActiveProviderOrPersonal(it.id, activeProviderKey) }
+        }
     }
 
     val activeServerKind = serverKindForTab(selectedTab)
@@ -557,7 +585,7 @@ internal fun LibraryTabContent(
                 ) { tab ->
                     val label = when (tab) {
                         LibrarySourceTab.ALL -> srcStrings.tabAll
-                        LibrarySourceTab.YOUTUBE -> srcStrings.tabYouTube
+                        LibrarySourceTab.YOUTUBE -> authState.activeProvider.displayName()
                         LibrarySourceTab.LOCAL -> srcStrings.tabLocal
                         LibrarySourceTab.JELLYFIN -> srcStrings.tabJellyfin
                         LibrarySourceTab.SUBSONIC -> srcStrings.tabSubsonic
@@ -726,9 +754,81 @@ internal fun LibraryTabContent(
                 }
             }
 
-            if (!serversState.personalOnlyMode && authState.authInitialized && !authState.signedIn) {
-                item(key = "library_signin_banner", contentType = "sign_in_banner") {
-                    SignInBanner(onSignIn = onSignIn)
+            if (visibleSavedAlbums.isNotEmpty()) {
+                item(key = "library_saved_albums_shelf", contentType = "library_saved_albums") {
+                    Column(Modifier.padding(bottom = 18.dp)) {
+                        dev.sonata.android.ui.SonataSectionDivider(modifier = Modifier.padding(bottom = 8.dp))
+                        SectionHeader(title = strings.albums)
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            itemsIndexed(
+                                items = visibleSavedAlbums,
+                                key = { idx, album -> "lib_album_${album.id}_$idx" },
+                                contentType = { _, _ -> "saved_album_card" },
+                            ) { _, album ->
+                                val artUrl = remember(album.thumbnailUrl) { album.thumbnailUrl.artworkAt(CARD_ART_PX) }
+                                val artReq = rememberArtworkRequest(artUrl, CARD_ART_PX, CARD_ART_PX)
+                                Column(
+                                    modifier = Modifier
+                                        .width(142.dp)
+                                        .clickable {
+                                            onOpenAlbumOrPlaylist(
+                                                album.id,
+                                                album.title,
+                                                album.thumbnailUrl,
+                                                album.subtitle,
+                                                strings.albumLabel,
+                                            )
+                                        },
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(tokens.eclipseCard)
+                                            .border(0.75.dp, tokens.cardStroke, RoundedCornerShape(14.dp)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (artReq != null) {
+                                            AsyncImage(
+                                                model = artReq,
+                                                contentDescription = album.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = SonataIcons.MusicNote,
+                                                contentDescription = null,
+                                                tint = tokens.onSurfaceSecondary,
+                                                modifier = Modifier.size(34.dp),
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = album.title,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = tokens.onSurfacePrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (album.subtitle.isNotBlank()) {
+                                        Text(
+                                            text = album.subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = tokens.onSurfaceSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -790,21 +890,6 @@ internal fun LibraryTabContent(
                 }
             }
 
-            // Disliked Songs playlist at the bottom of Library
-            item(key = "library_disliked_playlist", contentType = "disliked_playlist_row") {
-                Spacer(Modifier.height(14.dp))
-                LibraryDislikedSongsCard(
-                    count = libraryState.dislikedTracks.size,
-                    title = strings.dislikedSongs,
-                    subtitle = if (libraryState.dislikedTracks.isNotEmpty()) {
-                        "${strings.tracksCount(libraryState.dislikedTracks.size)} · ${strings.dislikedSongsSubtitle}"
-                    } else {
-                        strings.dislikedSongsSubtitle
-                    },
-                    onClick = onOpenDislikedSongs,
-                    modifier = Modifier.padding(horizontal = PAGE_GUTTER),
-                )
-            }
         } else if (selectedTab == LibrarySourceTab.LOCAL) {
             val localLib = serversState.localMusicLibrary
             item(key = "local_header_controls", contentType = "local_header_controls") {
@@ -1224,93 +1309,6 @@ internal fun LibraryTabContent(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun LibraryDislikedSongsCard(
-    count: Int,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val tokens = LocalLunariaColors.current
-    val cardShape = RoundedCornerShape(16.dp)
-    val thumbShape = RoundedCornerShape(11.dp)
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(cardShape)
-            .background(tokens.eclipseCard)
-            .border(0.75.dp, tokens.cardStroke, cardShape)
-            .clickable(onClick = onClick)
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(50.dp)
-                .clip(thumbShape)
-                .background(
-                    Brush.linearGradient(
-                        if (tokens.isDark) {
-                            listOf(Color(0xFF2B2B30), Color(0xFF141418))
-                        } else {
-                            listOf(Color(0xFFE5E5EA), Color(0xFFD1D1D6))
-                        },
-                    ),
-                )
-                .border(0.5.dp, tokens.cardStroke, thumbShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = SonataIcons.ThumbDown,
-                contentDescription = title,
-                tint = tokens.onSurfacePrimary.copy(alpha = 0.85f),
-                modifier = Modifier.size(22.dp),
-            )
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                color = tokens.onSurfacePrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                color = tokens.onSurfaceSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (count > 0) {
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(if (tokens.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f))
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = count.toString(),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = tokens.onSurfacePrimary,
-                )
-            }
-        }
-        Icon(
-            imageVector = SonataIcons.ChevronRight,
-            contentDescription = null,
-            tint = tokens.onSurfaceSecondary,
-            modifier = Modifier.size(18.dp),
-        )
     }
 }
 

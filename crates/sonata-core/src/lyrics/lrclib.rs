@@ -2,9 +2,12 @@
 //!
 //! 1. **Lookup Chain**: `fetch_lyrics` checks SQLite enrichment and on-disk `.lrc`/`.txt` caches,
 //!    upgrading legacy line-only `.lrc` entries once when word-level or dual-voice lyrics exist.
-//! 2. **Concurrent Queries**: queries `lrc.red`, Unison (`unison.betterlyrics.org`), BetterLyrics,
-//!    LyricsPlus, binimum TTML, LRCLIB, KuGou KRC, NetEase YRC, and QQ Music concurrently,
-//!    preferring word-timed or dual-voice (`Lead`/`Counter`) sheets before line-only or plain lyrics.
+//! 2. **Concurrent Queries**: queries `lrc.red`, Unison (`unison.betterlyrics.org`), LrcAPI (`api.lrc.cx`),
+//!    BetterLyrics, LyricsPlus, binimum TTML, LRCLIB, Megalobiz, KuGou KRC, NetEase YRC, QQ Music,
+//!    YouTube Music native lyrics, Genius, and Lyrics.ovh concurrently, preferring word-timed or
+//!    dual-voice (`Lead`/`Counter`) sheets before line-only or plain lyrics.
+//!    `fetch_all_lyrics_providers` fans out across all providers in parallel and returns every usable
+//!    provider result sorted best-first so front-ends can expose live provider switching.
 //! 3. **Candidate Selection**: `pick_best_lrclib_result` accepts only results whose artist and title
 //!    match the track, preferring synced lyrics.
 //! 4. **Quality Filtering**: credit and metadata lines are stripped from lyrics, and unusable results
@@ -15,7 +18,8 @@
 use crate::cache::{prune_media_cache_async, CacheDb};
 use crate::lyrics::{
     format_lrc, lyrics_candidate_matches, parse_lrc, providers, sanitize_artist, sanitize_title,
-    synced_lyrics_match_duration, LyricLine, LyricVoice, LyricsState,
+    synced_lyrics_match_duration, LyricLine, LyricVoice, LyricsProviderResult, LyricsState,
+    LyricsSyncKind,
 };
 use crate::paths::CorePaths;
 use crate::providers::ytmusic::YtMusicClient;
@@ -129,6 +133,33 @@ pub async fn fetch_lyrics_with_extensions(
     cache_limit_bytes: u64,
     extensions: Option<&crate::extensions::ExtensionManager>,
 ) -> LyricsState {
+    fetch_lyrics_with_options(
+        http,
+        ytm,
+        track,
+        cache_db,
+        paths,
+        cache_limit_bytes,
+        extensions,
+        true,
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "lyrics orchestration combines http/ytm/cache/paths/extensions and YTM isolation flag"
+)]
+pub async fn fetch_lyrics_with_options(
+    http: &Client,
+    ytm: &YtMusicClient,
+    track: &Track,
+    cache_db: Option<&CacheDb>,
+    paths: &CorePaths,
+    cache_limit_bytes: u64,
+    extensions: Option<&crate::extensions::ExtensionManager>,
+    allow_ytm_native: bool,
+) -> LyricsState {
     if let Some(mgr) = extensions {
         let native_id = track
             .extension_parts()
@@ -159,7 +190,7 @@ pub async fn fetch_lyrics_with_extensions(
         clean_title.to_lowercase(),
         dur_bucket.map_or_else(|| "any".to_string(), |b| b.to_string())
     );
-    let is_ytm = should_query_ytm_native_lyrics(track);
+    let is_ytm = allow_ytm_native && should_query_ytm_native_lyrics(track);
 
     let mut cached_synced_fallback: Option<Vec<LyricLine>> = None;
     let mut cached_plain_fallback: Option<Vec<String>> = None;
@@ -241,14 +272,16 @@ pub async fn fetch_lyrics_with_extensions(
     }
 
     // Query all synced providers concurrently: Apple TTML & Unison sources first (lrc.red, Unison,
-    // BetterLyrics, LyricsPlus, binimum), followed by LRCLIB, KuGou, NetEase, and QQ Music.
+    // LrcAPI, BetterLyrics, LyricsPlus, binimum), followed by LRCLIB, Megalobiz, KuGou, NetEase, and QQ Music.
     let (
         lrcred_raw,
         unison_raw,
+        lrccx_raw,
         better_raw,
         lyricsplus_raw,
         ttml_raw,
         lrclib_raw,
+        megalobiz_raw,
         kugou_raw,
         netease_raw,
         qq_raw,
@@ -263,6 +296,13 @@ pub async fn fetch_lyrics_with_extensions(
         providers::fetch_unison_synced(
             http,
             is_ytm.then_some(track.id.as_str()),
+            &clean_title,
+            artist,
+            &track.album,
+            track.duration_secs
+        ),
+        providers::fetch_lrccx_synced(
+            http,
             &clean_title,
             artist,
             &track.album,
@@ -290,6 +330,7 @@ pub async fn fetch_lyrics_with_extensions(
             track.duration_secs
         ),
         query_lrclib(http, artist, &clean_title, track),
+        providers::fetch_megalobiz_synced(http, &clean_title, artist, track.duration_secs),
         providers::fetch_kugou_synced(http, &clean_title, artist, track.duration_secs),
         providers::fetch_netease_synced(http, &clean_title, artist, track.duration_secs),
         providers::fetch_qqmusic_synced(http, &clean_title, artist, track.duration_secs),
@@ -297,6 +338,7 @@ pub async fn fetch_lyrics_with_extensions(
 
     let lrcred_synced = lrcred_raw.and_then(|lines| usable_synced_lyrics(lines, track));
     let unison_synced = unison_raw.and_then(|lines| usable_synced_lyrics(lines, track));
+    let lrccx_synced = lrccx_raw.and_then(|lines| usable_synced_lyrics(lines, track));
     let better_synced = better_raw.and_then(|lines| usable_synced_lyrics(lines, track));
     let lyricsplus_synced = lyricsplus_raw.and_then(|lines| usable_synced_lyrics(lines, track));
     let ttml_synced = ttml_raw.and_then(|lines| usable_synced_lyrics(lines, track));
@@ -307,16 +349,18 @@ pub async fn fetch_lyrics_with_extensions(
         ),
         None => (None, None),
     };
+    let megalobiz_synced = megalobiz_raw.and_then(|lines| usable_synced_lyrics(lines, track));
     let kugou_synced = kugou_raw.and_then(|lines| usable_synced_lyrics(lines, track));
     let netease_synced = netease_raw.and_then(|lines| usable_synced_lyrics(lines, track));
     let qq_synced = qq_raw.and_then(|lines| usable_synced_lyrics(lines, track));
 
     // Strict priority win only for metadata+duration/videoId-verified rich sources (`lrc.red` ISRC,
-    // Unison community sync, and binimum TTML); BetterLyrics and LyricsPlus compete via
+    // Unison community sync, LrcAPI TTML, and binimum TTML); BetterLyrics and LyricsPlus compete via
     // `score_synced_lyrics` so an unverified fuzzy match cannot override exact-duration timings.
     for lines in [
         lrcred_synced.as_ref(),
         unison_synced.as_ref(),
+        lrccx_synced.as_ref(),
         ttml_synced.as_ref(),
     ]
     .into_iter()
@@ -335,9 +379,11 @@ pub async fn fetch_lyrics_with_extensions(
     for (bonus, maybe_lines) in [
         (100i64, lrcred_synced),
         (92i64, unison_synced),
+        (88i64, lrccx_synced),
         (85i64, ttml_synced),
         (75i64, lrc_synced),
         (68i64, lyricsplus_synced),
+        (62i64, megalobiz_synced),
         (55i64, better_synced),
         (30i64, kugou_synced),
         (28i64, netease_synced),
@@ -415,6 +461,497 @@ pub async fn fetch_lyrics_with_extensions(
     }
 
     LyricsState::NotFound
+}
+
+const MULTI_PROVIDER_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// Queries ALL lyrics providers in parallel and returns every usable result sorted best-first
+/// (`WordSynced` -> `LineSynced` -> `Plain`).
+pub async fn fetch_all_lyrics_providers(
+    http: &Client,
+    ytm: &YtMusicClient,
+    track: &Track,
+    cache_db: Option<&CacheDb>,
+    paths: &CorePaths,
+    cache_limit_bytes: u64,
+) -> Vec<LyricsProviderResult> {
+    fetch_all_lyrics_providers_with_extensions(
+        http,
+        ytm,
+        track,
+        cache_db,
+        paths,
+        cache_limit_bytes,
+        None,
+    )
+    .await
+}
+
+/// Queries ALL lyrics providers (plus enabled lyrics extensions) in parallel and returns every
+/// usable result sorted best-first (`WordSynced` -> `LineSynced` -> `Plain`).
+///
+/// The best result is persisted into SQLite enrichment and on-disk `.lrc`/`.txt` caches; if all
+/// live providers return empty (e.g. offline), falls back to any valid cached lyrics.
+pub async fn fetch_all_lyrics_providers_with_extensions(
+    http: &Client,
+    ytm: &YtMusicClient,
+    track: &Track,
+    cache_db: Option<&CacheDb>,
+    paths: &CorePaths,
+    cache_limit_bytes: u64,
+    extensions: Option<&crate::extensions::ExtensionManager>,
+) -> Vec<LyricsProviderResult> {
+    fetch_all_lyrics_providers_with_options(
+        http,
+        ytm,
+        track,
+        cache_db,
+        paths,
+        cache_limit_bytes,
+        extensions,
+        true,
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "multi-provider lyrics fanout takes http/ytm/cache/paths/extensions and YTM isolation flag"
+)]
+pub async fn fetch_all_lyrics_providers_with_options(
+    http: &Client,
+    ytm: &YtMusicClient,
+    track: &Track,
+    cache_db: Option<&CacheDb>,
+    paths: &CorePaths,
+    cache_limit_bytes: u64,
+    extensions: Option<&crate::extensions::ExtensionManager>,
+    allow_ytm_native: bool,
+) -> Vec<LyricsProviderResult> {
+    let clean_title = sanitize_title(&track.title);
+    let clean_artist = sanitize_artist(&track.artist);
+    let artist = clean_artist.as_str();
+    let is_ytm = allow_ytm_native && should_query_ytm_native_lyrics(track);
+    let (lrc_path, txt_path, _) = cache_paths(paths, artist, &clean_title, track.duration_secs);
+
+    let ext_fut = async {
+        let mgr = extensions?;
+        let native_id = track
+            .extension_parts()
+            .map(|(_, id)| id)
+            .or(Some(track.id.as_str()));
+        tokio::time::timeout(
+            MULTI_PROVIDER_TIMEOUT,
+            mgr.fetch_lyrics(
+                &track.title,
+                &track.artist,
+                &track.album,
+                track.duration_secs,
+                native_id,
+            ),
+        )
+        .await
+        .ok()
+        .flatten()
+    };
+
+    let ytm_fut = async {
+        if !is_ytm {
+            return None;
+        }
+        tokio::time::timeout(Duration::from_secs(5), ytm.fetch_native_lyrics(&track.id))
+            .await
+            .ok()
+            .flatten()
+    };
+
+    let (
+        ext_res,
+        lrcred_raw,
+        unison_raw,
+        lrccx_raw,
+        better_raw,
+        lyricsplus_raw,
+        ttml_raw,
+        lrclib_raw,
+        megalobiz_raw,
+        kugou_raw,
+        netease_raw,
+        qq_raw,
+        ytm_raw,
+        genius_raw,
+        lyricsovh_raw,
+    ) = tokio::join!(
+        ext_fut,
+        async {
+            tokio::time::timeout(
+                MULTI_PROVIDER_TIMEOUT,
+                providers::fetch_lrcred_synced(
+                    http,
+                    &clean_title,
+                    artist,
+                    &track.album,
+                    track.duration_secs,
+                ),
+            )
+            .await
+            .ok()
+            .flatten()
+        },
+        async {
+            tokio::time::timeout(
+                MULTI_PROVIDER_TIMEOUT,
+                providers::fetch_unison_synced(
+                    http,
+                    is_ytm.then_some(track.id.as_str()),
+                    &clean_title,
+                    artist,
+                    &track.album,
+                    track.duration_secs,
+                ),
+            )
+            .await
+            .ok()
+            .flatten()
+        },
+        async {
+            tokio::time::timeout(
+                MULTI_PROVIDER_TIMEOUT,
+                providers::fetch_lrccx_synced(
+                    http,
+                    &clean_title,
+                    artist,
+                    &track.album,
+                    track.duration_secs,
+                ),
+            )
+            .await
+            .ok()
+            .flatten()
+        },
+        async {
+            tokio::time::timeout(
+                MULTI_PROVIDER_TIMEOUT,
+                providers::fetch_betterlyrics_synced(
+                    http,
+                    &clean_title,
+                    artist,
+                    &track.album,
+                    track.duration_secs,
+                ),
+            )
+            .await
+            .ok()
+            .flatten()
+        },
+        async {
+            tokio::time::timeout(
+                MULTI_PROVIDER_TIMEOUT,
+                providers::fetch_lyricsplus_synced(
+                    http,
+                    &clean_title,
+                    artist,
+                    &track.album,
+                    track.duration_secs,
+                ),
+            )
+            .await
+            .ok()
+            .flatten()
+        },
+        async {
+            tokio::time::timeout(
+                MULTI_PROVIDER_TIMEOUT,
+                providers::fetch_ttml_synced(
+                    http,
+                    &clean_title,
+                    artist,
+                    &track.album,
+                    track.duration_secs,
+                ),
+            )
+            .await
+            .ok()
+            .flatten()
+        },
+        async {
+            tokio::time::timeout(
+                MULTI_PROVIDER_TIMEOUT,
+                query_lrclib(http, artist, &clean_title, track),
+            )
+            .await
+            .ok()
+            .flatten()
+        },
+        async {
+            tokio::time::timeout(
+                MULTI_PROVIDER_TIMEOUT,
+                providers::fetch_megalobiz_synced(http, &clean_title, artist, track.duration_secs),
+            )
+            .await
+            .ok()
+            .flatten()
+        },
+        async {
+            tokio::time::timeout(
+                MULTI_PROVIDER_TIMEOUT,
+                providers::fetch_kugou_synced(http, &clean_title, artist, track.duration_secs),
+            )
+            .await
+            .ok()
+            .flatten()
+        },
+        async {
+            tokio::time::timeout(
+                MULTI_PROVIDER_TIMEOUT,
+                providers::fetch_netease_synced(http, &clean_title, artist, track.duration_secs),
+            )
+            .await
+            .ok()
+            .flatten()
+        },
+        async {
+            tokio::time::timeout(
+                MULTI_PROVIDER_TIMEOUT,
+                providers::fetch_qqmusic_synced(http, &clean_title, artist, track.duration_secs),
+            )
+            .await
+            .ok()
+            .flatten()
+        },
+        ytm_fut,
+        async {
+            tokio::time::timeout(
+                MULTI_PROVIDER_TIMEOUT,
+                providers::fetch_genius_lyrics(http, &clean_title, artist),
+            )
+            .await
+            .ok()
+            .flatten()
+        },
+        async {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                providers::fetch_lyricsovh_plain(http, &clean_title, artist),
+            )
+            .await
+            .ok()
+            .flatten()
+        },
+    );
+
+    let mut results = Vec::new();
+
+    if let Some(ext_state) = ext_res {
+        match ext_state {
+            LyricsState::Synced(lines) => {
+                if let Some(usable) = usable_synced_lyrics(lines, track) {
+                    results.push(make_synced_provider_result(
+                        "extension",
+                        "Extension",
+                        usable,
+                        track,
+                        110,
+                    ));
+                }
+            }
+            LyricsState::Plain(lines) => {
+                if let Some(usable) = usable_plain_lyrics(lines, track) {
+                    results.push(make_plain_provider_result(
+                        "extension",
+                        "Extension",
+                        usable,
+                        45,
+                    ));
+                }
+            }
+            LyricsState::Idle | LyricsState::Loading | LyricsState::NotFound => {}
+        }
+    }
+
+    for (id, name, bonus, raw_lines) in [
+        ("lrcred", "lrc.red", 100i64, lrcred_raw),
+        ("unison", "Unison", 92i64, unison_raw),
+        ("lrccx", "LrcAPI", 88i64, lrccx_raw),
+        ("ttml", "TTML", 85i64, ttml_raw),
+        ("lyricsplus", "LyricsPlus", 68i64, lyricsplus_raw),
+        ("megalobiz", "Megalobiz", 62i64, megalobiz_raw),
+        ("betterlyrics", "BetterLyrics", 55i64, better_raw),
+        ("kugou", "KuGou", 30i64, kugou_raw),
+        ("netease", "NetEase", 28i64, netease_raw),
+        ("qqmusic", "QQ Music", 20i64, qq_raw),
+    ] {
+        if let Some(usable) = raw_lines.and_then(|lines| usable_synced_lyrics(lines, track)) {
+            results.push(make_synced_provider_result(id, name, usable, track, bonus));
+        }
+    }
+
+    if let Some((lrc_synced_raw, lrc_plain_raw)) = lrclib_raw {
+        if let Some(usable) = lrc_synced_raw.and_then(|lines| usable_synced_lyrics(lines, track)) {
+            results.push(make_synced_provider_result(
+                "lrclib", "LRCLIB", usable, track, 75,
+            ));
+        } else if let Some(usable) =
+            lrc_plain_raw.and_then(|lines| usable_plain_lyrics(lines, track))
+        {
+            results.push(make_plain_provider_result("lrclib", "LRCLIB", usable, 35));
+        }
+    }
+
+    if let Some(usable) = ytm_raw.and_then(|raw_text| {
+        usable_plain_lyrics(raw_text.lines().map(|line| line.trim().to_string()), track)
+    }) {
+        results.push(make_plain_provider_result(
+            "ytmusic",
+            "YouTube Music",
+            usable,
+            40,
+        ));
+    }
+
+    if let Some(usable) = genius_raw.and_then(|lines| usable_plain_lyrics(lines, track)) {
+        results.push(make_plain_provider_result("genius", "Genius", usable, 30));
+    }
+
+    if let Some(usable) = lyricsovh_raw.and_then(|lines| usable_plain_lyrics(lines, track)) {
+        results.push(make_plain_provider_result(
+            "lyricsovh",
+            "Lyrics.ovh",
+            usable,
+            20,
+        ));
+    }
+
+    sort_provider_results(&mut results);
+
+    if let Some(best) = results.first() {
+        match best.sync_kind {
+            LyricsSyncKind::WordSynced | LyricsSyncKind::LineSynced => {
+                if track.duration_secs.is_some() || best.lines.len() >= 8 {
+                    save_lrc(&lrc_path, &best.lines, paths, cache_limit_bytes).await;
+                    persist_lyrics(cache_db, track, Some(&best.lines), None, "FOUND").await;
+                }
+            }
+            LyricsSyncKind::Plain => {
+                save_text(
+                    &txt_path,
+                    &best.plain_lyrics.join("\n"),
+                    paths,
+                    cache_limit_bytes,
+                )
+                .await;
+                persist_lyrics(cache_db, track, None, Some(&best.plain_lyrics), "FOUND").await;
+            }
+        }
+        return results;
+    }
+
+    // Offline fallback: return cached SQLite enrichment or disk cache if all live providers failed.
+    if let Some(cached) =
+        load_cached_provider_fallback(track, cache_db, &lrc_path, &txt_path, cache_limit_bytes)
+            .await
+    {
+        results.push(cached);
+    }
+    results
+}
+
+fn make_synced_provider_result(
+    provider_id: &str,
+    provider_name: &str,
+    lines: Vec<LyricLine>,
+    track: &Track,
+    source_bonus: i64,
+) -> LyricsProviderResult {
+    let is_word_synced = lines.iter().any(|l| !l.words.is_empty());
+    let sync_kind = if is_word_synced {
+        LyricsSyncKind::WordSynced
+    } else {
+        LyricsSyncKind::LineSynced
+    };
+    let score = score_synced_lyrics(&lines, track, source_bonus);
+    let plain_lyrics = lines.iter().map(|l| l.text.clone()).collect();
+    LyricsProviderResult {
+        provider_id: provider_id.to_string(),
+        provider_name: provider_name.to_string(),
+        sync_kind,
+        lines,
+        plain_lyrics,
+        score,
+    }
+}
+
+fn make_plain_provider_result(
+    provider_id: &str,
+    provider_name: &str,
+    plain_lyrics: Vec<String>,
+    score: i64,
+) -> LyricsProviderResult {
+    LyricsProviderResult {
+        provider_id: provider_id.to_string(),
+        provider_name: provider_name.to_string(),
+        sync_kind: LyricsSyncKind::Plain,
+        lines: Vec::new(),
+        plain_lyrics,
+        score,
+    }
+}
+
+pub(crate) fn sort_provider_results(results: &mut [LyricsProviderResult]) {
+    results.sort_by(|a, b| {
+        b.sync_kind
+            .cmp(&a.sync_kind)
+            .then_with(|| b.score.cmp(&a.score))
+            .then_with(|| a.provider_id.cmp(&b.provider_id))
+    });
+}
+
+async fn load_cached_provider_fallback(
+    track: &Track,
+    cache_db: Option<&CacheDb>,
+    lrc_path: &Path,
+    txt_path: &Path,
+    cache_limit_bytes: u64,
+) -> Option<LyricsProviderResult> {
+    if let Some(db) = cache_db.cloned() {
+        let track_id = track.id.clone();
+        if let Ok(Some(metadata)) =
+            tokio::task::spawn_blocking(move || db.get_track_enrichment(&track_id)).await
+        {
+            if metadata.lyrics_status == "FOUND" {
+                if let Some(synced) = metadata.synced_lyrics.as_deref() {
+                    if let Some(parsed) = usable_synced_lyrics(parse_lrc(synced), track) {
+                        return Some(make_synced_provider_result(
+                            "cache", "Cached", parsed, track, 25,
+                        ));
+                    }
+                }
+                if let Some(plain) = metadata.plain_lyrics.as_deref() {
+                    if let Some(lines) =
+                        usable_plain_lyrics(plain.lines().map(str::to_string), track)
+                    {
+                        return Some(make_plain_provider_result("cache", "Cached", lines, 10));
+                    }
+                }
+            }
+        }
+    }
+    if cache_limit_bytes > 0 {
+        if let Ok(cached) = tokio::fs::read_to_string(lrc_path).await {
+            if let Some(parsed) = usable_synced_lyrics(parse_lrc(&cached), track) {
+                return Some(make_synced_provider_result(
+                    "cache", "Cached", parsed, track, 25,
+                ));
+            }
+        }
+        if let Ok(cached_txt) = tokio::fs::read_to_string(txt_path).await {
+            if let Some(lines) = usable_plain_lyrics(cached_txt.lines().map(str::to_string), track)
+            {
+                return Some(make_plain_provider_result("cache", "Cached", lines, 10));
+            }
+        }
+    }
+    None
 }
 
 fn select_non_ytm_plain_fallback(
@@ -1158,5 +1695,72 @@ mod tests {
         assert_eq!(file_mode, 0o600);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sorts_multi_provider_results_word_synced_then_line_synced_then_plain() {
+        use crate::lyrics::LyricWord;
+
+        let track = Track {
+            id: "multi-1".into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            album: String::new(),
+            duration_secs: Some(180),
+            thumbnail_url: None,
+            source: ProviderSource::YouTubeMusic,
+            audio_badge: None,
+            set_video_id: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        };
+
+        let word_lines: Vec<LyricLine> = (0..10)
+            .map(|i| LyricLine {
+                time_secs: 10.0 + i as f64 * 15.0,
+                text: format!("Word line {i}"),
+                words: vec![LyricWord {
+                    start_secs: 10.0 + i as f64 * 15.0,
+                    end_secs: Some(12.0 + i as f64 * 15.0),
+                    text: format!("Word{i}"),
+                }],
+                voice: LyricVoice::Lead,
+            })
+            .collect();
+        let line_synced: Vec<LyricLine> = (0..10)
+            .map(|i| LyricLine::new(10.0 + i as f64 * 15.0, format!("Synced line {i}")))
+            .collect();
+
+        let mut results = vec![
+            make_plain_provider_result("genius", "Genius", vec!["A".into(), "B".into()], 30),
+            make_synced_provider_result("megalobiz", "Megalobiz", line_synced.clone(), &track, 62),
+            make_synced_provider_result("lrclib", "LRCLIB", line_synced, &track, 75),
+            make_synced_provider_result("lrccx", "LrcAPI", word_lines.clone(), &track, 88),
+            make_synced_provider_result("lrcred", "lrc.red", word_lines, &track, 100),
+            make_plain_provider_result(
+                "ytmusic",
+                "YouTube Music",
+                vec!["A".into(), "B".into()],
+                40,
+            ),
+        ];
+
+        sort_provider_results(&mut results);
+        let ids: Vec<&str> = results.iter().map(|r| r.provider_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "lrcred",
+                "lrccx",
+                "lrclib",
+                "megalobiz",
+                "ytmusic",
+                "genius"
+            ]
+        );
+        assert_eq!(results[0].sync_kind, LyricsSyncKind::WordSynced);
+        assert_eq!(results[2].sync_kind, LyricsSyncKind::LineSynced);
+        assert_eq!(results[4].sync_kind, LyricsSyncKind::Plain);
     }
 }

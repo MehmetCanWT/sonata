@@ -87,6 +87,7 @@ internal class VideoAndRadioController(
     private val launchBackgroundQualityUpgrade: (Long, SonataEngineGateway, AndroidTrack, AndroidResolvedStream) -> Unit,
     private val ensureCanvasIfMissing: (AndroidTrack, Long) -> Unit,
     private val onPlayTrack: (AndroidTrack, List<AndroidTrack>) -> Unit,
+    private val supportsMusicVideoProvider: () -> Boolean = { true },
 ) {
     internal val _videoState = MutableStateFlow(VideoModeUiState())
     val videoState: StateFlow<VideoModeUiState> = _videoState.asStateFlow()
@@ -147,9 +148,9 @@ internal class VideoAndRadioController(
         musicVideoProbeJob?.cancel()
         val trackId = track.id.trim()
         if (preferences.state.value.personalOnlyMode ||
+            !supportsMusicVideoProvider() ||
             trackId.isBlank() ||
-            trackId.startsWith("local:") ||
-            isSelfHostedId(trackId)
+            !isYtmNativeTrackId(trackId)
         ) {
             _videoState.update { state ->
                 if (isGenerationActive(generation, track.id)) state.copy(musicVideoCandidate = null) else state
@@ -810,7 +811,13 @@ internal class VideoAndRadioController(
                     val t = card.title.lowercase()
                     card.id.contains("RDTMAK") && ("supermix" in t || "süper" in t || "супер" in t)
                 }
-                ?: radioMixes.flatMap { it.cards }.firstOrNull { it.id.contains("RDTMAK") }
+                ?: radioMixes.flatMap { it.cards }.firstOrNull { card ->
+                    card.id.contains("RDTMAK") ||
+                        card.id.startsWith("tidal:mix:") ||
+                        card.id.startsWith("qobuz:playlist:") ||
+                        card.id == "deezer:flow" ||
+                        card.id.startsWith("deezer:mix:")
+                }
             val dislikedIds = dislikedTrackIdsProvider()
             if (supermixCard != null) {
                 val mixTracks = runSuspendCatching { engine.fetchCollectionTracks(supermixCard.id) }

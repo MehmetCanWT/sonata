@@ -6,6 +6,7 @@ import android.view.View
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
@@ -27,7 +28,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -43,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.SonataStrings
+import kotlinx.coroutines.delay
 import java.net.URI
 import java.util.Locale
 
@@ -51,6 +55,46 @@ private const val YTM_LOGIN_URL =
     "https://accounts.google.com/ServiceLogin" +
         "?ltmpl=music&service=youtube&prompt=select_account" +
         "&continue=https%3A%2F%2Fmusic.youtube.com%2F"
+
+private val YTM_COOKIE_ORIGINS = listOf(
+    "https://music.youtube.com/",
+    "https://www.youtube.com/",
+    "https://youtube.com/",
+)
+
+private val YTM_CLEAR_COOKIE_ORIGINS = listOf(
+    "https://music.youtube.com" to ".youtube.com",
+    "https://www.youtube.com" to ".youtube.com",
+    "https://youtube.com" to ".youtube.com",
+    "https://accounts.youtube.com" to ".youtube.com",
+    "https://accounts.google.com" to ".google.com",
+    "https://google.com" to ".google.com",
+)
+
+internal fun clearYtMusicWebViewCookies() {
+    val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return
+    YTM_CLEAR_COOKIE_ORIGINS.forEach { (origin, domainAttr) ->
+        val raw = cm.getCookie(origin).orEmpty()
+        raw.split(';')
+            .mapNotNull { part -> part.substringBefore('=', "").trim().takeIf { it.isNotEmpty() } }
+            .distinct()
+            .forEach { name ->
+                cm.setCookie(origin, "$name=; Max-Age=0; Path=/")
+                cm.setCookie(origin, "$name=; Max-Age=0; Path=/; Domain=$domainAttr")
+            }
+        runCatching { WebStorage.getInstance().deleteOrigin(origin) }
+    }
+    runCatching { cm.flush() }
+}
+
+private fun readYtMusicAuthCookies(): String? {
+    val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return null
+    for (origin in YTM_COOKIE_ORIGINS) {
+        val raw = cm.getCookie(origin).orEmpty()
+        if (hasYtMusicAuthCookie(raw)) return raw
+    }
+    return null
+}
 
 private val GOOGLE_COUNTRY_HOST_REGEX =
     Regex("^(?:[a-z0-9-]+\\.)*google\\.(?:co\\.[a-z]{2}|com\\.[a-z]{2}|[a-z]{2})$")
@@ -110,7 +154,7 @@ internal fun isAllowedYtMusicNavigationUrl(
 fun YtMusicLoginScreen(
     onCaptured: (String) -> Unit,
     onDismiss: () -> Unit,
-    freshSignIn: Boolean = true,
+    freshSignIn: Boolean = false,
     submitting: Boolean = false,
     submissionError: String? = null,
 ) {
@@ -119,7 +163,33 @@ fun YtMusicLoginScreen(
     var rendererGone by remember { mutableStateOf(false) }
     var webViewUnavailable by remember { mutableStateOf(false) }
     var webViewAttempt by remember { mutableIntStateOf(0) }
+    var forceFreshSignIn by remember { mutableStateOf(freshSignIn) }
+    var autoDetected by remember { mutableStateOf(false) }
+    val attemptedCookieHashes = remember { mutableSetOf<Int>() }
     val strings = LocalSonataStrings.current
+
+    fun tryAutoCaptureCookies(): Boolean {
+        if (submitting || forceFreshSignIn) return false
+        val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return false
+        runCatching { cm.flush() }
+        val cookies = readYtMusicAuthCookies() ?: return false
+        val hash = cookies.hashCode()
+        if (!attemptedCookieHashes.add(hash)) return false
+        autoDetected = true
+        missingCookies = false
+        onCaptured(cookies)
+        return true
+    }
+
+    // Auto-detect an already-signed-in YouTube Music WebView session immediately and on poll ticks.
+    LaunchedEffect(webViewAttempt, forceFreshSignIn, submitting) {
+        if (forceFreshSignIn || submitting) return@LaunchedEffect
+        if (tryAutoCaptureCookies()) return@LaunchedEffect
+        while (!submitting && !forceFreshSignIn) {
+            delay(900L)
+            if (tryAutoCaptureCookies()) break
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -147,7 +217,7 @@ fun YtMusicLoginScreen(
                 )
                 Text(
                     text = when {
-                        submitting -> strings.signingInYtmStatus
+                        submitting || autoDetected -> strings.providerAuthAutoDetected
                         missingCookies -> strings.ytmSessionMissing
                         submissionError != null -> submissionError
                         onMusicOrigin -> strings.ytmConfirmLogin
@@ -157,12 +227,30 @@ fun YtMusicLoginScreen(
                     color = Color(0xFFB8BEC9)
                 )
             }
+            TextButton(
+                enabled = !submitting,
+                onClick = {
+                    autoDetected = false
+                    missingCookies = false
+                    attemptedCookieHashes.clear()
+                    clearYtMusicWebViewCookies()
+                    forceFreshSignIn = true
+                    webViewAttempt += 1
+                },
+            ) {
+                Text(
+                    text = strings.providerAuthSwitchAccount,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF9AA8FF),
+                )
+            }
             Button(
                 enabled = onMusicOrigin && !submitting,
                 onClick = {
                     val cm = CookieManager.getInstance()
                     runCatching { cm.flush() }
-                    val cookies = cm.getCookie("$YTM_ORIGIN/").orEmpty()
+                    val cookies = readYtMusicAuthCookies().orEmpty()
                     missingCookies = !hasYtMusicAuthCookie(cookies)
                     if (!missingCookies) onCaptured(cookies)
                 },
@@ -202,7 +290,7 @@ fun YtMusicLoginScreen(
                         runCatching {
                             val cm = CookieManager.getInstance()
                             cm.setAcceptCookie(true)
-                            val targetUrl = if (freshSignIn) YTM_LOGIN_URL else "$YTM_ORIGIN/"
+                            val targetUrl = if (forceFreshSignIn) YTM_LOGIN_URL else "$YTM_ORIGIN/"
 
                             webView.apply {
                                 settings.javaScriptEnabled = true
@@ -227,7 +315,15 @@ fun YtMusicLoginScreen(
 
                                     private fun updateMusicOrigin(url: String?) {
                                         onMusicOrigin = isYtMusicOrigin(url)
-                                        if (!onMusicOrigin) missingCookies = false
+                                        if (!onMusicOrigin) {
+                                            missingCookies = false
+                                        } else {
+                                            if (forceFreshSignIn) {
+                                                // User completed fresh sign-in and landed on music.youtube.com
+                                                forceFreshSignIn = false
+                                            }
+                                            tryAutoCaptureCookies()
+                                        }
                                     }
 
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {

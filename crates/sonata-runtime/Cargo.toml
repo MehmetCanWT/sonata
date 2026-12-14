@@ -25,3 +25,6 @@ urlencoding.workspace = true
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+mpris-server.workspace = true

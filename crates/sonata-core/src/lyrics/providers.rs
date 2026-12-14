@@ -1,15 +1,18 @@
-//! External lyrics provider adapters for Sonata (lrc.red, Unison, BetterLyrics, LyricsPlus, TTML, KuGou KRC/LRC, NetEase YRC/LRC, and Genius).
+//! External lyrics provider adapters for Sonata (lrc.red, Unison, LrcAPI, BetterLyrics, LyricsPlus, TTML, Megalobiz, KuGou KRC/LRC, NetEase YRC/LRC, QQ Music, Genius, and Lyrics.ovh).
 //!
 //! 1. **Apple TTML & Community Catalogues**: `fetch_lrcred_synced` (`lrc.red` `/match.json` +
 //!    `/search.json` by ISRC with strict version/duration matching), `fetch_unison_synced`
-//!    (`unison.betterlyrics.org` community-curated TTML/Enhanced LRC), `fetch_betterlyrics_synced`
+//!    (`unison.betterlyrics.org` community-curated TTML/Enhanced LRC), `fetch_lrccx_synced`
+//!    (`api.lrc.cx` JSON API serving Apple TTML and synced LRC), `fetch_betterlyrics_synced`
 //!    (`lyrics-api.boidu.dev`), `fetch_lyricsplus_synced` (LyricsPlus v2 syllable-timed mirrors),
-//!    and `fetch_ttml_synced` (`lyrics-api.binimum.org`).
+//!    `fetch_ttml_synced` (`lyrics-api.binimum.org`), and `fetch_megalobiz_synced`
+//!    (`api.megalobiz.com/api/public/v1` community synced LRC).
 //! 2. **KuGou KRC & LRC**: `fetch_kugou_synced` tries XOR+zlib encrypted `fmt=krc` word-timed lyrics
 //!    first and falls back to plain `fmt=lrc`.
 //! 3. **NetEase & QQ Music**: `fetch_netease_synced` queries `api/song/lyric/v1` for word-timed
 //!    YRC (or LRC fallback), and `fetch_qqmusic_synced` queries QQ Music base64 LRC sheets.
-//! 4. **Genius Scraper**: `fetch_genius_lyrics` extracts plain lyrics from Genius HTML containers.
+//! 4. **Plain Fallbacks**: `fetch_genius_lyrics` extracts plain lyrics from Genius HTML containers,
+//!    and `fetch_lyricsovh_plain` queries `api.lyrics.ovh/v1`.
 
 use crate::lyrics::{
     artist_names_set, lyrics_candidate_matches, parse_lrc, title_core, title_version_words, ttml,
@@ -1822,6 +1825,356 @@ fn decode_html_entities(s: &str) -> String {
         .replace(['\u{200b}', '\u{feff}'], "")
 }
 
+#[derive(Deserialize)]
+struct LrcCxItem {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    artist: Option<String>,
+    #[serde(default)]
+    duration: Option<f64>,
+    #[serde(default)]
+    lrc_ttml: Option<String>,
+    #[serde(default)]
+    lrc: Option<String>,
+    #[serde(default)]
+    lyrics: Option<String>,
+}
+
+fn parse_lrccx_candidates(
+    items: Vec<LrcCxItem>,
+    wanted_title: &str,
+    wanted_artist: &str,
+    duration_secs: Option<u64>,
+) -> Option<Vec<LyricLine>> {
+    let mut best: Option<(u8, u64, Vec<LyricLine>)> = None;
+    for item in items {
+        let cand_title = item.title.as_deref().unwrap_or_default().trim();
+        let cand_artist = item.artist.as_deref().unwrap_or_default().trim();
+        let cand_dur = item
+            .duration
+            .filter(|&d| d.is_finite() && d > 0.0)
+            .map(|d| d.round() as u64);
+        if (!cand_title.is_empty() || !cand_artist.is_empty())
+            && !lyrics_candidate_matches(
+                wanted_title,
+                wanted_artist,
+                duration_secs,
+                if cand_title.is_empty() {
+                    wanted_title
+                } else {
+                    cand_title
+                },
+                if cand_artist.is_empty() {
+                    wanted_artist
+                } else {
+                    cand_artist
+                },
+                cand_dur,
+            )
+        {
+            continue;
+        }
+        let dur_diff = match (duration_secs, cand_dur) {
+            (Some(target), Some(c)) => target.abs_diff(c),
+            (Some(_), None) => 30,
+            _ => 0,
+        };
+        let parsed = item
+            .lrc_ttml
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(ttml::parse_ttml)
+            .filter(|lines| crate::lyrics::has_advancing_timestamps(lines))
+            .or_else(|| {
+                let raw_lrc = item
+                    .lrc
+                    .as_deref()
+                    .or(item.lyrics.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                let lines = parse_lrc(raw_lrc);
+                crate::lyrics::has_advancing_timestamps(&lines).then_some(lines)
+            });
+        let Some(lines) = parsed else {
+            continue;
+        };
+        let has_words = lines.iter().any(|l| !l.words.is_empty());
+        let rank = u8::from(!has_words);
+        let replace = best
+            .as_ref()
+            .is_none_or(|(best_rank, best_diff, _)| (rank, dur_diff) < (*best_rank, *best_diff));
+        if replace {
+            best = Some((rank, dur_diff, lines));
+        }
+    }
+    best.map(|(_, _, lines)| lines)
+}
+
+/// Fetches word-synced Apple TTML or line-synced LRC lyrics from LrcAPI (`api.lrc.cx/jsonapi`).
+pub async fn fetch_lrccx_synced(
+    http: &Client,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_secs: Option<u64>,
+) -> Option<Vec<LyricLine>> {
+    let clean_title = title.trim();
+    if clean_title.is_empty() {
+        return None;
+    }
+    let clean_artist = artist.trim();
+    let mut params = vec![("title", clean_title)];
+    if !clean_artist.is_empty() && !clean_artist.eq_ignore_ascii_case("unknown artist") {
+        params.push(("artist", clean_artist));
+    }
+    if !album.trim().is_empty() {
+        params.push(("album", album.trim()));
+    }
+    let resp = http
+        .get("https://api.lrc.cx/jsonapi")
+        .query(&params)
+        .header("User-Agent", SONATA_LYRICS_UA)
+        .timeout(Duration::from_millis(3800))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let items: Vec<LrcCxItem> =
+        crate::providers::read_response_json_limited(resp, MAX_LYRICS_JSON_BYTES, "lrc.cx")
+            .await
+            .ok()?;
+    parse_lrccx_candidates(items, clean_title, clean_artist, duration_secs)
+}
+
+#[derive(Deserialize)]
+struct MegalobizSearchResponse {
+    #[serde(default)]
+    results: Vec<MegalobizSearchHit>,
+}
+
+#[derive(Deserialize)]
+struct MegalobizSearchHit {
+    #[serde(default)]
+    id: Option<u64>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    artist: Option<String>,
+    #[serde(default)]
+    duration: Option<f64>,
+    #[serde(default)]
+    duration_diff: Option<f64>,
+    #[serde(default)]
+    sync: Option<String>,
+    #[serde(default)]
+    score: Option<f64>,
+    #[serde(default)]
+    lrc_url: Option<String>,
+}
+
+fn is_allowed_megalobiz_url(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    host.trim_end_matches('.')
+        .eq_ignore_ascii_case("api.megalobiz.com")
+        && url.path().starts_with("/api/public/v1/lrc/")
+}
+
+fn pick_megalobiz_lrc_url(
+    hits: Vec<MegalobizSearchHit>,
+    wanted_title: &str,
+    wanted_artist: &str,
+    duration_secs: Option<u64>,
+) -> Option<String> {
+    let mut best: Option<(u8, u64, i64, String)> = None;
+    for hit in hits {
+        let cand_title = hit.title.as_deref().unwrap_or_default().trim();
+        let cand_artist = hit.artist.as_deref().unwrap_or_default().trim();
+        let cand_dur = hit
+            .duration
+            .filter(|&d| d.is_finite() && d > 0.0)
+            .map(|d| d.round() as u64);
+        if !lyrics_candidate_matches(
+            wanted_title,
+            wanted_artist,
+            duration_secs,
+            cand_title,
+            cand_artist,
+            cand_dur,
+        ) {
+            continue;
+        }
+        let url = hit
+            .lrc_url
+            .filter(|u| is_allowed_megalobiz_url(u))
+            .or_else(|| {
+                hit.id.map(|id| {
+                    format!("https://api.megalobiz.com/api/public/v1/lrc/{id}?format=lrc")
+                })
+            })?;
+        if !is_allowed_megalobiz_url(&url) {
+            continue;
+        }
+        let sync_rank = u8::from(
+            !hit.sync
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case("manual")),
+        );
+        let dur_diff_cs = hit
+            .duration_diff
+            .filter(|&d| d.is_finite() && d >= 0.0)
+            .map(|d| (d * 100.0).round() as u64)
+            .unwrap_or_else(|| match (duration_secs, cand_dur) {
+                (Some(t), Some(c)) => t.abs_diff(c) * 100,
+                (Some(_), None) => 3000,
+                _ => 0,
+            });
+        let neg_score = -(hit
+            .score
+            .filter(|&s| s.is_finite())
+            .map(|s| (s * 1000.0).round() as i64)
+            .unwrap_or(0));
+        let key = (sync_rank, dur_diff_cs, neg_score);
+        let replace = best
+            .as_ref()
+            .is_none_or(|(sr, dd, ns, _)| key < (*sr, *dd, *ns));
+        if replace {
+            best = Some((sync_rank, dur_diff_cs, neg_score, url));
+        }
+    }
+    best.map(|(_, _, _, url)| url)
+}
+
+/// Fetches community-synced LRC lyrics from Megalobiz's free public v1 API.
+pub async fn fetch_megalobiz_synced(
+    http: &Client,
+    title: &str,
+    artist: &str,
+    duration_secs: Option<u64>,
+) -> Option<Vec<LyricLine>> {
+    let clean_title = title.trim();
+    let clean_artist = artist.trim();
+    if clean_title.is_empty()
+        || clean_artist.is_empty()
+        || clean_artist.eq_ignore_ascii_case("unknown artist")
+    {
+        return None;
+    }
+    let dur_str = duration_secs.filter(|&d| d > 0).map(|d| d.to_string());
+    let mut params = vec![("title", clean_title), ("artist", clean_artist)];
+    if let Some(d) = dur_str.as_deref() {
+        params.push(("duration", d));
+    }
+    let resp = http
+        .get("https://api.megalobiz.com/api/public/v1/search")
+        .query(&params)
+        .header("User-Agent", SONATA_LYRICS_UA)
+        .timeout(Duration::from_millis(3500))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let payload: MegalobizSearchResponse =
+        crate::providers::read_response_json_limited(resp, MAX_LYRICS_JSON_BYTES, "megalobiz")
+            .await
+            .ok()?;
+    let lrc_url =
+        pick_megalobiz_lrc_url(payload.results, clean_title, clean_artist, duration_secs)?;
+    let lrc_resp = safe_ttml_client()
+        .get(&lrc_url)
+        .header("User-Agent", SONATA_LYRICS_UA)
+        .timeout(Duration::from_millis(3500))
+        .send()
+        .await
+        .ok()?;
+    if !lrc_resp.status().is_success() {
+        return None;
+    }
+    let lrc_text = crate::providers::read_response_text_limited(
+        lrc_resp,
+        MAX_TTML_RESPONSE_BYTES,
+        "megalobiz",
+    )
+    .await
+    .ok()?;
+    let lines = parse_lrc(&lrc_text);
+    crate::lyrics::has_advancing_timestamps(&lines).then_some(lines)
+}
+
+#[derive(Deserialize)]
+struct LyricsOvhResponse {
+    #[serde(default)]
+    lyrics: Option<String>,
+}
+
+fn parse_lyricsovh_payload(payload: LyricsOvhResponse) -> Option<Vec<String>> {
+    let raw = payload.lyrics?;
+    let mut lines: Vec<String> = Vec::new();
+    for (idx, line) in raw.replace("\r\n", "\n").lines().enumerate() {
+        let trimmed = line.trim();
+        if idx == 0
+            && trimmed
+                .to_ascii_lowercase()
+                .starts_with("paroles de la chanson ")
+        {
+            continue;
+        }
+        if !trimmed.is_empty() {
+            lines.push(trimmed.to_string());
+        }
+    }
+    (!lines.is_empty()).then_some(lines)
+}
+
+/// Fetches plain lyrics from the keyless public `lyrics.ovh` REST API.
+pub async fn fetch_lyricsovh_plain(
+    http: &Client,
+    title: &str,
+    artist: &str,
+) -> Option<Vec<String>> {
+    let clean_title = title.trim();
+    let clean_artist = artist.trim();
+    if clean_title.is_empty()
+        || clean_artist.is_empty()
+        || clean_artist.eq_ignore_ascii_case("unknown artist")
+    {
+        return None;
+    }
+    let mut url = reqwest::Url::parse("https://api.lyrics.ovh/v1").ok()?;
+    url.path_segments_mut()
+        .ok()?
+        .push(clean_artist)
+        .push(clean_title);
+    let resp = http
+        .get(url)
+        .header("User-Agent", SONATA_LYRICS_UA)
+        .timeout(Duration::from_millis(3500))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let payload: LyricsOvhResponse =
+        crate::providers::read_response_json_limited(resp, MAX_LYRICS_JSON_BYTES, "lyrics.ovh")
+            .await
+            .ok()?;
+    parse_lyricsovh_payload(payload)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2251,5 +2604,89 @@ mod tests {
         assert!(!is_allowed_genius_url(
             "https://user@genius.com/Test-artist-lyrics"
         ));
+    }
+
+    #[test]
+    fn lrccx_prefers_word_synced_ttml_and_validates_metadata() {
+        let items: Vec<LrcCxItem> = serde_json::from_value(serde_json::json!([
+            {
+                "title": "Wrong Song",
+                "artist": "Other Artist",
+                "duration": 200.0,
+                "lrc": "[00:01.00] Wrong\n[00:05.00] Lyrics"
+            },
+            {
+                "title": "Blinding Lights",
+                "artist": "The Weeknd",
+                "duration": 200.0,
+                "lrc": "[00:27.39] I been tryna call\n[00:30.18] I've been on my own",
+                "lrc_ttml": "<tt xmlns=\"http://www.w3.org/ns/ttml\"><body><div><p begin=\"27.39\" end=\"29.50\"><span begin=\"27.39\" end=\"27.80\">I</span> <span begin=\"27.80\" end=\"28.50\">been</span></p><p begin=\"30.18\" end=\"33.00\"><span begin=\"30.18\" end=\"31.00\">Alone</span></p></div></body></tt>"
+            }
+        ]))
+        .unwrap();
+        let parsed = parse_lrccx_candidates(items, "Blinding Lights", "The Weeknd", Some(200))
+            .expect("matching LrcAPI TTML candidate");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].words.len(), 2);
+        assert_eq!(parsed[0].text, "I been");
+    }
+
+    #[test]
+    fn megalobiz_picks_manual_closest_duration_and_enforces_url_allowlist() {
+        assert!(is_allowed_megalobiz_url(
+            "https://api.megalobiz.com/api/public/v1/lrc/43850?format=lrc"
+        ));
+        assert!(!is_allowed_megalobiz_url(
+            "https://evil.example/api/public/v1/lrc/43850?format=lrc"
+        ));
+        assert!(!is_allowed_megalobiz_url(
+            "http://api.megalobiz.com/api/public/v1/lrc/43850?format=lrc"
+        ));
+
+        let resp: MegalobizSearchResponse = serde_json::from_value(serde_json::json!({
+            "results": [
+                {
+                    "id": 100,
+                    "title": "Bohemian Rhapsody",
+                    "artist": "Queen",
+                    "duration": 356.0,
+                    "duration_diff": 1.0,
+                    "sync": "auto",
+                    "score": 1.0,
+                    "lrc_url": "https://api.megalobiz.com/api/public/v1/lrc/100?format=lrc"
+                },
+                {
+                    "id": 200,
+                    "title": "Bohemian Rhapsody",
+                    "artist": "Queen",
+                    "duration": 354.9,
+                    "duration_diff": 0.1,
+                    "sync": "manual",
+                    "score": 1.0,
+                    "lrc_url": "https://api.megalobiz.com/api/public/v1/lrc/200?format=lrc"
+                }
+            ]
+        }))
+        .unwrap();
+        let picked = pick_megalobiz_lrc_url(resp.results, "Bohemian Rhapsody", "Queen", Some(355));
+        assert_eq!(
+            picked.as_deref(),
+            Some("https://api.megalobiz.com/api/public/v1/lrc/200?format=lrc")
+        );
+    }
+
+    #[test]
+    fn lyricsovh_strips_paroles_header_and_blank_lines() {
+        let payload = LyricsOvhResponse {
+            lyrics: Some(
+                "Paroles de la chanson Bohemian Rhapsody par Queen\r\nIs this the real life?\r\n\r\nIs this just fantasy?"
+                    .to_string(),
+            ),
+        };
+        let lines = parse_lyricsovh_payload(payload).expect("valid plain lines");
+        assert_eq!(
+            lines,
+            vec!["Is this the real life?", "Is this just fantasy?"]
+        );
     }
 }

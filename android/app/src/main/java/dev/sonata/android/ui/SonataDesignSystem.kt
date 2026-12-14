@@ -41,6 +41,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -57,6 +58,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -73,6 +75,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -248,58 +251,45 @@ fun sonataThemeAccent(): Color = when (LocalLunariaColors.current.designTheme) {
 }
 
 /**
- * Bespoke theme-matched ornamental section divider using generated `divider_*` strip drawables
- * with natural multi-tone rendering in Dark mode and subtle theme-adaptive toning in Light mode.
+ * Theme-matched flat horizontal section divider using each theme's hairline token.
  */
 @Composable
 fun SonataSectionDivider(
     modifier: Modifier = Modifier,
     alpha: Float = 1f,
+    horizontalPadding: Dp = PAGE_GUTTER,
 ) {
     val tokens = LocalLunariaColors.current
     val scheme = MaterialTheme.colorScheme
-    val resId: Int
-    val tintFilter: ColorFilter?
-    val resolvedAlpha: Float
+    val thickness: Dp
+    val color: Color
     when (tokens.designTheme) {
         DesignTheme.BASIC -> {
-            resId = R.drawable.divider_basic
-            tintFilter = if (tokens.isDark) {
-                null
-            } else {
-                ColorFilter.tint(tokens.onSurfacePrimary.copy(alpha = 0.72f), BlendMode.SrcIn)
-            }
-            resolvedAlpha = alpha * if (tokens.isDark) 0.96f else 1f
+            thickness = 0.75.dp
+            color = tokens.settingsDivider.copy(
+                alpha = (tokens.settingsDivider.alpha * alpha).coerceIn(0f, 1f),
+            )
         }
         DesignTheme.CRIMSON_RELIQUARY -> {
-            resId = R.drawable.divider_crimson
-            tintFilter = if (tokens.isDark) {
-                null
-            } else {
-                ColorFilter.tint(tokens.petalLavender.copy(alpha = 0.85f), BlendMode.Modulate)
-            }
-            resolvedAlpha = alpha * if (tokens.isDark) 0.94f else 0.88f
+            thickness = 1.dp
+            color = tokens.settingsDivider.copy(
+                alpha = (tokens.settingsDivider.alpha * alpha).coerceIn(0f, 1f),
+            )
         }
         DesignTheme.MATERIAL_3 -> {
-            resId = R.drawable.divider_material3
-            tintFilter = if (tokens.isDark) {
-                null
-            } else {
-                ColorFilter.tint(scheme.primary.copy(alpha = 0.80f), BlendMode.Modulate)
-            }
-            resolvedAlpha = alpha * if (tokens.isDark) 0.92f else 0.86f
+            thickness = 1.dp
+            val baseAlpha = if (tokens.isDark) 0.55f else 0.72f
+            color = scheme.outlineVariant.copy(
+                alpha = (baseAlpha * alpha).coerceIn(0f, 1f),
+            )
         }
     }
-    Image(
-        painter = painterResource(resId),
-        contentDescription = null,
-        contentScale = ContentScale.Fit,
-        colorFilter = tintFilter,
-        alpha = resolvedAlpha,
+    HorizontalDivider(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = PAGE_GUTTER, vertical = 4.dp)
-            .height(if (tokens.designTheme == DesignTheme.CRIMSON_RELIQUARY) 32.dp else 24.dp),
+            .padding(horizontal = horizontalPadding, vertical = 6.dp),
+        thickness = thickness,
+        color = color,
     )
 }
 
@@ -614,7 +604,7 @@ fun ArtistCollageArt(
     images: List<String>,
     title: String,
     subtitle: String = "",
-    eyebrow: String = "FEATURING",
+    eyebrow: String = dev.sonata.android.ui.i18n.LocalSonataStrings.current.featuredPlaylistEyebrow,
     modifier: Modifier = Modifier,
     showBrandLogo: Boolean = true,
     cardWidth: Dp? = null,
@@ -1276,6 +1266,7 @@ fun LosslessLabel(
         Spacer(Modifier.width(1.dp))
         ShimmerText(
             text = label,
+            modifier = Modifier.weight(1f, fill = false),
             style = MaterialTheme.typography.labelMedium.copy(
                 fontWeight = FontWeight.Medium,
             ),
@@ -1315,7 +1306,8 @@ fun PillSegmentedControl(
             .fillMaxWidth()
             .onSizeChanged { measuredWidthPx = it.width }
             .clip(trackShape)
-            .background(containerColor),
+            .background(containerColor)
+            .border(0.75.dp, tokens.cardStroke.copy(alpha = 0.65f), trackShape),
     ) {
         val inset = with(density) { 4.dp.toPx() }
         val labelPadding = with(density) { 18.dp.toPx() }
@@ -1384,10 +1376,17 @@ fun PillSegmentedControl(
                                 }
                             }
                             .clip(trackShape)
-                            .background(pillColor),
+                            .background(pillColor)
+                            .border(0.6.dp, tokens.cardStroke.copy(alpha = 0.85f), trackShape),
                     )
                 }
                 options.forEachIndexed { index, label ->
+                    val isSelected = index == selected
+                    val textColor by animateColorAsState(
+                        targetValue = if (isSelected) labelColor else tokens.onSurfaceSecondary,
+                        animationSpec = tween(160),
+                        label = "segTextColor",
+                    )
                     Box(
                         modifier = Modifier
                             .layout { measurable, constraints ->
@@ -1397,6 +1396,7 @@ fun PillSegmentedControl(
                                 }
                             }
                             .width(with(density) { widths[index].toDp() })
+                            .heightIn(min = 38.dp)
                             .clickable(
                                 enabled = enabled,
                                 interactionSource = remember { MutableInteractionSource() },
@@ -1412,8 +1412,10 @@ fun PillSegmentedControl(
                     ) {
                         Text(
                             text = label,
-                            style = style,
-                            color = labelColor,
+                            style = style.copy(
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = textColor,
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -1495,6 +1497,7 @@ fun SearchField(
     val searchStrings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val haptics = LocalHapticFeedback.current
     val submit = {
         onSubmit()
         focusManager.clearFocus()
@@ -1511,20 +1514,27 @@ fun SearchField(
                         .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(11.dp))
                 },
             )
-            .padding(start = 8.dp, end = 12.dp),
+            .padding(start = 4.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = SonataIcons.Search,
-            contentDescription = searchStrings.tabSearch,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(40.dp)
                 .clip(CircleShape)
-                .clickable(enabled = query.isNotBlank(), onClick = submit)
-                .padding(6.dp),
-        )
-        Spacer(Modifier.width(4.dp))
+                .clickable(enabled = query.isNotBlank()) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    submit()
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = SonataIcons.Search,
+                contentDescription = searchStrings.tabSearch,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(Modifier.width(2.dp))
         Box(Modifier.weight(1f)) {
             if (query.isEmpty()) {
                 Text(
@@ -1553,9 +1563,10 @@ fun SearchField(
         if (query.isNotEmpty()) {
             Box(
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
                     .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onQueryChange("")
                         focusRequester.requestFocus()
                         keyboardController?.show()
@@ -1675,18 +1686,34 @@ fun CircleGlyph(
 ) {
     val tokens = LocalLunariaColors.current
     val haptics = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "glyphScale",
+    )
     val discAlpha by animateFloatAsState(
-        targetValue = if (active) 0.26f else 0.12f,
+        targetValue = if (active) 0.24f else 0.12f,
         label = "glyphDisc",
     )
     Box(
         modifier = modifier
-            .size(34.dp)
+            .size(38.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(CircleShape)
             .background(tokens.onSurfacePrimary.copy(alpha = discAlpha))
+            .border(
+                width = 0.65.dp,
+                color = tokens.cardStroke.copy(alpha = if (active) 0.85f else 0.45f),
+                shape = CircleShape,
+            )
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(),
             ) {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()

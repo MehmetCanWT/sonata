@@ -8,6 +8,7 @@ import android.content.Intent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -105,10 +107,10 @@ import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-internal val M3CardShape = RoundedCornerShape(20.dp)
+internal val M3CardShape = RoundedCornerShape(22.dp)
 internal val M3HeroShape = RoundedCornerShape(28.dp)
-internal val M3MiniPlayerShape = RoundedCornerShape(22.dp)
-internal val M3NavBarShape = RoundedCornerShape(28.dp)
+internal val M3MiniPlayerShape = RoundedCornerShape(24.dp)
+internal val M3NavBarShape = RoundedCornerShape(30.dp)
 internal val M3SearchBarShape = RoundedCornerShape(28.dp)
 internal val M3TrackArtShape = RoundedCornerShape(14.dp)
 
@@ -135,6 +137,7 @@ internal fun Material3TopChrome(
     val scheme = MaterialTheme.colorScheme
     val strings = LocalSonataStrings.current
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val safeTop = rememberSafeTopInset() + 6.dp
     val showBack = collectionTitle != null || moodCategoryTitle != null || showAllMoods || showListeningHistory
     val showSearch = navigationState.activeTab == AndroidTab.Search && !showBack
@@ -174,13 +177,17 @@ internal fun Material3TopChrome(
         if (showBack) {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(44.dp)
                     .adaptiveLiquidGlass(
                         shape = CircleShape,
                         fallbackColor = scheme.surfaceContainerHigh,
                     )
                     .clip(CircleShape)
-                    .clickable(onClick = onBack),
+                    .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.35f), CircleShape)
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onBack()
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -254,10 +261,14 @@ internal fun Material3TopChrome(
             }
             Box(
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(44.dp)
                     .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = scheme.surfaceContainerHigh)
                     .clip(CircleShape)
-                    .clickable(onClick = onShareClick),
+                    .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.35f), CircleShape)
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onShareClick()
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -270,10 +281,14 @@ internal fun Material3TopChrome(
         } else {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(44.dp)
                     .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = scheme.surfaceContainerHigh)
                     .clip(CircleShape)
-                    .clickable(enabled = isInteractive, onClick = onHistoryClick),
+                    .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.35f), CircleShape)
+                    .clickable(enabled = isInteractive) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onHistoryClick()
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -366,29 +381,36 @@ internal fun Material3BottomChrome(
         ) {
             tabs.forEach { (tab, label, icon) ->
                 val selected = tab == effectiveTab
+                val pillBg by animateColorAsState(
+                    targetValue = if (selected) scheme.secondaryContainer else Color.Transparent,
+                    animationSpec = tween(200),
+                    label = "m3NavPillBg",
+                )
                 val iconTint by animateColorAsState(
-                    targetValue = if (selected) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.56f),
+                    targetValue = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant.copy(alpha = 0.70f),
                     animationSpec = tween(180),
                     label = "m3NavIconTint",
                 )
                 val labelColor by animateColorAsState(
-                    targetValue = if (selected) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.62f),
+                    targetValue = if (selected) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.72f),
                     animationSpec = tween(180),
                     label = "m3NavLabelColor",
                 )
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .clickable { onTabSelected(tab) }
-                        .padding(vertical = 3.dp),
+                        .padding(vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .height(26.dp)
-                            .width(48.dp),
+                            .height(30.dp)
+                            .width(56.dp)
+                            .clip(CircleShape)
+                            .background(pillBg),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -398,7 +420,7 @@ internal fun Material3BottomChrome(
                             modifier = Modifier
                                 .size(21.dp)
                                 .graphicsLayer {
-                                    val s = if (selected) 1.08f else 1f
+                                    val s = if (selected) 1.06f else 1f
                                     scaleX = s
                                     scaleY = s
                                 },
@@ -433,6 +455,7 @@ private fun Material3MiniPlayer(
 ) {
     val scheme = MaterialTheme.colorScheme
     val strings = LocalSonataStrings.current
+    val haptics = LocalHapticFeedback.current
     val artUrl = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(ROW_ART_PX) }
     val artReq = rememberArtworkRequest(artUrl, 160, 160)
     var horizDrag by remember { mutableFloatStateOf(0f) }
@@ -440,12 +463,13 @@ private fun Material3MiniPlayer(
 
     Box(
         modifier = modifier
-            .height(60.dp)
+            .height(64.dp)
             .adaptiveLiquidGlass(
                 shape = M3MiniPlayerShape,
-                fallbackColor = scheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                fallbackColor = scheme.surfaceContainerHigh.copy(alpha = 0.96f),
             )
             .clip(M3MiniPlayerShape)
+            .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.36f), M3MiniPlayerShape)
             .clickable(onClick = onExpand)
             .pointerInput(track.id) {
                 detectHorizontalDragGestures(
@@ -526,13 +550,21 @@ private fun Material3MiniPlayer(
             }
 
             // Expressive squircle Play/Pause button
-            val playShape = RoundedCornerShape(if (isPlaying) 14.dp else 20.dp)
+            val playCorner by animateDpAsState(
+                targetValue = if (isPlaying) 14.dp else 22.dp,
+                animationSpec = tween(220),
+                label = "m3MiniPlayCorner",
+            )
+            val playShape = RoundedCornerShape(playCorner)
             Box(
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(44.dp)
                     .clip(playShape)
                     .background(scheme.primaryContainer)
-                    .clickable(onClick = onPlayPause),
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onPlayPause()
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 if (isBuffering) {
@@ -551,7 +583,13 @@ private fun Material3MiniPlayer(
                 }
             }
 
-            IconButton(onClick = onNext, modifier = Modifier.size(34.dp)) {
+            IconButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onNext()
+                },
+                modifier = Modifier.size(44.dp),
+            ) {
                 Icon(
                     imageVector = SonataIcons.SkipNext,
                     contentDescription = strings.next,
@@ -559,25 +597,6 @@ private fun Material3MiniPlayer(
                     modifier = Modifier.size(20.dp),
                 )
             }
-        }
-
-        // M3 Expressive rounded bottom indicator strip
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .height(3.dp)
-                .clip(CircleShape)
-                .background(scheme.primary.copy(alpha = 0.25f)),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(0.35f)
-                    .height(3.dp)
-                    .clip(CircleShape)
-                    .background(scheme.primary),
-            )
         }
     }
 }
@@ -740,9 +759,10 @@ internal fun M3SectionHeader(
         if (onClick != null) {
             Box(
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(32.dp)
                     .clip(CircleShape)
-                    .background(scheme.surfaceContainerHigh),
+                    .background(scheme.surfaceContainerHigh)
+                    .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.32f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -780,9 +800,17 @@ internal fun M3ExpressiveTrackRow(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 2.dp)
+            .heightIn(min = 62.dp)
             .onGloballyPositioned { rowBounds.coordinates = it }
             .clip(rowShape)
-            .background(if (isCurrent) scheme.secondaryContainer.copy(alpha = 0.55f) else Color.Transparent)
+            .background(if (isCurrent) scheme.secondaryContainer.copy(alpha = 0.58f) else Color.Transparent)
+            .then(
+                if (isCurrent) {
+                    Modifier.border(0.85.dp, scheme.primary.copy(alpha = 0.26f), rowShape)
+                } else {
+                    Modifier
+                },
+            )
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick?.let { cb ->
@@ -792,7 +820,7 @@ internal fun M3ExpressiveTrackRow(
                     }
                 },
             )
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -872,17 +900,20 @@ internal fun M3ExpressiveTrackRow(
 
         Box(
             modifier = Modifier
-                .size(34.dp)
+                .size(44.dp)
                 .onGloballyPositioned { optBounds.coordinates = it }
                 .clip(CircleShape)
-                .clickable { onOptions(optBounds.boundsInRoot()) },
+                .clickable {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOptions(optBounds.boundsInRoot())
+                },
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = SonataIcons.MoreVert,
                 contentDescription = LocalSonataStrings.current.options,
                 tint = scheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(20.dp),
             )
         }
     }

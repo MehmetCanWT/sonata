@@ -6,8 +6,9 @@
 //! 3. **Playback Sync**: `active_line_index` maps a playback position to the current line.
 //! 4. **Matching Helpers**: `sanitize_title` strips decorations such as "(Official Video)" and "feat.", and
 //!    `lyrics_candidate_matches` rejects unrelated lyrics candidates.
-//! 5. **Sources**: `lrclib` orchestrates the lookup chain, `ttml` parses Apple-style TTML sheets,
-//!    and `providers` queries TTML/KuGou/NetEase/Genius backends.
+//! 5. **Sources**: `lrclib` orchestrates single-result and multi-provider parallel lookup chains,
+//!    `ttml` parses Apple-style TTML sheets, and `providers` queries lrc.red/Unison/LrcAPI/BetterLyrics/
+//!    LyricsPlus/TTML/Megalobiz/KuGou/NetEase/QQ Music/Genius/Lyrics.ovh backends.
 //! 6. **Translation & Romanization**: `translate` handles batched `LyricsState`-aligned
 //!    translation, portable offline script romanization, and private JSON caching.
 
@@ -68,6 +69,31 @@ pub enum LyricsState {
     Synced(Vec<LyricLine>),
     Plain(Vec<String>),
     NotFound,
+}
+
+/// Synchronization granularity of a single lyrics provider candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LyricsSyncKind {
+    Plain,
+    LineSynced,
+    WordSynced,
+}
+
+/// Single provider's lyrics result returned by parallel multi-provider lookup.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LyricsProviderResult {
+    /// Stable lowercase identifier (e.g. `"lrcred"`, `"unison"`, `"lrccx"`, `"lrclib"`, `"megalobiz"`).
+    pub provider_id: String,
+    /// Human-readable display name (e.g. `"lrc.red"`, `"Unison"`, `"LrcAPI"`, `"LRCLIB"`, `"Megalobiz"`).
+    pub provider_name: String,
+    /// Synchronization granularity (`WordSynced`, `LineSynced`, or `Plain`).
+    pub sync_kind: LyricsSyncKind,
+    /// Timed lines when `sync_kind != Plain` (empty for plain-only results).
+    pub lines: Vec<LyricLine>,
+    /// Plain text lines (populated for both synced and plain results).
+    pub plain_lyrics: Vec<String>,
+    /// Deterministic quality score used for best-first ordering.
+    pub score: i64,
 }
 
 fn parse_timestamp(mins: &str, secs: &str, frac: Option<&str>) -> f64 {

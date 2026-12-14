@@ -684,14 +684,17 @@ internal fun StorageCategoryContent(
 
 @Composable
 internal fun YourDataCategoryContent(
+    settings: SonataSettingsState,
     eco: EcosystemStrings,
     statsSummary: AndroidStatsSummary?,
     cardBg: Color,
     dividerColor: Color,
     primaryText: Color,
     secondaryText: Color,
+    onUpdateSettings: ((SonataSettingsState) -> SonataSettingsState) -> Unit,
     onOpenStats: () -> Unit,
 ) {
+    val strings = LocalSonataStrings.current
     SettingsGroup(
         cardBg = cardBg,
         dividerColor = dividerColor,
@@ -707,6 +710,27 @@ internal fun YourDataCategoryContent(
             primaryText = primaryText,
             secondaryText = secondaryText,
             onClick = onOpenStats,
+        )
+    }
+
+    Spacer(Modifier.height(14.dp))
+
+    SettingsGroup(
+        cardBg = cardBg,
+        dividerColor = dividerColor,
+        header = strings.hdrAnonymousUsageStats,
+        footer = strings.anonymousUsageStatsFooter,
+        secondaryText = secondaryText,
+    ) {
+        SettingsSwitchRow(
+            title = strings.anonymousUsageStatsTitle,
+            subtitle = strings.anonymousUsageStatsDesc,
+            checked = settings.anonymousUsageStatsEnabled,
+            primaryText = primaryText,
+            secondaryText = secondaryText,
+            onCheckedChange = { enabled ->
+                onUpdateSettings { it.copy(anonymousUsageStatsEnabled = enabled) }
+            },
         )
     }
 }

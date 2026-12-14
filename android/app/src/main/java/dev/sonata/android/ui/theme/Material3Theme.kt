@@ -6,7 +6,6 @@
  */
 package dev.sonata.android.ui.theme
 
-import android.os.Build
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Typography
@@ -93,7 +92,7 @@ fun resolveMaterial3ColorScheme(
     dynamicColor: Boolean,
 ): ColorScheme {
     val view = LocalView.current
-    if (dynamicColor && !view.isInEditMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    if (dynamicColor && !view.isInEditMode) {
         val context = LocalContext.current
         return if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
     }

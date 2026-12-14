@@ -82,14 +82,53 @@ internal fun isDismissedHistoryTrack(
         (key.isNotBlank() && key in dismissedKeys)
 }
 
-internal fun shouldSyncLikeToYtm(trackId: String, personalOnlyMode: Boolean): Boolean {
-    if (personalOnlyMode) return false
+internal fun isTidalTrackId(trackId: String): Boolean =
+    trackId.trim().startsWith("tidal:", ignoreCase = true)
+
+internal fun isQobuzTrackId(trackId: String): Boolean =
+    trackId.trim().startsWith("qobuz:", ignoreCase = true)
+
+internal fun isDeezerTrackId(trackId: String): Boolean =
+    trackId.trim().startsWith("deezer:", ignoreCase = true)
+
+internal fun isExtensionTrackId(trackId: String): Boolean =
+    trackId.trim().startsWith("ext:", ignoreCase = true)
+
+/**
+ * Strict 11-character YouTube Music video ID allowlist (`[A-Za-z0-9_-]{11}`).
+ * Rejects all namespaced IDs (`tidal:`, `qobuz:`, `ext:`, `local:`, `jiosaavn:`, self-hosted).
+ */
+internal fun isYtmNativeTrackId(trackId: String): Boolean {
+    val clean = trackId.trim()
+    if (clean.length != 11) return false
+    for (ch in clean) {
+        val ok = (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') || ch == '-' || ch == '_'
+        if (!ok) return false
+    }
+    return true
+}
+
+internal fun shouldSyncLikeToYtm(
+    trackId: String,
+    personalOnlyMode: Boolean,
+    activeProviderKey: String = "ytm",
+): Boolean {
+    if (personalOnlyMode || activeProviderKey != "ytm") return false
     val raw = trackId.trim()
-    return raw.isNotBlank() &&
-        !isPersonalTrackId(raw) &&
-        !isSelfHostedId(raw) &&
-        !isLocalTrackId(raw) &&
-        !raw.startsWith("personal:", ignoreCase = true)
+    if (raw.isBlank() ||
+        isTidalTrackId(raw) ||
+        isQobuzTrackId(raw) ||
+        isDeezerTrackId(raw) ||
+        isExtensionTrackId(raw) ||
+        isPersonalTrackId(raw) ||
+        isSelfHostedId(raw) ||
+        isLocalTrackId(raw) ||
+        raw.startsWith("personal:", ignoreCase = true) ||
+        raw.startsWith("spotify:", ignoreCase = true)
+    ) {
+        return false
+    }
+    return raw.startsWith("jiosaavn:", ignoreCase = true) || !raw.contains(':')
 }
 
 internal fun shouldCreatePersonalPlaylist(
@@ -546,6 +585,16 @@ internal class PlaylistStorageAndHistory(
             true
         }
 
+    fun deleteLocalPlaylist(playlistId: String): Boolean =
+        synchronized(localPlaylistsLock) {
+            val entries = loadLocalPlaylistsLocked()
+            val removed = entries.removeAll { it.id == playlistId }
+            if (removed) {
+                saveLocalPlaylistsLocked(entries)
+            }
+            removed
+        }
+
     fun loadPinnedCollectionsLocked(): List<PinnedCollectionEntry> {
         val raw = prefs.getString("pinned_collections_v1", null) ?: return emptyList()
         return runCatching {
@@ -682,15 +731,50 @@ internal class PlaylistStorageAndHistory(
         }
     }
 
-    fun activeHistoryPrefKey(signedIn: Boolean): String =
-        if (signedIn) SonataViewModel.ACCOUNT_LAST_PLAYED_KEY else SonataViewModel.GUEST_LAST_PLAYED_KEY
+    private fun normalizeProviderKey(providerKey: String): String =
+        when (providerKey.trim().lowercase()) {
+            "tidal" -> "tidal"
+            "qobuz" -> "qobuz"
+            "deezer" -> "deezer"
+            else -> "ytm"
+        }
 
-    fun loadLocalLastPlayedHistory(signedIn: Boolean): List<AndroidTrack> = synchronized(historyLock) {
-        val key = activeHistoryPrefKey(signedIn)
+    fun activeHistoryPrefKey(signedIn: Boolean, providerKey: String = "ytm"): String {
+        if (!signedIn) return SonataViewModel.GUEST_LAST_PLAYED_KEY
+        return when (normalizeProviderKey(providerKey)) {
+            "tidal" -> "account_last_played_tidal_v1"
+            "qobuz" -> "account_last_played_qobuz_v1"
+            "deezer" -> "account_last_played_deezer_v1"
+            else -> "account_last_played_ytm_v1"
+        }
+    }
+
+    fun activeDismissedHistoryPrefKey(providerKey: String = "ytm"): String =
+        when (normalizeProviderKey(providerKey)) {
+            "tidal" -> "dismissed_last_played_tidal_v1"
+            "qobuz" -> "dismissed_last_played_qobuz_v1"
+            "deezer" -> "dismissed_last_played_deezer_v1"
+            else -> SonataViewModel.DISMISSED_LAST_PLAYED_KEY
+        }
+
+    fun loadLocalLastPlayedHistory(
+        signedIn: Boolean,
+        providerKey: String = "ytm",
+    ): List<AndroidTrack> = synchronized(historyLock) {
+        val normProvider = normalizeProviderKey(providerKey)
+        val key = activeHistoryPrefKey(signedIn, normProvider)
         if (localHistoryCacheKey == key) {
             localHistoryCache?.let { return it }
         }
-        val raw = historyPrefs.getString(key, null)
+        var raw = historyPrefs.getString(key, null)
+        // One-time transparent migration from legacy single-provider account_last_played_v1 -> YTM bucket.
+        if (raw == null && signedIn && normProvider == "ytm") {
+            val legacy = historyPrefs.getString(SonataViewModel.ACCOUNT_LAST_PLAYED_KEY, null)
+            if (legacy != null) {
+                raw = legacy
+                historyPrefs.edit().putString(key, legacy).apply()
+            }
+        }
         val loaded = if (raw == null) {
             emptyList()
         } else {
@@ -710,8 +794,12 @@ internal class PlaylistStorageAndHistory(
         loaded
     }
 
-    fun saveLocalLastPlayedHistory(tracks: List<AndroidTrack>, signedIn: Boolean) = synchronized(historyLock) {
-        val key = activeHistoryPrefKey(signedIn)
+    fun saveLocalLastPlayedHistory(
+        tracks: List<AndroidTrack>,
+        signedIn: Boolean,
+        providerKey: String = "ytm",
+    ) = synchronized(historyLock) {
+        val key = activeHistoryPrefKey(signedIn, providerKey)
         val clean = SonataViewModel.deduplicateTracks(tracks).take(SonataViewModel.MAX_LAST_PLAYED_HISTORY)
         localHistoryCacheKey = key
         localHistoryCache = clean
@@ -721,7 +809,7 @@ internal class PlaylistStorageAndHistory(
     }
 
     fun clearGuestLastPlayedHistory() = synchronized(historyLock) {
-        if (localHistoryCacheKey != SonataViewModel.ACCOUNT_LAST_PLAYED_KEY) {
+        if (localHistoryCacheKey == SonataViewModel.GUEST_LAST_PLAYED_KEY) {
             localHistoryCacheKey = null
             localHistoryCache = null
         }
@@ -731,14 +819,23 @@ internal class PlaylistStorageAndHistory(
             .apply()
     }
 
-    fun clearAccountLastPlayedHistory() = synchronized(historyLock) {
-        localHistoryCacheKey = null
-        localHistoryCache = null
-        historyPrefs.edit()
-            .remove(SonataViewModel.ACCOUNT_LAST_PLAYED_KEY)
-            .remove(SonataViewModel.DISMISSED_LAST_PLAYED_KEY)
-            .remove(SonataViewModel.LAST_PLAYED_KEY)
-            .apply()
+    fun clearAccountLastPlayedHistory(providerKey: String = "ytm") = synchronized(historyLock) {
+        val normProvider = normalizeProviderKey(providerKey)
+        val key = activeHistoryPrefKey(signedIn = true, providerKey = normProvider)
+        val dismissedKey = activeDismissedHistoryPrefKey(normProvider)
+        if (localHistoryCacheKey == key) {
+            localHistoryCacheKey = null
+            localHistoryCache = null
+        }
+        val editor = historyPrefs.edit()
+            .remove(key)
+            .remove(dismissedKey)
+        if (normProvider == "ytm") {
+            editor
+                .remove(SonataViewModel.ACCOUNT_LAST_PLAYED_KEY)
+                .remove(SonataViewModel.LAST_PLAYED_KEY)
+        }
+        editor.apply()
     }
 
     fun parseDismissedEntries(raw: String?): List<DismissedHistoryEntry> {

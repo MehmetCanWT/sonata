@@ -6,6 +6,11 @@ import dev.sonata.android.isSelfHostedId
 import uniffi.sonata_android.AndroidResolvedStream
 import uniffi.sonata_android.AndroidTrack
 
+internal suspend fun hasPendingExtensionVerification(engine: SonataEngineGateway): Boolean {
+    val raw = runSuspendCatching { engine.extensionsPendingVerificationJson(null) }.getOrNull()
+    return !raw.isNullOrBlank() && raw != "null"
+}
+
 internal suspend fun resolveDownloadStream(
     engine: SonataEngineGateway,
     track: AndroidTrack,
@@ -15,37 +20,57 @@ internal suspend fun resolveDownloadStream(
     allowOpus: Boolean = true,
 ): AndroidResolvedStream? {
     val quality = settings.downloadQuality
-    if (quality == DownloadQualityTier.LOSSLESS_FLAC && !track.id.startsWith("jiosaavn:") &&
+    if (track.id.startsWith("jiosaavn:")) {
+        val jio = runSuspendCatching { engine.resolveJiosaavnById(track.id) }
+            .getOrNull()?.let { AndroidResolvedStream(it.url, it.badge, emptyList()) }
+        return jio?.takeIf {
+            DownloadQualityPolicy.accepts(quality, it.badge) ||
+                (allowOpus && DownloadQualityPolicy.isYouTubeFallback(it.badge))
+        }
+    }
+    if (quality == DownloadQualityTier.LOSSLESS_FLAC &&
         !track.id.startsWith("smb:") && !isSelfHostedId(track.id) && !isLocalTrackId(track.id)
     ) {
         if (cached != null && DownloadQualityPolicy.accepts(quality, cached.badge)) return cached
         val fallback = allowOpus && !settings.personalOnlyMode
-        // Only the dedicated resolver can establish a clean miss across providers.
-        return runSuspendCatching { engine.resolveLosslessDownload(track, fallback) }.getOrNull()?.takeIf {
-            DownloadQualityPolicy.accepts(quality, it.badge) || (fallback && DownloadQualityPolicy.isOpus(it.badge))
+        val resolved = runSuspendCatching { engine.resolveLosslessDownload(track, fallback) }.getOrNull()
+        if (resolved != null && (
+                DownloadQualityPolicy.accepts(quality, resolved.badge) ||
+                    (fallback && DownloadQualityPolicy.isYouTubeFallback(resolved.badge))
+            )
+        ) {
+            return resolved
+        }
+        // Only fall back to non-lossless streams on initial downloads (never during FLAC upgrade scans),
+        // and never bypass an active interactive extension verification challenge.
+        if (!fallback || hasPendingExtensionVerification(engine)) return null
+        if (settings.effectiveJioSaavnEnabled()) {
+            val jio = runSuspendCatching { engine.findJiosaavnUpgrade(track, 0u) }.getOrNull()
+            if (jio != null && jio.url.isNotBlank()) {
+                return AndroidResolvedStream(jio.url, jio.badge, emptyList())
+            }
+        }
+        val ytmFallback = runSuspendCatching { engine.resolveStream(track) }.getOrNull()
+        return ytmFallback?.takeIf {
+            DownloadQualityPolicy.accepts(quality, it.badge) ||
+                DownloadQualityPolicy.isYouTubeFallback(it.badge)
         }
     }
     var stream = when {
-        track.id.startsWith("jiosaavn:") -> runSuspendCatching { engine.resolveJiosaavnById(track.id) }
-            .getOrNull()?.let { AndroidResolvedStream(it.url, it.badge, emptyList()) } ?: return null
         track.id.startsWith("smb:") -> {
             val (serverId, path) = SmbClient.parseTrackId(track.id) ?: return null
             AndroidResolvedStream(SmbClient.buildStreamUri(serverId, path), SmbClient.initialBadgeForTrack(serverId, path), emptyList())
         }
         else -> cached ?: runSuspendCatching { engine.resolveStream(track) }.getOrNull() ?: return null
     }
-    val canUpgrade = !track.id.startsWith("jiosaavn:") && !track.id.startsWith("smb:") &&
+    val canUpgrade = !track.id.startsWith("smb:") &&
         !isExtensionTrackId(track.id) &&
         !isSelfHostedId(track.id) &&
         quality in setOf(DownloadQualityTier.HIGHEST, DownloadQualityTier.HIGH)
     if (canUpgrade && !DownloadQualityPolicy.accepts(DownloadQualityTier.LOSSLESS_FLAC, stream.badge)) {
-        if (settings.downloadIncludeExtensions ||
-            (!settings.personalOnlyMode && SonataViewModel.shouldUpgradeStreamBadge(stream.badge, signedIn))
-        ) {
-            runSuspendCatching { engine.resolveHifiUpgrade(track, stream) }.getOrNull()?.let { stream = it }
-        }
+        runSuspendCatching { engine.resolveHifiUpgrade(track, stream) }.getOrNull()?.let { stream = it }
         if (!DownloadQualityPolicy.accepts(DownloadQualityTier.LOSSLESS_FLAC, stream.badge) &&
-            !settings.personalOnlyMode && settings.downloadIncludeJioSaavn
+            !settings.personalOnlyMode && settings.effectiveJioSaavnEnabled()
         ) {
             val bitrate = SonataViewModel.parseBitrateKbps(stream.badge).coerceAtLeast(0)
             if (quality == DownloadQualityTier.HIGHEST || bitrate < 256) {
@@ -67,9 +92,25 @@ internal suspend fun recoverDownloadStream(
     previous: AndroidResolvedStream,
 ): AndroidResolvedStream? {
     if (settings.downloadQuality == DownloadQualityTier.LOSSLESS_FLAC) {
+        if (DownloadQualityPolicy.isLossless(previous.badge)) {
+            return resolveDownloadStream(
+                engine, track, settings, signedIn,
+                allowOpus = false,
+            )
+        }
+        // Previous stream was already a YouTube Music fallback (e.g. HTTP 403 on a googlevideo range):
+        // ask the engine's recovery resolver for a fresh alternate client URL first.
+        val recovered = runSuspendCatching { engine.resolveRecovery(track) }.getOrNull()
+        if (recovered != null && (
+                DownloadQualityPolicy.isLossless(recovered.badge) ||
+                    DownloadQualityPolicy.isYouTubeFallback(recovered.badge)
+            )
+        ) {
+            return recovered
+        }
         return resolveDownloadStream(
             engine, track, settings, signedIn,
-            allowOpus = DownloadQualityPolicy.isOpus(previous.badge),
+            allowOpus = true,
         )
     }
     val recovered = runSuspendCatching { engine.resolveRecovery(track) }.getOrNull() ?: return null

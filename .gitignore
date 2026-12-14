@@ -53,7 +53,23 @@
 /website/.taste-skill/
 /website/shots/
 
-# Local scratch & audit artifacts
+# Local scratch, agent, skill, launch & audit artifacts
 /tmp/
+*.bak
 /docs/security-audit-*.md
 AGENTS.md
+CLAUDE.md
+GEMINI.md
+CLEANUP.md
+skills-lock.json
+/.agents/
+/.claude/
+/.gemini/
+/.cursor/
+/.windsurf/
+/reddit-launch/
+/launch/
+/marketing/
+/press/
+REDDIT_POSTS*.md
+/N3ON/

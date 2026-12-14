@@ -196,7 +196,7 @@ export function sanitizePlaylistFilename(name: string): string {
   return cleaned || "playlist";
 }
 
-export function derivePlaylistFallbackName(filename: string, defaultName: string): string {
+function derivePlaylistFallbackName(filename: string, defaultName: string): string {
   const base = filename.split(/[\\/]/).pop() ?? "";
   const stem = base.replace(/\.[^.]+$/, "").trim();
   return stem || defaultName;

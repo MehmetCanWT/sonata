@@ -16,6 +16,7 @@ import kotlin.math.roundToInt
  * Snapshot of Sonata Android's live audio signal chain for the "Stats for Nerds" modal
  * and Now Playing quality badges.
  */
+@OptIn(UnstableApi::class)
 @Immutable
 data class AudioPipelineInfo(
     val sourceLabel: String = "Idle",
@@ -24,6 +25,8 @@ data class AudioPipelineInfo(
     val sampleRateHz: Int = 0,
     val channelCount: Int = 0,
     val outputPath: String = "Media3 AudioTrack",
+    val outputTransport: String = "",
+    val outputHardwareProfile: String = "",
     val skipSilenceActive: Boolean = false,
     val playbackSpeed: Float = 1.0f,
     val eqActive: Boolean = false,
@@ -36,6 +39,9 @@ data class AudioPipelineInfo(
     val bitDepthBits: Int = 0,
     val mediaId: String = "",
     val measuredBadge: String = "",
+    val decoderName: String = "",
+    val decoderOutputEncoding: Int = C.ENCODING_INVALID,
+    val audioTrackSampleRateHz: Int = 0,
 ) {
     val isBitTransparentDsp: Boolean
         get() = !skipSilenceActive &&
@@ -135,6 +141,121 @@ fun pcmEncodingToBitDepth(pcmEncoding: Int): Int = when (pcmEncoding) {
     C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24
     C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN, C.ENCODING_PCM_FLOAT -> 32
     else -> 0
+}
+
+private val ALAC_VALID_BIT_DEPTHS = setOf(16, 20, 24, 32)
+
+/**
+ * Parses source bits-per-sample (`8..32`) from FLAC CSD (`initializationData`), supporting:
+ * - raw 42+ byte `fLaC` STREAMINFO headers (`fLaC` + block header + 34-byte STREAMINFO),
+ * - 38+ byte `dfLa` / fMP4 metadata block headers (4-byte block header + 34-byte STREAMINFO),
+ * - 42+ byte `dfLa` fullbox headers (4-byte version/flags + 4-byte block header + 34-byte STREAMINFO),
+ * - bare 34-byte `STREAMINFO` payloads.
+ */
+fun parseFlacBitDepthFromInitializationData(initializationData: List<ByteArray>): Int {
+    for (bytes in initializationData) {
+        val streamInfoOffset = when {
+            bytes.size >= 42 &&
+                bytes[0] == 0x66.toByte() &&
+                bytes[1] == 0x4C.toByte() &&
+                bytes[2] == 0x61.toByte() &&
+                bytes[3] == 0x43.toByte() &&
+                (bytes[4].toInt() and 0x7F) == 0 -> {
+                val blockLen = ((bytes[5].toInt() and 0xFF) shl 16) or
+                    ((bytes[6].toInt() and 0xFF) shl 8) or
+                    (bytes[7].toInt() and 0xFF)
+                if (blockLen >= 34) 8 else -1
+            }
+            bytes.size >= 42 &&
+                bytes[0].toInt() == 0 &&
+                bytes[1].toInt() == 0 &&
+                bytes[2].toInt() == 0 &&
+                bytes[3].toInt() == 0 &&
+                (bytes[4].toInt() and 0x7F) == 0 -> {
+                val blockLen = ((bytes[5].toInt() and 0xFF) shl 16) or
+                    ((bytes[6].toInt() and 0xFF) shl 8) or
+                    (bytes[7].toInt() and 0xFF)
+                if (blockLen == 34) 8 else -1
+            }
+            bytes.size >= 38 && (bytes[0].toInt() and 0x7F) == 0 -> {
+                val blockLen = ((bytes[1].toInt() and 0xFF) shl 16) or
+                    ((bytes[2].toInt() and 0xFF) shl 8) or
+                    (bytes[3].toInt() and 0xFF)
+                if (blockLen == 34) 4 else -1
+            }
+            bytes.size == 34 -> 0
+            else -> -1
+        }
+        if (streamInfoOffset >= 0 && streamInfoOffset + 13 < bytes.size) {
+            val b0 = bytes[streamInfoOffset + 10].toInt() and 0xFF
+            val b1 = bytes[streamInfoOffset + 11].toInt() and 0xFF
+            val b2 = bytes[streamInfoOffset + 12].toInt() and 0xFF
+            val b3 = bytes[streamInfoOffset + 13].toInt() and 0xFF
+            val sampleRate = (b0 shl 12) or (b1 shl 4) or (b2 ushr 4)
+            val bits = (((b2 and 0x01) shl 4) or (b3 ushr 4)) + 1
+            if (sampleRate in 8_000..768_000 && bits in 8..32) {
+                return bits
+            }
+        }
+    }
+    return 0
+}
+
+/**
+ * Parses ALAC source bit depth from Media3 `audio/alac` magic cookie (`initializationData`).
+ */
+fun parseAlacBitDepthFromInitializationData(initializationData: List<ByteArray>): Int {
+    for (bytes in initializationData) {
+        val bitDepth = when {
+            bytes.size >= 36 && (
+                (
+                    bytes[4] == 0x61.toByte() &&
+                        bytes[5] == 0x6C.toByte() &&
+                        bytes[6] == 0x61.toByte() &&
+                        bytes[7] == 0x63.toByte()
+                    ) ||
+                    (bytes.size == 36 && bytes[16].toInt() == 0)
+                ) -> bytes[17].toInt() and 0xFF
+            bytes.size == 24 && bytes[4].toInt() == 0 -> bytes[5].toInt() and 0xFF
+            else -> 0
+        }
+        if (bitDepth in ALAC_VALID_BIT_DEPTHS) {
+            return bitDepth
+        }
+    }
+    return 0
+}
+
+/**
+ * Resolves the true lossless source bit depth from a Media3 [androidx.media3.common.Format],
+ * reading FLAC/ALAC codec initialization headers before falling back to [pcmEncoding].
+ * Lossy codecs (`OPUS`, `AAC`, `MP3`, `VORBIS`) return `0`.
+ */
+fun parseSourceBitDepthFromFormat(
+    sampleMimeType: String?,
+    codecs: String?,
+    pcmEncoding: Int,
+    initializationData: List<ByteArray>,
+): Int = when (normalizeAudioCodecLabel(sampleMimeType, codecs)) {
+    "FLAC" -> parseFlacBitDepthFromInitializationData(initializationData)
+        .takeIf { it > 0 }
+        ?: pcmEncodingToBitDepth(pcmEncoding)
+    "ALAC" -> parseAlacBitDepthFromInitializationData(initializationData)
+        .takeIf { it > 0 }
+        ?: pcmEncodingToBitDepth(pcmEncoding)
+    "WAV", "PCM", "AIFF" -> pcmEncodingToBitDepth(pcmEncoding)
+    else -> 0
+}
+
+/** Formats a Media3 PCM encoding constant for decoder/AudioTrack pipeline diagnostics. */
+@OptIn(UnstableApi::class)
+fun formatPcmEncodingLabel(pcmEncoding: Int): String = when (pcmEncoding) {
+    C.ENCODING_PCM_FLOAT -> "32-bit Float PCM"
+    C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN -> "32-bit PCM"
+    C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> "24-bit PCM"
+    C.ENCODING_PCM_16BIT, C.ENCODING_PCM_16BIT_BIG_ENDIAN -> "16-bit PCM"
+    C.ENCODING_PCM_8BIT -> "8-bit PCM"
+    else -> ""
 }
 
 /**
@@ -351,17 +472,23 @@ fun mergeStreamBadgeWithMeasurement(
     return parts.joinToString(" · ")
 }
 
+private val VIDEO_HEIGHT_TOKEN_REGEX = Regex("(?i)\\b(2160p|1440p|1080p|720p|480p|360p|240p)\\b")
+
 /**
  * Formats a concise, user-facing quality pill label such as `FLAC · Qobuz`, `FLAC · Tidal`,
  * `OPUS · YT Music`, or `AAC · YT Music` without verbose bitrate / kHz / bit-depth noise.
  */
 fun formatCompactQualityBadge(rawBadge: String, fallbackBaseBadge: String = ""): String {
-    val trimmed = rawBadge.trim()
+    val trimmed = rawBadge.replace(Regex("\\s+"), " ").trim()
     if (trimmed.isBlank()) return ""
     val combined = if (fallbackBaseBadge.isNotBlank()) "$fallbackBaseBadge · $trimmed" else trimmed
     val lower = combined.lowercase(Locale.ROOT)
 
-    val isOffline = lower.contains("offline")
+    val isOffline = lower.contains("offline") ||
+        lower.contains("çevrimdışı") ||
+        lower.contains("cevrimdisi") ||
+        lower.contains("офлайн")
+    val videoHeight = VIDEO_HEIGHT_TOKEN_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.lowercase(Locale.ROOT)
     val provider = when {
         lower.contains("qobuz") -> "Qobuz"
         lower.contains("tidal") -> "Tidal"
@@ -373,7 +500,15 @@ fun formatCompactQualityBadge(rawBadge: String, fallbackBaseBadge: String = ""):
         lower.contains("jiosaavn") -> "JioSaavn"
         lower.contains("local") -> "Local"
         lower.contains("ext ·") -> {
-            trimmed.split('·').map { it.trim() }.getOrNull(1)?.removeSuffix(" Music")?.removeSuffix(" Web")
+            combined.split('·')
+                .map { it.trim() }
+                .dropWhile { !it.equals("ext", ignoreCase = true) }
+                .getOrNull(1)
+                ?.removeSuffix(" Music")
+                ?.removeSuffix(" Web")
+                ?.take(14)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
         }
         else -> null
     }
@@ -384,11 +519,29 @@ fun formatCompactQualityBadge(rawBadge: String, fallbackBaseBadge: String = ""):
         lower.contains("lossless") -> "Lossless"
         lower.contains("atmos") -> "Atmos"
         lower.contains("opus") -> "OPUS"
-        lower.contains("aac") || lower.contains("m4a") -> "AAC"
+        lower.contains("aac") || lower.contains("m4a") || lower.contains("mp4a") -> "AAC"
         lower.contains("mp3") -> "MP3"
         lower.contains("vorbis") || lower.contains("ogg") -> "OGG"
         lower.contains("wav") || lower.contains("pcm") -> "WAV"
-        else -> return trimmed
+        else -> {
+            if (videoHeight != null) return videoHeight
+            val compactFallback = trimmed
+                .split('·')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase(Locale.ROOT) }
+                .take(2)
+                .joinToString(" · ")
+            return if (compactFallback.length <= 24) {
+                compactFallback
+            } else {
+                compactFallback.take(23).trimEnd() + "…"
+            }
+        }
+    }
+
+    if (videoHeight != null) {
+        return "$videoHeight · $format"
     }
 
     val effectiveProvider = provider ?: if (format == "OPUS" || format == "AAC") "YT Music" else null

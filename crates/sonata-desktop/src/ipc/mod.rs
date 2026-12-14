@@ -6,16 +6,16 @@
 //!    `ProgressTickDto` events and unchanged collections are omitted on `SnapshotDelta` ticks.
 //! 3. **Command Dispatch**: Translates `BackendCmdDto` requests and re-exports Tauri IPC commands.
 
-pub mod extensions;
-pub mod library;
-pub mod playback;
-pub mod servers;
-pub mod settings;
-pub mod system;
+pub(crate) mod extensions;
+pub(crate) mod library;
+pub(crate) mod playback;
+pub(crate) mod servers;
+pub(crate) mod settings;
+pub(crate) mod system;
 #[cfg(test)]
 mod tests;
 
-pub use extensions::{
+pub(crate) use extensions::{
     extensions_add_registry, extensions_check_health, extensions_clear_session,
     extensions_complete_grant, extensions_fetch_registry, extensions_get_album,
     extensions_get_artist, extensions_get_playlist, extensions_get_snapshot, extensions_handle_url,
@@ -24,23 +24,23 @@ pub use extensions::{
     extensions_search, extensions_set_allow_local_network, extensions_set_priority,
     extensions_start_verification, extensions_uninstall, extensions_update_config,
 };
-pub use library::{
+pub(crate) use library::{
     format_playlist_export, NavTargetDto, UiAlbumDetailDto, UiArtistPageDto, UiDetailSliceDto,
     UiDownloadsSliceDto, UiExploreSliceDto, UiHistorySliceDto, UiHomeShelfDto, UiHomeSliceDto,
     UiLikedSliceDto, UiLocalSliceDto, UiMoodCategoryTileDto, UiMoodChipDto, UiPlaylistsSliceDto,
     UiRadioSliceDto, UiRichSearchResultDto, UiSearchSliceDto,
 };
-pub use playback::{
+pub(crate) use playback::{
     AudioOutputDeviceDto, AudioPipelineDto, MixingStateDto, ProgressTickDto, UiAudioSliceDto,
     UiLyricsDto, UiLyricsSliceDto, UiPlaybackSliceDto, UiQueueSliceDto,
 };
-pub use servers::UiServersSliceDto;
-pub use settings::{
+pub(crate) use servers::UiServersSliceDto;
+pub(crate) use settings::{
     get_desktop_settings, update_desktop_settings, UiAuthSliceDto, UiBrowserOptionDto, UiConfigDto,
     UiConnectSliceDto, UiScrobbleStatusDto, UiStatsSliceDto, UiStatsSummaryDto, UiStatusSliceDto,
     UiUpdateCheckDto, UiYtAccountProfileDto,
 };
-pub use system::{
+pub(crate) use system::{
     get_platform, should_show_window_controls, window_close, window_minimize, window_set_mini_mode,
     window_start_dragging, window_toggle_fullscreen, window_toggle_maximize, SavedWindowBounds,
 };
@@ -70,7 +70,7 @@ use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tauri::State;
 
-pub struct AppState {
+pub(crate) struct AppState {
     pub backend: BackendHandle,
     pub win_tx: tokio::sync::mpsc::UnboundedSender<UiWindowCmd>,
     pub settings: Mutex<DesktopSettings>,
@@ -79,7 +79,7 @@ pub struct AppState {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct UiSnapshotDto {
+pub(crate) struct UiSnapshotDto {
     pub config: UiConfigDto,
     pub active_nav: NavTargetDto,
     pub status_line: String,
@@ -380,7 +380,7 @@ impl From<&DesktopSnapshot> for UiSnapshotDto {
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
-pub struct UiSnapshotDeltaDto {
+pub(crate) struct UiSnapshotDeltaDto {
     pub snapshot_revision: u64,
     pub revisions: SnapshotRevisions,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -426,7 +426,7 @@ pub struct UiSnapshotDeltaDto {
 }
 
 impl UiSnapshotDeltaDto {
-    pub fn from_diff(
+    pub(crate) fn from_diff(
         prev: &SnapshotRevisions,
         next: &DesktopSnapshot,
         live_pos: f64,
@@ -463,7 +463,7 @@ impl UiSnapshotDeltaDto {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", content = "data")]
-pub enum BackendStreamEvent {
+pub(crate) enum BackendStreamEvent {
     Snapshot(Box<UiSnapshotDto>),
     SnapshotDelta(Box<UiSnapshotDeltaDto>),
     Progress(ProgressTickDto),
@@ -471,7 +471,7 @@ pub enum BackendStreamEvent {
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
-pub enum BackendCmdDto {
+pub(crate) enum BackendCmdDto {
     Navigate {
         target: NavTargetDto,
     },
@@ -1249,7 +1249,7 @@ pub(crate) fn should_replace_subscription(
 }
 
 #[tauri::command]
-pub async fn subscribe_state(
+pub(crate) async fn subscribe_state(
     state: State<'_, AppState>,
     on_event: Channel<BackendStreamEvent>,
     generation: Option<u64>,
@@ -1353,7 +1353,7 @@ pub async fn subscribe_state(
 }
 
 #[tauri::command]
-pub fn dispatch_cmd(state: State<'_, AppState>, cmd: BackendCmdDto) -> Result<(), String> {
+pub(crate) fn dispatch_cmd(state: State<'_, AppState>, cmd: BackendCmdDto) -> Result<(), String> {
     state.backend.send(cmd.into());
     Ok(())
 }

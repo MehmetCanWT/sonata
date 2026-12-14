@@ -371,7 +371,7 @@ export function parseAutoEqText(text: string): ParsedAutoEqResult | null {
   return { preampDb, bandsDb };
 }
 
-export function areEqBandsFlat(bands: readonly number[]): boolean {
+function areEqBandsFlat(bands: readonly number[]): boolean {
   return bands.every((db) => Math.abs(db) < 0.05);
 }
 
@@ -413,12 +413,12 @@ export function formatSampleRateNumber(hz?: number | null): string | null {
   return Number((hz / 1000).toFixed(2)).toString();
 }
 
-export function formatSampleRateKhz(hz?: number | null): string | null {
+function formatSampleRateKhz(hz?: number | null): string | null {
   const num = formatSampleRateNumber(hz);
   return num ? `${num} kHz` : null;
 }
 
-export function formatChannelLayout(channels: number | null | undefined, t: UiStrings): string | null {
+function formatChannelLayout(channels: number | null | undefined, t: UiStrings): string | null {
   if (channels == null || !Number.isFinite(channels) || channels <= 0) return null;
   switch (channels) {
     case 1:

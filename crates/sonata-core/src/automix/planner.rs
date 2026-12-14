@@ -35,7 +35,10 @@ mod bypass_reason_serde {
     use crate::player::CrossfadeBypassReason;
     use serde::{Deserialize, Deserializer, Serializer};
 
-    pub fn serialize<S>(reason: &CrossfadeBypassReason, serializer: S) -> Result<S::Ok, S::Error>
+    pub(super) fn serialize<S>(
+        reason: &CrossfadeBypassReason,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
@@ -51,7 +54,7 @@ mod bypass_reason_serde {
         serializer.serialize_str(tag)
     }
 
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<CrossfadeBypassReason, D::Error>
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<CrossfadeBypassReason, D::Error>
     where
         D: Deserializer<'de>,
     {

@@ -22,6 +22,7 @@ import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.extractor.metadata.vorbis.VorbisComment
 import dev.sonata.android.data.AudioPipelineBus
@@ -30,7 +31,7 @@ import dev.sonata.android.data.formatMeasuredAudioBadge
 import dev.sonata.android.data.normalizeAudioCodecLabel
 import dev.sonata.android.data.parseHttpContentLength
 import dev.sonata.android.data.parseHttpContentRangeTotal
-import dev.sonata.android.data.pcmEncodingToBitDepth
+import dev.sonata.android.data.parseSourceBitDepthFromFormat
 import dev.sonata.android.data.resolveMeasuredBitrateKbps
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -385,6 +386,9 @@ internal class MediaPipelineTelemetry(
                     bitDepthBits = 0,
                     mediaId = nextMediaId,
                     measuredBadge = "",
+                    decoderName = "",
+                    decoderOutputEncoding = C.ENCODING_INVALID,
+                    audioTrackSampleRateHz = 0,
                 )
             }
         }
@@ -455,9 +459,13 @@ internal class MediaPipelineTelemetry(
         val channelCount = decoderFormat?.channelCount?.takeIf { it > 0 }
             ?: tracksFormat?.channelCount?.takeIf { it > 0 }
             ?: 0
-        val bitDepthBits = pcmEncodingToBitDepth(tracksFormat?.pcmEncoding ?: Format.NO_VALUE)
-            .takeIf { it > 0 }
-            ?: pcmEncodingToBitDepth(decoderFormat?.pcmEncoding ?: Format.NO_VALUE)
+        val bitDepthBits = tracksFormat?.let {
+            parseSourceBitDepthFromFormat(it.sampleMimeType, it.codecs, it.pcmEncoding, it.initializationData)
+        }?.takeIf { it > 0 }
+            ?: decoderFormat?.let {
+                parseSourceBitDepthFromFormat(it.sampleMimeType, it.codecs, it.pcmEncoding, it.initializationData)
+            }
+            ?: 0
 
         val reportedAvgBps = tracksFormat?.averageBitrate?.takeIf { it > 0 }
             ?: decoderFormat?.averageBitrate?.takeIf { it > 0 }
@@ -553,6 +561,9 @@ internal class MediaPipelineTelemetry(
                 bitDepthBits = effectiveBitDepth,
                 mediaId = mediaId,
                 measuredBadge = badge,
+                decoderName = if (sameTrack) current.decoderName else "",
+                decoderOutputEncoding = if (sameTrack) current.decoderOutputEncoding else C.ENCODING_INVALID,
+                audioTrackSampleRateHz = if (sameTrack) current.audioTrackSampleRateHz else 0,
             )
             if (next == current) current else next
         }
@@ -588,6 +599,47 @@ internal class MediaPipelineTelemetry(
                     }
                 }
             }
+        }
+    }
+
+    fun publishDecoderInitialized(
+        exoPlayer: ExoPlayer,
+        decoderName: String,
+    ) {
+        val cleanName = decoderName.trim()
+        if (cleanName.isEmpty()) return
+        val mediaId = exoPlayer.currentMediaItem?.mediaId.orEmpty()
+        AudioPipelineBus.update { current ->
+            if (mediaId.isNotBlank() && current.mediaId.isNotBlank() && current.mediaId != mediaId) {
+                return@update current
+            }
+            if (current.decoderName == cleanName && (mediaId.isBlank() || current.mediaId == mediaId)) {
+                current
+            } else {
+                current.copy(
+                    decoderName = cleanName,
+                    mediaId = mediaId.ifBlank { current.mediaId },
+                )
+            }
+        }
+    }
+
+    fun publishAudioTrackInitialized(
+        exoPlayer: ExoPlayer,
+        audioTrackConfig: AudioSink.AudioTrackConfig,
+    ) {
+        val mediaId = exoPlayer.currentMediaItem?.mediaId.orEmpty()
+        AudioPipelineBus.update { current ->
+            if (mediaId.isNotBlank() && current.mediaId.isNotBlank() && current.mediaId != mediaId) {
+                return@update current
+            }
+            val nextRate = audioTrackConfig.sampleRate.takeIf { it > 0 } ?: current.audioTrackSampleRateHz
+            val next = current.copy(
+                decoderOutputEncoding = audioTrackConfig.encoding,
+                audioTrackSampleRateHz = nextRate,
+                mediaId = mediaId.ifBlank { current.mediaId },
+            )
+            if (next == current) current else next
         }
     }
 

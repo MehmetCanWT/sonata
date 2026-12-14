@@ -6,7 +6,7 @@
 use crate::theme::{AnsiColor, RgbColor, Theme};
 use ratatui::style::Color;
 
-pub const fn to_ratatui_color(color: RgbColor) -> Color {
+pub(crate) const fn to_ratatui_color(color: RgbColor) -> Color {
     match color {
         RgbColor::Rgb(r, g, b) => Color::Rgb(r, g, b),
         RgbColor::Reset => Color::Reset,
@@ -26,7 +26,7 @@ pub const fn to_ratatui_color(color: RgbColor) -> Color {
 }
 
 #[derive(Debug, Clone)]
-pub struct TuiTheme {
+pub(crate) struct TuiTheme {
     pub name: String,
     pub bg: Color,
     pub surface: Color,
@@ -44,7 +44,7 @@ pub struct TuiTheme {
 }
 
 impl TuiTheme {
-    pub fn from_core(theme: &Theme) -> Self {
+    pub(crate) fn from_core(theme: &Theme) -> Self {
         Self {
             name: theme.name.clone(),
             bg: to_ratatui_color(theme.bg),

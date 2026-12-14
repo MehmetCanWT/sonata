@@ -102,7 +102,7 @@ class DownloadForegroundService : Service() {
         }
 
         DownloadRuntimeBridge.onResumeRequested?.invoke()
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
@@ -114,12 +114,15 @@ class DownloadForegroundService : Service() {
         ) {
             DownloadResumeScheduler.schedule(applicationContext, wifiOnly)
         }
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf(startId)
     }
 
     override fun onDestroy() {
         updateWakeLock(applicationContext, active = false)
+        runCatching {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
         super.onDestroy()
     }
 
@@ -312,7 +315,7 @@ class DownloadResumeJobService : JobService() {
                     applyHeadlessOwnership(downloadManager, track.id, activeOwners)
                     pendingItems.removeFirst()
                     DownloadRuntimeBridge.writePersistedPendingQueue(appContext, pendingItems.toList())
-                    notifications.onTrackCompleted()
+                    notifications.onRemainingCancelled(1)
                     continue
                 }
                 if (stream == null) {
@@ -401,6 +404,9 @@ class DownloadResumeJobService : JobService() {
             return false
         } finally {
             DownloadRuntimeBridge.writePersistedPendingQueue(appContext, pendingItems.toList())
+            if (pendingItems.isEmpty()) {
+                notifications.onQueueIdle()
+            }
             runCatching { rawEngine?.close() }
             downloadManager.close()
         }

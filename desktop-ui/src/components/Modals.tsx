@@ -33,7 +33,7 @@ import {
   normalizeEqBands,
   resolveDeviceDisplayName,
 } from "@/lib/audioPipeline";
-import { getStrings, type UiStrings } from "@/lib/i18n";
+import { getStrings, type UiStrings } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { type ActiveModal, useSonataStore } from "@/store/useSonataStore";
 import type { ServerKind } from "@/types/sonata";

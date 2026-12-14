@@ -75,6 +75,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -735,11 +737,12 @@ private fun ArtistHeroHeader(
         }
 
         val themeTokens = LocalLunariaColors.current
+        val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
         val releaseCount = artist.albums.size + artist.singles.size
-        val summaryLine = remember(artist.topSongs.size, releaseCount) {
+        val summaryLine = remember(artist.topSongs.size, releaseCount, strings) {
             buildList {
-                if (artist.topSongs.isNotEmpty()) add("${artist.topSongs.size} tracks")
-                if (releaseCount > 0) add("$releaseCount releases")
+                if (artist.topSongs.isNotEmpty()) add(strings.tracksCount(artist.topSongs.size))
+                if (releaseCount > 0) add(strings.releasesCount(releaseCount))
             }.joinToString(" • ")
         }
         val listenersLine = artist.monthlyListeners?.takeIf { it.isNotBlank() }
@@ -803,16 +806,15 @@ private fun ArtistHeroHeader(
             CompositionLocalProvider(LocalAppBackdrop provides heroBackdrop) {
                 Row(
                     modifier = Modifier
-                        .widthIn(max = 360.dp)
+                        .widthIn(max = 380.dp)
                         .fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
                     // Circular Liquid Glass Shuffle button
                     Box(
                         modifier = Modifier
-                            .size(52.dp)
+                            .size(50.dp)
                             .sonataThemeGlassButton(
                                 shape = CircleShape,
                                 fallbackColor = themeTokens.eclipseSurface,
@@ -824,7 +826,7 @@ private fun ArtistHeroHeader(
                             imageVector = SonataIcons.Shuffle,
                             contentDescription = strings.shuffle,
                             tint = buttonTint,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
 
@@ -832,7 +834,7 @@ private fun ArtistHeroHeader(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(52.dp)
+                            .height(50.dp)
                             .sonataThemeGlassButton(
                                 shape = CircleShape,
                                 surfaceTint = playTint,
@@ -855,60 +857,64 @@ private fun ArtistHeroHeader(
                             Text(
                                 text = strings.play,
                                 style = MaterialTheme.typography.titleSmall.copy(
-                                    fontSize = 16.sp,
+                                    fontSize = 15.5.sp,
                                     fontWeight = FontWeight.Bold,
                                 ),
                                 color = buttonTint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
 
-                    // Circular Liquid Glass Subscribe / Favorite button
+                    // Single Follow / Following toggle pill button
+                    val followCd = if (artist.isSubscribed) {
+                        strings.unfollowArtistCd(artist.name)
+                    } else {
+                        strings.followArtistCd(artist.name)
+                    }
                     val subTint = if (artist.isSubscribed) {
-                        Color.White.copy(alpha = 0.24f)
+                        themeTokens.petalLavender.copy(alpha = 0.24f)
                     } else {
                         null
                     }
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .size(52.dp)
-                            .then(
-                                if (artist.isSubscribed) {
-                                    Modifier.shadow(
-                                        elevation = 12.dp,
-                                        shape = CircleShape,
-                                        clip = false,
-                                        ambientColor = Color.White.copy(alpha = 0.78f),
-                                        spotColor = Color.White.copy(alpha = 0.78f),
-                                    )
-                                } else {
-                                    Modifier
-                                },
-                            )
+                            .height(50.dp)
                             .sonataThemeGlassButton(
                                 shape = CircleShape,
                                 surfaceTint = subTint,
                                 fallbackColor = if (artist.isSubscribed) {
-                                    Color.White.copy(alpha = 0.24f)
+                                    themeTokens.petalLavender.copy(alpha = 0.22f)
                                 } else {
                                     themeTokens.eclipseSurface
                                 },
                             )
                             .then(
                                 if (artist.isSubscribed) {
-                                    Modifier.border(1.4.dp, Color.White.copy(alpha = 0.95f), CircleShape)
+                                    Modifier.border(1.dp, themeTokens.petalLavender.copy(alpha = 0.72f), CircleShape)
                                 } else {
                                     Modifier
                                 },
                             )
-                            .clickable(onClick = onToggleSubscribe),
-                        contentAlignment = Alignment.Center,
+                            .semantics { contentDescription = followCd }
+                            .clickable(onClick = onToggleSubscribe)
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Icon(
-                            imageVector = if (artist.isSubscribed) SonataIcons.StarFilled else SonataIcons.Star,
-                            contentDescription = if (artist.isSubscribed) strings.subscribed else strings.subscribe,
-                            tint = if (artist.isSubscribed) Color.White else buttonTint.copy(alpha = 0.65f),
-                            modifier = Modifier.size(22.dp),
+                            imageVector = if (artist.isSubscribed) SonataIcons.Check else SonataIcons.Add,
+                            contentDescription = null,
+                            tint = if (artist.isSubscribed) themeTokens.petalLavender else buttonTint,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = if (artist.isSubscribed) strings.following else strings.follow,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (artist.isSubscribed) themeTokens.petalLavender else buttonTint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -1248,14 +1254,14 @@ private fun ArtistSongRow(
         IconButton(
             onClick = { onOptionsClick(optionsBounds.boundsInRoot()) },
             modifier = Modifier
-                .size(36.dp)
+                .size(44.dp)
                 .onGloballyPositioned { optionsBounds.coordinates = it },
         ) {
             Icon(
                 imageVector = SonataIcons.MoreVert,
                 contentDescription = dev.sonata.android.ui.i18n.LocalSonataStrings.current.trackOptions,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(19.dp),
             )
         }
     }

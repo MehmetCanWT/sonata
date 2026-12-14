@@ -2,8 +2,8 @@
  * iOS-inspired Held Long-Press Context Menu for Sonata Android.
  *
  * Displays a lifted preview card (track row pill, numbered album track pill,
- * square album/playlist card, or tall Top Picks card) paired with an English-only
- * action menu over a softly blurred full-screen backdrop.
+ * square album/playlist card, or tall Top Picks card) paired with a localized,
+ * theme-adapted action menu over a softly blurred full-screen backdrop.
  */
 package dev.sonata.android.ui.components
 
@@ -38,7 +38,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -48,7 +49,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -67,8 +67,8 @@ import dev.sonata.android.backdrop.Backdrop
 import dev.sonata.android.backdrop.drawBackdrop
 import dev.sonata.android.backdrop.effects.blur
 import dev.sonata.android.data.ActiveDownload
+import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.isGlassSupported
-import dev.sonata.android.liquidGlass
 import dev.sonata.android.ui.CARD_ART_PX
 import dev.sonata.android.ui.ROW_ART_PX
 import dev.sonata.android.ui.SonataIcons
@@ -76,7 +76,6 @@ import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.theme.SonataRadioWavesIcon
-import dev.sonata.android.ui.theme.sonataSpecularRim
 import uniffi.sonata_android.AndroidTrack
 import kotlin.math.roundToInt
 
@@ -113,14 +112,14 @@ sealed interface HeldContextTarget {
 fun HeldContextMenu(
     target: HeldContextTarget?,
     isLiked: Boolean = false,
-    isDisliked: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") isDisliked: Boolean = false,
     isDownloaded: Boolean = false,
     activeDownload: ActiveDownload? = null,
     backdrop: Backdrop? = null,
     onDismiss: () -> Unit,
     // Track actions
     onToggleLike: (AndroidTrack) -> Unit = {},
-    onToggleDislike: (AndroidTrack) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onToggleDislike: (AndroidTrack) -> Unit = {},
     onShareTrack: (AndroidTrack) -> Unit = {},
     onAddTrackToPlaylist: (AndroidTrack) -> Unit = {},
     onStartRadio: (AndroidTrack) -> Unit = {},
@@ -152,6 +151,7 @@ fun HeldContextMenu(
     onEditCollection: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
     onReorderCollectionTracks: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
     onDeduplicateCollection: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
+    onDeleteCollection: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (target != null) {
@@ -181,11 +181,16 @@ fun HeldContextMenu(
         val density = LocalDensity.current
         val outsideInteraction = remember { MutableInteractionSource() }
         val overlayDim = when {
+            themeTokens.isDark && themeTokens.isCrimsonReliquary -> Color(0x9410080C)
+            themeTokens.isDark && themeTokens.isMaterial3 -> Color(0x86100E16)
             themeTokens.isDark -> Color(0x8A0D0D12)
-            themeTokens.isBasic -> Color(0x48141418)
-            else -> Color(0x4C1B142B)
+            themeTokens.isCrimsonReliquary -> Color(0x4C1E1015)
+            themeTokens.isBasic -> Color(0x46121216)
+            else -> Color(0x441B1826)
         }
-        val overlayFallback = themeTokens.eclipseBase.copy(alpha = 0.90f)
+        val overlayFallback = themeTokens.eclipseBase.copy(
+            alpha = if (themeTokens.isDark) 0.92f else 0.86f,
+        )
 
         val blurOverlayModifier = if (glassOn) {
             val blurPx = with(density) { 26.dp.toPx() } * 0.20f
@@ -275,6 +280,7 @@ fun HeldContextMenu(
                         onEditCollection = onEditCollection,
                         onReorderCollectionTracks = onReorderCollectionTracks,
                         onDeduplicateCollection = onDeduplicateCollection,
+                        onDeleteCollection = onDeleteCollection,
                     )
                     HeldLiftedPreviewCard(target = activeTarget)
                 } else {
@@ -318,6 +324,7 @@ fun HeldContextMenu(
                         onEditCollection = onEditCollection,
                         onReorderCollectionTracks = onReorderCollectionTracks,
                         onDeduplicateCollection = onDeduplicateCollection,
+                        onDeleteCollection = onDeleteCollection,
                     )
                 }
             }
@@ -328,9 +335,8 @@ fun HeldContextMenu(
 @Composable
 private fun HeldLiftedPreviewCard(target: HeldContextTarget) {
     val themeTokens = LocalLunariaColors.current
-    val glassOn = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
-    val previewShape = remember {
-        RoundedCornerShape(22.dp)
+    val previewShape = remember(themeTokens.designTheme) {
+        menuPreviewShape(themeTokens.designTheme)
     }
     val cardInteraction = remember { MutableInteractionSource() }
     val blockClickModifier = Modifier.clickable(
@@ -338,34 +344,14 @@ private fun HeldLiftedPreviewCard(target: HeldContextTarget) {
         indication = null,
         onClick = {},
     )
-    val surfaceModifier = if (glassOn) {
-        Modifier
-            .shadow(
-                elevation = 20.dp,
-                shape = previewShape,
-                clip = false,
-                ambientColor = themeTokens.glassShadowColor,
-                spotColor = themeTokens.glassShadowColor,
-            )
-            .liquidGlass(shape = previewShape, surfaceTint = themeTokens.glassTint)
-            .sonataSpecularRim(shape = previewShape, strokeWidth = 0.75.dp)
-    } else {
-        Modifier
-            .shadow(
-                elevation = 20.dp,
-                shape = previewShape,
-                clip = false,
-                ambientColor = themeTokens.glassShadowColor,
-                spotColor = themeTokens.glassShadowColor,
-            )
-            .clip(previewShape)
-            .background(themeTokens.eclipseSurface.copy(alpha = 0.88f), previewShape)
-            .border(0.75.dp, themeTokens.cardStroke, previewShape)
-    }
+    val surfaceModifier = Modifier.sonataMenuSurface(shape = previewShape, elevation = 20.dp)
 
     when (target) {
         is HeldContextTarget.TrackRow -> {
             val track = target.track
+            val thumbShape = remember(themeTokens.designTheme) {
+                RoundedCornerShape(if (themeTokens.isMaterial3) 12.dp else 9.dp)
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -378,10 +364,10 @@ private fun HeldLiftedPreviewCard(target: HeldContextTarget) {
                 val thumbRequest = rememberArtworkRequest(thumbUrl, ROW_ART_PX, ROW_ART_PX)
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(9.dp))
+                        .size(50.dp)
+                        .clip(thumbShape)
                         .background(themeTokens.eclipseCard)
-                        .border(0.5.dp, themeTokens.cardStroke, RoundedCornerShape(9.dp)),
+                        .border(0.6.dp, themeTokens.cardStroke, thumbShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (thumbRequest != null) {
@@ -405,14 +391,14 @@ private fun HeldLiftedPreviewCard(target: HeldContextTarget) {
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         if (target.isExplicit) {
                             Box(
                                 modifier = Modifier
-                                    .size(14.dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(themeTokens.onSurfaceSecondary.copy(alpha = 0.24f)),
+                                    .size(15.dp)
+                                    .clip(RoundedCornerShape(3.5.dp))
+                                    .background(themeTokens.onSurfaceSecondary.copy(alpha = 0.22f)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -436,10 +422,11 @@ private fun HeldLiftedPreviewCard(target: HeldContextTarget) {
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (track.artist.isNotBlank()) {
-                        Spacer(Modifier.height(1.dp))
+                    val secondaryLine = track.artist.ifBlank { track.album.orEmpty() }
+                    if (secondaryLine.isNotBlank()) {
+                        Spacer(Modifier.height(2.dp))
                         Text(
-                            text = track.artist,
+                            text = secondaryLine,
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                             color = themeTokens.onSurfaceSecondary,
                             maxLines = 1,
@@ -452,7 +439,10 @@ private fun HeldLiftedPreviewCard(target: HeldContextTarget) {
                     Spacer(Modifier.width(10.dp))
                     Text(
                         text = target.durationText,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 12.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
                         color = themeTokens.onSurfaceSecondary,
                     )
                 }
@@ -465,9 +455,10 @@ private fun HeldLiftedPreviewCard(target: HeldContextTarget) {
             if (target.isTopPickTall) {
                 Box(
                     modifier = Modifier
-                        .width(216.dp)
-                        .height(288.dp)
+                        .width(218.dp)
+                        .height(290.dp)
                         .then(surfaceModifier)
+                        .clip(previewShape)
                         .then(blockClickModifier),
                 ) {
                     if (coverReq != null) {
@@ -477,6 +468,20 @@ private fun HeldLiftedPreviewCard(target: HeldContextTarget) {
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                         )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(themeTokens.eclipseCard),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = SonataIcons.MusicNote,
+                                contentDescription = null,
+                                tint = themeTokens.onSurfaceSecondary,
+                                modifier = Modifier.size(40.dp),
+                            )
+                        }
                     }
                     Box(
                         modifier = Modifier
@@ -494,15 +499,17 @@ private fun HeldLiftedPreviewCard(target: HeldContextTarget) {
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
                             .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         target.eyebrow?.takeIf { it.isNotBlank() }?.let { eye ->
                             Text(
                                 text = eye,
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.6.sp,
                                 ),
-                                color = Color.White.copy(alpha = 0.74f),
+                                color = Color.White.copy(alpha = 0.78f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -521,7 +528,7 @@ private fun HeldLiftedPreviewCard(target: HeldContextTarget) {
                             Text(
                                 text = target.subtitle,
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                color = Color.White.copy(alpha = 0.78f),
+                                color = Color.White.copy(alpha = 0.80f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -529,9 +536,12 @@ private fun HeldLiftedPreviewCard(target: HeldContextTarget) {
                     }
                 }
             } else {
+                val innerArtShape = remember(themeTokens.designTheme) {
+                    RoundedCornerShape(if (themeTokens.isMaterial3) 16.dp else 12.dp)
+                }
                 Column(
                     modifier = Modifier
-                        .width(166.dp)
+                        .width(172.dp)
                         .then(surfaceModifier)
                         .then(blockClickModifier)
                         .padding(10.dp),
@@ -540,8 +550,9 @@ private fun HeldLiftedPreviewCard(target: HeldContextTarget) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(themeTokens.eclipseCard),
+                            .clip(innerArtShape)
+                            .background(themeTokens.eclipseCard)
+                            .border(0.5.dp, themeTokens.cardStroke, innerArtShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (coverReq != null) {
@@ -560,7 +571,7 @@ private fun HeldLiftedPreviewCard(target: HeldContextTarget) {
                             )
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(9.dp))
                     Text(
                         text = target.title,
                         style = MaterialTheme.typography.titleSmall.copy(
@@ -568,10 +579,11 @@ private fun HeldLiftedPreviewCard(target: HeldContextTarget) {
                             fontWeight = FontWeight.SemiBold,
                         ),
                         color = themeTokens.onSurfacePrimary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (target.subtitle.isNotBlank()) {
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = target.subtitle,
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
@@ -590,12 +602,12 @@ private fun HeldLiftedPreviewCard(target: HeldContextTarget) {
 private fun HeldActionMenuCard(
     target: HeldContextTarget,
     isLiked: Boolean,
-    isDisliked: Boolean,
+    @Suppress("UNUSED_PARAMETER") isDisliked: Boolean,
     isDownloaded: Boolean,
     activeDownload: ActiveDownload?,
     onDismiss: () -> Unit,
     onToggleLike: (AndroidTrack) -> Unit,
-    onToggleDislike: (AndroidTrack) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onToggleDislike: (AndroidTrack) -> Unit,
     onShareTrack: (AndroidTrack) -> Unit,
     onAddTrackToPlaylist: (AndroidTrack) -> Unit,
     onStartRadio: (AndroidTrack) -> Unit,
@@ -626,32 +638,16 @@ private fun HeldActionMenuCard(
     onEditCollection: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
     onReorderCollectionTracks: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
     onDeduplicateCollection: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
+    onDeleteCollection: ((HeldContextTarget.AlbumOrPlaylistCard) -> Unit)? = null,
 ) {
     val themeTokens = LocalLunariaColors.current
-    val glassOn = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
-    val menuShape = remember {
-        RoundedCornerShape(26.dp)
+    val menuShape = remember(themeTokens.designTheme) {
+        menuCardShape(themeTokens.designTheme)
     }
     val cardInteraction = remember { MutableInteractionSource() }
-    val baseModifier = Modifier
-        .width(256.dp)
-        .shadow(
-            elevation = 24.dp,
-            shape = menuShape,
-            clip = false,
-            ambientColor = themeTokens.glassShadowColor,
-            spotColor = themeTokens.glassShadowColor,
-        )
-    val menuSurfaceModifier = if (glassOn) {
-        baseModifier
-            .liquidGlass(shape = menuShape, surfaceTint = themeTokens.glassTint)
-            .sonataSpecularRim(shape = menuShape, strokeWidth = 0.75.dp)
-    } else {
-        baseModifier
-            .clip(menuShape)
-            .background(themeTokens.eclipseSurface.copy(alpha = 0.88f), menuShape)
-            .border(0.75.dp, themeTokens.cardStroke, menuShape)
-    }
+    val menuSurfaceModifier = Modifier
+        .width(264.dp)
+        .sonataMenuSurface(shape = menuShape, elevation = 24.dp)
 
     Column(
         modifier = menuSurfaceModifier
@@ -665,29 +661,25 @@ private fun HeldActionMenuCard(
         when (target) {
             is HeldContextTarget.TrackRow -> {
                 val track = target.track
+                val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
+                val likeTint = when {
+                    !isLiked -> themeTokens.onSurfacePrimary
+                    themeTokens.isMaterial3 -> MaterialTheme.colorScheme.onSecondaryContainer
+                    else -> themeTokens.petalLavender
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
                     TrackQuickTile(
                         icon = if (isLiked) SonataIcons.StarFilled else SonataIcons.Star,
                         label = if (isLiked) strings.saved else strings.like,
-                        tint = if (isLiked) themeTokens.petalLavender else themeTokens.onSurfacePrimary,
+                        tint = likeTint,
+                        active = isLiked,
                         onClick = {
                             onToggleLike(track)
-                            onDismiss()
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    TrackQuickTile(
-                        icon = TrackDislikeIcon,
-                        label = if (isDisliked) strings.undislike else strings.dislike,
-                        tint = if (isDisliked) themeTokens.petalLavender else themeTokens.onSurfacePrimary,
-                        onClick = {
-                            onToggleDislike(track)
                             onDismiss()
                         },
                         modifier = Modifier.weight(1f),
@@ -704,13 +696,8 @@ private fun HeldActionMenuCard(
                     )
                 }
 
-                HorizontalDivider(
-                    color = TrackMenuDivider,
-                    thickness = 0.5.dp,
-                    modifier = Modifier.padding(vertical = 4.dp),
-                )
+                TrackMenuSectionDivider()
 
-                val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
                 TrackMenuRow(
                     icon = TrackPlaylistAddIcon,
                     title = strings.addToPlaylist,
@@ -723,6 +710,7 @@ private fun HeldActionMenuCard(
                     TrackMenuRow(
                         icon = TrackTrashIcon,
                         title = strings.removeFromPlaylist,
+                        isDestructive = true,
                         onClick = {
                             onRemoveFromPlaylist(track)
                             onDismiss()
@@ -730,11 +718,7 @@ private fun HeldActionMenuCard(
                     )
                 }
 
-                HorizontalDivider(
-                    color = TrackMenuDivider,
-                    thickness = 0.5.dp,
-                    modifier = Modifier.padding(vertical = 4.dp),
-                )
+                TrackMenuSectionDivider()
 
                 TrackMenuRow(
                     icon = SonataRadioWavesIcon,
@@ -775,6 +759,7 @@ private fun HeldActionMenuCard(
                         TrackMenuRow(
                             icon = TrackTrashIcon,
                             title = strings.removeDownload,
+                            isDestructive = true,
                             onClick = {
                                 onRemoveFromCache(track)
                                 onDismiss()
@@ -793,11 +778,7 @@ private fun HeldActionMenuCard(
                     }
                 }
 
-                HorizontalDivider(
-                    color = TrackMenuDivider,
-                    thickness = 0.5.dp,
-                    modifier = Modifier.padding(vertical = 4.dp),
-                )
+                TrackMenuSectionDivider()
 
                 TrackMenuRow(
                     icon = SonataIcons.MusicNote,
@@ -828,15 +809,11 @@ private fun HeldActionMenuCard(
                     },
                 )
                 if (target.fromLastPlayed && onRemoveFromLastPlayed != null) {
-                    HorizontalDivider(
-                        color = TrackMenuDivider,
-                        thickness = 0.5.dp,
-                        modifier = Modifier.padding(vertical = 4.dp),
-                    )
+                    TrackMenuSectionDivider()
                     TrackMenuRow(
                         icon = TrackTrashIcon,
                         title = strings.removeFromLastPlayed,
-                        tint = themeTokens.destructive,
+                        isDestructive = true,
                         onClick = {
                             onDismiss()
                             onRemoveFromLastPlayed(track)
@@ -847,6 +824,12 @@ private fun HeldActionMenuCard(
 
             is HeldContextTarget.AlbumOrPlaylistCard -> {
                 val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
+                val accentTint = when (themeTokens.designTheme) {
+                    DesignTheme.MATERIAL_3 -> MaterialTheme.colorScheme.primary
+                    DesignTheme.CRIMSON_RELIQUARY -> themeTokens.petalLavender
+                    DesignTheme.BASIC -> themeTokens.onSurfacePrimary
+                }
+                // Playback group
                 TrackMenuRow(
                     icon = SonataIcons.Play,
                     title = strings.playCollection,
@@ -863,6 +846,10 @@ private fun HeldActionMenuCard(
                         onShuffleCollection(target)
                     },
                 )
+
+                TrackMenuSectionDivider()
+
+                // Queue & offline group
                 TrackMenuRow(
                     icon = TrackPlaylistAddIcon,
                     title = strings.addToPlaylist,
@@ -891,13 +878,17 @@ private fun HeldActionMenuCard(
                     TrackMenuRow(
                         icon = if (isCollectionSynced) SonataIcons.DownloadDone else SonataIcons.Download,
                         title = if (isCollectionSynced) strings.removePlaylistDownloads else strings.downloadAll,
-                        tint = if (isCollectionSynced && !themeTokens.isBasic) themeTokens.petalLavender else themeTokens.onSurfacePrimary,
+                        tint = if (isCollectionSynced) accentTint else themeTokens.onSurfacePrimary,
                         onClick = {
                             onDismiss()
                             onDownloadCollection(target)
                         },
                     )
                 }
+
+                TrackMenuSectionDivider()
+
+                // Navigation & library management group
                 TrackMenuRow(
                     icon = SonataIcons.ChevronRight,
                     title = if (target.isAlbum) strings.openAlbum else strings.openPlaylist,
@@ -910,10 +901,21 @@ private fun HeldActionMenuCard(
                     TrackMenuRow(
                         icon = if (isCollectionPinned) SonataIcons.PinFilled else SonataIcons.Pin,
                         title = if (isCollectionPinned) strings.unpinFromLibrary else strings.pinToLibrary,
-                        tint = if (isCollectionPinned && !themeTokens.isBasic) themeTokens.petalLavender else themeTokens.onSurfacePrimary,
+                        tint = if (isCollectionPinned) accentTint else themeTokens.onSurfacePrimary,
                         onClick = {
                             onDismiss()
                             onTogglePinCollection(target)
+                        },
+                    )
+                }
+                if (canSaveCollectionToLibrary && onToggleSaveCollectionToLibrary != null) {
+                    TrackMenuRow(
+                        icon = if (isCollectionSavedToLibrary) SonataIcons.Check else SonataIcons.Add,
+                        title = if (isCollectionSavedToLibrary) strings.removeFromLibrary else strings.addToLibrary,
+                        tint = if (isCollectionSavedToLibrary) accentTint else themeTokens.onSurfacePrimary,
+                        onClick = {
+                            onDismiss()
+                            onToggleSaveCollectionToLibrary(target)
                         },
                     )
                 }
@@ -937,17 +939,6 @@ private fun HeldActionMenuCard(
                         },
                     )
                 }
-                if (canSaveCollectionToLibrary && onToggleSaveCollectionToLibrary != null) {
-                    TrackMenuRow(
-                        icon = if (isCollectionSavedToLibrary) SonataIcons.Check else SonataIcons.Add,
-                        title = if (isCollectionSavedToLibrary) strings.removeFromLibrary else strings.addToLibrary,
-                        tint = if (isCollectionSavedToLibrary && !themeTokens.isBasic) themeTokens.petalLavender else themeTokens.onSurfacePrimary,
-                        onClick = {
-                            onDismiss()
-                            onToggleSaveCollectionToLibrary(target)
-                        },
-                    )
-                }
                 if (onDeduplicateCollection != null) {
                     TrackMenuRow(
                         icon = SonataIcons.Check,
@@ -966,6 +957,18 @@ private fun HeldActionMenuCard(
                         onShareCollection(target)
                     },
                 )
+                if (onDeleteCollection != null) {
+                    TrackMenuSectionDivider()
+                    TrackMenuRow(
+                        icon = Icons.Rounded.Delete,
+                        title = strings.deletePlaylist,
+                        isDestructive = true,
+                        onClick = {
+                            onDismiss()
+                            onDeleteCollection(target)
+                        },
+                    )
+                }
             }
         }
     }

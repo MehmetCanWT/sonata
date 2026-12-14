@@ -619,12 +619,6 @@ impl ExtensionManager {
         self.signed_sessions.clear(ext_id, &cfg)
     }
 
-    /// Returns JSON status of `ext_id`'s signed session.
-    pub fn session_status(&self, ext_id: &str) -> Result<Value> {
-        let cfg = self.signed_session_config(ext_id)?;
-        self.signed_sessions.status(&cfg)
-    }
-
     /// Executes a raw JS method on an installed extension in a sandboxed blocking task.
     async fn call_extension(
         &self,
@@ -1517,17 +1511,27 @@ fn confirmed_absence(response: &Value) -> bool {
     let reason = response.get("reason").unwrap_or(&Value::Null);
     reason.is_null()
         || reason.as_str().is_some_and(|s| {
+            let norm = s.trim().to_ascii_lowercase();
             matches!(
-                s.trim().to_ascii_lowercase().as_str(),
+                norm.as_str(),
                 "" | "not found"
+                    | "not_found"
                     | "track not found"
                     | "no match"
+                    | "no_match"
                     | "no match found"
+                    | "no matching track"
                     | "no results"
                     | "no results found"
                     | "not available"
+                    | "unavailable"
                     | "lossless_unavailable"
-            )
+                    | "lossless unavailable"
+                    | "no lossless"
+            ) || (norm.contains("not found") && !norm.contains("endpoint"))
+                || norm.contains("no match")
+                || norm.contains("lossless unavailable")
+                || norm.contains("not available in lossless")
         })
 }
 

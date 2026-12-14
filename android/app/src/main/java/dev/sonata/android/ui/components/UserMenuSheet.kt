@@ -22,16 +22,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -61,9 +58,6 @@ import dev.sonata.android.LocalAppBackdrop
 import dev.sonata.android.LocalLiquidGlassEnabled
 import dev.sonata.android.LocalReduceDynamicBlur
 import dev.sonata.android.backdrop.Backdrop
-import dev.sonata.android.data.DesignTheme
-import dev.sonata.android.data.SonataSettingsState
-import dev.sonata.android.data.ThemeMode
 import dev.sonata.android.isGlassSupported
 import dev.sonata.android.liquidGlass
 import dev.sonata.android.ui.CircleGlyph
@@ -72,7 +66,9 @@ import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.theme.sonataSpecularRim
+import dev.sonata.android.viewmodel.displayName
 import uniffi.sonata_android.AndroidAccountProfile
+import uniffi.sonata_android.AndroidCatalogProvider
 
 /**
  * Floating Liquid Glass Account Menu.
@@ -84,21 +80,19 @@ fun UserMenuSheet(
     visible: Boolean = true,
     signedIn: Boolean,
     accountProfile: AndroidAccountProfile?,
-    settings: SonataSettingsState,
     downloadedCount: Int,
+    followedArtistsCount: Int = 0,
     backdrop: Backdrop? = null,
     onDismiss: () -> Unit,
     onSignIn: () -> Unit,
     onSignOut: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenHistory: () -> Unit,
-    onOpenAudioPipeline: () -> Unit,
+    onOpenFollowedArtists: () -> Unit,
     onOpenSettings: () -> Unit,
-    onToggleLiquidGlass: () -> Unit,
-    onToggleAnimatedArt: () -> Unit,
-    onCycleThemeMode: () -> Unit,
-    onSelectDesignTheme: (DesignTheme) -> Unit = {},
-    onRefreshLibrary: () -> Unit,
+    activeProvider: AndroidCatalogProvider = AndroidCatalogProvider.YOU_TUBE_MUSIC,
+    onSignInProvider: (AndroidCatalogProvider) -> Unit = { onSignIn() },
+    onSignOutProvider: (AndroidCatalogProvider) -> Unit = { onSignOut() },
     modifier: Modifier = Modifier,
 ) {
     AnimatedVisibility(
@@ -235,7 +229,7 @@ fun UserMenuSheet(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = if (signedIn) {
-                                    accountProfile?.name?.ifBlank { "YouTube Music" } ?: "YouTube Music"
+                                    accountProfile?.name?.ifBlank { activeProvider.displayName() } ?: activeProvider.displayName()
                                 } else {
                                     strings.notSignedInStatus
                                 },
@@ -248,9 +242,9 @@ fun UserMenuSheet(
                                 text = if (signedIn) {
                                     accountProfile?.handle
                                         ?: accountProfile?.email
-                                        ?: strings.ytmSessionActive
+                                        ?: activeProvider.displayName()
                                 } else {
-                                    strings.signInYtmSettingsSubtitle
+                                    strings.providerAuthChoosePlatformSubtitle
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = tokens.onSurfaceSecondary,
@@ -269,7 +263,7 @@ fun UserMenuSheet(
                                 )
                                 .clickable {
                                     onDismiss()
-                                    if (signedIn) onSignOut() else onSignIn()
+                                    if (signedIn) onSignOutProvider(activeProvider) else onSignIn()
                                 }
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                         ) {
@@ -315,13 +309,17 @@ fun UserMenuSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         UserMenuActionTile(
-                            title = strings.audioPipeline,
-                            subtitle = strings.audioPipelineSubtitle,
-                            icon = SonataIcons.GraphicEq,
+                            title = strings.followedArtistsTitle,
+                            subtitle = if (followedArtistsCount > 0) {
+                                strings.followedArtistsCount(followedArtistsCount)
+                            } else {
+                                strings.followedArtistsSubtitle
+                            },
+                            icon = SonataIcons.Person,
                             shape = tileShape,
                             onClick = {
                                 onDismiss()
-                                onOpenAudioPipeline()
+                                onOpenFollowedArtists()
                             },
                             modifier = Modifier.weight(1f),
                         )
@@ -336,114 +334,6 @@ fun UserMenuSheet(
                             },
                             modifier = Modifier.weight(1f),
                         )
-                    }
-
-                    // Quick Preferences Strip
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(cardShape)
-                            .background(innerCardBg)
-                            .border(0.5.dp, innerCardBorder, cardShape)
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = strings.quickControls,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.4.sp,
-                            ),
-                            color = tokens.onSurfaceSecondary,
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            QuickTogglePill(
-                                label = strings.quickToggleGlass,
-                                active = settings.liquidGlassEnabled,
-                                onClick = onToggleLiquidGlass,
-                                modifier = Modifier.weight(1f),
-                            )
-                            QuickTogglePill(
-                                label = strings.quickToggleMotionArt,
-                                active = settings.animatedArtwork,
-                                onClick = onToggleAnimatedArt,
-                                modifier = Modifier.weight(1f),
-                            )
-                            val themeLabel = when (settings.themeMode) {
-                                ThemeMode.LIGHT -> strings.quickToggleLight
-                                ThemeMode.DARK -> strings.quickToggleDark
-                                ThemeMode.SYSTEM -> strings.quickToggleAuto
-                            }
-                            QuickTogglePill(
-                                label = themeLabel,
-                                active = true,
-                                onClick = onCycleThemeMode,
-                                modifier = Modifier.weight(1.25f),
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            val activeDesign = settings.resolvedDesignTheme()
-                            QuickTogglePill(
-                                label = strings.themeBasicName,
-                                active = activeDesign == DesignTheme.BASIC,
-                                onClick = { onSelectDesignTheme(DesignTheme.BASIC) },
-                                modifier = Modifier.weight(1f),
-                            )
-                            QuickTogglePill(
-                                label = strings.themeCrimsonShort,
-                                active = activeDesign == DesignTheme.CRIMSON_RELIQUARY,
-                                onClick = { onSelectDesignTheme(DesignTheme.CRIMSON_RELIQUARY) },
-                                modifier = Modifier.weight(1f),
-                            )
-                            QuickTogglePill(
-                                label = strings.themeMaterial3Short,
-                                active = activeDesign == DesignTheme.MATERIAL_3,
-                                onClick = { onSelectDesignTheme(DesignTheme.MATERIAL_3) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-
-                        // Refresh Home & Mixes row
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(tokens.onSurfacePrimary.copy(alpha = 0.08f))
-                                .clickable {
-                                    onDismiss()
-                                    onRefreshLibrary()
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = SonataIcons.Sparkles,
-                                contentDescription = null,
-                                tint = tokens.petalLavender,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = strings.refreshHomeMixes,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = tokens.onSurfacePrimary,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Icon(
-                                imageVector = SonataIcons.ChevronRight,
-                                contentDescription = null,
-                                tint = tokens.onSurfaceSecondary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
                     }
                 }
             }
@@ -495,44 +385,6 @@ private fun UserMenuActionTile(
             text = subtitle,
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
             color = tokens.onSurfaceSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun QuickTogglePill(
-    label: String,
-    active: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val tokens = LocalLunariaColors.current
-    val pillShape = RoundedCornerShape(percent = 50)
-    Box(
-        modifier = modifier
-            .height(34.dp)
-            .clip(pillShape)
-            .background(
-                if (active) tokens.petalLavender.copy(alpha = 0.22f) else tokens.onSurfacePrimary.copy(alpha = 0.06f),
-            )
-            .border(
-                width = 0.5.dp,
-                color = if (active) tokens.petalLavender.copy(alpha = 0.62f) else tokens.cardStroke,
-                shape = pillShape,
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontSize = 11.5.sp,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-            ),
-            color = if (active) tokens.onSurfacePrimary else tokens.onSurfaceSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

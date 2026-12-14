@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { isTauriRuntime } from "@/lib/ipc";
 import type { Track } from "@/types/sonata";
 
-export interface RegistryExtensionEntryDto {
+interface RegistryExtensionEntryDto {
   id: string;
   name: string;
   display_name: string;
@@ -24,7 +24,7 @@ export interface RegistryDocumentDto {
   extensions: RegistryExtensionEntryDto[];
 }
 
-export interface ExtensionRegistrySourceDto {
+interface ExtensionRegistrySourceDto {
   url: string;
   name?: string | null;
   addedAt: string;
@@ -38,14 +38,14 @@ export interface ExtensionRoleConfigDto {
   urlHandler: boolean;
 }
 
-export interface QualityOptionDto {
+interface QualityOptionDto {
   id: string;
   label: string;
   description: string;
   kind?: string | null;
 }
 
-export interface SettingFieldDto {
+interface SettingFieldDto {
   key: string;
   label: string;
   type: string;
@@ -58,13 +58,13 @@ export interface SettingFieldDto {
   description: string;
 }
 
-export interface SearchFilterDto {
+interface SearchFilterDto {
   id: string;
   label: string;
   icon?: string | null;
 }
 
-export interface ExtensionManifestDto {
+interface ExtensionManifestDto {
   name: string;
   displayName: string;
   version: string;
@@ -145,7 +145,7 @@ export interface ServiceHealthStatusDto {
   message: string;
 }
 
-export interface ExtensionCollectionSummaryDto {
+interface ExtensionCollectionSummaryDto {
   id: string;
   extensionId: string;
   name: string;
@@ -156,7 +156,7 @@ export interface ExtensionCollectionSummaryDto {
   kind: string;
 }
 
-export interface ExtensionArtistSummaryDto {
+interface ExtensionArtistSummaryDto {
   id: string;
   extensionId: string;
   name: string;
@@ -288,15 +288,6 @@ export async function startExtensionVerification(
 ): Promise<PendingSessionVerificationDto | null> {
   if (!isTauriRuntime()) return null;
   return invoke<PendingSessionVerificationDto | null>("extensions_start_verification", { extId });
-}
-
-export async function getPendingExtensionVerification(
-  extId?: string,
-): Promise<PendingSessionVerificationDto | null> {
-  if (!isTauriRuntime()) return null;
-  return invoke<PendingSessionVerificationDto | null>("extensions_pending_verification", {
-    extId: extId ?? null,
-  });
 }
 
 export async function completeExtensionGrant(

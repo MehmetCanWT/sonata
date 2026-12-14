@@ -989,6 +989,36 @@ internal open class UniffiVTableCallbackInterfaceAndroidJsCipherSolver(
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1026,6 +1056,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_check_for_updates_
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_clear_lyrics_cache(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_complete_tidal_pkce_auth(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_compute_beat_this_mel(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_compute_intro_outro_and_rms(
@@ -1045,6 +1077,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_deduplicate_person
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_delete_automix_models(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_delete_personal_playlist(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_delete_playlist(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_delete_server(
 ): Short
@@ -1092,6 +1126,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_uninsta
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_update_config_json(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_all_lyrics(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_artist_by_name(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_artist_page(
@@ -1101,6 +1137,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_collection_t
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_endless_radio_queue(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_explore_feed(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_followed_artists(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_home_feed(
 ): Short
@@ -1120,11 +1158,15 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_radio_mixes(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_radio_queue(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_saved_albums(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_server_lyrics(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_find_jiosaavn_upgrade(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_account_profile(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_active_provider_state(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_account_profile(
 ): Short
@@ -1155,6 +1197,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_list_server_playli
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_list_servers(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_plan_automix_transition(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_poll_tidal_device_auth(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_probe_server_health(
 ): Short
@@ -1216,7 +1260,11 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_search_server(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_search_songs(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_set_active_provider(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_set_artist_subscription(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_set_audio_quality(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_set_dislike_status(
 ): Short
@@ -1232,7 +1280,19 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_set_server_enabled
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_set_ytm_cookie_header(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_sign_in_deezer_arl(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_sign_in_qobuz_credentials(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_sign_in_qobuz_token(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_sign_out(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_sign_out_provider(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_start_tidal_device_auth(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_start_tidal_pkce_auth(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_test_server_connection(
 ): Short
@@ -1320,6 +1380,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_check_for_updates_for_ve
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_clear_lyrics_cache(`ptr`: Pointer,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_complete_tidal_pkce_auth(`ptr`: Pointer,`redirectUrlOrCode`: RustBuffer.ByValue,`codeVerifier`: RustBuffer.ByValue,`clientUniqueKey`: RustBuffer.ByValue,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_compute_beat_this_mel(`ptr`: Pointer,`monoPcm22050Le`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_compute_intro_outro_and_rms(`ptr`: Pointer,`monoPcm22050Le`: RustBuffer.ByValue,`vocalActivity`: RustBuffer.ByValue,`durationSecs`: Double,
@@ -1339,6 +1401,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_deduplicate_personal_pla
 fun uniffi_sonata_android_fn_method_sonataandroidengine_delete_automix_models(`ptr`: Pointer,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_delete_personal_playlist(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_delete_playlist(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_delete_server(`ptr`: Pointer,`serverId`: RustBuffer.ByValue,
 ): Long
@@ -1386,6 +1450,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_uninstall_jso
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_update_config_json(`ptr`: Pointer,`extId`: RustBuffer.ByValue,`enabled`: Byte,`rolesJson`: RustBuffer.ByValue,`selectedQuality`: RustBuffer.ByValue,`settingsJson`: RustBuffer.ByValue,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_fetch_all_lyrics(`ptr`: Pointer,`track`: RustBuffer.ByValue,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_fetch_artist_by_name(`ptr`: Pointer,`name`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_fetch_artist_page(`ptr`: Pointer,`browseId`: RustBuffer.ByValue,
@@ -1395,6 +1461,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_fetch_collection_tracks(
 fun uniffi_sonata_android_fn_method_sonataandroidengine_fetch_endless_radio_queue(`ptr`: Pointer,`seedVideoIds`: RustBuffer.ByValue,`playlistId`: RustBuffer.ByValue,`excludeVideoIds`: RustBuffer.ByValue,`preferredArtists`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_fetch_explore_feed(`ptr`: Pointer,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_fetch_followed_artists(`ptr`: Pointer,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_fetch_home_feed(`ptr`: Pointer,
 ): Long
@@ -1414,12 +1482,16 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_fetch_radio_mixes(`ptr`:
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_fetch_radio_queue(`ptr`: Pointer,`videoId`: RustBuffer.ByValue,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_fetch_saved_albums(`ptr`: Pointer,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_fetch_server_lyrics(`ptr`: Pointer,`track`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_find_jiosaavn_upgrade(`ptr`: Pointer,`track`: RustBuffer.ByValue,`currentBitrateKbps`: Int,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_get_account_profile(`ptr`: Pointer,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_get_active_provider_state(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_sonata_android_fn_method_sonataandroidengine_get_cached_account_profile(`ptr`: Pointer,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_get_cached_library_playlists(`ptr`: Pointer,
@@ -1449,6 +1521,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_list_server_playlists(`p
 fun uniffi_sonata_android_fn_method_sonataandroidengine_list_servers(`ptr`: Pointer,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_plan_automix_transition(`ptr`: Pointer,`automixEnabled`: Byte,`configuredCrossfadeSecs`: Byte,`videoMode`: Byte,`audioExclusive`: Byte,`repeatMode`: Byte,`shuffle`: Byte,`currentIndex`: RustBuffer.ByValue,`nextIndex`: RustBuffer.ByValue,`currentTrack`: RustBuffer.ByValue,`nextTrack`: RustBuffer.ByValue,`outgoingDurationSecs`: Double,`incomingDurationSecs`: RustBuffer.ByValue,`outgoingAnalysis`: RustBuffer.ByValue,`incomingAnalysis`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_poll_tidal_device_auth(`ptr`: Pointer,`deviceCode`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_probe_server_health(`ptr`: Pointer,`serverId`: RustBuffer.ByValue,
 ): Long
@@ -1510,7 +1584,11 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_search_server(`ptr`: Poi
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_search_songs(`ptr`: Pointer,`query`: RustBuffer.ByValue,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_set_active_provider(`ptr`: Pointer,`provider`: RustBuffer.ByValue,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_set_artist_subscription(`ptr`: Pointer,`channelId`: RustBuffer.ByValue,`subscribed`: Byte,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_set_audio_quality(`ptr`: Pointer,`tier`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_set_dislike_status(`ptr`: Pointer,`videoId`: RustBuffer.ByValue,`disliked`: Byte,
 ): Long
@@ -1526,8 +1604,20 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_set_server_enabled(`ptr`
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_set_ytm_cookie_header(`ptr`: Pointer,`cookieHeader`: RustBuffer.ByValue,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_sign_in_deezer_arl(`ptr`: Pointer,`arl`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_sign_in_qobuz_credentials(`ptr`: Pointer,`emailOrUsername`: RustBuffer.ByValue,`password`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_sign_in_qobuz_token(`ptr`: Pointer,`userAuthToken`: RustBuffer.ByValue,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_sign_out(`ptr`: Pointer,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_sign_out_provider(`ptr`: Pointer,`provider`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_start_tidal_device_auth(`ptr`: Pointer,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_start_tidal_pkce_auth(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_sonata_android_fn_method_sonataandroidengine_test_server_connection(`ptr`: Pointer,`profile`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_upload_playlist_cover(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,`imageBytes`: RustBuffer.ByValue,`mimeType`: RustBuffer.ByValue,
@@ -1682,7 +1772,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_add_track_to_personal_playlist() != 48579.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_add_tracks_to_playlist() != 5157.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_add_tracks_to_playlist() != 1843.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_attribute_personal_track_to_ytm() != 43060.toShort()) {
@@ -1703,6 +1793,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_clear_lyrics_cache() != 9624.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_complete_tidal_pkce_auth() != 45499.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_compute_beat_this_mel() != 42551.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1718,7 +1811,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_create_personal_playlist() != 16441.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_create_playlist() != 31585.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_create_playlist() != 31409.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_decode_beat_this_activations() != 6779.toShort()) {
@@ -1733,13 +1826,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_delete_personal_playlist() != 63445.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_delete_playlist() != 30681.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_delete_server() != 39641.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_download_automix_models() != 40125.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_edit_playlist_metadata() != 5729.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_edit_playlist_metadata() != 21676.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_export_playlist_json() != 11509.toShort()) {
@@ -1802,46 +1898,55 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_update_config_json() != 7849.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_artist_by_name() != 49479.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_all_lyrics() != 34767.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_artist_page() != 44543.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_artist_by_name() != 29186.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_collection_tracks() != 13098.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_artist_page() != 50708.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_endless_radio_queue() != 2150.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_collection_tracks() != 20923.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_explore_feed() != 2441.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_endless_radio_queue() != 12409.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_home_feed() != 24710.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_explore_feed() != 34619.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_home_mood_chips() != 11087.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_followed_artists() != 51567.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_home_mood_feed() != 8667.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_home_feed() != 42848.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_library_playlists() != 54359.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_home_mood_chips() != 7673.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_listening_history() != 10208.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_home_mood_feed() != 54442.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_library_playlists() != 20071.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_listening_history() != 59881.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_lyrics() != 4648.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_mood_category() != 22019.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_mood_category() != 8048.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_radio_mixes() != 4419.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_radio_mixes() != 26353.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_radio_queue() != 11973.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_radio_queue() != 595.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_saved_albums() != 27155.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_server_lyrics() != 52924.toShort()) {
@@ -1850,13 +1955,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_find_jiosaavn_upgrade() != 29038.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_account_profile() != 40026.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_account_profile() != 54796.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_account_profile() != 46784.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_active_provider_state() != 17506.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_library_playlists() != 9821.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_account_profile() != 1674.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_library_playlists() != 41152.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_track_analysis() != 20044.toShort()) {
@@ -1874,7 +1982,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_import_personal_playlist() != 17943.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_is_signed_in() != 32775.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_is_signed_in() != 60665.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_list_personal_playlists() != 41757.toShort()) {
@@ -1898,6 +2006,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_plan_automix_transition() != 57553.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_poll_tidal_device_auth() != 28858.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_probe_server_health() != 17782.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1910,13 +2021,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_record_listening_stat() != 23470.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_remove_from_listening_history() != 20274.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_remove_from_listening_history() != 49488.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_remove_track_from_personal_playlist() != 19078.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_remove_track_from_playlist() != 22888.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_remove_track_from_playlist() != 21672.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_rename_personal_playlist() != 56253.toShort()) {
@@ -1925,16 +2036,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_reorder_personal_playlist_track() != 31159.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_report_playback() != 22899.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_report_playback() != 6655.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_album_browse_id() != 37391.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_album_browse_id() != 1914.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_artist_browse_id() != 636.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_artist_browse_id() != 38228.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_explicit_counterpart() != 4290.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_explicit_counterpart() != 63973.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_hifi_upgrade() != 1962.toShort()) {
@@ -1943,22 +2054,22 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_jiosaavn_by_id() != 17689.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_lossless_download() != 63505.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_lossless_download() != 41349.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_motion_media() != 14597.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_music_video_candidate() != 51245.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_music_video_candidate() != 18743.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_music_video_streams() != 18683.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_music_video_streams() != 14129.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_recovery() != 10519.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_stream() != 30833.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_stream() != 9578.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_run_server_speed_test() != 36370.toShort()) {
@@ -1985,25 +2096,31 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_search_server() != 43028.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_search_songs() != 58369.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_search_songs() != 51546.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_artist_subscription() != 23585.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_active_provider() != 7082.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_dislike_status() != 30119.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_artist_subscription() != 15534.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_audio_quality() != 60212.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_dislike_status() != 52984.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_js_cipher_solver() != 46801.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_language() != 25779.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_language() != 57901.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_like_status() != 46935.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_like_status() != 64662.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_playlist_saved() != 35695.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_playlist_saved() != 53886.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_server_enabled() != 15648.toShort()) {
@@ -2012,7 +2129,25 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_ytm_cookie_header() != 50252.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_sign_out() != 13398.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_sign_in_deezer_arl() != 28615.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_sign_in_qobuz_credentials() != 13417.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_sign_in_qobuz_token() != 25199.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_sign_out() != 33797.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_sign_out_provider() != 53105.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_start_tidal_device_auth() != 52955.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_start_tidal_pkce_auth() != 48781.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_test_server_connection() != 9030.toShort()) {
@@ -2024,7 +2159,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_upsert_server() != 40650.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_warm_cipher_solver() != 8119.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_warm_cipher_solver() != 37070.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_constructor_sonataandroidengine_new() != 65304.toShort()) {
@@ -2594,7 +2729,7 @@ public interface SonataAndroidEngineInterface {
     suspend fun `addTrackToPersonalPlaylist`(`playlistId`: kotlin.String, `track`: AndroidTrack): AndroidPersonalPlaylist
     
     /**
-     * Appends one or more tracks to a YouTube Music playlist (strips `VL` prefix when needed).
+     * Appends one or more tracks to a playlist routed strictly to the active signed-in provider.
      */
     suspend fun `addTracksToPlaylist`(`playlistId`: kotlin.String, `videoIds`: List<kotlin.String>)
     
@@ -2629,6 +2764,11 @@ public interface SonataAndroidEngineInterface {
     suspend fun `clearLyricsCache`()
     
     /**
+     * Completes native Tidal PKCE sign-in, persists the session, and activates Tidal as the active provider.
+     */
+    suspend fun `completeTidalPkceAuth`(`redirectUrlOrCode`: kotlin.String, `codeVerifier`: kotlin.String, `clientUniqueKey`: kotlin.String): AndroidAccountProfile
+    
+    /**
      * Computes Beat This log-Mel spectrogram (`[1, frames, 128]`) from little-endian 22,050 Hz mono PCM bytes.
      */
     suspend fun `computeBeatThisMel`(`monoPcm22050Le`: kotlin.ByteArray): AndroidBeatThisMel
@@ -2654,7 +2794,7 @@ public interface SonataAndroidEngineInterface {
     suspend fun `createPersonalPlaylist`(`name`: kotlin.String): AndroidPersonalPlaylist
     
     /**
-     * Creates a new private YouTube Music playlist and optionally seeds it with `video_ids`.
+     * Creates a new playlist strictly on the active signed-in catalog provider.
      */
     suspend fun `createPlaylist`(`title`: kotlin.String, `description`: kotlin.String, `videoIds`: List<kotlin.String>): kotlin.String
     
@@ -2679,6 +2819,11 @@ public interface SonataAndroidEngineInterface {
     suspend fun `deletePersonalPlaylist`(`playlistId`: kotlin.String): kotlin.Boolean
     
     /**
+     * Permanently deletes a user-owned playlist routed strictly to the active signed-in provider.
+     */
+    suspend fun `deletePlaylist`(`playlistId`: kotlin.String)
+    
+    /**
      * Deletes a configured self-hosted music server profile by `server_id`.
      */
     suspend fun `deleteServer`(`serverId`: kotlin.String): List<AndroidServerProfile>
@@ -2689,7 +2834,7 @@ public interface SonataAndroidEngineInterface {
     suspend fun `downloadAutomixModels`(): AndroidAutomixModelsStatus
     
     /**
-     * Updates a user-owned YouTube Music playlist's title, description, and/or privacy status.
+     * Updates a user-owned playlist's title/description routed strictly to the active signed-in provider.
      */
     suspend fun `editPlaylistMetadata`(`playlistId`: kotlin.String, `title`: kotlin.String?, `description`: kotlin.String?, `privacy`: kotlin.String?)
     
@@ -2794,54 +2939,63 @@ public interface SonataAndroidEngineInterface {
     suspend fun `extensionsUpdateConfigJson`(`extId`: kotlin.String, `enabled`: kotlin.Boolean, `rolesJson`: kotlin.String, `selectedQuality`: kotlin.String?, `settingsJson`: kotlin.String): kotlin.String
     
     /**
-     * Resolves an artist name to its `UC...` browse ID and fetches its full `AndroidArtistPage`.
+     * Queries ALL lyrics providers concurrently (including self-hosted server and extensions)
+     * and returns every usable provider result sorted best-first (`WordSynced` -> `LineSynced` -> `Plain`).
+     */
+    suspend fun `fetchAllLyrics`(`track`: AndroidTrack): List<AndroidLyricsProviderResult>
+    
+    /**
+     * Resolves an artist name and fetches its full `AndroidArtistPage` strictly on the active signed-in provider.
      */
     suspend fun `fetchArtistByName`(`name`: kotlin.String): AndroidArtistPage
     
     /**
-     * Fetches a full YouTube Music or WebDAV artist page (hero, metadata, albums, tracks, similar artists).
+     * Fetches a full artist page routed strictly by ID origin (WebDAV, Tidal, Qobuz, or YouTube Music).
      */
     suspend fun `fetchArtistPage`(`browseId`: kotlin.String): AndroidArtistPage
     
     /**
-     * Fetches all tracks for a YouTube Music playlist, album, or mix browse ID.
+     * Fetches all tracks for a playlist, album, or mix browse ID routed strictly to the enabled signed-in provider.
      */
     suspend fun `fetchCollectionTracks`(`browseId`: kotlin.String): List<AndroidTrack>
     
     /**
-     * Fetches personalized endless continuation tracks combining playlist automix and seed
-     * radios, excluding played/seed IDs and diversifying artists.
+     * Fetches endless continuation tracks strictly from the active signed-in provider without YTM fallback.
      */
     suspend fun `fetchEndlessRadioQueue`(`seedVideoIds`: List<kotlin.String>, `playlistId`: kotlin.String?, `excludeVideoIds`: List<kotlin.String>, `preferredArtists`: List<kotlin.String>): List<AndroidTrack>
     
     /**
-     * Fetches `FEmusic_explore` shelves alongside `FEmusic_moods_and_genres` category tiles.
+     * Fetches explore shelves and mood/genre tiles strictly from the active signed-in provider.
      */
     suspend fun `fetchExploreFeed`(): AndroidExploreFeed
     
     /**
-     * Fetches fresh YouTube Music home/discovery shelves live without persisting to disk.
+     * Fetches followed/favorite artists strictly from the active signed-in provider.
+     */
+    suspend fun `fetchFollowedArtists`(): List<AndroidHomeCard>
+    
+    /**
+     * Fetches fresh home/discovery shelves strictly from the active signed-in provider.
      */
     suspend fun `fetchHomeFeed`(): List<AndroidHomeShelf>
     
     /**
-     * Fetches top-level YouTube Music home mood filter chips.
+     * Fetches top-level home mood filter chips strictly from the active signed-in provider.
      */
     suspend fun `fetchHomeMoodChips`(): List<AndroidMoodChip>
     
     /**
-     * Fetches the home feed filtered by an optional mood chip `params` token, or the full
-     * home feed when `params` is `None` or empty.
+     * Fetches the home feed filtered by an optional mood chip token strictly from the active signed-in provider.
      */
     suspend fun `fetchHomeMoodFeed`(`params`: kotlin.String?): List<AndroidHomeShelf>
     
     /**
-     * Fetches the signed-in user's YouTube Music library playlists.
+     * Fetches the signed-in user's library playlists strictly from the active signed-in provider.
      */
     suspend fun `fetchLibraryPlaylists`(): List<AndroidPlaylist>
     
     /**
-     * Fetches the signed-in user's reverse-chronological YTM listening history (`FEmusic_history`).
+     * Fetches remote listening history when the active signed-in provider supports it (YouTube Music, Deezer).
      */
     suspend fun `fetchListeningHistory`(): List<AndroidTrack>
     
@@ -2851,19 +3005,24 @@ public interface SonataAndroidEngineInterface {
     suspend fun `fetchLyrics`(`track`: AndroidTrack): List<AndroidLyricLine>
     
     /**
-     * Fetches curated shelves for a mood or genre category browse endpoint.
+     * Fetches curated shelves for a mood or genre category strictly from the matching active signed-in provider.
      */
     suspend fun `fetchMoodCategory`(`browseId`: kotlin.String, `params`: kotlin.String): List<AndroidHomeShelf>
     
     /**
-     * Fetches personalized YouTube Music radio & mix shelves (excluding manual user playlists).
+     * Fetches personalized radio & mix shelves strictly from the active signed-in provider.
      */
     suspend fun `fetchRadioMixes`(): List<AndroidHomeShelf>
     
     /**
-     * Fetches personalized radio / up-next tracks seeded by `video_id` (`RDAMVM<video_id>`).
+     * Fetches personalized radio / up-next tracks strictly from the active signed-in provider (never cross-provider).
      */
     suspend fun `fetchRadioQueue`(`videoId`: kotlin.String): List<AndroidTrack>
+    
+    /**
+     * Fetches saved/favorite albums strictly from the active signed-in provider.
+     */
+    suspend fun `fetchSavedAlbums`(): List<AndroidHomeCard>
     
     /**
      * Fetches lyrics hosted directly on a self-hosted server (WebDAV sidecar/FLAC or Jellyfin Lyrics) without online lookup.
@@ -2876,17 +3035,22 @@ public interface SonataAndroidEngineInterface {
     suspend fun `findJiosaavnUpgrade`(`track`: AndroidTrack, `currentBitrateKbps`: kotlin.UInt): AndroidJioSaavnStream?
     
     /**
-     * Fetches the signed-in YouTube Music account profile, if authenticated.
+     * Fetches the signed-in active catalog provider's account profile, if authenticated.
      */
     suspend fun `getAccountProfile`(): AndroidAccountProfile?
     
     /**
-     * Reads the cached YouTube Music account profile from disk off the calling thread.
+     * Returns the active catalog provider, capability flags, and per-provider connection state.
+     */
+    fun `getActiveProviderState`(): AndroidActiveProviderState
+    
+    /**
+     * Reads the cached active-provider account profile from disk off the calling thread.
      */
     suspend fun `getCachedAccountProfile`(): AndroidAccountProfile?
     
     /**
-     * Reads the cached library playlists from disk off the calling thread.
+     * Reads the cached active-provider library playlists from disk off the calling thread.
      */
     suspend fun `getCachedLibraryPlaylists`(): List<AndroidPlaylist>
     
@@ -2916,7 +3080,7 @@ public interface SonataAndroidEngineInterface {
     suspend fun `importPersonalPlaylist`(`content`: kotlin.String, `fallbackName`: kotlin.String): AndroidPersonalPlaylist
     
     /**
-     * Returns whether valid YouTube Music session cookies are loaded.
+     * Returns whether the currently active catalog provider has an authenticated session.
      */
     fun `isSignedIn`(): kotlin.Boolean
     
@@ -2956,6 +3120,11 @@ public interface SonataAndroidEngineInterface {
     suspend fun `planAutomixTransition`(`automixEnabled`: kotlin.Boolean, `configuredCrossfadeSecs`: kotlin.UByte, `videoMode`: kotlin.Boolean, `audioExclusive`: kotlin.Boolean, `repeatMode`: kotlin.UByte, `shuffle`: kotlin.Boolean, `currentIndex`: kotlin.UInt?, `nextIndex`: kotlin.UInt?, `currentTrack`: AndroidTrack?, `nextTrack`: AndroidTrack?, `outgoingDurationSecs`: kotlin.Double, `incomingDurationSecs`: kotlin.Double?, `outgoingAnalysis`: AndroidTrackAnalysis?, `incomingAnalysis`: AndroidTrackAnalysis?): AndroidTransitionPlan
     
     /**
+     * Polls a pending Tidal Device Authorization Grant once; activates Tidal when authorized.
+     */
+    suspend fun `pollTidalDeviceAuth`(`deviceCode`: kotlin.String): AndroidTidalDeviceAuthPollOutcome
+    
+    /**
      * Probes reachability and measures round-trip ping latency for a persisted server.
      */
     suspend fun `probeServerHealth`(`serverId`: kotlin.String): AndroidServerHealthReport
@@ -2976,7 +3145,7 @@ public interface SonataAndroidEngineInterface {
     suspend fun `recordListeningStat`(`track`: AndroidTrack, `sourceTag`: kotlin.String, `playedSecs`: kotlin.ULong, `playedAtUnix`: kotlin.ULong?)
     
     /**
-     * Removes `video_id` from the signed-in user's YouTube Music listening history (`FEmusic_history`).
+     * Removes `video_id` from YouTube Music listening history only when YTM is active, signed in, and ID is YTM-native.
      */
     suspend fun `removeFromListeningHistory`(`videoId`: kotlin.String): kotlin.Boolean
     
@@ -2986,7 +3155,7 @@ public interface SonataAndroidEngineInterface {
     suspend fun `removeTrackFromPersonalPlaylist`(`playlistId`: kotlin.String, `trackId`: kotlin.String): AndroidPersonalPlaylist
     
     /**
-     * Removes a track from a user-owned YouTube Music playlist, resolving `set_video_id` when omitted.
+     * Removes a track from a user-owned playlist routed strictly to the active signed-in provider.
      */
     suspend fun `removeTrackFromPlaylist`(`playlistId`: kotlin.String, `videoId`: kotlin.String, `setVideoId`: kotlin.String?)
     
@@ -3001,23 +3170,22 @@ public interface SonataAndroidEngineInterface {
     suspend fun `reorderPersonalPlaylistTrack`(`playlistId`: kotlin.String, `fromIndex`: kotlin.UInt, `toIndex`: kotlin.UInt): AndroidPersonalPlaylist
     
     /**
-     * Reports single-track playback and watchtime telemetry for `video_id`
-     * so YouTube Music updates Listening History (`FEmusic_history`) without attaching playlist IDs.
+     * Reports single-track playback telemetry strictly to the active signed-in provider (YouTube Music or Deezer).
      */
     suspend fun `reportPlayback`(`videoId`: kotlin.String, `playlistId`: kotlin.String?, `durationSecs`: kotlin.ULong?)
     
     /**
-     * Resolves an album title + artist name to its `MPRE...` / `OLAK...` browse ID.
+     * Resolves an album title + artist name strictly on the active signed-in provider.
      */
     suspend fun `resolveAlbumBrowseId`(`albumName`: kotlin.String, `artistName`: kotlin.String): kotlin.String?
     
     /**
-     * Resolves an artist name (e.g. `"The Weeknd"` or `"The Weeknd, Daft Punk"`) to its `UC...` browse ID.
+     * Resolves an artist name strictly on the active signed-in provider.
      */
     suspend fun `resolveArtistBrowseId`(`name`: kotlin.String): kotlin.String?
     
     /**
-     * Finds an explicit counterpart track when `track` is unbadged or clean/edited.
+     * Finds an explicit counterpart track only when YTM is active, signed in, and the track is YTM-native.
      */
     suspend fun `resolveExplicitCounterpart`(`track`: AndroidTrack): AndroidTrack?
     
@@ -3032,7 +3200,9 @@ public interface SonataAndroidEngineInterface {
     suspend fun `resolveJiosaavnById`(`rawId`: kotlin.String): AndroidJioSaavnStream?
     
     /**
-     * Only a completed provider search without a match permits YouTube fallback.
+     * Resolves lossless FLAC from native Tidal/Qobuz/Deezer or enabled extensions first; when `allow_opus` is true
+     * (initial downloads) and no lossless stream is available, falls back to YouTube Music (Opus preferred)
+     * ONLY when YouTube Music is the active signed-in provider.
      */
     suspend fun `resolveLosslessDownload`(`track`: AndroidTrack, `allowOpus`: kotlin.Boolean): AndroidResolvedStream?
     
@@ -3042,12 +3212,12 @@ public interface SonataAndroidEngineInterface {
     suspend fun `resolveMotionMedia`(`track`: AndroidTrack, `storefront`: kotlin.String?, `countryCode`: kotlin.String?): AndroidMotionMedia?
     
     /**
-     * Checks whether an official or counterpart Music Video exists for `track`.
+     * Checks whether an official or counterpart Music Video exists strictly for YTM-native tracks when YTM is active & signed in.
      */
     suspend fun `resolveMusicVideoCandidate`(`track`: AndroidTrack): AndroidMusicVideoCandidate?
     
     /**
-     * Resolves adaptive/fallback video quality streams and companion audio for `video_id`.
+     * Resolves adaptive/fallback video quality streams and companion audio for `video_id` strictly when YTM is enabled.
      */
     suspend fun `resolveMusicVideoStreams`(`videoId`: kotlin.String): AndroidResolvedMusicVideo
     
@@ -3058,6 +3228,7 @@ public interface SonataAndroidEngineInterface {
     
     /**
      * Resolves a fast-start audio stream URL and HTTP headers for Media3 `ExoPlayer`.
+     * Enforces strict isolation: inactive or signed-out catalog providers are disabled.
      */
     suspend fun `resolveStream`(`track`: AndroidTrack): AndroidResolvedStream
     
@@ -3102,18 +3273,27 @@ public interface SonataAndroidEngineInterface {
     suspend fun `searchServer`(`serverId`: kotlin.String, `query`: kotlin.String, `limit`: kotlin.UInt): AndroidServerSearchResult
     
     /**
-     * Searches YouTube Music songs for the given query.
+     * Searches songs strictly on the active signed-in provider.
      */
     suspend fun `searchSongs`(`query`: kotlin.String): List<AndroidTrack>
     
     /**
-     * Subscribes (`subscribed == true`) or unsubscribes (`subscribed == false`) to a YouTube Music artist channel.
+     * Switches the active primary catalog provider and persists the selection atomically (`0o600`).
+     */
+    suspend fun `setActiveProvider`(`provider`: AndroidCatalogProvider): AndroidActiveProviderState
+    
+    /**
+     * Subscribes or unsubscribes to an artist channel routed strictly to the active signed-in provider.
      */
     suspend fun `setArtistSubscription`(`channelId`: kotlin.String, `subscribed`: kotlin.Boolean)
     
     /**
-     * Sets (`disliked == true`) or clears (`disliked == false`) the YouTube Music dislike /
-     * "Not interested" signal.
+     * Sets the active playback quality tier ceiling across all streaming providers and clears cached stream URLs.
+     */
+    suspend fun `setAudioQuality`(`tier`: AndroidAudioQualityTier)
+    
+    /**
+     * Sets or clears the YouTube Music dislike signal strictly for YTM-native tracks while YTM is active and signed in.
      */
     suspend fun `setDislikeStatus`(`videoId`: kotlin.String, `disliked`: kotlin.Boolean)
     
@@ -3123,18 +3303,17 @@ public interface SonataAndroidEngineInterface {
     fun `setJsCipherSolver`(`solver`: AndroidJsCipherSolver)
     
     /**
-     * Updates the active YouTube Music `hl` language (`"tr"`, `"ru"`, or `"en"`) and clears
-     * cached playlists and artist pages when changed.
+     * Updates the active catalog language (`"tr"`, `"ru"`, or `"en"`) and clears caches when changed.
      */
     suspend fun `setLanguage`(`languageCode`: kotlin.String)
     
     /**
-     * Persists like/unlike status for a YouTube Music track.
+     * Persists like/unlike status routed strictly to the active signed-in provider.
      */
     suspend fun `setLikeStatus`(`videoId`: kotlin.String, `liked`: kotlin.Boolean)
     
     /**
-     * Saves or removes an external playlist in the signed-in user's YouTube Music library.
+     * Saves or removes an external playlist or album routed strictly to the active signed-in provider.
      */
     suspend fun `setPlaylistSaved`(`playlistId`: kotlin.String, `saved`: kotlin.Boolean)
     
@@ -3149,9 +3328,39 @@ public interface SonataAndroidEngineInterface {
     suspend fun `setYtmCookieHeader`(`cookieHeader`: kotlin.String): AndroidAccountProfile?
     
     /**
-     * Clears saved YouTube Music session cookies and resets to anonymous discovery.
+     * Signs into native Deezer using an `arl` session cookie (from WebView login or manual paste).
+     */
+    suspend fun `signInDeezerArl`(`arl`: kotlin.String): AndroidAccountProfile
+    
+    /**
+     * Signs into native Qobuz with email/username + password (MD5 hashed in transit, never persisted).
+     */
+    suspend fun `signInQobuzCredentials`(`emailOrUsername`: kotlin.String, `password`: kotlin.String): AndroidAccountProfile
+    
+    /**
+     * Signs into native Qobuz using an existing `user_auth_token` (e.g., from WebView / Google / Apple SSO).
+     */
+    suspend fun `signInQobuzToken`(`userAuthToken`: kotlin.String): AndroidAccountProfile
+    
+    /**
+     * Clears the currently active provider's session (preserving other connected accounts).
      */
     suspend fun `signOut`()
+    
+    /**
+     * Signs out only the specified catalog provider without disturbing other connected accounts.
+     */
+    suspend fun `signOutProvider`(`provider`: AndroidCatalogProvider): AndroidActiveProviderState
+    
+    /**
+     * Starts native Tidal OAuth2 Device Authorization Grant (browser link + short code).
+     */
+    suspend fun `startTidalDeviceAuth`(): AndroidTidalDeviceAuthSession
+    
+    /**
+     * Starts native Tidal OAuth2 Authorization Code + PKCE (S256) sign-in for Android WebView.
+     */
+    fun `startTidalPkceAuth`(): AndroidTidalPkceAuthStart
     
     /**
      * Tests connectivity and credentials against a server profile without persisting it.
@@ -3170,6 +3379,7 @@ public interface SonataAndroidEngineInterface {
     
     /**
      * Pre-fetches, hooks, caches, and loads YouTube's `base.js` into the registered Android cipher solver.
+     * Strictly disabled unless YouTube Music is the active signed-in provider.
      */
     suspend fun `warmCipherSolver`(): kotlin.Boolean
     
@@ -3294,7 +3504,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Appends one or more tracks to a YouTube Music playlist (strips `VL` prefix when needed).
+     * Appends one or more tracks to a playlist routed strictly to the active signed-in provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -3462,6 +3672,30 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Completes native Tidal PKCE sign-in, persists the session, and activates Tidal as the active provider.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `completeTidalPkceAuth`(`redirectUrlOrCode`: kotlin.String, `codeVerifier`: kotlin.String, `clientUniqueKey`: kotlin.String) : AndroidAccountProfile {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_complete_tidal_pkce_auth(
+                thisPtr,
+                FfiConverterString.lower(`redirectUrlOrCode`),FfiConverterString.lower(`codeVerifier`),FfiConverterString.lower(`clientUniqueKey`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidAccountProfile.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * Computes Beat This log-Mel spectrogram (`[1, frames, 128]`) from little-endian 22,050 Hz mono PCM bytes.
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -3578,7 +3812,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Creates a new private YouTube Music playlist and optionally seeds it with `video_ids`.
+     * Creates a new playlist strictly on the active signed-in catalog provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -3697,6 +3931,31 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Permanently deletes a user-owned playlist routed strictly to the active signed-in provider.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `deletePlaylist`(`playlistId`: kotlin.String) {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_delete_playlist(
+                thisPtr,
+                FfiConverterString.lower(`playlistId`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * Deletes a configured self-hosted music server profile by `server_id`.
      */
     @Throws(SonataAndroidException::class)
@@ -3745,7 +4004,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Updates a user-owned YouTube Music playlist's title, description, and/or privacy status.
+     * Updates a user-owned playlist's title/description routed strictly to the active signed-in provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4249,7 +4508,31 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Resolves an artist name to its `UC...` browse ID and fetches its full `AndroidArtistPage`.
+     * Queries ALL lyrics providers concurrently (including self-hosted server and extensions)
+     * and returns every usable provider result sorted best-first (`WordSynced` -> `LineSynced` -> `Plain`).
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `fetchAllLyrics`(`track`: AndroidTrack) : List<AndroidLyricsProviderResult> {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_fetch_all_lyrics(
+                thisPtr,
+                FfiConverterTypeAndroidTrack.lower(`track`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeAndroidLyricsProviderResult.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Resolves an artist name and fetches its full `AndroidArtistPage` strictly on the active signed-in provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4273,7 +4556,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Fetches a full YouTube Music or WebDAV artist page (hero, metadata, albums, tracks, similar artists).
+     * Fetches a full artist page routed strictly by ID origin (WebDAV, Tidal, Qobuz, or YouTube Music).
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4297,7 +4580,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Fetches all tracks for a YouTube Music playlist, album, or mix browse ID.
+     * Fetches all tracks for a playlist, album, or mix browse ID routed strictly to the enabled signed-in provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4321,8 +4604,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Fetches personalized endless continuation tracks combining playlist automix and seed
-     * radios, excluding played/seed IDs and diversifying artists.
+     * Fetches endless continuation tracks strictly from the active signed-in provider without YTM fallback.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4346,7 +4628,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Fetches `FEmusic_explore` shelves alongside `FEmusic_moods_and_genres` category tiles.
+     * Fetches explore shelves and mood/genre tiles strictly from the active signed-in provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4370,7 +4652,31 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Fetches fresh YouTube Music home/discovery shelves live without persisting to disk.
+     * Fetches followed/favorite artists strictly from the active signed-in provider.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `fetchFollowedArtists`() : List<AndroidHomeCard> {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_fetch_followed_artists(
+                thisPtr,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeAndroidHomeCard.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Fetches fresh home/discovery shelves strictly from the active signed-in provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4394,7 +4700,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Fetches top-level YouTube Music home mood filter chips.
+     * Fetches top-level home mood filter chips strictly from the active signed-in provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4418,8 +4724,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Fetches the home feed filtered by an optional mood chip `params` token, or the full
-     * home feed when `params` is `None` or empty.
+     * Fetches the home feed filtered by an optional mood chip token strictly from the active signed-in provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4443,7 +4748,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Fetches the signed-in user's YouTube Music library playlists.
+     * Fetches the signed-in user's library playlists strictly from the active signed-in provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4467,7 +4772,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Fetches the signed-in user's reverse-chronological YTM listening history (`FEmusic_history`).
+     * Fetches remote listening history when the active signed-in provider supports it (YouTube Music, Deezer).
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4514,7 +4819,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Fetches curated shelves for a mood or genre category browse endpoint.
+     * Fetches curated shelves for a mood or genre category strictly from the matching active signed-in provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4538,7 +4843,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Fetches personalized YouTube Music radio & mix shelves (excluding manual user playlists).
+     * Fetches personalized radio & mix shelves strictly from the active signed-in provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4562,7 +4867,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Fetches personalized radio / up-next tracks seeded by `video_id` (`RDAMVM<video_id>`).
+     * Fetches personalized radio / up-next tracks strictly from the active signed-in provider (never cross-provider).
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4579,6 +4884,30 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterSequenceTypeAndroidTrack.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Fetches saved/favorite albums strictly from the active signed-in provider.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `fetchSavedAlbums`() : List<AndroidHomeCard> {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_fetch_saved_albums(
+                thisPtr,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeAndroidHomeCard.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -4633,7 +4962,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Fetches the signed-in YouTube Music account profile, if authenticated.
+     * Fetches the signed-in active catalog provider's account profile, if authenticated.
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
     override suspend fun `getAccountProfile`() : AndroidAccountProfile? {
@@ -4656,7 +4985,22 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Reads the cached YouTube Music account profile from disk off the calling thread.
+     * Returns the active catalog provider, capability flags, and per-provider connection state.
+     */override fun `getActiveProviderState`(): AndroidActiveProviderState {
+            return FfiConverterTypeAndroidActiveProviderState.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_get_active_provider_state(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Reads the cached active-provider account profile from disk off the calling thread.
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
     override suspend fun `getCachedAccountProfile`() : AndroidAccountProfile? {
@@ -4679,7 +5023,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Reads the cached library playlists from disk off the calling thread.
+     * Reads the cached active-provider library playlists from disk off the calling thread.
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
     override suspend fun `getCachedLibraryPlaylists`() : List<AndroidPlaylist> {
@@ -4821,7 +5165,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Returns whether valid YouTube Music session cookies are loaded.
+     * Returns whether the currently active catalog provider has an authenticated session.
      */override fun `isSignedIn`(): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     callWithPointer {
@@ -5003,6 +5347,30 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Polls a pending Tidal Device Authorization Grant once; activates Tidal when authorized.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `pollTidalDeviceAuth`(`deviceCode`: kotlin.String) : AndroidTidalDeviceAuthPollOutcome {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_poll_tidal_device_auth(
+                thisPtr,
+                FfiConverterString.lower(`deviceCode`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidTidalDeviceAuthPollOutcome.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * Probes reachability and measures round-trip ping latency for a persisted server.
      */
     @Throws(SonataAndroidException::class)
@@ -5099,7 +5467,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Removes `video_id` from the signed-in user's YouTube Music listening history (`FEmusic_history`).
+     * Removes `video_id` from YouTube Music listening history only when YTM is active, signed in, and ID is YTM-native.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5147,7 +5515,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Removes a track from a user-owned YouTube Music playlist, resolving `set_video_id` when omitted.
+     * Removes a track from a user-owned playlist routed strictly to the active signed-in provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5220,8 +5588,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Reports single-track playback and watchtime telemetry for `video_id`
-     * so YouTube Music updates Listening History (`FEmusic_history`) without attaching playlist IDs.
+     * Reports single-track playback telemetry strictly to the active signed-in provider (YouTube Music or Deezer).
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5246,7 +5613,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Resolves an album title + artist name to its `MPRE...` / `OLAK...` browse ID.
+     * Resolves an album title + artist name strictly on the active signed-in provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5270,7 +5637,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Resolves an artist name (e.g. `"The Weeknd"` or `"The Weeknd, Daft Punk"`) to its `UC...` browse ID.
+     * Resolves an artist name strictly on the active signed-in provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5294,7 +5661,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Finds an explicit counterpart track when `track` is unbadged or clean/edited.
+     * Finds an explicit counterpart track only when YTM is active, signed in, and the track is YTM-native.
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
     override suspend fun `resolveExplicitCounterpart`(`track`: AndroidTrack) : AndroidTrack? {
@@ -5364,7 +5731,9 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Only a completed provider search without a match permits YouTube fallback.
+     * Resolves lossless FLAC from native Tidal/Qobuz/Deezer or enabled extensions first; when `allow_opus` is true
+     * (initial downloads) and no lossless stream is available, falls back to YouTube Music (Opus preferred)
+     * ONLY when YouTube Music is the active signed-in provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5412,7 +5781,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Checks whether an official or counterpart Music Video exists for `track`.
+     * Checks whether an official or counterpart Music Video exists strictly for YTM-native tracks when YTM is active & signed in.
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
     override suspend fun `resolveMusicVideoCandidate`(`track`: AndroidTrack) : AndroidMusicVideoCandidate? {
@@ -5435,7 +5804,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Resolves adaptive/fallback video quality streams and companion audio for `video_id`.
+     * Resolves adaptive/fallback video quality streams and companion audio for `video_id` strictly when YTM is enabled.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5484,6 +5853,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
     
     /**
      * Resolves a fast-start audio stream URL and HTTP headers for Media3 `ExoPlayer`.
+     * Enforces strict isolation: inactive or signed-out catalog providers are disabled.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5702,7 +6072,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Searches YouTube Music songs for the given query.
+     * Searches songs strictly on the active signed-in provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5726,7 +6096,31 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Subscribes (`subscribed == true`) or unsubscribes (`subscribed == false`) to a YouTube Music artist channel.
+     * Switches the active primary catalog provider and persists the selection atomically (`0o600`).
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `setActiveProvider`(`provider`: AndroidCatalogProvider) : AndroidActiveProviderState {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_set_active_provider(
+                thisPtr,
+                FfiConverterTypeAndroidCatalogProvider.lower(`provider`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidActiveProviderState.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Subscribes or unsubscribes to an artist channel routed strictly to the active signed-in provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5751,8 +6145,31 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Sets (`disliked == true`) or clears (`disliked == false`) the YouTube Music dislike /
-     * "Not interested" signal.
+     * Sets the active playback quality tier ceiling across all streaming providers and clears cached stream URLs.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `setAudioQuality`(`tier`: AndroidAudioQualityTier) {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_set_audio_quality(
+                thisPtr,
+                FfiConverterTypeAndroidAudioQualityTier.lower(`tier`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Sets or clears the YouTube Music dislike signal strictly for YTM-native tracks while YTM is active and signed in.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5791,8 +6208,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Updates the active YouTube Music `hl` language (`"tr"`, `"ru"`, or `"en"`) and clears
-     * cached playlists and artist pages when changed.
+     * Updates the active catalog language (`"tr"`, `"ru"`, or `"en"`) and clears caches when changed.
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
     override suspend fun `setLanguage`(`languageCode`: kotlin.String) {
@@ -5816,7 +6232,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Persists like/unlike status for a YouTube Music track.
+     * Persists like/unlike status routed strictly to the active signed-in provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5841,7 +6257,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Saves or removes an external playlist in the signed-in user's YouTube Music library.
+     * Saves or removes an external playlist or album routed strictly to the active signed-in provider.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5914,7 +6330,79 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Clears saved YouTube Music session cookies and resets to anonymous discovery.
+     * Signs into native Deezer using an `arl` session cookie (from WebView login or manual paste).
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `signInDeezerArl`(`arl`: kotlin.String) : AndroidAccountProfile {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_sign_in_deezer_arl(
+                thisPtr,
+                FfiConverterString.lower(`arl`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidAccountProfile.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Signs into native Qobuz with email/username + password (MD5 hashed in transit, never persisted).
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `signInQobuzCredentials`(`emailOrUsername`: kotlin.String, `password`: kotlin.String) : AndroidAccountProfile {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_sign_in_qobuz_credentials(
+                thisPtr,
+                FfiConverterString.lower(`emailOrUsername`),FfiConverterString.lower(`password`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidAccountProfile.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Signs into native Qobuz using an existing `user_auth_token` (e.g., from WebView / Google / Apple SSO).
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `signInQobuzToken`(`userAuthToken`: kotlin.String) : AndroidAccountProfile {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_sign_in_qobuz_token(
+                thisPtr,
+                FfiConverterString.lower(`userAuthToken`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidAccountProfile.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Clears the currently active provider's session (preserving other connected accounts).
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
     override suspend fun `signOut`() {
@@ -5935,6 +6423,69 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         UniffiNullRustCallStatusErrorHandler,
     )
     }
+
+    
+    /**
+     * Signs out only the specified catalog provider without disturbing other connected accounts.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `signOutProvider`(`provider`: AndroidCatalogProvider) : AndroidActiveProviderState {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_sign_out_provider(
+                thisPtr,
+                FfiConverterTypeAndroidCatalogProvider.lower(`provider`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidActiveProviderState.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Starts native Tidal OAuth2 Device Authorization Grant (browser link + short code).
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `startTidalDeviceAuth`() : AndroidTidalDeviceAuthSession {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_start_tidal_device_auth(
+                thisPtr,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidTidalDeviceAuthSession.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Starts native Tidal OAuth2 Authorization Code + PKCE (S256) sign-in for Android WebView.
+     */
+    @Throws(SonataAndroidException::class)override fun `startTidalPkceAuth`(): AndroidTidalPkceAuthStart {
+            return FfiConverterTypeAndroidTidalPkceAuthStart.lift(
+    callWithPointer {
+    uniffiRustCallWithError(SonataAndroidException) { _status ->
+    UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_start_tidal_pkce_auth(
+        it, _status)
+}
+    }
+    )
+    }
+    
 
     
     /**
@@ -6012,6 +6563,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
     
     /**
      * Pre-fetches, hooks, caches, and loads YouTube's `base.js` into the registered Android cipher solver.
+     * Strictly disabled unless YouTube Music is the active signed-in provider.
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
     override suspend fun `warmCipherSolver`() : kotlin.Boolean {
@@ -6105,6 +6657,42 @@ public object FfiConverterTypeAndroidAccountProfile: FfiConverterRustBuffer<Andr
             FfiConverterOptionalString.write(value.`email`, buf)
             FfiConverterOptionalString.write(value.`handle`, buf)
             FfiConverterOptionalString.write(value.`avatarUrl`, buf)
+    }
+}
+
+
+
+data class AndroidActiveProviderState (
+    var `activeProvider`: AndroidCatalogProvider, 
+    var `capabilities`: AndroidProviderCapabilities, 
+    var `accounts`: List<AndroidProviderAccountStatus>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidActiveProviderState: FfiConverterRustBuffer<AndroidActiveProviderState> {
+    override fun read(buf: ByteBuffer): AndroidActiveProviderState {
+        return AndroidActiveProviderState(
+            FfiConverterTypeAndroidCatalogProvider.read(buf),
+            FfiConverterTypeAndroidProviderCapabilities.read(buf),
+            FfiConverterSequenceTypeAndroidProviderAccountStatus.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidActiveProviderState) = (
+            FfiConverterTypeAndroidCatalogProvider.allocationSize(value.`activeProvider`) +
+            FfiConverterTypeAndroidProviderCapabilities.allocationSize(value.`capabilities`) +
+            FfiConverterSequenceTypeAndroidProviderAccountStatus.allocationSize(value.`accounts`)
+    )
+
+    override fun write(value: AndroidActiveProviderState, buf: ByteBuffer) {
+            FfiConverterTypeAndroidCatalogProvider.write(value.`activeProvider`, buf)
+            FfiConverterTypeAndroidProviderCapabilities.write(value.`capabilities`, buf)
+            FfiConverterSequenceTypeAndroidProviderAccountStatus.write(value.`accounts`, buf)
     }
 }
 
@@ -6886,6 +7474,58 @@ public object FfiConverterTypeAndroidLyricWord: FfiConverterRustBuffer<AndroidLy
 
 
 
+data class AndroidLyricsProviderResult (
+    var `providerId`: kotlin.String, 
+    var `providerName`: kotlin.String, 
+    var `syncKind`: AndroidLyricsSyncKind, 
+    var `isSynced`: kotlin.Boolean, 
+    var `isWordSynced`: kotlin.Boolean, 
+    var `lines`: List<AndroidLyricLine>, 
+    var `plainLyrics`: List<kotlin.String>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidLyricsProviderResult: FfiConverterRustBuffer<AndroidLyricsProviderResult> {
+    override fun read(buf: ByteBuffer): AndroidLyricsProviderResult {
+        return AndroidLyricsProviderResult(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterTypeAndroidLyricsSyncKind.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterSequenceTypeAndroidLyricLine.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidLyricsProviderResult) = (
+            FfiConverterString.allocationSize(value.`providerId`) +
+            FfiConverterString.allocationSize(value.`providerName`) +
+            FfiConverterTypeAndroidLyricsSyncKind.allocationSize(value.`syncKind`) +
+            FfiConverterBoolean.allocationSize(value.`isSynced`) +
+            FfiConverterBoolean.allocationSize(value.`isWordSynced`) +
+            FfiConverterSequenceTypeAndroidLyricLine.allocationSize(value.`lines`) +
+            FfiConverterSequenceString.allocationSize(value.`plainLyrics`)
+    )
+
+    override fun write(value: AndroidLyricsProviderResult, buf: ByteBuffer) {
+            FfiConverterString.write(value.`providerId`, buf)
+            FfiConverterString.write(value.`providerName`, buf)
+            FfiConverterTypeAndroidLyricsSyncKind.write(value.`syncKind`, buf)
+            FfiConverterBoolean.write(value.`isSynced`, buf)
+            FfiConverterBoolean.write(value.`isWordSynced`, buf)
+            FfiConverterSequenceTypeAndroidLyricLine.write(value.`lines`, buf)
+            FfiConverterSequenceString.write(value.`plainLyrics`, buf)
+    }
+}
+
+
+
 data class AndroidMoodCategory (
     var `title`: kotlin.String, 
     var `browseId`: kotlin.String, 
@@ -7161,6 +7801,94 @@ public object FfiConverterTypeAndroidPlaylist: FfiConverterRustBuffer<AndroidPla
             FfiConverterString.write(value.`name`, buf)
             FfiConverterOptionalString.write(value.`thumbnailUrl`, buf)
             FfiConverterBoolean.write(value.`isOwned`, buf)
+    }
+}
+
+
+
+data class AndroidProviderAccountStatus (
+    var `provider`: AndroidCatalogProvider, 
+    var `signedIn`: kotlin.Boolean, 
+    var `profile`: AndroidAccountProfile?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidProviderAccountStatus: FfiConverterRustBuffer<AndroidProviderAccountStatus> {
+    override fun read(buf: ByteBuffer): AndroidProviderAccountStatus {
+        return AndroidProviderAccountStatus(
+            FfiConverterTypeAndroidCatalogProvider.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalTypeAndroidAccountProfile.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidProviderAccountStatus) = (
+            FfiConverterTypeAndroidCatalogProvider.allocationSize(value.`provider`) +
+            FfiConverterBoolean.allocationSize(value.`signedIn`) +
+            FfiConverterOptionalTypeAndroidAccountProfile.allocationSize(value.`profile`)
+    )
+
+    override fun write(value: AndroidProviderAccountStatus, buf: ByteBuffer) {
+            FfiConverterTypeAndroidCatalogProvider.write(value.`provider`, buf)
+            FfiConverterBoolean.write(value.`signedIn`, buf)
+            FfiConverterOptionalTypeAndroidAccountProfile.write(value.`profile`, buf)
+    }
+}
+
+
+
+data class AndroidProviderCapabilities (
+    var `supportsMusicVideo`: kotlin.Boolean, 
+    var `supportsRemoteHistory`: kotlin.Boolean, 
+    var `supportsDislikes`: kotlin.Boolean, 
+    var `supportsPlaylistCoverUpload`: kotlin.Boolean, 
+    var `supportsExplicitSwitch`: kotlin.Boolean, 
+    var `supportsMoodChips`: kotlin.Boolean, 
+    var `supportsRadioMixes`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidProviderCapabilities: FfiConverterRustBuffer<AndroidProviderCapabilities> {
+    override fun read(buf: ByteBuffer): AndroidProviderCapabilities {
+        return AndroidProviderCapabilities(
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidProviderCapabilities) = (
+            FfiConverterBoolean.allocationSize(value.`supportsMusicVideo`) +
+            FfiConverterBoolean.allocationSize(value.`supportsRemoteHistory`) +
+            FfiConverterBoolean.allocationSize(value.`supportsDislikes`) +
+            FfiConverterBoolean.allocationSize(value.`supportsPlaylistCoverUpload`) +
+            FfiConverterBoolean.allocationSize(value.`supportsExplicitSwitch`) +
+            FfiConverterBoolean.allocationSize(value.`supportsMoodChips`) +
+            FfiConverterBoolean.allocationSize(value.`supportsRadioMixes`)
+    )
+
+    override fun write(value: AndroidProviderCapabilities, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`supportsMusicVideo`, buf)
+            FfiConverterBoolean.write(value.`supportsRemoteHistory`, buf)
+            FfiConverterBoolean.write(value.`supportsDislikes`, buf)
+            FfiConverterBoolean.write(value.`supportsPlaylistCoverUpload`, buf)
+            FfiConverterBoolean.write(value.`supportsExplicitSwitch`, buf)
+            FfiConverterBoolean.write(value.`supportsMoodChips`, buf)
+            FfiConverterBoolean.write(value.`supportsRadioMixes`, buf)
     }
 }
 
@@ -7738,6 +8466,94 @@ public object FfiConverterTypeAndroidStatsSummary: FfiConverterRustBuffer<Androi
 
 
 
+data class AndroidTidalDeviceAuthSession (
+    var `deviceCode`: kotlin.String, 
+    var `userCode`: kotlin.String, 
+    var `verificationUri`: kotlin.String, 
+    var `verificationUriComplete`: kotlin.String, 
+    var `expiresInSecs`: kotlin.ULong, 
+    var `intervalSecs`: kotlin.ULong
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidTidalDeviceAuthSession: FfiConverterRustBuffer<AndroidTidalDeviceAuthSession> {
+    override fun read(buf: ByteBuffer): AndroidTidalDeviceAuthSession {
+        return AndroidTidalDeviceAuthSession(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidTidalDeviceAuthSession) = (
+            FfiConverterString.allocationSize(value.`deviceCode`) +
+            FfiConverterString.allocationSize(value.`userCode`) +
+            FfiConverterString.allocationSize(value.`verificationUri`) +
+            FfiConverterString.allocationSize(value.`verificationUriComplete`) +
+            FfiConverterULong.allocationSize(value.`expiresInSecs`) +
+            FfiConverterULong.allocationSize(value.`intervalSecs`)
+    )
+
+    override fun write(value: AndroidTidalDeviceAuthSession, buf: ByteBuffer) {
+            FfiConverterString.write(value.`deviceCode`, buf)
+            FfiConverterString.write(value.`userCode`, buf)
+            FfiConverterString.write(value.`verificationUri`, buf)
+            FfiConverterString.write(value.`verificationUriComplete`, buf)
+            FfiConverterULong.write(value.`expiresInSecs`, buf)
+            FfiConverterULong.write(value.`intervalSecs`, buf)
+    }
+}
+
+
+
+data class AndroidTidalPkceAuthStart (
+    var `authorizeUrl`: kotlin.String, 
+    var `codeVerifier`: kotlin.String, 
+    var `redirectUri`: kotlin.String, 
+    var `clientUniqueKey`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidTidalPkceAuthStart: FfiConverterRustBuffer<AndroidTidalPkceAuthStart> {
+    override fun read(buf: ByteBuffer): AndroidTidalPkceAuthStart {
+        return AndroidTidalPkceAuthStart(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidTidalPkceAuthStart) = (
+            FfiConverterString.allocationSize(value.`authorizeUrl`) +
+            FfiConverterString.allocationSize(value.`codeVerifier`) +
+            FfiConverterString.allocationSize(value.`redirectUri`) +
+            FfiConverterString.allocationSize(value.`clientUniqueKey`)
+    )
+
+    override fun write(value: AndroidTidalPkceAuthStart, buf: ByteBuffer) {
+            FfiConverterString.write(value.`authorizeUrl`, buf)
+            FfiConverterString.write(value.`codeVerifier`, buf)
+            FfiConverterString.write(value.`redirectUri`, buf)
+            FfiConverterString.write(value.`clientUniqueKey`, buf)
+    }
+}
+
+
+
 data class AndroidTrack (
     var `id`: kotlin.String, 
     var `title`: kotlin.String, 
@@ -8167,6 +8983,70 @@ public object FfiConverterTypeAndroidWebDavListing: FfiConverterRustBuffer<Andro
 
 
 
+enum class AndroidAudioQualityTier {
+    
+    LOSSLESS,
+    HIGH,
+    MEDIUM,
+    LOW;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidAudioQualityTier: FfiConverterRustBuffer<AndroidAudioQualityTier> {
+    override fun read(buf: ByteBuffer) = try {
+        AndroidAudioQualityTier.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: AndroidAudioQualityTier) = 4UL
+
+    override fun write(value: AndroidAudioQualityTier, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+
+enum class AndroidCatalogProvider {
+    
+    YOU_TUBE_MUSIC,
+    TIDAL,
+    QOBUZ,
+    DEEZER;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidCatalogProvider: FfiConverterRustBuffer<AndroidCatalogProvider> {
+    override fun read(buf: ByteBuffer) = try {
+        AndroidCatalogProvider.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: AndroidCatalogProvider) = 4UL
+
+    override fun write(value: AndroidCatalogProvider, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+
 enum class AndroidHomeCardKind {
     
     PLAYLIST,
@@ -8192,6 +9072,37 @@ public object FfiConverterTypeAndroidHomeCardKind: FfiConverterRustBuffer<Androi
     override fun allocationSize(value: AndroidHomeCardKind) = 4UL
 
     override fun write(value: AndroidHomeCardKind, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+
+enum class AndroidLyricsSyncKind {
+    
+    WORD_SYNCED,
+    LINE_SYNCED,
+    PLAIN;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidLyricsSyncKind: FfiConverterRustBuffer<AndroidLyricsSyncKind> {
+    override fun read(buf: ByteBuffer) = try {
+        AndroidLyricsSyncKind.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: AndroidLyricsSyncKind) = 4UL
+
+    override fun write(value: AndroidLyricsSyncKind, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }
@@ -8257,6 +9168,98 @@ public object FfiConverterTypeAndroidStatsWindow: FfiConverterRustBuffer<Android
 
     override fun write(value: AndroidStatsWindow, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+sealed class AndroidTidalDeviceAuthPollOutcome {
+    
+    object Pending : AndroidTidalDeviceAuthPollOutcome()
+    
+    
+    object SlowDown : AndroidTidalDeviceAuthPollOutcome()
+    
+    
+    object Expired : AndroidTidalDeviceAuthPollOutcome()
+    
+    
+    data class Authorized(
+        val `profile`: AndroidAccountProfile) : AndroidTidalDeviceAuthPollOutcome() {
+        companion object
+    }
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidTidalDeviceAuthPollOutcome : FfiConverterRustBuffer<AndroidTidalDeviceAuthPollOutcome>{
+    override fun read(buf: ByteBuffer): AndroidTidalDeviceAuthPollOutcome {
+        return when(buf.getInt()) {
+            1 -> AndroidTidalDeviceAuthPollOutcome.Pending
+            2 -> AndroidTidalDeviceAuthPollOutcome.SlowDown
+            3 -> AndroidTidalDeviceAuthPollOutcome.Expired
+            4 -> AndroidTidalDeviceAuthPollOutcome.Authorized(
+                FfiConverterTypeAndroidAccountProfile.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: AndroidTidalDeviceAuthPollOutcome) = when(value) {
+        is AndroidTidalDeviceAuthPollOutcome.Pending -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is AndroidTidalDeviceAuthPollOutcome.SlowDown -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is AndroidTidalDeviceAuthPollOutcome.Expired -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is AndroidTidalDeviceAuthPollOutcome.Authorized -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeAndroidAccountProfile.allocationSize(value.`profile`)
+            )
+        }
+    }
+
+    override fun write(value: AndroidTidalDeviceAuthPollOutcome, buf: ByteBuffer) {
+        when(value) {
+            is AndroidTidalDeviceAuthPollOutcome.Pending -> {
+                buf.putInt(1)
+                Unit
+            }
+            is AndroidTidalDeviceAuthPollOutcome.SlowDown -> {
+                buf.putInt(2)
+                Unit
+            }
+            is AndroidTidalDeviceAuthPollOutcome.Expired -> {
+                buf.putInt(3)
+                Unit
+            }
+            is AndroidTidalDeviceAuthPollOutcome.Authorized -> {
+                buf.putInt(4)
+                FfiConverterTypeAndroidAccountProfile.write(value.`profile`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
     }
 }
 
@@ -9453,6 +10456,34 @@ public object FfiConverterSequenceTypeAndroidLyricWord: FfiConverterRustBuffer<L
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeAndroidLyricsProviderResult: FfiConverterRustBuffer<List<AndroidLyricsProviderResult>> {
+    override fun read(buf: ByteBuffer): List<AndroidLyricsProviderResult> {
+        val len = buf.getInt()
+        return List<AndroidLyricsProviderResult>(len) {
+            FfiConverterTypeAndroidLyricsProviderResult.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AndroidLyricsProviderResult>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAndroidLyricsProviderResult.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AndroidLyricsProviderResult>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAndroidLyricsProviderResult.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeAndroidMoodCategory: FfiConverterRustBuffer<List<AndroidMoodCategory>> {
     override fun read(buf: ByteBuffer): List<AndroidMoodCategory> {
         val len = buf.getInt()
@@ -9583,6 +10614,34 @@ public object FfiConverterSequenceTypeAndroidPlaylist: FfiConverterRustBuffer<Li
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeAndroidPlaylist.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeAndroidProviderAccountStatus: FfiConverterRustBuffer<List<AndroidProviderAccountStatus>> {
+    override fun read(buf: ByteBuffer): List<AndroidProviderAccountStatus> {
+        val len = buf.getInt()
+        return List<AndroidProviderAccountStatus>(len) {
+            FfiConverterTypeAndroidProviderAccountStatus.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AndroidProviderAccountStatus>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAndroidProviderAccountStatus.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AndroidProviderAccountStatus>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAndroidProviderAccountStatus.write(it, buf)
         }
     }
 }

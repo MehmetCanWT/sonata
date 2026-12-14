@@ -167,6 +167,36 @@ class DownloadNotificationController(
         }
     }
 
+    /**
+     * Reconciles notification state once the download queue drains completely so an ongoing
+     * "Downloading..." notification can never stay stuck after failures, skips, or races.
+     */
+    fun onQueueIdle() {
+        pauseState = DownloadNetworkState.AVAILABLE
+        val snapshot = tracker.snapshot()
+        if (snapshot.isActive) {
+            tracker.reset()
+            if (snapshot.completedCount > 0) {
+                publish(
+                    DownloadBatchProgress(
+                        totalCount = snapshot.completedCount,
+                        completedCount = snapshot.completedCount,
+                        failedCount = 0,
+                    ),
+                )
+            } else {
+                runCatching {
+                    NotificationManagerCompat.from(appContext).cancel(NOTIFICATION_ID)
+                }
+            }
+        } else if (!(snapshot.isFinished && snapshot.completedCount > 0)) {
+            tracker.reset()
+            runCatching {
+                NotificationManagerCompat.from(appContext).cancel(NOTIFICATION_ID)
+            }
+        }
+    }
+
     fun buildForegroundNotification(
         overridePauseState: DownloadNetworkState = pauseState,
     ): Notification {
@@ -190,7 +220,6 @@ class DownloadNotificationController(
     }
 
     private fun ensureChannel(strings: SonataStrings) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         if (channelCreated) return
         val channel = NotificationChannel(
@@ -272,6 +301,16 @@ class DownloadNotificationController(
         return builder.build()
     }
 
+    private fun notifySafely(manager: NotificationManagerCompat, notification: Notification) {
+        try {
+            manager.notify(NOTIFICATION_ID, notification)
+        } catch (_: SecurityException) {
+            // POST_NOTIFICATIONS may be revoked concurrently.
+        } catch (_: RuntimeException) {
+            // Defensive guard for OEM notification manager failures.
+        }
+    }
+
     private fun publish(progress: DownloadBatchProgress) {
         if (!canPostNotifications()) return
         val strings = stringsProvider()
@@ -280,7 +319,7 @@ class DownloadNotificationController(
         when {
             progress.isActive || pauseState != DownloadNetworkState.AVAILABLE -> {
                 val notification = buildOngoingNotification(strings, progress, pauseState)
-                runCatching { manager.notify(NOTIFICATION_ID, notification) }
+                notifySafely(manager, notification)
             }
             progress.isFinished && progress.completedCount > 0 -> {
                 val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
@@ -296,7 +335,7 @@ class DownloadNotificationController(
                     .setCategory(NotificationCompat.CATEGORY_STATUS)
                     .setContentIntent(createContentIntent())
                     .build()
-                runCatching { manager.notify(NOTIFICATION_ID, notification) }
+                notifySafely(manager, notification)
             }
             else -> {
                 runCatching { manager.cancel(NOTIFICATION_ID) }

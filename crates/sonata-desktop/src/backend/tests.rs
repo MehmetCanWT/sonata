@@ -16,8 +16,7 @@ use super::commands::{
 use super::events::ytm_playlist_ids_match;
 use super::state::{initial_audio_pipeline, linux_resolver_profile, upsert_server_profile};
 use super::types::{
-    BackendCmd, BackendHandle, DesktopSnapshot, InternalEvent, NavTarget, ScrobbleUiStatus,
-    SnapshotRevisions, UiWindowCmd,
+    BackendCmd, BackendHandle, DesktopSnapshot, InternalEvent, NavTarget, SnapshotRevisions,
 };
 use super::BackendEngine;
 use sonata_core::auth::ExtractedCookies;
@@ -34,10 +33,11 @@ use sonata_core::scrobble::{ScrobbleClient, ScrobbleConfig};
 use sonata_core::stats::{StatsSummary, StatsWindow};
 use sonata_runtime::automix::AutomixService;
 use sonata_runtime::config::{AppConfig, NormalizationMode, EQ_BAND_COUNT};
-use sonata_runtime::discord::{DiscordRpcHandle, DiscordRpcStatus};
+use sonata_runtime::discord::DiscordRpcHandle;
+use sonata_runtime::downloads::{DownloadCollectionRef, DownloadStore, DownloadTrackInput};
 use sonata_runtime::player::{
-    AudioOutputDevice, AudioPipelineTelemetry, PlaybackAudioDriver, PlaybackSession,
-    PlaybackSessionConfig, PlaybackStreamSource,
+    AudioOutputDevice, PlaybackAudioDriver, PlaybackSession, PlaybackSessionConfig,
+    PlaybackStreamSource,
 };
 use sonata_runtime::process::LinuxStreamResolver;
 use std::collections::{HashMap, HashSet};
@@ -87,141 +87,9 @@ fn one_recovery_attempt_per_play_sequence() {
     ));
 }
 
-fn sample_test_snapshot() -> DesktopSnapshot {
-    DesktopSnapshot {
-        snapshot_revision: 0,
-        revisions: SnapshotRevisions::default(),
-        config: AppConfig::default(),
-        active_nav: NavTarget::Home,
-        status_line: String::new(),
-        available_browsers: Vec::new(),
-        signed_in_browser: None,
-        user_profile: None,
-        user_avatar_path: None,
-        signing_in: false,
-        sign_in_error: None,
-        ytm_playlists: Vec::new(),
-        library_albums: Vec::new(),
-        library_artists: Vec::new(),
-        library_extras_loading: false,
-        home_chips: Vec::new(),
-        active_home_chip: None,
-        home_shelves: Vec::new(),
-        home_loading: false,
-        home_error: None,
-        explore_shelves: Vec::new(),
-        mood_tiles: Vec::new(),
-        explore_loading: false,
-        mood_page_title: String::new(),
-        mood_page_shelves: Vec::new(),
-        mood_page_loading: false,
-        shelf_detail: None,
-        radio_shelves: Vec::new(),
-        radio_loading: false,
-        history_tracks: Vec::new(),
-        history_loading: false,
-        last_played_tracks: Vec::new(),
-        recent_searches: Vec::new(),
-        search_suggestions: Vec::new(),
-        search_query: String::new(),
-        search_results: Vec::new(),
-        search_rich: RichSearchResult::default(),
-        search_loading: false,
-        playlist_id: None,
-        playlist_heading: String::new(),
-        playlist_subtitle: String::new(),
-        playlist_cover_url: None,
-        playlist_editable: false,
-        playlist_tracks: Vec::new(),
-        playlist_loading: false,
-        album_detail: None,
-        album_loading: false,
-        album_error: None,
-        artist_page: None,
-        artist_banner_url: None,
-        artist_loading: false,
-        artist_error: None,
-        liked_track_ids: HashSet::new(),
-        queue: Vec::new(),
-        current_index: None,
-        paused: true,
-        muted: false,
-        position_secs: 0.0,
-        duration_secs: 0.0,
-        volume: 80,
-        shuffle: false,
-        repeat: sonata_core::player::RepeatMode::Off,
-        autoplay: true,
-        stream_badge: String::new(),
-        upgrading_quality: false,
-        loading_track: false,
-        playback_speed: 1.0,
-        skip_silence: false,
-        bit_transparent_dsp: true,
-        audio_devices: Vec::new(),
-        audio_pipeline: AudioPipelineTelemetry::default(),
-        sleep_timer_remaining_secs: None,
-        video_mode: false,
-        video_loading: false,
-        music_video_candidate: None,
-        available_video_qualities: Vec::new(),
-        lyrics: LyricsState::Idle,
-        lyrics_offset_ms: 0,
-        translated_lyrics: None,
-        romanized_lyrics: None,
-        art_path: None,
-        motion_cover_path: None,
-        ambient_rgb: (0, 0, 0),
-        spotify_notice: None,
-        update_info: None,
-        checking_updates: false,
-        downloaded_tracks: Vec::new(),
-        downloaded_collections: Vec::new(),
-        synced_collection_ids: HashSet::new(),
-        downloaded_track_ids: HashSet::new(),
-        downloading_track_ids: HashSet::new(),
-        downloads_total_bytes: 0,
-        discord_status: DiscordRpcStatus::Disconnected,
-        server_profiles: Vec::new(),
-        server_statuses: HashMap::new(),
-        server_health: HashMap::new(),
-        server_speed_tests: HashMap::new(),
-        server_speed_testing: HashSet::new(),
-        active_server_id: None,
-        server_libraries: Vec::new(),
-        server_artists: Vec::new(),
-        server_albums: Vec::new(),
-        server_playlists: Vec::new(),
-        server_tracks: Vec::new(),
-        server_current_folder: None,
-        server_loading: false,
-        server_test_result: None,
-        local_scan: LocalScanResult::default(),
-        local_scanning: false,
-        personal_playlists: Vec::new(),
-        scrobble_status: ScrobbleUiStatus::default(),
-        stats_window: StatsWindow::Week,
-        stats_summary: StatsSummary::default(),
-        stats_loading: false,
-        connect_running: false,
-        connect_http_port: None,
-        connect_pin: None,
-        connect_paired_devices: Vec::new(),
-        connect_pending_pair: None,
-        connect_error: None,
-        automix_models_ready: false,
-        automix_models_downloading: false,
-        automix_models_total_bytes: 0,
-        automix_models_error: None,
-        mixing_state: None,
-    }
-}
-
-#[test]
-fn shutdown_sync_receives_ack_without_polling() {
-    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
-    let (_win_tx, _win_rx) = mpsc::unbounded_channel::<UiWindowCmd>();
-    let (_snap_tx, snap_rx) = watch::channel(Arc::new(sample_test_snapshot()));
+fn make_test_handle() -> (BackendHandle, mpsc::UnboundedReceiver<BackendCmd>) {
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (_snap_tx, snap_rx) = watch::channel(Arc::new(DesktopSnapshot::test_sample()));
     let (_progress_tx, progress_rx) = watch::channel((0.0_f64, 0.0_f64));
     let handle = BackendHandle {
         cmd_tx,
@@ -229,13 +97,19 @@ fn shutdown_sync_receives_ack_without_polling() {
         progress_rx,
         shutdown_completed: Arc::new(AtomicBool::new(false)),
         extensions: Arc::new(sonata_core::extensions::ExtensionManager::new(
-            sonata_core::paths::CorePaths::for_app_roots(
+            CorePaths::for_app_roots(
                 std::env::temp_dir().join("sonata_desktop_test_cfg"),
                 std::env::temp_dir().join("sonata_desktop_test_cache"),
             ),
-            sonata_core::providers::build_http_client(),
+            build_http_client(),
         )),
     };
+    (handle, cmd_rx)
+}
+
+#[test]
+fn shutdown_sync_receives_ack_without_polling() {
+    let (handle, mut cmd_rx) = make_test_handle();
     let responder = std::thread::spawn(move || {
         if let Some(BackendCmd::Shutdown(done)) = cmd_rx.blocking_recv() {
             let _ = done.try_send(());
@@ -250,25 +124,8 @@ fn shutdown_sync_receives_ack_without_polling() {
 
 #[test]
 fn shutdown_sync_marks_completed_when_backend_disconnects() {
-    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    let (_win_tx, _win_rx) = mpsc::unbounded_channel::<UiWindowCmd>();
-    let (_snap_tx, snap_rx) = watch::channel(Arc::new(sample_test_snapshot()));
-    let (_progress_tx, progress_rx) = watch::channel((0.0_f64, 0.0_f64));
-    let handle = BackendHandle {
-        cmd_tx,
-        snap_rx,
-        progress_rx,
-        shutdown_completed: Arc::new(AtomicBool::new(false)),
-        extensions: Arc::new(sonata_core::extensions::ExtensionManager::new(
-            sonata_core::paths::CorePaths::for_app_roots(
-                std::env::temp_dir().join("sonata_desktop_test_cfg"),
-                std::env::temp_dir().join("sonata_desktop_test_cache"),
-            ),
-            sonata_core::providers::build_http_client(),
-        )),
-    };
+    let (handle, mut cmd_rx) = make_test_handle();
     let responder = std::thread::spawn(move || {
-        let mut cmd_rx = cmd_rx;
         let _cmd = cmd_rx.blocking_recv();
         drop(cmd_rx);
     });
@@ -932,7 +789,7 @@ fn build_test_engine(
         mpv_rx,
     );
     let (int_tx, _int_rx) = mpsc::unbounded_channel();
-    let (snap_tx, _snap_rx) = watch::channel(Arc::new(sample_test_snapshot()));
+    let (snap_tx, _snap_rx) = watch::channel(Arc::new(DesktopSnapshot::test_sample()));
     let (progress_tx, _progress_rx) = watch::channel((0.0_f64, 0.0_f64));
     let (mpris_tx, _mpris_rx) = mpsc::unbounded_channel();
     let (win_tx, _win_rx) = mpsc::unbounded_channel();
@@ -1132,6 +989,40 @@ fn build_test_engine(
     (engine, calls, root)
 }
 
+fn run_async_test<F, Fut>(f: F)
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test tokio runtime")
+        .block_on(f());
+}
+
+fn save_test_opus_track(
+    store: &DownloadStore,
+    track: &Track,
+    bytes: &[u8],
+    collection: Option<DownloadCollectionRef>,
+) {
+    store
+        .save_track_bytes(
+            &DownloadTrackInput {
+                track: track.clone(),
+                audio_badge: "OPUS".to_string(),
+                bitrate_kbps: Some(160),
+                container: "opus".to_string(),
+                artwork_url: None,
+                collection,
+            },
+            bytes,
+            None,
+        )
+        .unwrap();
+}
+
 #[test]
 fn resolve_connect_eq_bands_supports_presets_custom_and_raw_bands() {
     let mut cfg = AppConfig {
@@ -1163,12 +1054,7 @@ fn resolve_connect_eq_bands_supports_presets_custom_and_raw_bands() {
 
 #[test]
 fn handle_connect_command_applies_audio_controls_and_forwards_to_session() {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("test tokio runtime");
-
-    rt.block_on(async {
+    run_async_test(|| async {
         let mut cfg = AppConfig::default();
         cfg.upsert_custom_eq_preset(
             "Warm Test",
@@ -1273,11 +1159,7 @@ fn handle_connect_command_applies_audio_controls_and_forwards_to_session() {
 
 #[test]
 fn toggle_automix_updates_config_status_and_snapshot_default_false() {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-    rt.block_on(async {
+    run_async_test(|| async {
         let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
         assert!(!engine.config.automix_enabled);
 
@@ -1295,11 +1177,7 @@ fn toggle_automix_updates_config_status_and_snapshot_default_false() {
 
 #[test]
 fn publish_increments_snapshot_revision_and_selective_slice_revisions() {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-    rt.block_on(async {
+    run_async_test(|| async {
         let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
         let snap_rx = engine.snap_tx.subscribe();
 
@@ -1338,11 +1216,7 @@ fn publish_increments_snapshot_revision_and_selective_slice_revisions() {
 
 #[test]
 fn resume_deferred_media_skips_known_missing_motion_cover() {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-    rt.block_on(async {
+    run_async_test(|| async {
         let cfg = AppConfig {
             motion_covers: true,
             ..AppConfig::default()
@@ -1377,25 +1251,11 @@ fn resume_deferred_media_skips_known_missing_motion_cover() {
 
 #[test]
 fn like_state_propagates_across_collections_rolls_back_vllm_and_survives_queue_sync() {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-    rt.block_on(async {
+    run_async_test(|| async {
         let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
         let mut track = Track {
-            id: "test-track-like-1".to_string(),
-            title: "Test Track".to_string(),
-            artist: "Test Artist".to_string(),
-            album: "Test Album".to_string(),
-            album_id: None,
-            duration_secs: Some(180),
-            thumbnail_url: None,
-            source: sonata_core::providers::ProviderSource::YouTubeMusic,
             liked: true,
-            is_explicit: false,
-            set_video_id: None,
-            audio_badge: None,
+            ..sample_track("test-track-like-1")
         };
         engine.liked_track_ids.insert(track.id.clone());
         engine.playlist_id = Some("VLLM".to_string());
@@ -1446,11 +1306,7 @@ fn like_state_propagates_across_collections_rolls_back_vllm_and_survives_queue_s
 
 #[test]
 fn sign_out_clears_likes_deletes_cookie_jar_and_ignores_stale_sign_in() {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-    rt.block_on(async {
+    run_async_test(|| async {
         let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
         let cookie_jar = engine.paths.yt_cookies_path();
         std::fs::create_dir_all(cookie_jar.parent().unwrap()).unwrap();
@@ -1461,18 +1317,9 @@ fn sign_out_clears_likes_deletes_cookie_jar_and_ignores_stale_sign_in() {
         engine.signing_in = true;
         engine.liked_track_ids.insert("test-track-1".to_string());
         engine.playback.queue.push(Track {
-            id: "test-track-1".to_string(),
-            title: "Test Song".to_string(),
-            artist: "Test Artist".to_string(),
-            album: "Test Album".to_string(),
-            album_id: None,
-            duration_secs: Some(200),
-            thumbnail_url: None,
-            source: sonata_core::providers::ProviderSource::YouTubeMusic,
             liked: true,
-            is_explicit: false,
-            set_video_id: None,
-            audio_badge: None,
+            duration_secs: Some(200),
+            ..sample_track("test-track-1")
         });
 
         engine.sign_out().await;
@@ -1501,11 +1348,7 @@ fn sign_out_clears_likes_deletes_cookie_jar_and_ignores_stale_sign_in() {
 
 #[test]
 fn sign_out_clears_playlist_loading_and_feeds() {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-    rt.block_on(async {
+    run_async_test(|| async {
         let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
         engine.active_nav = NavTarget::Playlist("VLLM".to_string());
         engine.playlist_id = Some("VLLM".to_string());
@@ -1519,18 +1362,9 @@ fn sign_out_clears_playlist_loading_and_feeds() {
             tracks: Vec::new(),
         }];
         engine.playlist_tracks.push(Track {
-            id: "test-track-1".to_string(),
-            title: "Test Song".to_string(),
-            artist: "Test Artist".to_string(),
-            album: "Test Album".to_string(),
-            album_id: None,
-            duration_secs: Some(200),
-            thumbnail_url: None,
-            source: sonata_core::providers::ProviderSource::YouTubeMusic,
             liked: true,
-            is_explicit: false,
-            set_video_id: None,
-            audio_badge: None,
+            duration_secs: Some(200),
+            ..sample_track("test-track-1")
         });
 
         engine.sign_out().await;
@@ -1550,11 +1384,7 @@ fn sign_out_clears_playlist_loading_and_feeds() {
 
 #[test]
 fn open_collection_derives_owned_editable_and_ytm_rollback_restores_state() {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-    rt.block_on(async {
+    run_async_test(|| async {
         let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
         engine.ytm_playlists = vec![Playlist {
             id: "VLPL-owned-1".to_string(),
@@ -1579,18 +1409,9 @@ fn open_collection_derives_owned_editable_and_ytm_rollback_restores_state() {
         assert_eq!(engine.playlist_heading, "My Mix");
 
         let track = Track {
-            id: "test-track-rm-1".to_string(),
             title: "Removed Song".to_string(),
-            artist: "Test Artist".to_string(),
-            album: "Test Album".to_string(),
-            album_id: None,
-            duration_secs: Some(180),
-            thumbnail_url: None,
-            source: sonata_core::providers::ProviderSource::YouTubeMusic,
-            liked: false,
-            is_explicit: false,
             set_video_id: Some("set-1".to_string()),
-            audio_badge: None,
+            ..sample_track("test-track-rm-1")
         };
         engine.playlist_id = Some("VLPL-owned-1".to_string());
         engine.playlist_tracks.clear();
@@ -1648,32 +1469,17 @@ fn ytm_playlist_ids_match_handles_vl_and_non_vl_ids() {
 #[test]
 fn set_auto_download_liked_and_unlike_prunes_only_unowned_orphan_tracks() {
     use sonata_core::providers::ProviderSource;
-    use sonata_runtime::downloads::{DownloadCollectionRef, DownloadStore, DownloadTrackInput};
 
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-    rt.block_on(async {
+    run_async_test(|| async {
         let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
         assert!(!engine.config.auto_download_liked);
 
         let store = DownloadStore::open(root.join("downloads")).expect("open store");
         engine.download_store = Some(store.clone());
 
-        let make_track = |id: &str| Track {
-            id: id.to_string(),
-            title: id.to_string(),
-            artist: "Test Artist".to_string(),
-            album: "Test Album".to_string(),
-            album_id: None,
-            duration_secs: Some(180),
-            thumbnail_url: None,
-            source: ProviderSource::YouTubeMusic,
+        let make_liked = |id: &str| Track {
             liked: true,
-            is_explicit: false,
-            set_video_id: None,
-            audio_badge: None,
+            ..sample_track(id)
         };
         let vllm_ref = |pos: usize| DownloadCollectionRef {
             collection_id: "VLLM".to_string(),
@@ -1683,38 +1489,12 @@ fn set_auto_download_liked_and_unlike_prunes_only_unowned_orphan_tracks() {
             position: pos,
         };
 
-        let t_orphan = make_track("test-track-orphan");
-        let t_shared = make_track("test-track-shared");
-        let t_manual = make_track("test-track-manual");
+        let t_orphan = make_liked("test-track-orphan");
+        let t_shared = make_liked("test-track-shared");
+        let t_manual = make_liked("test-track-manual");
 
-        store
-            .save_track_bytes(
-                &DownloadTrackInput {
-                    track: t_orphan.clone(),
-                    audio_badge: "OPUS".to_string(),
-                    bitrate_kbps: Some(160),
-                    container: "opus".to_string(),
-                    artwork_url: None,
-                    collection: Some(vllm_ref(0)),
-                },
-                &[1_u8; 16],
-                None,
-            )
-            .unwrap();
-        store
-            .save_track_bytes(
-                &DownloadTrackInput {
-                    track: t_shared.clone(),
-                    audio_badge: "OPUS".to_string(),
-                    bitrate_kbps: Some(160),
-                    container: "opus".to_string(),
-                    artwork_url: None,
-                    collection: Some(vllm_ref(1)),
-                },
-                &[2_u8; 16],
-                None,
-            )
-            .unwrap();
+        save_test_opus_track(&store, &t_orphan, &[1_u8; 16], Some(vllm_ref(0)));
+        save_test_opus_track(&store, &t_shared, &[2_u8; 16], Some(vllm_ref(1)));
         store
             .attach_track_to_collection(
                 &t_shared.id,
@@ -1727,20 +1507,7 @@ fn set_auto_download_liked_and_unlike_prunes_only_unowned_orphan_tracks() {
                 },
             )
             .unwrap();
-        store
-            .save_track_bytes(
-                &DownloadTrackInput {
-                    track: t_manual.clone(),
-                    audio_badge: "OPUS".to_string(),
-                    bitrate_kbps: Some(160),
-                    container: "opus".to_string(),
-                    artwork_url: None,
-                    collection: Some(vllm_ref(2)),
-                },
-                &[3_u8; 16],
-                None,
-            )
-            .unwrap();
+        save_test_opus_track(&store, &t_manual, &[3_u8; 16], Some(vllm_ref(2)));
         store.mark_manual_download(&t_manual.id).unwrap();
 
         let prev_rev = engine.revisions.config;
@@ -1776,33 +1543,20 @@ fn set_auto_download_liked_and_unlike_prunes_only_unowned_orphan_tracks() {
 #[test]
 fn reorder_personal_playlist_track_updates_open_playlist_and_persists() {
     use sonata_core::playlists::PersonalPlaylistStore;
-    use sonata_core::providers::ProviderSource;
 
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-    rt.block_on(async {
+    run_async_test(|| async {
         let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
         let store = PersonalPlaylistStore::new(&engine.paths);
         let pl = store.create("Test Reorder Mix").expect("create");
-        let mk_track = |id: &str| Track {
-            id: id.to_string(),
-            title: id.to_string(),
-            artist: "Test Artist".to_string(),
-            album: "Test Album".to_string(),
-            album_id: None,
-            duration_secs: Some(120),
-            thumbnail_url: None,
-            source: ProviderSource::YouTubeMusic,
-            liked: false,
-            is_explicit: false,
-            set_video_id: None,
-            audio_badge: None,
-        };
-        store.add_track(&pl.id, mk_track("test-track-a")).unwrap();
-        store.add_track(&pl.id, mk_track("test-track-b")).unwrap();
-        let populated = store.add_track(&pl.id, mk_track("test-track-c")).unwrap();
+        store
+            .add_track(&pl.id, sample_track("test-track-a"))
+            .unwrap();
+        store
+            .add_track(&pl.id, sample_track("test-track-b"))
+            .unwrap();
+        let populated = store
+            .add_track(&pl.id, sample_track("test-track-c"))
+            .unwrap();
 
         engine.personal_playlists = vec![populated.clone()];
         engine.playlist_id = Some(pl.id.clone());
@@ -1851,31 +1605,15 @@ fn reorder_personal_playlist_track_updates_open_playlist_and_persists() {
 
 #[test]
 fn reorder_ytm_playlist_track_updates_optimistically_and_rolls_back_on_failure() {
-    use sonata_core::providers::ProviderSource;
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-    rt.block_on(async {
+    run_async_test(|| async {
         let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
-        engine.ytm = sonata_core::providers::ytmusic::YtMusicClient::new(
+        engine.ytm = YtMusicClient::new(
             engine.http.clone(),
-            sonata_core::auth::ExtractedCookies::from_ytm_cookie_header("SAPISID=test-token-1"),
+            ExtractedCookies::from_ytm_cookie_header("SAPISID=test-token-1"),
         );
         let mk_track = |id: &str, set_id: &str| Track {
-            id: id.to_string(),
-            title: id.to_string(),
-            artist: "Test Artist".to_string(),
-            album: "Test Album".to_string(),
-            album_id: None,
-            duration_secs: Some(120),
-            thumbnail_url: None,
-            source: ProviderSource::YouTubeMusic,
-            liked: false,
-            is_explicit: false,
             set_video_id: Some(set_id.to_string()),
-            audio_badge: None,
+            ..sample_track(id)
         };
         let initial = vec![
             mk_track("test-ytm-1", "set-1"),
@@ -1924,74 +1662,25 @@ fn reorder_ytm_playlist_track_updates_optimistically_and_rolls_back_on_failure()
 #[test]
 fn desktop_collection_download_dedups_and_toggle_remove_preserves_shared_tracks() {
     use sonata_core::providers::ProviderSource;
-    use sonata_runtime::downloads::{DownloadCollectionRef, DownloadStore, DownloadTrackInput};
 
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    rt.block_on(async {
+    run_async_test(|| async {
         let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
         let dl_root = engine.config.effective_downloads_dir();
         let store = DownloadStore::open(&dl_root).unwrap();
 
-        let mk_track = |id: &str| Track {
-            id: id.to_string(),
-            title: format!("Track {id}"),
-            artist: "Test Artist".to_string(),
-            album: String::new(),
-            duration_secs: Some(120),
-            thumbnail_url: None,
+        let t_shared = sample_track("test-shared-track");
+        let t_only_a = sample_track("test-only-a");
+        let pl_b = DownloadCollectionRef {
+            collection_id: "PL_B".to_string(),
+            title: "Playlist B".to_string(),
             source: ProviderSource::YouTubeMusic,
-            audio_badge: None,
-            set_video_id: None,
-            liked: false,
-            album_id: None,
-            is_explicit: false,
+            artwork_url: None,
+            position: 0,
         };
-        let t_shared = mk_track("test-shared-track");
-        let t_only_a = mk_track("test-only-a");
 
-        store
-            .save_track_bytes(
-                &DownloadTrackInput {
-                    track: t_shared.clone(),
-                    audio_badge: "OPUS".to_string(),
-                    bitrate_kbps: Some(160),
-                    container: "opus".to_string(),
-                    artwork_url: None,
-                    collection: Some(DownloadCollectionRef {
-                        collection_id: "PL_B".to_string(),
-                        title: "Playlist B".to_string(),
-                        source: ProviderSource::YouTubeMusic,
-                        artwork_url: None,
-                        position: 0,
-                    }),
-                },
-                &[1_u8; 16],
-                None,
-            )
-            .unwrap();
-        store
-            .mark_collection_synced(&DownloadCollectionRef {
-                collection_id: "PL_B".to_string(),
-                title: "Playlist B".to_string(),
-                source: ProviderSource::YouTubeMusic,
-                artwork_url: None,
-                position: 0,
-            })
-            .unwrap();
-        store
-            .save_track_bytes(
-                &DownloadTrackInput {
-                    track: t_only_a.clone(),
-                    audio_badge: "OPUS".to_string(),
-                    bitrate_kbps: Some(160),
-                    container: "opus".to_string(),
-                    artwork_url: None,
-                    collection: None,
-                },
-                &[2_u8; 16],
-                None,
-            )
-            .unwrap();
+        save_test_opus_track(&store, &t_shared, &[1_u8; 16], Some(pl_b.clone()));
+        store.mark_collection_synced(&pl_b).unwrap();
+        save_test_opus_track(&store, &t_only_a, &[2_u8; 16], None);
 
         let (int_tx, mut int_rx) = mpsc::unbounded_channel();
         engine.int_tx = int_tx;
@@ -2057,11 +1746,7 @@ fn desktop_collection_download_dedups_and_toggle_remove_preserves_shared_tracks(
 fn save_server_profile_preserves_credentials_and_enabled_on_blank_secret_edit() {
     use sonata_core::providers::servers::{ServerKind, ServerProfile};
 
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("tokio rt");
-    rt.block_on(async {
+    run_async_test(|| async {
         let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
         let existing = ServerProfile {
             id: "srv-smb-1".to_string(),
@@ -2167,14 +1852,9 @@ fn build_connect_audio_pipeline_marks_eq_preamp_and_standalone_automix_non_trans
 
 #[test]
 fn session_restored_hydrates_paused_state_and_shutdown_persists_session() {
-    use sonata_core::providers::ProviderSource;
     use sonata_runtime::player::{load_playback_session, SessionCommand, SessionEvent};
 
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    rt.block_on(async {
+    run_async_test(|| async {
         let cfg = AppConfig {
             personal_only_mode: true,
             ..Default::default()
@@ -2183,24 +1863,10 @@ fn session_restored_hydrates_paused_state_and_shutdown_persists_session() {
         engine.suppress_config_save = false;
         engine.active_queue_playlist_id = Some("PL_RESTORE".to_string());
 
-        let mk_track = |id: &str| Track {
-            id: id.to_string(),
-            title: format!("Title {id}"),
-            artist: format!("Artist {id}"),
-            album: String::new(),
-            duration_secs: Some(210),
-            thumbnail_url: None,
-            source: ProviderSource::YouTubeMusic,
-            audio_badge: None,
-            set_video_id: None,
-            liked: false,
-            album_id: None,
-            is_explicit: false,
-        };
         let tracks = vec![
-            mk_track("local:a.flac"),
-            mk_track("local:b.flac"),
-            mk_track("local:c.flac"),
+            sample_track("local:a.flac"),
+            sample_track("local:b.flac"),
+            sample_track("local:c.flac"),
         ];
 
         engine

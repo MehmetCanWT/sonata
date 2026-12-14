@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Pre-push CI parity guard for Sonata.
+# Enable once with: git config core.hooksPath .githooks
+# Bypass when strictly needed: git push --no-verify
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+exec "${REPO_ROOT}/scripts/check_ci.sh" --pre-push

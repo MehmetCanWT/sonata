@@ -3,6 +3,8 @@
  */
 package dev.sonata.android.ui.themes.material3
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,7 +64,6 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import dev.sonata.android.HomeShelfLayout
 import dev.sonata.android.PinnedCollectionEntry
-import dev.sonata.android.SignInBanner
 import dev.sonata.android.TrackScrollActivity
 import dev.sonata.android.VideoShelfCard
 import dev.sonata.android.classifyHomeShelfLayout
@@ -90,6 +92,7 @@ import dev.sonata.android.viewmodel.AuthUiState
 import dev.sonata.android.viewmodel.HomeExploreUiState
 import dev.sonata.android.viewmodel.LibraryUiState
 import dev.sonata.android.viewmodel.ServersSourcesUiState
+import dev.sonata.android.viewmodel.displayName
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeCardKind
 import uniffi.sonata_android.AndroidPlaylist
@@ -182,19 +185,38 @@ internal fun Material3HomeScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = effectivePadding,
             ) {
-                // 1. Expressive Time-of-Day Greeting
+                // 1. Expressive Time-of-Day Greeting + Active Provider Pill
                 item(key = "m3_home_greeting", contentType = "greeting") {
-                    Text(
-                        text = greeting,
-                        style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.ExtraBold),
-                        color = scheme.onBackground,
-                        modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
-                    )
-                }
-
-                if (!authState.signedIn && !serversState.personalOnlyMode) {
-                    item(key = "m3_home_signin", contentType = "signin") {
-                        SignInBanner(onSignIn = onSignIn, modifier = Modifier.padding(bottom = 10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = PAGE_GUTTER, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = greeting,
+                            style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            color = scheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (!serversState.personalOnlyMode && authState.signedIn) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(scheme.secondaryContainer)
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = authState.activeProvider.displayName(),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = scheme.onSecondaryContainer,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -426,7 +448,7 @@ internal fun Material3HomeScreen(
                                             onClick = { onOpenCard(dispatchCard, shelf.tracks) },
                                             onLongClick = { bounds ->
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                onCardLongClick(dispatchCard, "VIDEO", false, bounds)
+                                                onCardLongClick(dispatchCard, strings.videos.uppercase(), false, bounds)
                                             },
                                             squareThumbnails = settings.squareVideoThumbnails,
                                         )
@@ -498,6 +520,7 @@ private fun M3QuickResumeTile(
             .onGloballyPositioned { bounds.coordinates = it }
             .clip(shape)
             .background(scheme.surfaceContainerHigh)
+            .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.30f), shape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
@@ -563,6 +586,7 @@ private fun M3FeaturedHeroCard(
             .onGloballyPositioned { bounds.coordinates = it }
             .clip(M3HeroShape)
             .background(scheme.surfaceContainerHigh)
+            .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.32f), M3HeroShape)
             .combinedClickable(
                 onClick = onOpen,
                 onLongClick = {
@@ -635,7 +659,11 @@ private fun M3FeaturedHeroCard(
                 .shadow(12.dp, RoundedCornerShape(18.dp), clip = false, ambientColor = tokens.activeGlowColor, spotColor = tokens.activeGlowColor)
                 .clip(RoundedCornerShape(18.dp))
                 .background(scheme.primary)
-                .clickable(onClick = onPlay),
+                .border(0.75.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(18.dp))
+                .clickable {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onPlay()
+                },
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -668,6 +696,7 @@ internal fun M3GalleryCard(
     Column(
         modifier = modifier
             .onGloballyPositioned { bounds.coordinates = it }
+            .clip(RoundedCornerShape(16.dp))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick?.let { cb ->
@@ -683,7 +712,8 @@ internal fun M3GalleryCard(
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .clip(shape)
-                .background(scheme.surfaceContainerHigh),
+                .background(scheme.surfaceContainerHigh)
+                .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.28f), shape),
             contentAlignment = Alignment.Center,
         ) {
             if (artReq != null) {
@@ -930,6 +960,7 @@ private fun M3ExploreSegmentedBar(
 ) {
     val scheme = MaterialTheme.colorScheme
     val strings = LocalSonataStrings.current
+    val haptics = LocalHapticFeedback.current
     val items = listOf(strings.exploreSegmentExplore, strings.exploreSegmentRadio)
     Row(
         modifier = modifier
@@ -937,17 +968,34 @@ private fun M3ExploreSegmentedBar(
             .padding(horizontal = PAGE_GUTTER, vertical = 6.dp)
             .clip(CircleShape)
             .background(scheme.surfaceContainerHigh)
+            .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.35f), CircleShape)
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         items.forEachIndexed { idx, label ->
             val selected = idx == selectedSegment
+            val pillBg by animateColorAsState(
+                targetValue = if (selected) scheme.secondaryContainer else Color.Transparent,
+                animationSpec = tween(180),
+                label = "m3ExploreSegBg",
+            )
+            val textColor by animateColorAsState(
+                targetValue = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
+                animationSpec = tween(180),
+                label = "m3ExploreSegText",
+            )
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 40.dp)
                     .clip(CircleShape)
-                    .background(if (selected) scheme.secondaryContainer else Color.Transparent)
-                    .clickable { onSelect(idx) }
+                    .background(pillBg)
+                    .clickable {
+                        if (!selected) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelect(idx)
+                        }
+                    }
                     .padding(vertical = 9.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -956,7 +1004,7 @@ private fun M3ExploreSegmentedBar(
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     ),
-                    color = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
+                    color = textColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

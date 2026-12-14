@@ -12,6 +12,8 @@ import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.ThemeMode
 import dev.sonata.android.data.WidgetTheme
+import dev.sonata.android.data.toAndroidAudioQualityTier
+import uniffi.sonata_android.AndroidAudioQualityTier
 import dev.sonata.android.ui.theme.BasicDarkTokens
 import dev.sonata.android.ui.theme.BasicLightTokens
 import dev.sonata.android.ui.theme.BasicPalette
@@ -608,5 +610,13 @@ class SonataThemeAndPreferencesTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun audioQualityTiersMapCleanlyToNativeUniFFITiers() {
+        assertEquals(AndroidAudioQualityTier.LOSSLESS, AudioQualityTier.LOSSLESS.toAndroidAudioQualityTier())
+        assertEquals(AndroidAudioQualityTier.HIGH, AudioQualityTier.HIGH.toAndroidAudioQualityTier())
+        assertEquals(AndroidAudioQualityTier.MEDIUM, AudioQualityTier.MEDIUM.toAndroidAudioQualityTier())
+        assertEquals(AndroidAudioQualityTier.LOW, AudioQualityTier.LOW.toAndroidAudioQualityTier())
     }
 }

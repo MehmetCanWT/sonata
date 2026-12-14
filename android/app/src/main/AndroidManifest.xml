@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -14,9 +15,11 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
+    <!-- Unified phone + Wear OS single APK; watch UI routes via isWatchDevice() in MainActivity. -->
     <uses-feature
         android:name="android.hardware.type.watch"
-        android:required="false" />
+        android:required="false"
+        tools:ignore="InvalidWearFeatureAttribute" />
 
     <application
         android:allowBackup="false"
@@ -112,6 +115,11 @@
 
         <service
             android:name=".data.SmartOfflineSyncJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
+
+        <service
+            android:name=".data.ExtensionSessionKeepAliveJobService"
             android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="false" />
 

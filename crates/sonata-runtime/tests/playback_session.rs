@@ -1,17 +1,19 @@
 //! Deterministic state-machine tests for the shared Linux [`PlaybackSession`].
 //!
-//! 1. **Doubles**: In-memory `FakeAudioDriver` and `FakeStreamSource` capture every driver call and
-//!    let tests gate or fail stream resolution, recovery, upgrades, and precaches without spawning `mpv`.
-//! 2. **Coverage**: Exercises all 9 required Phase 6 invariants: stale generation rejection, normal
-//!    and repeat-one end transitions, previous-history behavior, seek clamping, recovery retry budget,
-//!    upgrade swap and fallback, precache lifecycle, bounded shutdown, and simultaneous mpv end/error signals.
+//! 1. **Doubles**: In-memory `FakeAudioDriver`, `FakeStreamSource`, and `TestHarness` capture
+//!    every driver call and let tests gate or fail stream resolution, recovery, upgrades, and
+//!    precaches without spawning `mpv`.
+//! 2. **Coverage**: Exercises all 10 required session invariants: stale generation rejection,
+//!    normal/repeat-one/repeat-all end transitions, previous-history behavior, seek clamping,
+//!    recovery retry budget, upgrade swap and fallback, precache lifecycle, bounded shutdown,
+//!    simultaneous mpv end/error signals, and idle `pause=false` suppression.
 
-use sonata_core::player::RepeatMode;
+use sonata_core::player::{PlaybackGeneration, RepeatMode};
 use sonata_core::providers::hifi::ResolvedStream;
 use sonata_core::providers::{ProviderSource, Track};
 use sonata_runtime::player::{
     MpvEvent, PlaybackAudioDriver, PlaybackSession, PlaybackSessionConfig, PlaybackStreamSource,
-    PrecacheNotice, SessionCommand, SessionEvent, SessionPolicy,
+    PrecacheNotice, SessionCommand, SessionEvent, SessionPolicy, ShutdownReport,
 };
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -64,6 +66,10 @@ struct FakeAudioDriver {
 }
 
 impl FakeAudioDriver {
+    fn record(&self, op: DriverOp) {
+        self.ops.lock().expect("driver lock").push(op);
+    }
+
     fn snapshot(&self) -> Vec<DriverOp> {
         self.ops.lock().expect("driver lock").clone()
     }
@@ -75,50 +81,32 @@ impl FakeAudioDriver {
 
 impl PlaybackAudioDriver for FakeAudioDriver {
     fn load_stream(&self, stream: &ResolvedStream) {
-        self.ops
-            .lock()
-            .expect("driver lock")
-            .push(DriverOp::Load(stream.url.clone()));
+        self.record(DriverOp::Load(stream.url.clone()));
     }
 
     fn load_stream_at(&self, stream: &ResolvedStream, start_secs: f64) {
-        self.ops
-            .lock()
-            .expect("driver lock")
-            .push(DriverOp::LoadAt(stream.url.clone(), start_secs));
+        self.record(DriverOp::LoadAt(stream.url.clone(), start_secs));
     }
 
     fn stop(&self) {
-        self.ops.lock().expect("driver lock").push(DriverOp::Stop);
+        self.record(DriverOp::Stop);
     }
 
     fn set_paused(&self, paused: bool) {
-        self.ops
-            .lock()
-            .expect("driver lock")
-            .push(DriverOp::SetPaused(paused));
+        self.record(DriverOp::SetPaused(paused));
     }
 
     fn seek_absolute(&self, secs: f64) {
-        self.ops
-            .lock()
-            .expect("driver lock")
-            .push(DriverOp::SeekAbsolute(secs));
+        self.record(DriverOp::SeekAbsolute(secs));
     }
 
     fn set_volume(&self, volume: u8) {
-        self.ops
-            .lock()
-            .expect("driver lock")
-            .push(DriverOp::SetVolume(volume));
+        self.record(DriverOp::SetVolume(volume));
     }
 
     fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         self.shutdown_called.store(true, Ordering::SeqCst);
-        self.ops
-            .lock()
-            .expect("driver lock")
-            .push(DriverOp::Shutdown);
+        self.record(DriverOp::Shutdown);
         Box::pin(async {})
     }
 }
@@ -153,13 +141,39 @@ struct FakeStreamSource {
 }
 
 impl FakeStreamSource {
-    fn gate_fast(&self, id: &str) -> oneshot::Sender<FastResult> {
+    fn insert_gate<T>(
+        gates: &Mutex<HashMap<String, oneshot::Receiver<T>>>,
+        id: &str,
+    ) -> oneshot::Sender<T> {
         let (tx, rx) = oneshot::channel();
-        self.fast_gates
-            .lock()
-            .expect("fast gate lock")
-            .insert(id.to_string(), rx);
+        gates.lock().expect("gate lock").insert(id.to_string(), rx);
         tx
+    }
+
+    fn take_scripted<T>(results: &Mutex<HashMap<String, VecDeque<T>>>, id: &str) -> Option<T> {
+        results
+            .lock()
+            .expect("results lock")
+            .get_mut(id)
+            .and_then(VecDeque::pop_front)
+    }
+
+    fn take_gate<T>(
+        gates: &Mutex<HashMap<String, oneshot::Receiver<T>>>,
+        id: &str,
+    ) -> Option<oneshot::Receiver<T>> {
+        gates.lock().expect("gate lock").remove(id)
+    }
+
+    fn drop_guard(&self) -> DropCounter {
+        DropCounter {
+            count: Arc::clone(&self.dropped_tasks),
+            notify: Arc::clone(&self.drop_notify),
+        }
+    }
+
+    fn gate_fast(&self, id: &str) -> oneshot::Sender<FastResult> {
+        Self::insert_gate(&self.fast_gates, id)
     }
 
     fn set_recovery(&self, id: &str, res: FastResult) {
@@ -172,41 +186,19 @@ impl FakeStreamSource {
     }
 
     fn gate_upgrade(&self, id: &str) -> oneshot::Sender<Option<ResolvedStream>> {
-        let (tx, rx) = oneshot::channel();
-        self.upgrade_gates
-            .lock()
-            .expect("upgrade gate lock")
-            .insert(id.to_string(), rx);
-        tx
+        Self::insert_gate(&self.upgrade_gates, id)
     }
 
     fn gate_precache(&self, id: &str) -> oneshot::Sender<Option<ResolvedStream>> {
-        let (tx, rx) = oneshot::channel();
-        self.precache_gates
-            .lock()
-            .expect("precache gate lock")
-            .insert(id.to_string(), rx);
-        tx
+        Self::insert_gate(&self.precache_gates, id)
     }
 }
 
 impl PlaybackStreamSource for FakeStreamSource {
     fn resolve_fast(&self, track: Track) -> Pin<Box<dyn Future<Output = FastResult> + Send>> {
-        let gate = self
-            .fast_gates
-            .lock()
-            .expect("fast gate lock")
-            .remove(&track.id);
-        let scripted = self
-            .fast_results
-            .lock()
-            .expect("fast lock")
-            .get_mut(&track.id)
-            .and_then(VecDeque::pop_front);
-        let drop_guard = DropCounter {
-            count: Arc::clone(&self.dropped_tasks),
-            notify: Arc::clone(&self.drop_notify),
-        };
+        let gate = Self::take_gate(&self.fast_gates, &track.id);
+        let scripted = Self::take_scripted(&self.fast_results, &track.id);
+        let drop_guard = self.drop_guard();
         Box::pin(async move {
             let _guard = drop_guard;
             if let Some(rx) = gate {
@@ -224,12 +216,7 @@ impl PlaybackStreamSource for FakeStreamSource {
 
     fn resolve_recovery(&self, track: Track) -> Pin<Box<dyn Future<Output = FastResult> + Send>> {
         self.recovery_calls.fetch_add(1, Ordering::SeqCst);
-        let scripted = self
-            .recovery_results
-            .lock()
-            .expect("recovery lock")
-            .get_mut(&track.id)
-            .and_then(VecDeque::pop_front);
+        let scripted = Self::take_scripted(&self.recovery_results, &track.id);
         Box::pin(async move {
             scripted.unwrap_or_else(|| {
                 Ok(stream(
@@ -246,17 +233,8 @@ impl PlaybackStreamSource for FakeStreamSource {
         _current: ResolvedStream,
         _allow_hifi: bool,
     ) -> Pin<Box<dyn Future<Output = Option<ResolvedStream>> + Send>> {
-        let gate = self
-            .upgrade_gates
-            .lock()
-            .expect("upgrade gate lock")
-            .remove(&track.id);
-        let scripted = self
-            .upgrade_results
-            .lock()
-            .expect("upgrade lock")
-            .get_mut(&track.id)
-            .and_then(VecDeque::pop_front);
+        let gate = Self::take_gate(&self.upgrade_gates, &track.id);
+        let scripted = Self::take_scripted(&self.upgrade_results, &track.id);
         Box::pin(async move {
             if let Some(rx) = gate {
                 rx.await.ok().flatten()
@@ -272,21 +250,9 @@ impl PlaybackStreamSource for FakeStreamSource {
         _allow_hifi: bool,
     ) -> Pin<Box<dyn Future<Output = Option<ResolvedStream>> + Send>> {
         self.precache_calls.fetch_add(1, Ordering::SeqCst);
-        let gate = self
-            .precache_gates
-            .lock()
-            .expect("precache gate lock")
-            .remove(&track.id);
-        let scripted = self
-            .precache_results
-            .lock()
-            .expect("precache lock")
-            .get_mut(&track.id)
-            .and_then(VecDeque::pop_front);
-        let drop_guard = DropCounter {
-            count: Arc::clone(&self.dropped_tasks),
-            notify: Arc::clone(&self.drop_notify),
-        };
+        let gate = Self::take_gate(&self.precache_gates, &track.id);
+        let scripted = Self::take_scripted(&self.precache_results, &track.id);
+        let drop_guard = self.drop_guard();
         Box::pin(async move {
             let _guard = drop_guard;
             if let Some(rx) = gate {
@@ -327,89 +293,189 @@ fn test_config() -> PlaybackSessionConfig {
     }
 }
 
-async fn recv_until<F>(events: &mut mpsc::Receiver<SessionEvent>, mut predicate: F) -> SessionEvent
-where
-    F: FnMut(&SessionEvent) -> bool,
-{
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while let Some(ev) = events.recv().await {
-            if predicate(&ev) {
-                return ev;
-            }
-        }
-        panic!("event stream closed before expected event arrived");
-    })
-    .await
-    .expect("timed out waiting for expected SessionEvent")
+struct TestHarness {
+    driver: Arc<FakeAudioDriver>,
+    source: Arc<FakeStreamSource>,
+    mpv_tx: mpsc::Sender<MpvEvent>,
+    session: PlaybackSession,
 }
 
-async fn drain_events(events: &mut mpsc::Receiver<SessionEvent>) -> Vec<SessionEvent> {
-    tokio::time::sleep(Duration::from_millis(35)).await;
-    let mut out = Vec::new();
-    while let Ok(ev) = events.try_recv() {
-        out.push(ev);
+impl TestHarness {
+    fn spawn() -> Self {
+        Self::spawn_with(test_config(), Arc::new(FakeStreamSource::default()))
     }
-    out
+
+    fn spawn_with_config(cfg: PlaybackSessionConfig) -> Self {
+        Self::spawn_with(cfg, Arc::new(FakeStreamSource::default()))
+    }
+
+    fn spawn_with(cfg: PlaybackSessionConfig, source: Arc<FakeStreamSource>) -> Self {
+        let driver = Arc::new(FakeAudioDriver::default());
+        let (mpv_tx, mpv_rx) = mpsc::channel(32);
+        let session = PlaybackSession::spawn(
+            cfg,
+            Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
+            Arc::clone(&source) as Arc<dyn PlaybackStreamSource>,
+            mpv_rx,
+        );
+        Self {
+            driver,
+            source,
+            mpv_tx,
+            session,
+        }
+    }
+
+    async fn send(&self, cmd: SessionCommand) {
+        self.session.handle.send(cmd).await.unwrap();
+    }
+
+    async fn send_mpv(&self, ev: MpvEvent) {
+        self.mpv_tx.send(ev).await.unwrap();
+    }
+
+    async fn play_queue(&self, tracks: Vec<Track>) {
+        self.send(SessionCommand::PlayQueue {
+            tracks,
+            start_index: 0,
+            push_history: false,
+        })
+        .await;
+    }
+
+    async fn recv_until<F>(&mut self, mut predicate: F) -> SessionEvent
+    where
+        F: FnMut(&SessionEvent) -> bool,
+    {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(ev) = self.session.events.recv().await {
+                if predicate(&ev) {
+                    return ev;
+                }
+            }
+            panic!("event stream closed before expected event arrived");
+        })
+        .await
+        .expect("timed out waiting for expected SessionEvent")
+    }
+
+    async fn wait_loaded(&mut self, expected_id: &str) -> PlaybackGeneration {
+        match self
+            .recv_until(
+                |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == expected_id),
+            )
+            .await
+        {
+            SessionEvent::StreamLoaded { generation, .. } => generation,
+            _ => unreachable!(),
+        }
+    }
+
+    async fn wait_transition(
+        &mut self,
+        expected_index: usize,
+        expected_id: &str,
+    ) -> PlaybackGeneration {
+        match self
+            .recv_until(|e| {
+                matches!(
+                    e,
+                    SessionEvent::TrackTransition { index, track, .. }
+                        if *index == expected_index && track.id == expected_id
+                )
+            })
+            .await
+        {
+            SessionEvent::TrackTransition { generation, .. } => generation,
+            _ => unreachable!(),
+        }
+    }
+
+    async fn start_playback(&mut self) -> PlaybackGeneration {
+        self.send_mpv(MpvEvent::PlaybackStarted).await;
+        match self
+            .recv_until(|e| matches!(e, SessionEvent::PlaybackStarted { .. }))
+            .await
+        {
+            SessionEvent::PlaybackStarted { generation, .. } => generation,
+            _ => unreachable!(),
+        }
+    }
+
+    async fn start_track_playing(
+        &mut self,
+        tracks: Vec<Track>,
+        expected_id: &str,
+    ) -> PlaybackGeneration {
+        self.play_queue(tracks).await;
+        self.wait_loaded(expected_id).await;
+        self.start_playback().await
+    }
+
+    async fn finish_track_at(&self, pos_secs: f64) {
+        self.send_mpv(MpvEvent::Position(pos_secs)).await;
+        self.send_mpv(MpvEvent::TrackEnded).await;
+    }
+
+    async fn wait_precache(&mut self, expected_id: &str, expected_notice: PrecacheNotice) {
+        self.recv_until(|e| {
+            matches!(
+                e,
+                SessionEvent::PrecacheUpdated {
+                    next_track_id,
+                    notice,
+                    ..
+                } if next_track_id == expected_id && *notice == expected_notice
+            )
+        })
+        .await;
+    }
+
+    async fn wait_seeked(&mut self) -> f64 {
+        match self
+            .recv_until(|e| matches!(e, SessionEvent::Seeked { .. }))
+            .await
+        {
+            SessionEvent::Seeked { position_secs, .. } => position_secs,
+            _ => unreachable!(),
+        }
+    }
+
+    async fn drain_events(&mut self) -> Vec<SessionEvent> {
+        tokio::time::sleep(Duration::from_millis(35)).await;
+        let mut out = Vec::new();
+        while let Ok(ev) = self.session.events.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    async fn shutdown(self) -> ShutdownReport {
+        self.session.handle.shutdown().await
+    }
 }
 
 #[tokio::test]
 async fn stale_generation_rejection() {
-    let driver = Arc::new(FakeAudioDriver::default());
     let source = Arc::new(FakeStreamSource::default());
     let gate_a = source.gate_fast("a");
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
+    let mut h = TestHarness::spawn_with(test_config(), source);
 
-    let mut session = PlaybackSession::spawn(
-        test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        Arc::clone(&source) as Arc<dyn PlaybackStreamSource>,
-        mpv_rx,
-    );
-
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![track("a", 180), track("b", 200)],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-
-    let ev_a = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::TrackTransition { track, .. } if track.id == "a"),
-    )
-    .await;
-    let gen_a = match ev_a {
-        SessionEvent::TrackTransition { generation, .. } => generation,
-        _ => unreachable!(),
-    };
+    h.play_queue(vec![track("a", 180), track("b", 200)]).await;
+    let gen_a = h.wait_transition(0, "a").await;
 
     // Request track B before A finishes resolving.
-    session
-        .handle
-        .send(SessionCommand::PlayIndex {
-            index: 1,
-            push_history: true,
-        })
-        .await
-        .unwrap();
-
-    let loaded_b = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "b"),
-    )
+    h.send(SessionCommand::PlayIndex {
+        index: 1,
+        push_history: true,
+    })
     .await;
-    let gen_b = match loaded_b {
-        SessionEvent::StreamLoaded { generation, .. } => generation,
-        _ => unreachable!(),
-    };
+    let gen_b = h.wait_loaded("b").await;
     assert!(gen_b > gen_a);
 
     // Late resolution of A cannot overwrite B.
     let _ = gate_a.send(Ok(stream("https://stream.test/a/late", "AAC 128kbps")));
-    let trailing = drain_events(&mut session.events).await;
+    let trailing = h.drain_events().await;
     assert!(
         !trailing
             .iter()
@@ -417,34 +483,31 @@ async fn stale_generation_rejection() {
         "stale A stream must be rejected"
     );
     assert!(
-        !driver.snapshot().iter().any(
+        !h.driver.snapshot().iter().any(
             |op| matches!(op, DriverOp::Load(u) | DriverOp::LoadAt(u, _) if u.contains("/a/"))
         ),
         "audio driver must never load stale A"
     );
 
     // Same-track replay rejects stale upgrade from earlier generation.
-    let upgrade_gate = source.gate_upgrade("b");
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    let _ = recv_until(
-        &mut session.events,
+    let upgrade_gate = h.source.gate_upgrade("b");
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.recv_until(
         |e| matches!(e, SessionEvent::UpgradeStarted { generation, .. } if *generation == gen_b),
     )
     .await;
 
     // Replay B (same track ID, new generation).
-    session
-        .handle
-        .send(SessionCommand::PlayIndex {
-            index: 1,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    let loaded_b2 = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::StreamLoaded { generation, track_id, .. } if track_id == "b" && *generation > gen_b)
+    h.send(SessionCommand::PlayIndex {
+        index: 1,
+        push_history: false,
     })
     .await;
+    let loaded_b2 = h
+        .recv_until(|e| {
+            matches!(e, SessionEvent::StreamLoaded { generation, track_id, .. } if track_id == "b" && *generation > gen_b)
+        })
+        .await;
     let gen_b2 = match loaded_b2 {
         SessionEvent::StreamLoaded { generation, .. } => generation,
         _ => unreachable!(),
@@ -455,111 +518,53 @@ async fn stale_generation_rejection() {
         "https://stream.test/b/old_hifi",
         "OPUS 274kbps",
     )));
-    let after_replay = drain_events(&mut session.events).await;
+    let after_replay = h.drain_events().await;
     assert!(!after_replay
         .iter()
         .any(|e| matches!(e, SessionEvent::StreamUpgraded { stream, .. } if stream.url.contains("old_hifi"))));
 
-    let _ = session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn normal_and_repeat_one_end_transitions() {
-    let driver = Arc::new(FakeAudioDriver::default());
-    let source = Arc::new(FakeStreamSource::default());
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
+    let mut h = TestHarness::spawn();
 
-    let mut session = PlaybackSession::spawn(
-        test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        Arc::clone(&source) as Arc<dyn PlaybackStreamSource>,
-        mpv_rx,
-    );
-
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![track("a", 100), track("b", 120)],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    let _ = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "a"),
-    )
-    .await;
+    h.play_queue(vec![track("a", 100), track("b", 120)]).await;
+    h.wait_loaded("a").await;
 
     // Repeat One: natural end replays A on a newer generation.
-    session
-        .handle
-        .send(SessionCommand::SetRepeat(RepeatMode::One))
-        .await
-        .unwrap();
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    let gen1 = match recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::PlaybackStarted { .. })
-    })
-    .await
-    {
-        SessionEvent::PlaybackStarted { generation, .. } => generation,
-        _ => unreachable!(),
-    };
-    mpv_tx.send(MpvEvent::Position(99.0)).await.unwrap();
-    mpv_tx.send(MpvEvent::TrackEnded).await.unwrap();
+    h.send(SessionCommand::SetRepeat(RepeatMode::One)).await;
+    let gen1 = h.start_playback().await;
+    h.finish_track_at(99.0).await;
 
-    let replayed = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::TrackTransition { generation, index: 0, track, .. } if track.id == "a" && *generation > gen1)
-    })
-    .await;
+    let replayed = h
+        .recv_until(|e| {
+            matches!(e, SessionEvent::TrackTransition { generation, index: 0, track, .. } if track.id == "a" && *generation > gen1)
+        })
+        .await;
     assert!(matches!(
         replayed,
         SessionEvent::TrackTransition { index: 0, .. }
     ));
-    let _ = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "a"),
-    )
-    .await;
+    h.wait_loaded("a").await;
 
     // Repeat Off: A ends -> advances to B; B ends -> QueueFinished.
-    session
-        .handle
-        .send(SessionCommand::SetRepeat(RepeatMode::Off))
-        .await
-        .unwrap();
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::PlaybackStarted { .. })
-    })
-    .await;
-    mpv_tx.send(MpvEvent::Position(98.5)).await.unwrap();
-    mpv_tx.send(MpvEvent::TrackEnded).await.unwrap();
+    h.send(SessionCommand::SetRepeat(RepeatMode::Off)).await;
+    h.start_playback().await;
+    h.finish_track_at(98.5).await;
 
-    let _ = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::TrackTransition { index: 1, track, .. } if track.id == "b"),
-    )
-    .await;
-    let _ = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "b"),
-    )
-    .await;
+    h.wait_transition(1, "b").await;
+    h.wait_loaded("b").await;
 
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::PlaybackStarted { .. })
-    })
-    .await;
-    mpv_tx.send(MpvEvent::Position(119.0)).await.unwrap();
-    mpv_tx.send(MpvEvent::TrackEnded).await.unwrap();
+    h.start_playback().await;
+    h.finish_track_at(119.0).await;
 
-    let ended = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::TrackEnded { track_id, advancing: false, .. } if track_id == "b")
-    })
-    .await;
+    let ended = h
+        .recv_until(|e| {
+            matches!(e, SessionEvent::TrackEnded { track_id, advancing: false, .. } if track_id == "b")
+        })
+        .await;
     assert!(matches!(
         ended,
         SessionEvent::TrackEnded {
@@ -567,281 +572,103 @@ async fn normal_and_repeat_one_end_transitions() {
             ..
         }
     ));
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::QueueFinished { .. })
-    })
-    .await;
-    assert!(session.handle.progress().paused);
+    h.recv_until(|e| matches!(e, SessionEvent::QueueFinished { .. }))
+        .await;
+    assert!(h.session.handle.progress().paused);
 
-    let _ = session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn repeat_all_loops_playlist_without_queue_finished() {
-    let driver = Arc::new(FakeAudioDriver::default());
-    let source = Arc::new(FakeStreamSource::default());
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
+    let mut h = TestHarness::spawn();
 
-    let mut session = PlaybackSession::spawn(
-        test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        Arc::clone(&source) as Arc<dyn PlaybackStreamSource>,
-        mpv_rx,
-    );
+    h.send(SessionCommand::SetRepeat(RepeatMode::All)).await;
+    h.start_track_playing(vec![track("a", 100), track("b", 120)], "a")
+        .await;
+    h.finish_track_at(99.0).await;
 
-    session
-        .handle
-        .send(SessionCommand::SetRepeat(RepeatMode::All))
-        .await
-        .unwrap();
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![track("a", 100), track("b", 120)],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    let _ = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "a"),
-    )
-    .await;
+    h.wait_transition(1, "b").await;
+    h.wait_loaded("b").await;
 
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::PlaybackStarted { .. })
-    })
-    .await;
-    mpv_tx.send(MpvEvent::Position(99.0)).await.unwrap();
-    mpv_tx.send(MpvEvent::TrackEnded).await.unwrap();
+    h.start_playback().await;
+    h.finish_track_at(119.0).await;
 
-    let _ = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::TrackTransition { index: 1, track, .. } if track.id == "b"),
-    )
-    .await;
-    let _ = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "b"),
-    )
-    .await;
+    h.wait_transition(0, "a").await;
 
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::PlaybackStarted { .. })
-    })
-    .await;
-    mpv_tx.send(MpvEvent::Position(119.0)).await.unwrap();
-    mpv_tx.send(MpvEvent::TrackEnded).await.unwrap();
-
-    let wrapped = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::TrackTransition { index: 0, track, .. } if track.id == "a"),
-    )
-    .await;
-    assert!(matches!(
-        wrapped,
-        SessionEvent::TrackTransition { index: 0, .. }
-    ));
-
-    let _ = session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn previous_history_behavior() {
-    let driver = Arc::new(FakeAudioDriver::default());
-    let source = Arc::new(FakeStreamSource::default());
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
+    let mut h = TestHarness::spawn();
 
-    let mut session = PlaybackSession::spawn(
-        test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        Arc::clone(&source) as Arc<dyn PlaybackStreamSource>,
-        mpv_rx,
-    );
-
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![track("a", 180), track("b", 180), track("c", 180)],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    let _ = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "a"),
-    )
-    .await;
+    h.play_queue(vec![track("a", 180), track("b", 180), track("c", 180)])
+        .await;
+    h.wait_loaded("a").await;
 
     // A -> Next -> B (history: [0]) -> PlayIndex(2, push_history: true) -> C (history: [0, 1])
-    session.handle.send(SessionCommand::Next).await.unwrap();
-    let _ = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "b"),
-    )
-    .await;
+    h.send(SessionCommand::Next).await;
+    h.wait_loaded("b").await;
 
-    session
-        .handle
-        .send(SessionCommand::PlayIndex {
-            index: 2,
-            push_history: true,
-        })
-        .await
-        .unwrap();
-    let _ = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "c"),
-    )
-    .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::PlaybackStarted { .. })
+    h.send(SessionCommand::PlayIndex {
+        index: 2,
+        push_history: true,
     })
     .await;
-    mpv_tx.send(MpvEvent::Position(12.0)).await.unwrap();
+    h.wait_loaded("c").await;
+    h.start_playback().await;
+    h.send_mpv(MpvEvent::Position(12.0)).await;
     tokio::time::sleep(Duration::from_millis(15)).await;
 
     // Desktop-style previous after 4s restarts C to 0s without popping history.
-    session
-        .handle
-        .send(SessionCommand::Previous {
-            restart_if_after_secs: Some(4.0),
-        })
-        .await
-        .unwrap();
-    let seeked = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::Seeked { .. })
+    h.send(SessionCommand::Previous {
+        restart_if_after_secs: Some(4.0),
     })
     .await;
-    assert!(matches!(seeked, SessionEvent::Seeked { position_secs, .. } if position_secs == 0.0));
+    assert_eq!(h.wait_seeked().await, 0.0);
 
     // Now at 0s: Previous pops B from history.
-    session
-        .handle
-        .send(SessionCommand::Previous {
-            restart_if_after_secs: Some(4.0),
-        })
-        .await
-        .unwrap();
-    let _ = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::TrackTransition { index: 1, track, .. } if track.id == "b"),
-    )
+    h.send(SessionCommand::Previous {
+        restart_if_after_secs: Some(4.0),
+    })
     .await;
+    h.wait_transition(1, "b").await;
 
     // TUI-style previous (no threshold) pops A from history.
-    session
-        .handle
-        .send(SessionCommand::Previous {
-            restart_if_after_secs: None,
-        })
-        .await
-        .unwrap();
-    let _ = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::TrackTransition { index: 0, track, .. } if track.id == "a"),
-    )
+    h.send(SessionCommand::Previous {
+        restart_if_after_secs: None,
+    })
     .await;
+    h.wait_transition(0, "a").await;
 
-    let _ = session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn seek_clamping() {
-    let driver = Arc::new(FakeAudioDriver::default());
-    let source = Arc::new(FakeStreamSource::default());
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
+    let mut h = TestHarness::spawn();
 
-    let mut session = PlaybackSession::spawn(
-        test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        Arc::clone(&source) as Arc<dyn PlaybackStreamSource>,
-        mpv_rx,
-    );
+    h.start_track_playing(vec![track("a", 180)], "a").await;
+    h.driver.clear();
 
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![track("a", 180)],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::StreamLoaded { .. })
-    })
-    .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::PlaybackStarted { .. })
-    })
-    .await;
-    driver.clear();
+    h.send(SessionCommand::SeekAbsolute(999.0)).await;
+    assert!((h.wait_seeked().await - 180.0).abs() < 1e-6);
 
-    session
-        .handle
-        .send(SessionCommand::SeekAbsolute(999.0))
-        .await
-        .unwrap();
-    let ev = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::Seeked { .. })
-    })
-    .await;
-    assert!(
-        matches!(ev, SessionEvent::Seeked { position_secs, .. } if (position_secs - 180.0).abs() < 1e-6)
-    );
+    h.send(SessionCommand::SeekAbsolute(-40.0)).await;
+    assert_eq!(h.wait_seeked().await, 0.0);
 
-    session
-        .handle
-        .send(SessionCommand::SeekAbsolute(-40.0))
-        .await
-        .unwrap();
-    let ev = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::Seeked { .. })
-    })
-    .await;
-    assert!(matches!(ev, SessionEvent::Seeked { position_secs, .. } if position_secs == 0.0));
+    h.send(SessionCommand::SeekRelative(-10.0)).await;
+    assert_eq!(h.wait_seeked().await, 0.0);
 
-    session
-        .handle
-        .send(SessionCommand::SeekRelative(-10.0))
-        .await
-        .unwrap();
-    let ev = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::Seeked { .. })
-    })
-    .await;
-    assert!(matches!(ev, SessionEvent::Seeked { position_secs, .. } if position_secs == 0.0));
+    h.send(SessionCommand::SeekAbsolute(175.0)).await;
+    h.wait_seeked().await;
 
-    session
-        .handle
-        .send(SessionCommand::SeekAbsolute(175.0))
-        .await
-        .unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::Seeked { .. })
-    })
-    .await;
-    session
-        .handle
-        .send(SessionCommand::SeekRelative(25.0))
-        .await
-        .unwrap();
-    let ev = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::Seeked { .. })
-    })
-    .await;
-    assert!(
-        matches!(ev, SessionEvent::Seeked { position_secs, .. } if (position_secs - 180.0).abs() < 1e-6)
-    );
+    h.send(SessionCommand::SeekRelative(25.0)).await;
+    assert!((h.wait_seeked().await - 180.0).abs() < 1e-6);
 
-    let seeks: Vec<f64> = driver
+    let seeks: Vec<f64> = h
+        .driver
         .snapshot()
         .into_iter()
         .filter_map(|op| match op {
@@ -851,12 +678,11 @@ async fn seek_clamping() {
         .collect();
     assert_eq!(seeks, vec![180.0, 0.0, 0.0, 175.0, 180.0]);
 
-    let _ = session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn recovery_retry_budget() {
-    let driver = Arc::new(FakeAudioDriver::default());
     let source = Arc::new(FakeStreamSource::default());
     source.set_recovery(
         "a",
@@ -866,90 +692,51 @@ async fn recovery_retry_budget() {
         "a",
         Ok(stream("https://stream.test/a/retry2", "AAC 128kbps")),
     );
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
+    let mut h = TestHarness::spawn_with(test_config(), source);
 
-    let mut session = PlaybackSession::spawn(
-        test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        Arc::clone(&source) as Arc<dyn PlaybackStreamSource>,
-        mpv_rx,
-    );
-
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![track("a", 180)],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::StreamLoaded { .. })
-    })
-    .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::PlaybackStarted { .. })
-    })
-    .await;
-    mpv_tx.send(MpvEvent::Position(42.0)).await.unwrap();
+    h.start_track_playing(vec![track("a", 180)], "a").await;
+    h.send_mpv(MpvEvent::Position(42.0)).await;
     tokio::time::sleep(Duration::from_millis(15)).await;
 
     // 1st error on gen 1: consumes recovery budget and resumes at ~42s.
-    mpv_tx
-        .send(MpvEvent::PlaybackError {
-            error: "403 Forbidden".to_string(),
-            file: Some("https://stream.test/a/base".to_string()),
-        })
-        .await
-        .unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::RecoveryStarted { .. })
+    h.send_mpv(MpvEvent::PlaybackError {
+        error: "403 Forbidden".to_string(),
+        file: Some("https://stream.test/a/base".to_string()),
     })
     .await;
-    let recovered = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::StreamLoaded { is_retry: true, .. })
-    })
-    .await;
+    h.recv_until(|e| matches!(e, SessionEvent::RecoveryStarted { .. }))
+        .await;
+    let recovered = h
+        .recv_until(|e| matches!(e, SessionEvent::StreamLoaded { is_retry: true, .. }))
+        .await;
     match recovered {
         SessionEvent::StreamLoaded { resume_at, .. } => {
             assert!((42.0..43.0).contains(&resume_at))
         }
         _ => unreachable!(),
     }
-    assert_eq!(source.recovery_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(h.source.recovery_calls.load(Ordering::SeqCst), 1);
 
     // 2nd error on same gen 1: budget exhausted, emits PlaybackError without calling recovery again.
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::PlaybackStarted { .. })
+    h.start_playback().await;
+    h.send_mpv(MpvEvent::PlaybackError {
+        error: "403 again".to_string(),
+        file: Some("https://stream.test/a/retry1".to_string()),
     })
     .await;
-    mpv_tx
-        .send(MpvEvent::PlaybackError {
-            error: "403 again".to_string(),
-            file: Some("https://stream.test/a/retry1".to_string()),
-        })
-        .await
-        .unwrap();
-    let _ = recv_until(
-        &mut session.events,
+    h.recv_until(
         |e| matches!(e, SessionEvent::PlaybackError { error, .. } if error == "403 again"),
     )
     .await;
-    assert_eq!(source.recovery_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(h.source.recovery_calls.load(Ordering::SeqCst), 1);
 
     // Replay A -> fresh generation -> fresh recovery budget.
-    session
-        .handle
-        .send(SessionCommand::PlayIndex {
-            index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    let _ = recv_until(&mut session.events, |e| {
+    h.send(SessionCommand::PlayIndex {
+        index: 0,
+        push_history: false,
+    })
+    .await;
+    h.recv_until(|e| {
         matches!(
             e,
             SessionEvent::StreamLoaded {
@@ -959,73 +746,38 @@ async fn recovery_retry_budget() {
         )
     })
     .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::PlaybackStarted { .. })
+    h.start_playback().await;
+    h.send_mpv(MpvEvent::PlaybackError {
+        error: "network reset".to_string(),
+        file: Some("https://stream.test/a/base".to_string()),
     })
     .await;
-    mpv_tx
-        .send(MpvEvent::PlaybackError {
-            error: "network reset".to_string(),
-            file: Some("https://stream.test/a/base".to_string()),
-        })
-        .await
-        .unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::StreamLoaded { is_retry: true, .. })
-    })
-    .await;
-    assert_eq!(source.recovery_calls.load(Ordering::SeqCst), 2);
+    h.recv_until(|e| matches!(e, SessionEvent::StreamLoaded { is_retry: true, .. }))
+        .await;
+    assert_eq!(h.source.recovery_calls.load(Ordering::SeqCst), 2);
 
-    let _ = session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn upgrade_swap_and_fallback() {
-    let driver = Arc::new(FakeAudioDriver::default());
     let source = Arc::new(FakeStreamSource::default());
     let upgrade_gate = source.gate_upgrade("a");
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
+    let mut h = TestHarness::spawn_with(test_config(), source);
 
-    let mut session = PlaybackSession::spawn(
-        test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        Arc::clone(&source) as Arc<dyn PlaybackStreamSource>,
-        mpv_rx,
-    );
-
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![track("a", 180)],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::StreamLoaded { .. })
-    })
-    .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::UpgradeStarted { .. })
-    })
-    .await;
-    mpv_tx.send(MpvEvent::Position(30.0)).await.unwrap();
+    h.play_queue(vec![track("a", 180)]).await;
+    h.wait_loaded("a").await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.recv_until(|e| matches!(e, SessionEvent::UpgradeStarted { .. }))
+        .await;
+    h.send_mpv(MpvEvent::Position(30.0)).await;
     tokio::time::sleep(Duration::from_millis(15)).await;
 
     // Pause before upgrade completes: upgrade must preserve paused=true.
-    session
-        .handle
-        .send(SessionCommand::SetPaused(true))
-        .await
-        .unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::PausedChanged { paused: true, .. })
-    })
-    .await;
-    driver.clear();
+    h.send(SessionCommand::SetPaused(true)).await;
+    h.recv_until(|e| matches!(e, SessionEvent::PausedChanged { paused: true, .. }))
+        .await;
+    h.driver.clear();
 
     upgrade_gate
         .send(Some(stream(
@@ -1033,11 +785,10 @@ async fn upgrade_swap_and_fallback() {
             "OPUS 274kbps · Extreme",
         )))
         .unwrap();
-    let upgraded = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::StreamUpgraded { .. })
-    })
-    .await;
-    match upgraded {
+    match h
+        .recv_until(|e| matches!(e, SessionEvent::StreamUpgraded { .. }))
+        .await
+    {
         SessionEvent::StreamUpgraded {
             stream, resume_at, ..
         } => {
@@ -1046,472 +797,214 @@ async fn upgrade_swap_and_fallback() {
         }
         _ => unreachable!(),
     }
-    let ops = driver.snapshot();
+    let ops = h.driver.snapshot();
     assert!(ops
         .iter()
         .any(|op| matches!(op, DriverOp::LoadAt(u, _) if u == "https://stream.test/a/hifi")));
     assert_eq!(ops.last(), Some(&DriverOp::SetPaused(true)));
 
     // Upgraded stream errors -> restores original base stream without consuming recovery budget.
-    driver.clear();
-    mpv_tx
-        .send(MpvEvent::PlaybackError {
-            error: "codec error".to_string(),
-            file: Some("https://stream.test/a/hifi".to_string()),
-        })
-        .await
-        .unwrap();
-    let fallback = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::UpgradeFallback { .. })
+    h.driver.clear();
+    h.send_mpv(MpvEvent::PlaybackError {
+        error: "codec error".to_string(),
+        file: Some("https://stream.test/a/hifi".to_string()),
     })
     .await;
-    match fallback {
+    match h
+        .recv_until(|e| matches!(e, SessionEvent::UpgradeFallback { .. }))
+        .await
+    {
         SessionEvent::UpgradeFallback { stream, .. } => {
             assert_eq!(stream.url, "https://stream.test/a/base");
         }
         _ => unreachable!(),
     }
-    assert!(driver
+    assert!(h
+        .driver
         .snapshot()
         .iter()
         .any(|op| matches!(op, DriverOp::LoadAt(u, _) if u == "https://stream.test/a/base")));
-    assert_eq!(source.recovery_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(h.source.recovery_calls.load(Ordering::SeqCst), 0);
 
-    let _ = session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn precache_schedule_cancellation_adoption_and_failed_result() {
-    let driver = Arc::new(FakeAudioDriver::default());
     let source = Arc::new(FakeStreamSource::default());
     let gate_b = source.gate_precache("b");
     let gate_c = source.gate_precache("c");
     let gate_d = source.gate_precache("d");
-    let (mpv_tx, mpv_rx) = mpsc::channel(32);
+    let mut h = TestHarness::spawn_with(test_config(), source);
 
-    let mut session = PlaybackSession::spawn(
-        test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        Arc::clone(&source) as Arc<dyn PlaybackStreamSource>,
-        mpv_rx,
-    );
-
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![track("a", 100), track("b", 100), track("d", 100)],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    let _ = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "a"),
-    )
-    .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::PlaybackStarted { .. })
-    })
-    .await;
+    h.start_track_playing(vec![track("a", 100), track("b", 100), track("d", 100)], "a")
+        .await;
 
     // Outside 10s lead window -> no precache.
-    mpv_tx.send(MpvEvent::Position(85.0)).await.unwrap();
-    let quiet = drain_events(&mut session.events).await;
+    h.send_mpv(MpvEvent::Position(85.0)).await;
+    let quiet = h.drain_events().await;
     assert!(!quiet
         .iter()
         .any(|e| matches!(e, SessionEvent::PrecacheUpdated { .. })));
 
     // Inside 10s lead window -> schedules B.
-    mpv_tx.send(MpvEvent::Position(92.0)).await.unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(
-            e,
-            SessionEvent::PrecacheUpdated {
-                next_track_id,
-                notice: PrecacheNotice::Scheduled,
-                ..
-            } if next_track_id == "b"
-        )
-    })
-    .await;
+    h.send_mpv(MpvEvent::Position(92.0)).await;
+    h.wait_precache("b", PrecacheNotice::Scheduled).await;
 
     // Insert C next -> cancels B and schedules C!
-    session
-        .handle
-        .send(SessionCommand::PlayTrackNext(track("c", 100)))
-        .await
-        .unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(
-            e,
-            SessionEvent::PrecacheUpdated {
-                next_track_id,
-                notice: PrecacheNotice::Cancelled,
-                ..
-            } if next_track_id == "b"
-        )
-    })
-    .await;
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(
-            e,
-            SessionEvent::PrecacheUpdated {
-                next_track_id,
-                notice: PrecacheNotice::Scheduled,
-                ..
-            } if next_track_id == "c"
-        )
-    })
-    .await;
+    h.send(SessionCommand::PlayTrackNext(track("c", 100))).await;
+    h.wait_precache("b", PrecacheNotice::Cancelled).await;
+    h.wait_precache("c", PrecacheNotice::Scheduled).await;
     drop(gate_b);
 
     // Track A ends while C's precache is still pending -> C starts fast and adopts pending precache.
-    mpv_tx.send(MpvEvent::Position(99.0)).await.unwrap();
-    mpv_tx.send(MpvEvent::TrackEnded).await.unwrap();
-    let _ = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "c"),
-    )
-    .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    let _ = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::PlaybackStarted { track, .. } if track.id == "c"),
-    )
-    .await;
+    h.finish_track_at(99.0).await;
+    h.wait_loaded("c").await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.recv_until(|e| matches!(e, SessionEvent::PlaybackStarted { track, .. } if track.id == "c"))
+        .await;
 
     // Now finish C's adopted precache with a Hi-Fi stream -> adopted & upgraded!
     gate_c
         .send(Some(stream("/cache/c.opus", "OPUS 274kbps · Cached")))
         .unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(
-            e,
-            SessionEvent::PrecacheUpdated {
-                next_track_id,
-                notice: PrecacheNotice::Adopted,
-                ..
-            } if next_track_id == "c"
-        )
-    })
-    .await;
-    let _ = recv_until(&mut session.events, |e| {
+    h.wait_precache("c", PrecacheNotice::Adopted).await;
+    h.recv_until(|e| {
         matches!(e, SessionEvent::StreamUpgraded { track_id, stream, .. } if track_id == "c" && stream.url == "/cache/c.opus")
     })
     .await;
 
     // Now test adopted precache returning None (failed result): queue is [a, c, b, d], remove b so next is d.
-    session
-        .handle
-        .send(SessionCommand::RemoveFromQueue(2))
-        .await
-        .unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::QueueChanged { .. })
-    })
-    .await;
-    mpv_tx.send(MpvEvent::Position(92.0)).await.unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(
-            e,
-            SessionEvent::PrecacheUpdated {
-                next_track_id,
-                notice: PrecacheNotice::Scheduled,
-                ..
-            } if next_track_id == "d"
-        )
-    })
-    .await;
-    mpv_tx.send(MpvEvent::Position(99.0)).await.unwrap();
-    mpv_tx.send(MpvEvent::TrackEnded).await.unwrap();
-    let _ = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "d"),
-    )
-    .await;
-    mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-    let _ = recv_until(
-        &mut session.events,
-        |e| matches!(e, SessionEvent::PlaybackStarted { track, .. } if track.id == "d"),
-    )
-    .await;
+    h.send(SessionCommand::RemoveFromQueue(2)).await;
+    h.recv_until(|e| matches!(e, SessionEvent::QueueChanged { .. }))
+        .await;
+    h.send_mpv(MpvEvent::Position(92.0)).await;
+    h.wait_precache("d", PrecacheNotice::Scheduled).await;
+    h.finish_track_at(99.0).await;
+    h.wait_loaded("d").await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    h.recv_until(|e| matches!(e, SessionEvent::PlaybackStarted { track, .. } if track.id == "d"))
+        .await;
     gate_d.send(None).unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(
-            e,
-            SessionEvent::PrecacheUpdated {
-                next_track_id,
-                notice: PrecacheNotice::Failed,
-                ..
-            } if next_track_id == "d"
-        )
-    })
-    .await;
-    assert!(!session.handle.progress().paused);
+    h.wait_precache("d", PrecacheNotice::Failed).await;
+    assert!(!h.session.handle.progress().paused);
 
-    let _ = session.handle.shutdown().await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn shutdown_cancellation_and_bounded_join() {
-    let driver = Arc::new(FakeAudioDriver::default());
     let source = Arc::new(FakeStreamSource::default());
     let _hung_fast = source.gate_fast("a");
-    let (_mpv_tx, mpv_rx) = mpsc::channel(32);
+    let mut h = TestHarness::spawn_with(test_config(), source);
+    let driver = Arc::clone(&h.driver);
+    let source_ref = Arc::clone(&h.source);
 
-    let mut session = PlaybackSession::spawn(
-        test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        Arc::clone(&source) as Arc<dyn PlaybackStreamSource>,
-        mpv_rx,
-    );
-
-    session
-        .handle
-        .send(SessionCommand::PlayQueue {
-            tracks: vec![track("a", 180)],
-            start_index: 0,
-            push_history: false,
-        })
-        .await
-        .unwrap();
-    let _ = recv_until(&mut session.events, |e| {
-        matches!(e, SessionEvent::TrackTransition { .. })
-    })
-    .await;
+    h.play_queue(vec![track("a", 180)]).await;
+    h.recv_until(|e| matches!(e, SessionEvent::TrackTransition { .. }))
+        .await;
     tokio::time::sleep(Duration::from_millis(15)).await;
 
     let started = std::time::Instant::now();
-    let report = session.handle.shutdown().await;
+    let report = h.shutdown().await;
     assert!(report.tasks_joined_cleanly);
     assert!(started.elapsed() < Duration::from_millis(250));
     assert!(driver.shutdown_called.load(Ordering::SeqCst));
-    assert!(source.dropped_tasks.load(Ordering::SeqCst) >= 1);
+    assert!(source_ref.dropped_tasks.load(Ordering::SeqCst) >= 1);
 }
 
 #[tokio::test]
 async fn event_ordering_under_simultaneous_mpv_end_and_error_signals() {
     // Case A: Natural TrackEnded immediately followed by trailing PlaybackError -> advances cleanly.
     {
-        let driver = Arc::new(FakeAudioDriver::default());
-        let source = Arc::new(FakeStreamSource::default());
-        let (mpv_tx, mpv_rx) = mpsc::channel(32);
-        let mut session = PlaybackSession::spawn(
-            test_config(),
-            Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-            Arc::clone(&source) as Arc<dyn PlaybackStreamSource>,
-            mpv_rx,
-        );
-
-        session
-            .handle
-            .send(SessionCommand::PlayQueue {
-                tracks: vec![track("a", 100), track("b", 100)],
-                start_index: 0,
-                push_history: false,
-            })
-            .await
-            .unwrap();
-        let _ = recv_until(
-            &mut session.events,
-            |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "a"),
-        )
-        .await;
-        mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-        let _ = recv_until(&mut session.events, |e| {
-            matches!(e, SessionEvent::PlaybackStarted { .. })
-        })
-        .await;
-        mpv_tx.send(MpvEvent::Position(99.0)).await.unwrap();
+        let mut h = TestHarness::spawn();
+        h.start_track_playing(vec![track("a", 100), track("b", 100)], "a")
+            .await;
+        h.send_mpv(MpvEvent::Position(99.0)).await;
         tokio::time::sleep(Duration::from_millis(10)).await;
 
         // Enqueue both TrackEnded and PlaybackError back-to-back.
-        mpv_tx.send(MpvEvent::TrackEnded).await.unwrap();
-        mpv_tx
-            .send(MpvEvent::PlaybackError {
-                error: "trailing eof error".to_string(),
-                file: Some("https://stream.test/a/base".to_string()),
-            })
-            .await
-            .unwrap();
-
-        let _ = recv_until(
-            &mut session.events,
-            |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "b"),
-        )
+        h.send_mpv(MpvEvent::TrackEnded).await;
+        h.send_mpv(MpvEvent::PlaybackError {
+            error: "trailing eof error".to_string(),
+            file: Some("https://stream.test/a/base".to_string()),
+        })
         .await;
-        assert_eq!(source.recovery_calls.load(Ordering::SeqCst), 0);
-        let _ = session.handle.shutdown().await;
+
+        h.wait_loaded("b").await;
+        assert_eq!(h.source.recovery_calls.load(Ordering::SeqCst), 0);
+        h.shutdown().await;
     }
 
     // Case B: Active PlaybackError immediately followed by TrackEnded -> recovers cleanly, no QueueFinished.
     {
-        let driver = Arc::new(FakeAudioDriver::default());
-        let source = Arc::new(FakeStreamSource::default());
-        let (mpv_tx, mpv_rx) = mpsc::channel(32);
-        let mut session = PlaybackSession::spawn(
-            test_config(),
-            Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-            Arc::clone(&source) as Arc<dyn PlaybackStreamSource>,
-            mpv_rx,
-        );
-
-        session
-            .handle
-            .send(SessionCommand::PlayQueue {
-                tracks: vec![track("a", 100)],
-                start_index: 0,
-                push_history: false,
-            })
-            .await
-            .unwrap();
-        let _ = recv_until(
-            &mut session.events,
-            |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "a"),
-        )
-        .await;
-        mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-        let _ = recv_until(&mut session.events, |e| {
-            matches!(e, SessionEvent::PlaybackStarted { .. })
-        })
-        .await;
-        mpv_tx.send(MpvEvent::Position(99.0)).await.unwrap();
+        let mut h = TestHarness::spawn();
+        h.start_track_playing(vec![track("a", 100)], "a").await;
+        h.send_mpv(MpvEvent::Position(99.0)).await;
         tokio::time::sleep(Duration::from_millis(10)).await;
 
-        mpv_tx
-            .send(MpvEvent::PlaybackError {
-                error: "connection reset".to_string(),
-                file: Some("https://stream.test/a/base".to_string()),
-            })
-            .await
-            .unwrap();
-        mpv_tx.send(MpvEvent::TrackEnded).await.unwrap();
-
-        let _ = recv_until(&mut session.events, |e| {
-            matches!(e, SessionEvent::StreamLoaded { is_retry: true, .. })
+        h.send_mpv(MpvEvent::PlaybackError {
+            error: "connection reset".to_string(),
+            file: Some("https://stream.test/a/base".to_string()),
         })
         .await;
-        let rest = drain_events(&mut session.events).await;
+        h.send_mpv(MpvEvent::TrackEnded).await;
+
+        h.recv_until(|e| matches!(e, SessionEvent::StreamLoaded { is_retry: true, .. }))
+            .await;
+        let rest = h.drain_events().await;
         assert!(!rest
             .iter()
             .any(|e| matches!(e, SessionEvent::QueueFinished { .. })));
-        assert_eq!(source.recovery_calls.load(Ordering::SeqCst), 1);
-        let _ = session.handle.shutdown().await;
+        assert_eq!(h.source.recovery_calls.load(Ordering::SeqCst), 1);
+        h.shutdown().await;
     }
 
     // Case C: Premature EOF followed immediately by duplicate PlaybackError -> single recovery only.
     {
-        let driver = Arc::new(FakeAudioDriver::default());
-        let source = Arc::new(FakeStreamSource::default());
-        let (mpv_tx, mpv_rx) = mpsc::channel(32);
-        let mut session = PlaybackSession::spawn(
-            test_config(),
-            Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-            Arc::clone(&source) as Arc<dyn PlaybackStreamSource>,
-            mpv_rx,
-        );
-
-        session
-            .handle
-            .send(SessionCommand::PlayQueue {
-                tracks: vec![track("a", 180)],
-                start_index: 0,
-                push_history: false,
-            })
-            .await
-            .unwrap();
-        let _ = recv_until(
-            &mut session.events,
-            |e| matches!(e, SessionEvent::StreamLoaded { track_id, .. } if track_id == "a"),
-        )
-        .await;
-        mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-        let _ = recv_until(&mut session.events, |e| {
-            matches!(e, SessionEvent::PlaybackStarted { .. })
-        })
-        .await;
-        mpv_tx.send(MpvEvent::Position(25.0)).await.unwrap();
+        let mut h = TestHarness::spawn();
+        h.start_track_playing(vec![track("a", 180)], "a").await;
+        h.send_mpv(MpvEvent::Position(25.0)).await;
         tokio::time::sleep(Duration::from_millis(10)).await;
 
-        mpv_tx.send(MpvEvent::TrackEnded).await.unwrap();
-        mpv_tx
-            .send(MpvEvent::PlaybackError {
-                error: "duplicate network error".to_string(),
-                file: Some("https://stream.test/a/base".to_string()),
-            })
-            .await
-            .unwrap();
-
-        let _ = recv_until(&mut session.events, |e| {
-            matches!(e, SessionEvent::StreamLoaded { is_retry: true, .. })
+        h.send_mpv(MpvEvent::TrackEnded).await;
+        h.send_mpv(MpvEvent::PlaybackError {
+            error: "duplicate network error".to_string(),
+            file: Some("https://stream.test/a/base".to_string()),
         })
         .await;
-        assert_eq!(source.recovery_calls.load(Ordering::SeqCst), 1);
-        let _ = session.handle.shutdown().await;
+
+        h.recv_until(|e| matches!(e, SessionEvent::StreamLoaded { is_retry: true, .. }))
+            .await;
+        assert_eq!(h.source.recovery_calls.load(Ordering::SeqCst), 1);
+        h.shutdown().await;
     }
 
     // Case D: Stale TrackEnded inside stale_error_grace window is ignored.
     {
         let mut cfg = test_config();
         cfg.stale_error_grace = Duration::from_secs(5);
-        let driver = Arc::new(FakeAudioDriver::default());
-        let source = Arc::new(FakeStreamSource::default());
-        let (mpv_tx, mpv_rx) = mpsc::channel(32);
-        let mut session = PlaybackSession::spawn(
-            cfg,
-            Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-            Arc::clone(&source) as Arc<dyn PlaybackStreamSource>,
-            mpv_rx,
-        );
+        let mut h = TestHarness::spawn_with_config(cfg);
+        h.start_track_playing(vec![track("a", 100)], "a").await;
+        h.finish_track_at(99.0).await;
 
-        session
-            .handle
-            .send(SessionCommand::PlayQueue {
-                tracks: vec![track("a", 100)],
-                start_index: 0,
-                push_history: false,
-            })
-            .await
-            .unwrap();
-        let _ = recv_until(&mut session.events, |e| {
-            matches!(e, SessionEvent::StreamLoaded { .. })
-        })
-        .await;
-        mpv_tx.send(MpvEvent::PlaybackStarted).await.unwrap();
-        let _ = recv_until(&mut session.events, |e| {
-            matches!(e, SessionEvent::PlaybackStarted { .. })
-        })
-        .await;
-        mpv_tx.send(MpvEvent::Position(99.0)).await.unwrap();
-        mpv_tx.send(MpvEvent::TrackEnded).await.unwrap();
-
-        let rest = drain_events(&mut session.events).await;
+        let rest = h.drain_events().await;
         assert!(!rest.iter().any(|e| matches!(
             e,
             SessionEvent::TrackEnded { .. } | SessionEvent::QueueFinished { .. }
         )));
-        let _ = session.handle.shutdown().await;
+        h.shutdown().await;
     }
 }
 
 /// 10. Idle `mpv --idle=yes` reporting `pause=false` must not flip an idle session to playing.
 #[tokio::test]
 async fn idle_mpv_unpaused_event_does_not_mark_session_playing() {
-    let driver = Arc::new(FakeAudioDriver::default());
-    let source = Arc::new(FakeStreamSource::default());
-    let (mpv_tx, mpv_rx) = mpsc::channel(16);
-    let mut session = PlaybackSession::spawn(
-        test_config(),
-        Arc::clone(&driver) as Arc<dyn PlaybackAudioDriver>,
-        Arc::clone(&source) as Arc<dyn PlaybackStreamSource>,
-        mpv_rx,
-    );
+    let mut h = TestHarness::spawn();
 
     // Simulate mpv's initial `observe_property("pause")` report while idle.
-    mpv_tx.send(MpvEvent::Paused(false)).await.unwrap();
-    let drained = drain_events(&mut session.events).await;
+    h.send_mpv(MpvEvent::Paused(false)).await;
+    let drained = h.drain_events().await;
 
     assert!(
         !drained
@@ -1519,10 +1012,10 @@ async fn idle_mpv_unpaused_event_does_not_mark_session_playing() {
             .any(|e| matches!(e, SessionEvent::PausedChanged { paused: false, .. })),
         "idle session must not emit PausedChanged(false), got: {drained:?}"
     );
-    let progress = session.handle.progress();
+    let progress = h.session.handle.progress();
     assert!(progress.paused, "idle session must remain paused");
     assert_eq!(progress.position_secs, 0.0);
     assert!(progress.anchor_at.is_none());
 
-    let _ = session.handle.shutdown().await;
+    h.shutdown().await;
 }

@@ -55,9 +55,29 @@ pub fn audio_quality_badge(
             _ if average_kbps.is_some_and(|kbps| kbps <= 128) => "Standard",
             _ => "HQ",
         },
-        ProviderSource::Spotify if matches!(codec.as_str(), "FLAC" | "ALAC") => "Hi-Res",
-        ProviderSource::Spotify if average_kbps.is_some_and(|kbps| kbps <= 128) => "Standard",
-        ProviderSource::Spotify => "HQ",
+        ProviderSource::Tidal
+        | ProviderSource::Qobuz
+        | ProviderSource::Deezer
+        | ProviderSource::Spotify
+        | ProviderSource::Extension
+            if matches!(codec.as_str(), "FLAC" | "ALAC") =>
+        {
+            "Hi-Res"
+        }
+        ProviderSource::Tidal
+        | ProviderSource::Qobuz
+        | ProviderSource::Deezer
+        | ProviderSource::Spotify
+        | ProviderSource::Extension
+            if average_kbps.is_some_and(|kbps| kbps <= 128) =>
+        {
+            "Standard"
+        }
+        ProviderSource::Tidal
+        | ProviderSource::Qobuz
+        | ProviderSource::Deezer
+        | ProviderSource::Spotify
+        | ProviderSource::Extension => "HQ",
     };
     match average_kbps.filter(|kbps| *kbps > 0) {
         Some(kbps) => format!("{codec} {kbps}kbps · {quality}"),

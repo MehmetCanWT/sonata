@@ -17,12 +17,12 @@ use std::sync::{Arc, OnceLock, RwLock};
 static TRAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Returns `true` when an active system tray host/D-Bus item is registered.
-pub fn is_tray_active() -> bool {
+pub(crate) fn is_tray_active() -> bool {
     TRAY_ACTIVE.load(Ordering::Relaxed)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrayState {
+pub(crate) struct TrayState {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub paused: bool,
@@ -51,12 +51,12 @@ mod linux_tray {
     use std::sync::LazyLock;
     use std::time::Duration;
 
-    pub struct TrayHandle {
+    pub(crate) struct TrayHandle {
         inner: ksni::Handle<SonataTray>,
     }
 
     impl TrayHandle {
-        pub async fn update(&self, state: TrayState) {
+        pub(crate) async fn update(&self, state: TrayState) {
             if self
                 .inner
                 .update(move |tray| {
@@ -69,7 +69,7 @@ mod linux_tray {
             }
         }
 
-        pub async fn shutdown(&self) {
+        pub(crate) async fn shutdown(&self) {
             TRAY_ACTIVE.store(false, Ordering::Relaxed);
             let awaiter = self.inner.shutdown();
             if tokio::time::timeout(Duration::from_millis(500), awaiter)
@@ -145,7 +145,7 @@ mod linux_tray {
         }]
     });
 
-    pub struct SonataTray {
+    pub(super) struct SonataTray {
         state: TrayState,
         cmd_tx: UnboundedSender<BackendCmd>,
         win_tx: UnboundedSender<UiWindowCmd>,
@@ -246,7 +246,7 @@ mod linux_tray {
         }
     }
 
-    pub async fn spawn_tray(
+    pub(crate) async fn spawn_tray(
         cmd_tx: UnboundedSender<BackendCmd>,
         win_tx: UnboundedSender<UiWindowCmd>,
     ) -> Option<TrayHandle> {
@@ -287,7 +287,7 @@ mod tauri_tray {
     }
 
     /// Registers the UI-side Tauri tray updater invoked whenever backend [`TrayState`] changes.
-    pub fn register_tray_sink<F>(updater: F)
+    pub(crate) fn register_tray_sink<F>(updater: F)
     where
         F: Fn(&TrayState) + Send + Sync + 'static,
     {
@@ -304,7 +304,7 @@ mod tauri_tray {
     }
 
     /// Clears the registered tray sink during shutdown.
-    pub fn clear_tray_sink() {
+    pub(crate) fn clear_tray_sink() {
         TRAY_ACTIVE.store(false, Ordering::Relaxed);
         if let Ok(mut guard) = sink_lock().write() {
             *guard = None;
@@ -314,12 +314,12 @@ mod tauri_tray {
         }
     }
 
-    pub struct TrayHandle {
+    pub(crate) struct TrayHandle {
         state: tokio::sync::Mutex<TrayState>,
     }
 
     impl TrayHandle {
-        pub async fn update(&self, state: TrayState) {
+        pub(crate) async fn update(&self, state: TrayState) {
             {
                 let mut guard = self.state.lock().await;
                 *guard = state.clone();
@@ -333,12 +333,12 @@ mod tauri_tray {
             }
         }
 
-        pub async fn shutdown(&self) {
+        pub(crate) async fn shutdown(&self) {
             clear_tray_sink();
         }
     }
 
-    pub async fn spawn_tray(
+    pub(crate) async fn spawn_tray(
         _cmd_tx: UnboundedSender<BackendCmd>,
         _win_tx: UnboundedSender<UiWindowCmd>,
     ) -> Option<TrayHandle> {
@@ -349,7 +349,7 @@ mod tauri_tray {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux_tray::{spawn_tray, TrayHandle};
+pub(crate) use linux_tray::{spawn_tray, TrayHandle};
 
 #[cfg(not(target_os = "linux"))]
-pub use tauri_tray::{clear_tray_sink, register_tray_sink, spawn_tray, TrayHandle};
+pub(crate) use tauri_tray::{clear_tray_sink, register_tray_sink, spawn_tray, TrayHandle};
