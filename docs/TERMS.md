@@ -8,7 +8,7 @@ These Terms of Service ("Terms") govern your use of **Sonata** — including the
 
 ## 1. Open-Source License & Acceptance
 
-Sonata is free and open-source software distributed under the **MIT License** (see [LICENSE](LICENSE)). By downloading, building, or using Sonata, you agree to these Terms and the MIT License. If you do not agree, do not use the software.
+Sonata is free and open-source software distributed under the **MIT License** (see [LICENSE](../LICENSE)). By downloading, building, or using Sonata, you agree to these Terms and the MIT License. If you do not agree, do not use the software.
 
 ## 2. Independent Third-Party Client
 
@@ -41,7 +41,7 @@ SONATA IS PROVIDED **"AS IS"**, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED
 
 ## 8. Updates to These Terms
 
-We may update these Terms as Sonata evolves. Changes take effect when published in this repository's `TERMS.md` file. Continued use of updated releases constitutes acceptance of the revised Terms.
+We may update these Terms as Sonata evolves. Changes take effect when published in this repository's `docs/TERMS.md` file. Continued use of updated releases constitutes acceptance of the revised Terms.
 
 ## 9. Contact
 

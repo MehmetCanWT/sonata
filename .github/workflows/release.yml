@@ -206,12 +206,12 @@ jobs:
           fi
 
           CLEAN_SUMMARY="$(printf '%s' "${INPUT_SUMMARY}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-          if [[ -f CHANGELOG.md ]] && ! grep -Eq "^## \[${NEW_VER//./\\.}\]" CHANGELOG.md; then
+          if [[ -f docs/CHANGELOG.md ]] && ! grep -Eq "^## \[${NEW_VER//./\\.}\]" docs/CHANGELOG.md; then
             UNRELEASED_BODY="$(awk '
               /^## \[Unreleased\]/ { in_u=1; next }
               in_u && /^## \[/ { exit }
               in_u { print }
-            ' CHANGELOG.md | sed -e '/./,$!d')"
+            ' docs/CHANGELOG.md | sed -e '/./,$!d')"
             UNRELEASED_TRIMMED="$(printf '%s' "${UNRELEASED_BODY}" | sed -e '/./,$!d')"
 
             if [[ -n "${UNRELEASED_TRIMMED}" || -n "${CLEAN_SUMMARY}" ]]; then
@@ -251,7 +251,7 @@ jobs:
                     print "- " sum
                   }
                 }
-              ' CHANGELOG.md > CHANGELOG.md.tmp && mv CHANGELOG.md.tmp CHANGELOG.md
+              ' docs/CHANGELOG.md > docs/CHANGELOG.md.tmp && mv docs/CHANGELOG.md.tmp docs/CHANGELOG.md
             fi
           fi
 
@@ -1098,7 +1098,7 @@ jobs:
               $0 ~ "^## \\[" ver "\\]" { in_sec=1; next }
               in_sec && /^## \[/ { exit }
               in_sec { print }
-            ' CHANGELOG.md | sed -e '/./,$!d' -e ':a' -e '/^[[:space:]]*$/{$d;N;ba' -e '}' > "${raw_file}"
+            ' docs/CHANGELOG.md | sed -e '/./,$!d' -e ':a' -e '/^[[:space:]]*$/{$d;N;ba' -e '}' > "${raw_file}"
 
             if [[ -s "${raw_file}" ]]; then
               trimmed="$(awk -v out="${concise_file}" '
@@ -1383,7 +1383,7 @@ jobs:
               gh release create "automix-models-v1" "${LEGACY_FILES[@]}" \
                 --target "${RELEASE_SHA}" \
                 --title "Sonata Automix ONNX Models (v1)" \
-                --notes "Pre-quantized ONNX models for Sonata Automix (CPJKU/beat_this final0 INT8 & sigsep/open-unmix-pytorch umxhq vocals INT8). Licensed under MIT; see THIRD_PARTY_NOTICES.md." \
+                --notes "Pre-quantized ONNX models for Sonata Automix (CPJKU/beat_this final0 INT8 & sigsep/open-unmix-pytorch umxhq vocals INT8). Licensed under MIT; see docs/THIRD_PARTY_NOTICES.md." \
                 --latest=false
             fi
           fi

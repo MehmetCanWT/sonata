@@ -17,6 +17,11 @@ export type ReleaseAssetKey =
   | "windowsExe";
 
 export interface ReleaseInfo {
+  /** Latest Android release semver (from GitHub release containing .apk assets) */
+  androidVersion: string;
+  androidTag: string;
+  androidReleaseUrl: string;
+  /** Latest overall release metadata */
   version: string;
   tag: string;
   isLive: boolean;
@@ -45,10 +50,10 @@ const DOWNLOAD_PREFIX = `${REPO_BASE}/releases/download/`;
 const LATEST_RELEASE_URL = `${REPO_BASE}/releases/latest`;
 const ALL_RELEASES_URL = `${REPO_BASE}/releases`;
 const LATEST_CHECKSUMS_URL = `${REPO_BASE}/releases/latest/download/SHA256SUMS.txt`;
-const CACHE_KEY = "sonata-latest-release-v2";
+const CACHE_KEY = "sonata-latest-release-v3";
 const REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 const SEMVER_TAG_RE = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
-const FALLBACK_VERSION = SEMVER_TAG_RE.exec(packageVersion.trim())?.[1] ?? "1.1.7";
+const FALLBACK_VERSION = SEMVER_TAG_RE.exec(packageVersion.trim())?.[1] ?? "1.1.8";
 
 const ASSET_KEYS: ReleaseAssetKey[] = [
   "androidGmsApk",
@@ -90,6 +95,9 @@ function buildFallbackRelease(): ReleaseInfo {
   ) as Record<ReleaseAssetKey, string>;
 
   return {
+    androidVersion: version,
+    androidTag: tag,
+    androidReleaseUrl: LATEST_RELEASE_URL,
     version,
     tag,
     isLive: false,
@@ -123,63 +131,93 @@ function matchAsset(
   return null;
 }
 
-function resolveFromPayload(payload: GitHubReleasePayload): ReleaseInfo | null {
+function parseSemverTag(payload: GitHubReleasePayload): { version: string; tag: string; url: string } | null {
   if (typeof payload.tag_name !== "string") return null;
   const matched = SEMVER_TAG_RE.exec(payload.tag_name.trim());
   if (!matched) return null;
-
   const version = matched[1];
   const tag = `v${version}`;
-  const releaseUrl =
+  const url =
     typeof payload.html_url === "string" && payload.html_url.startsWith(`${REPO_BASE}/releases/tag/`)
       ? payload.html_url
       : `${REPO_BASE}/releases/tag/${tag}`;
+  return { version, tag, url };
+}
 
-  const rawAssets = Array.isArray(payload.assets) ? payload.assets : [];
-  const defaults = defaultAssetNames(tag);
+function resolveFromReleaseList(list: GitHubReleasePayload[]): ReleaseInfo | null {
+  const published = list.filter((r) => !r.draft && !r.prerelease);
+  const candidates = published.length > 0 ? published : list.filter((r) => !r.draft);
+  if (candidates.length === 0) return null;
 
-  const resolvers: Record<ReleaseAssetKey, { name: string; url: string } | null> = {
-    androidGmsApk:
-      matchAsset(rawAssets, /-GMS-.*\.apk$/i) ??
-      matchAsset(rawAssets, /\.apk$/i, /FOSS/i),
-    androidFossApk: matchAsset(rawAssets, /-FOSS-.*\.apk$/i),
-    linuxAppImage: matchAsset(rawAssets, /\.AppImage$/i),
-    linuxDeb: matchAsset(rawAssets, /\.deb$/i),
-    linuxRpm: matchAsset(rawAssets, /\.rpm$/i),
-    linuxTarGz: matchAsset(rawAssets, /linux.*\.tar\.gz$/i),
-    macosDmg: matchAsset(rawAssets, /\.dmg$/i),
-    macosTarGz: matchAsset(rawAssets, /macos.*\.app\.tar\.gz$/i),
-    macosTuiTarGz: matchAsset(rawAssets, /macos.*\.tar\.gz$/i, /\.app\.tar\.gz$/i),
-    windowsSetup: matchAsset(rawAssets, /windows.*setup\.exe$/i),
-    windowsMsi: matchAsset(rawAssets, /windows.*\.msi$/i),
-    windowsExe: matchAsset(rawAssets, /windows.*\.exe$/i, /setup\.exe$/i),
+  const latestMeta = parseSemverTag(candidates[0]);
+  if (!latestMeta) return null;
+
+  // Find newest release that ships Android APKs so the Android version badge always reflects Android builds
+  const androidRelease =
+    candidates.find((r) => {
+      const assets = Array.isArray(r.assets) ? r.assets : [];
+      return assets.some((a) => typeof a.name === "string" && /\.apk$/i.test(a.name));
+    }) ?? candidates[0];
+  const androidMeta = parseSemverTag(androidRelease) ?? latestMeta;
+
+  const matchers: Record<ReleaseAssetKey, (assets: GitHubAsset[]) => { name: string; url: string } | null> = {
+    androidGmsApk: (a) => matchAsset(a, /-GMS-.*\.apk$/i) ?? matchAsset(a, /\.apk$/i, /FOSS/i),
+    androidFossApk: (a) => matchAsset(a, /-FOSS-.*\.apk$/i),
+    linuxAppImage: (a) => matchAsset(a, /\.AppImage$/i),
+    linuxDeb: (a) => matchAsset(a, /\.deb$/i),
+    linuxRpm: (a) => matchAsset(a, /\.rpm$/i),
+    linuxTarGz: (a) => matchAsset(a, /linux.*\.tar\.gz$/i),
+    macosDmg: (a) => matchAsset(a, /\.dmg$/i),
+    macosTarGz: (a) => matchAsset(a, /macos.*\.app\.tar\.gz$/i),
+    macosTuiTarGz: (a) => matchAsset(a, /macos.*\.tar\.gz$/i, /\.app\.tar\.gz$/i),
+    windowsSetup: (a) => matchAsset(a, /windows.*setup\.exe$/i),
+    windowsMsi: (a) => matchAsset(a, /windows.*\.msi$/i),
+    windowsExe: (a) => matchAsset(a, /windows.*\.exe$/i, /setup\.exe$/i),
   };
 
+  const defaults = defaultAssetNames(latestMeta.tag);
   const assets = {} as Record<ReleaseAssetKey, string>;
   const assetNames = {} as Record<ReleaseAssetKey, string>;
   let resolvedCount = 0;
 
+  // Resolve each asset from newest release that contains it (handles Android-only vs full releases seamlessly)
   for (const key of ASSET_KEYS) {
-    const found = resolvers[key];
+    let found: { name: string; url: string } | null = null;
+    for (const rel of candidates) {
+      const rawAssets = Array.isArray(rel.assets) ? rel.assets : [];
+      found = matchers[key](rawAssets);
+      if (found) break;
+    }
     if (found) {
       assets[key] = found.url;
       assetNames[key] = found.name;
       resolvedCount += 1;
     } else {
-      assets[key] = releaseUrl;
+      assets[key] = latestMeta.url;
       assetNames[key] = defaults[key];
     }
   }
 
-  const checksumsAsset = matchAsset(rawAssets, /^SHA256SUMS\.txt$/i);
+  let checksumsUrl = LATEST_CHECKSUMS_URL;
+  for (const rel of candidates) {
+    const rawAssets = Array.isArray(rel.assets) ? rel.assets : [];
+    const foundSum = matchAsset(rawAssets, /^SHA256SUMS\.txt$/i);
+    if (foundSum) {
+      checksumsUrl = foundSum.url;
+      break;
+    }
+  }
 
   return {
-    version,
-    tag,
+    androidVersion: androidMeta.version,
+    androidTag: androidMeta.tag,
+    androidReleaseUrl: androidMeta.url,
+    version: latestMeta.version,
+    tag: latestMeta.tag,
     isLive: resolvedCount > 0,
-    releaseUrl,
+    releaseUrl: latestMeta.url,
     allReleasesUrl: ALL_RELEASES_URL,
-    checksumsUrl: checksumsAsset?.url ?? LATEST_CHECKSUMS_URL,
+    checksumsUrl,
     assets,
     assetNames,
   };
@@ -194,6 +232,9 @@ function loadCachedRelease(): ReleaseInfo | null {
     if (
       !parsed ||
       !parsed.isLive ||
+      typeof parsed.androidVersion !== "string" ||
+      typeof parsed.androidTag !== "string" ||
+      typeof parsed.androidReleaseUrl !== "string" ||
       typeof parsed.version !== "string" ||
       typeof parsed.tag !== "string" ||
       !parsed.assets ||
@@ -225,36 +266,34 @@ function saveCachedRelease(info: ReleaseInfo): void {
 
 async function fetchLatestRelease(signal: AbortSignal): Promise<ReleaseInfo | null> {
   const headers = { Accept: "application/vnd.github+json" };
+
+  // Fetch recent releases so both Android-specific and Desktop/TUI assets auto-resolve
+  const listRes = await fetch("https://api.github.com/repos/MehmetCanWT/sonata/releases?per_page=10", {
+    signal,
+    cache: "no-store",
+    headers,
+  });
+  if (listRes.ok) {
+    const list = (await listRes.json()) as GitHubReleasePayload[] | null;
+    if (Array.isArray(list) && list.length > 0) {
+      const resolved = resolveFromReleaseList(list);
+      if (resolved) return resolved;
+    }
+  }
+
   const latestRes = await fetch("https://api.github.com/repos/MehmetCanWT/sonata/releases/latest", {
     signal,
     cache: "no-store",
     headers,
   });
-
-  if (latestRes.ok) {
-    const payload = (await latestRes.json()) as GitHubReleasePayload | null;
-    if (payload && !payload.draft) {
-      const resolved = resolveFromPayload(payload);
-      if (resolved) return resolved;
-    }
-  }
-
-  const listRes = await fetch("https://api.github.com/repos/MehmetCanWT/sonata/releases?per_page=5", {
-    signal,
-    cache: "no-store",
-    headers,
-  });
-  if (!listRes.ok) return null;
-
-  const list = (await listRes.json()) as GitHubReleasePayload[] | null;
-  if (!Array.isArray(list)) return null;
-  const candidate = list.find((item) => !item.draft && !item.prerelease) ?? list.find((item) => !item.draft);
-  return candidate ? resolveFromPayload(candidate) : null;
+  if (!latestRes.ok) return null;
+  const payload = (await latestRes.json()) as GitHubReleasePayload | null;
+  return payload && !payload.draft ? resolveFromReleaseList([payload]) : null;
 }
 
 export function detectPlatform(): PlatformId {
   if (typeof navigator === "undefined") {
-    return "linux";
+    return "android";
   }
   const ua = navigator.userAgent.toLowerCase();
   if (ua.includes("android")) return "android";
@@ -280,7 +319,7 @@ export function useLatestRelease(): ReleaseInfo {
           setRelease(resolved);
         })
         .catch(() => {
-          // Keep cached or latest-redirect release info when offline or rate-limited.
+          // Keep cached or fallback release info when offline or rate-limited.
         });
       return controller;
     };

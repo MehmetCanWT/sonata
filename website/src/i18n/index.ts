@@ -29,11 +29,8 @@ export function getInitialLocale(): SiteLocale {
 }
 
 export type {
-  AndroidThemeId,
-  EqPresetId,
-  LocalProtocolId,
   PlatformId,
-  ProviderId,
+  ShowcaseSlideId,
   SiteLocale,
   SiteStrings,
 } from "./types";

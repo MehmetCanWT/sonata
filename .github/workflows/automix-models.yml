@@ -97,7 +97,7 @@ jobs:
             dist/automix-models/automix-models-manifest.json
             dist/automix-models/SHA256SUMS.txt
           )
-          NOTES="Pre-quantized ONNX models for Sonata Automix (CPJKU/beat_this final0 INT8 & sigsep/open-unmix-pytorch umxhq vocals INT8). Licensed under MIT; see THIRD_PARTY_NOTICES.md."
+          NOTES="Pre-quantized ONNX models for Sonata Automix (CPJKU/beat_this final0 INT8 & sigsep/open-unmix-pytorch umxhq vocals INT8). Licensed under MIT; see docs/THIRD_PARTY_NOTICES.md."
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             echo "Release ${RELEASE_TAG} exists; uploading assets with --clobber..."
             gh release upload "${RELEASE_TAG}" "${FILES[@]}" --clobber

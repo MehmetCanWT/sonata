@@ -21,7 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Smart Offline Sync Intervals & Auto-FLAC Upgrade Toggle (`android`)**:
   - Added toggleable **Auto-Upgrade Lossy Downloads to FLAC** (`autoUpgradeDownloadsToFlac`, default OFF) alongside manual **Update Downloads**.
   - Added configurable **Smart Offline Sync interval** (`1h / 3h / 6h / 12h / 24h`, default `6h`) wired into `SmartOfflineSyncScheduler` (`JobScheduler`) and cold-start sync checks.
-- **Legal & Documentation**: Added [TERMS.md](TERMS.md) and updated [PRIVACY.md](PRIVACY.md), [README.md](README.md), website copy, and `docs/` for multi-provider streaming and the opt-out active user counter.
+- **Legal & Documentation**: Added [TERMS.md](TERMS.md) and updated [PRIVACY.md](PRIVACY.md), [README.md](../README.md), website copy, and `docs/` for multi-provider streaming and the opt-out active user counter.
 
 ### Changed
 - **Website Launch Overhaul (`website`)**: Redesigned the product website with an OLED obsidian & light Bento architecture powered by `motion` + `lenis`, local **Plus Jakarta Sans** WOFF2 typography, real vector brand/platform icons (`simple-icons` + custom SVGs across Deezer, Qobuz, Tidal, YouTube Music, Jellyfin, Navidrome, WebDAV, SMB, Wear OS, Android Auto, Linux distros, macOS, Windows, Rust, Tauri, and Kotlin), studio WebP renders & `og-image.jpg`, real Android launcher icons (**Basic Editorial**, **Crimson Reliquary**, **Material 3 Expressive**), interactive **10-Band 64-Bit Studio EQ** presets & **Personal Only Mode** toggle, prominent live **Active User Counter** telemetry pill in the Hero header (with grammatically accurate singular/plural copy), sandboxed `.sflx` Extension Support highlight, and synced `en`/`tr`/`ru` catalogs.
@@ -381,7 +381,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Flatpak/Flathub Packaging, Compose UI Tests & Sources Documentation (`packaging`, `android`, `docs`)**:
   - Finalized Flathub-ready Flatpak manifest (`dev.sonata.Desktop.yml`, `flathub.json`, `generate-flatpak-cargo-sources.sh`) and pedantic AppStream metadata (`dev.sonata.Desktop.metainfo.xml`).
-  - Added Jetpack Compose UI instrumentation test suite (`SonataComposeUiTest.kt`) plus comprehensive [docs/local-and-cloud-sources.md](docs/local-and-cloud-sources.md), [docs/flathub.md](docs/flathub.md), and [docs/cross-platform.md](docs/cross-platform.md) guides linked from `README.md`.
+  - Added Jetpack Compose UI instrumentation test suite (`SonataComposeUiTest.kt`) plus comprehensive [local-and-cloud-sources.md](local-and-cloud-sources.md), [flathub.md](flathub.md), and [cross-platform.md](cross-platform.md) guides linked from `README.md`.
 
 ### Changed
 
@@ -588,7 +588,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Unified Moonlight Crescent Brand Identity**: New minimalist crescent moon emblem (`assets/sonata-logo.svg` / `assets/sonata-desktop.svg`) shared across README, Linux AppImage, desktop `.desktop` entry, and Android adaptive launcher icon.
 - **Desktop GUI Skins & Personalized Home Feed**: Selectable **Sonata Glass**, **Spotify**, and **YouTube Music** skins in `sonata-desktop`, multi-page personalized YouTube Music Home feed with continuation pagination, personal mixes, and interactive *Find your mood* pills.
 - **Animated Motion Covers**: In-RAM Apple Music `768x768` H.264 HLS animated album artwork pipeline for smooth looping playback in both `sonata-desktop` (24 fps GPU textures) and `sonata-tui` (20 fps Kitty Graphics GPU frame swapping).
-- **One-Line Installers & Arch Packaging**: Standalone POSIX installers ([`install.sh`](install.sh), [`install-desktop.sh`](install-desktop.sh)) and updated [`PKGBUILD`](PKGBUILD) / [`PKGBUILD.desktop`](PKGBUILD.desktop) targeting `1.0.0`.
+- **One-Line Installers & Arch Packaging**: Standalone POSIX installers ([`install.sh`](../install.sh), [`install-desktop.sh`](../install-desktop.sh)) and updated [`PKGBUILD`](../PKGBUILD) / [`PKGBUILD.desktop`](../PKGBUILD.desktop) targeting `1.0.0`.
 - **Waybar / Hyprlock Rich Telemetry**: Extended `now_playing.json` fields (`track_id`, `is_playing`, `is_paused`, `liked`, `progress_ratio`, `progress_percent`, `remaining_secs`, `remaining`, `text`, `alt`, `class`, `tooltip`).
 
 ### Changed

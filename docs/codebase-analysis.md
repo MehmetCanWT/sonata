@@ -114,4 +114,4 @@ CI definitions in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) are 
 
 Update this guide only when ownership, dependency direction, critical invariants, primary entry points, or verification commands change. Do not add volatile line counts, test counts, temporary audit results, or speculative roadmaps.
 
-Record user-facing product changes under `## [Unreleased]` in [`CHANGELOG.md`](../CHANGELOG.md). Record architecture decisions in [`docs/adr/`](adr/) and integration contracts in [`docs/integrations.md`](integrations.md).
+Record user-facing product changes under `## [Unreleased]` in [`docs/CHANGELOG.md`](CHANGELOG.md). Record architecture decisions in [`docs/adr/`](adr/) and integration contracts in [`docs/integrations.md`](integrations.md).

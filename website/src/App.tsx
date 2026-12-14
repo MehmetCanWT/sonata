@@ -1,15 +1,11 @@
 import { useEffect, useState } from "react";
-import { BentoShowcaseSection } from "@/components/BentoShowcaseSection";
+import { CapabilitiesSection } from "@/components/CapabilitiesSection";
 import { DownloadSection } from "@/components/DownloadSection";
-import { EngineSection } from "@/components/EngineSection";
 import { Footer } from "@/components/Footer";
 import { HeroSection } from "@/components/HeroSection";
 import { MotionShell } from "@/components/MotionShell";
 import { Navbar } from "@/components/Navbar";
-import { PlatformsSection } from "@/components/PlatformsSection";
-import { PrivacySection } from "@/components/PrivacySection";
-import { SoundLabSection } from "@/components/SoundLabSection";
-import { SourcesSection } from "@/components/SourcesSection";
+import { ShowcaseSection } from "@/components/ShowcaseSection";
 import {
   getInitialLocale,
   nextLocale,
@@ -48,7 +44,7 @@ function App() {
     root.classList.add(theme);
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute("content", theme === "dark" ? "#000000" : "#f5f5f7");
+      meta.setAttribute("content", theme === "dark" ? "#050608" : "#f6f7f9");
     }
     try {
       localStorage.setItem("sonata-site-theme", theme);
@@ -66,21 +62,16 @@ function App() {
           onCycleLocale={() => setLocale((prev) => nextLocale(prev))}
           theme={theme}
           onToggleTheme={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
-          version={release.version}
         />
 
         <main id="main">
-          <HeroSection t={t} version={release.version} userStats={userStats} />
-          <BentoShowcaseSection t={t} />
-          <SoundLabSection t={t} />
-          <PlatformsSection t={t} />
-          <SourcesSection t={t} />
-          <EngineSection t={t} />
+          <HeroSection t={t} release={release} userStats={userStats} />
+          <ShowcaseSection t={t} />
+          <CapabilitiesSection t={t} />
           <DownloadSection t={t} release={release} />
-          <PrivacySection t={t} userStats={userStats} />
         </main>
 
-        <Footer t={t} />
+        <Footer t={t} userStats={userStats} />
       </div>
     </MotionShell>
   );

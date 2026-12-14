@@ -21,7 +21,6 @@ interface NavbarProps {
   onCycleLocale: () => void;
   theme: "dark" | "light";
   onToggleTheme: () => void;
-  version: string;
 }
 
 export function Navbar({
@@ -30,7 +29,6 @@ export function Navbar({
   onCycleLocale,
   theme,
   onToggleTheme,
-  version,
 }: NavbarProps) {
   const [sheetOpen, setSheetOpen] = useState(false);
   const { scrollYProgress } = useScroll();
@@ -42,15 +40,13 @@ export function Navbar({
 
   const navItems = [
     { href: "#showcase", label: t.nav.showcase },
-    { href: "#sound", label: t.nav.sound },
-    { href: "#platforms", label: t.nav.platforms },
-    { href: "#sources", label: t.nav.sources },
+    { href: "#capabilities", label: t.nav.capabilities },
     { href: "#download", label: t.nav.download },
     { href: "#privacy", label: t.nav.privacy },
   ];
 
   return (
-    <header className="sonata-glass fixed inset-x-0 top-0 z-50 border-b border-border backdrop-blur-2xl backdrop-saturate-150">
+    <header className="sonata-glass fixed inset-x-0 top-0 z-50 backdrop-blur-2xl backdrop-saturate-150">
       <a
         href="#main"
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-4 focus:z-[60] focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground"
@@ -59,28 +55,23 @@ export function Navbar({
       </a>
 
       <div className="mx-auto flex h-15 w-full max-w-6xl items-center justify-between gap-4 px-6">
-        <div className="flex items-center gap-3">
-          <a href="#top" className="inline-flex min-h-10 items-center gap-2.5 text-foreground">
-            <img
-              src="./media/sonata-icon.webp"
-              alt=""
-              width={28}
-              height={28}
-              className="size-7 rounded-lg ring-1 ring-white/15"
-            />
-            <span className="text-[15px] font-semibold tracking-tight">{t.brandName}</span>
-          </a>
-          <span className="hidden rounded-full border border-border bg-secondary/70 px-2.5 py-0.5 font-mono text-[11px] text-muted-foreground sm:inline-flex">
-            v{version}
-          </span>
-        </div>
+        <a href="#top" className="inline-flex min-h-10 items-center gap-2.5 text-foreground">
+          <img
+            src="./media/sonata-icon.webp"
+            alt=""
+            width={28}
+            height={28}
+            className="size-7 rounded-lg ring-1 ring-white/15"
+          />
+          <span className="text-[15px] font-semibold tracking-tight">{t.brandName}</span>
+        </a>
 
-        <nav aria-label={t.nav.primaryNavLabel} className="hidden items-center gap-1 lg:flex">
+        <nav aria-label={t.nav.primaryNavLabel} className="hidden items-center gap-1 md:flex">
           {navItems.map((item) => (
             <a
               key={item.href}
               href={item.href}
-              className="inline-flex min-h-10 items-center rounded-full px-3.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground"
+              className="inline-flex min-h-9 items-center rounded-full px-3.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-secondary/70 hover:text-foreground"
             >
               {item.label}
             </a>
@@ -138,12 +129,7 @@ export function Navbar({
           </Button>
           <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
             <SheetTrigger asChild>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                aria-label={t.nav.openMenu}
-              >
+              <Button type="button" variant="outline" size="icon" aria-label={t.nav.openMenu}>
                 <Menu />
               </Button>
             </SheetTrigger>
@@ -196,7 +182,7 @@ export function Navbar({
 
       <motion.div
         aria-hidden="true"
-        className="h-px w-full origin-left bg-foreground/60"
+        className="h-px w-full origin-left bg-mint/70"
         style={{ scaleX: progressScale }}
       />
     </header>
