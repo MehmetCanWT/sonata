@@ -1176,7 +1176,7 @@ jobs:
             fi
 
             {
-              printf '![Sonata](https://raw.githubusercontent.com/%s/main/assets/sonata-banner.png)\n\n' "${GITHUB_REPOSITORY}"
+              printf '![Sonata](https://raw.githubusercontent.com/%s/main/assets/readme/hero-material3.png)\n\n' "${GITHUB_REPOSITORY}"
 
               if [[ "${NOTES_TYPE}" == "hotfix" ]]; then
                 local prev_suffix=""
