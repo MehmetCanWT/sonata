@@ -629,6 +629,7 @@ internal fun CrimsonSearchScreen(
     homeState: HomeExploreUiState,
     libraryState: LibraryUiState,
     serversState: ServersSourcesUiState,
+    activeProvider: uniffi.sonata_android.AndroidCatalogProvider = uniffi.sonata_android.AndroidCatalogProvider.YOU_TUBE_MUSIC,
     activeTrackId: String?,
     isPlaying: Boolean,
     listState: LazyListState,
@@ -659,6 +660,7 @@ internal fun CrimsonSearchScreen(
         libraryState = libraryState,
         serversState = serversState,
         appLanguage = appLanguage,
+        activeProvider = activeProvider,
     )
     val segments = searchDerived.segments
     val isExtensionSearchActive = searchDerived.isExtensionSearchActive

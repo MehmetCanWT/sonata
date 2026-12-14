@@ -28,6 +28,8 @@ import dev.sonata.android.viewmodel.HomeExploreUiState
 import dev.sonata.android.viewmodel.LibraryUiState
 import dev.sonata.android.viewmodel.SearchUiState
 import dev.sonata.android.viewmodel.ServersSourcesUiState
+import dev.sonata.android.viewmodel.displayName
+import uniffi.sonata_android.AndroidCatalogProvider
 import dev.sonata.android.viewmodel.belongsToActiveProviderOrPersonal
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeCardKind
@@ -279,10 +281,11 @@ internal fun rememberThemedSearchDerivedState(
     libraryState: LibraryUiState,
     serversState: ServersSourcesUiState,
     appLanguage: AppLanguage,
+    activeProvider: AndroidCatalogProvider = AndroidCatalogProvider.YOU_TUBE_MUSIC,
 ): ThemedSearchDerivedState {
     val strings = LocalSonataStrings.current
-    val primarySegmentLabel = remember(serversState.personalOnlyMode, appLanguage) {
-        if (serversState.personalOnlyMode) sourcesStrings(appLanguage).tabLocal else "YouTube"
+    val primarySegmentLabel = remember(serversState.personalOnlyMode, appLanguage, activeProvider) {
+        if (serversState.personalOnlyMode) sourcesStrings(appLanguage).tabLocal else activeProvider.displayName()
     }
     val segments = remember(strings, hasEnabledServers, primarySegmentLabel) {
         if (hasEnabledServers) {

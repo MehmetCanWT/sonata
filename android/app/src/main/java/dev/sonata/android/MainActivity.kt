@@ -2117,6 +2117,7 @@ private fun SearchTabHost(
     val homeState by vm.homeExploreState.collectAsStateWithLifecycle()
     val libraryState by vm.libraryState.collectAsStateWithLifecycle()
     val serversState by vm.serversState.collectAsStateWithLifecycle()
+    val activeProvider by vm.authState.collectSliceAsStateWithLifecycle { it.activeProvider }
     val activeTrackId by vm.playbackState.collectSliceAsStateWithLifecycle { it.activeTrack?.id }
     val isPlaying by vm.playbackState.collectSliceAsStateWithLifecycle { it.isPlaying }
     LaunchedEffect(vm) {
@@ -2167,6 +2168,7 @@ private fun SearchTabHost(
             homeState = homeState,
             libraryState = libraryState,
             serversState = serversState,
+            activeProvider = activeProvider,
             activeTrackId = activeTrackId,
             isPlaying = isPlaying,
             listState = listState,

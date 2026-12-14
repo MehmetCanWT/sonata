@@ -82,6 +82,8 @@ import dev.sonata.android.viewmodel.HomeExploreUiState
 import dev.sonata.android.viewmodel.LibraryUiState
 import dev.sonata.android.viewmodel.SearchUiState
 import dev.sonata.android.viewmodel.ServersSourcesUiState
+import dev.sonata.android.viewmodel.displayName
+import uniffi.sonata_android.AndroidCatalogProvider
 
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
@@ -91,6 +93,7 @@ internal fun SearchTabContent(
     homeState: HomeExploreUiState,
     libraryState: LibraryUiState,
     serversState: ServersSourcesUiState,
+    activeProvider: AndroidCatalogProvider = AndroidCatalogProvider.YOU_TUBE_MUSIC,
     activeTrackId: String?,
     isPlaying: Boolean,
     listState: LazyListState,
@@ -113,6 +116,7 @@ internal fun SearchTabContent(
                 homeState = homeState,
                 libraryState = libraryState,
                 serversState = serversState,
+                activeProvider = activeProvider,
                 activeTrackId = activeTrackId,
                 isPlaying = isPlaying,
                 listState = listState,
@@ -136,6 +140,7 @@ internal fun SearchTabContent(
                 homeState = homeState,
                 libraryState = libraryState,
                 serversState = serversState,
+                activeProvider = activeProvider,
                 activeTrackId = activeTrackId,
                 isPlaying = isPlaying,
                 listState = listState,
@@ -174,11 +179,11 @@ internal fun SearchTabContent(
     }
 
     val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-    val primarySegmentLabel = remember(serversState.personalOnlyMode, appLanguage) {
+    val primarySegmentLabel = remember(serversState.personalOnlyMode, appLanguage, activeProvider) {
         if (serversState.personalOnlyMode) {
             dev.sonata.android.ui.i18n.sourcesStrings(appLanguage).tabLocal
         } else {
-            "YouTube"
+            activeProvider.displayName()
         }
     }
     val hasEnabledServers = remember(serversState.servers, searchState.serverSearchResult) {
