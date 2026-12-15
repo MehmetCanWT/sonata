@@ -13,8 +13,8 @@ android {
     compileSdk = 35
     ndkVersion = "27.2.12479018"
 
-    val appVersionName = (project.findProperty("sonataVersion") as String?)?.trim().takeIf { !it.isNullOrEmpty() } ?: "1.1.9"
-    val appVersionCode = (project.findProperty("sonataVersionCode") as String?)?.toIntOrNull() ?: 10109
+    val appVersionName = (project.findProperty("sonataVersion") as String?)?.trim().takeIf { !it.isNullOrEmpty() } ?: "1.2.0"
+    val appVersionCode = (project.findProperty("sonataVersionCode") as String?)?.toIntOrNull() ?: 10200
     val sonataStatsUrl = (project.findProperty("sonataStatsUrl") as String?)?.trim()
         ?.takeIf { it.isNotEmpty() }
         ?: "https://sonata-stats.trwinner9.workers.dev/v1/heartbeat"

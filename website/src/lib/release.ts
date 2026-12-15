@@ -53,7 +53,7 @@ const LATEST_CHECKSUMS_URL = `${REPO_BASE}/releases/latest/download/SHA256SUMS.t
 const CACHE_KEY = "sonata-latest-release-v3";
 const REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 const SEMVER_TAG_RE = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
-const FALLBACK_VERSION = SEMVER_TAG_RE.exec(packageVersion.trim())?.[1] ?? "1.1.9";
+const FALLBACK_VERSION = SEMVER_TAG_RE.exec(packageVersion.trim())?.[1] ?? "1.2.0";
 
 const ASSET_KEYS: ReleaseAssetKey[] = [
   "androidGmsApk",

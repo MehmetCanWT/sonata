@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-15
+
+### Changed
+- **Deepened Cross-Platform Core, Runtime, Desktop & Android Architecture (`sonata-core`, `sonata-runtime`, `sonata-desktop`, `sonata-android`, `android`)**:
+  - Unified multi-provider `CatalogSession` in `sonata-core` behind `CatalogProviderAdapter`.
+  - Collapsed Desktop backend/IPC 4-way mirror into `Arc`-backed `PublishedState` and direct `BackendCmd` serde serialization.
+  - Deepened `sonata-runtime` playback helpers into `ListenTelemetryController`, `AudioDspController`, and `TrackMediaLoader`.
+  - Split Android `SonataEngineGateway` into 6 narrow domain seams, retired the 1,340-LOC `FakeSonataEngineGateway`, added Rust FFI tests, consolidated `PlaybackOrchestrator`, `SessionCoordinator`, `AudioPipelineCoordinator`, declarative `SonataPreferences` schema, and typed `ExtensionSessionCoordinator` (removing all 17 `extensions*Json` endpoints), and broke `SonataViewModel` circular `by lazy` initialization via compile-time `LazyControllerPorts`.
+
+### Fixed
+- **Playback, Motion Covers & Lyrics (`sonata-core`, `sonata-runtime`, `sonata-desktop`, `sonata-tui`, `android`)**:
+  - Fixed Deezer proxy streaming timeout & mid-stream resume and expanded `mpv` seek demuxer cache (`64M`/`32M`, `hr-seek`).
+  - Encoded motion covers as all-intra Baseline H.264 (`sonata-loop-v2`), added Desktop freeze watchdog, and eliminated Kitty TUI upload flicker.
+  - Fixed Android lyrics manual scroll snap-back, kept scroll anchor stable on normal lines during `(...)` vocals, and set `lrc.red` as default `#1` lyrics provider across all platforms.
+
 ## [1.1.9] - 2026-12-15
 
 ### Changed & Fixed
