@@ -46,6 +46,7 @@ pub trait CatalogProviderAdapter: Send + Sync {
     fn fetch_radio_mixes(&self) -> BoxFuture<'_, Result<Vec<HomeShelf>>>;
     fn fetch_listening_history(&self) -> BoxFuture<'_, Result<Vec<Track>>>;
     fn search_songs<'a>(&'a self, query: &'a str) -> BoxFuture<'a, Result<Vec<Track>>>;
+    fn search_catalog<'a>(&'a self, query: &'a str) -> BoxFuture<'a, Result<HomeShelf>>;
     fn fetch_collection_tracks<'a>(
         &'a self,
         browse_id: &'a str,
@@ -218,6 +219,9 @@ impl CatalogProviderAdapter for YtMusicClient {
 
     fn search_songs<'a>(&'a self, query: &'a str) -> BoxFuture<'a, Result<Vec<Track>>> {
         Box::pin(async move { YtMusicClient::search_songs(self, query).await })
+    }
+    fn search_catalog<'a>(&'a self, query: &'a str) -> BoxFuture<'a, Result<HomeShelf>> {
+        Box::pin(async move { YtMusicClient::search_catalog(self, query).await })
     }
 
     fn fetch_collection_tracks<'a>(
@@ -526,6 +530,9 @@ macro_rules! impl_native_hifi_adapter {
 
             fn search_songs<'a>(&'a self, query: &'a str) -> BoxFuture<'a, Result<Vec<Track>>> {
                 Box::pin(async move { <$client>::search_songs(self, query).await })
+            }
+            fn search_catalog<'a>(&'a self, query: &'a str) -> BoxFuture<'a, Result<HomeShelf>> {
+                Box::pin(async move { <$client>::search_catalog(self, query).await })
             }
 
             fn fetch_collection_tracks<'a>(

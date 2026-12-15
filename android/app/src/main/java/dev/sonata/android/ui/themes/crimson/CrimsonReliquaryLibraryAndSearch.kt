@@ -90,6 +90,9 @@ import dev.sonata.android.ui.rememberLayoutBoundsHolder
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.themes.ThemedCreatePersonalPlaylistDialog
 import dev.sonata.android.ui.themes.rememberThemedLibraryDerivedState
+import dev.sonata.android.searchCatalogItems
+import dev.sonata.android.searchCatalogTrailingShelves
+import dev.sonata.android.ui.themes.SearchSection
 import dev.sonata.android.ui.themes.rememberThemedSearchDerivedState
 import dev.sonata.android.viewmodel.AuthUiState
 import dev.sonata.android.viewmodel.HomeExploreUiState
@@ -642,6 +645,7 @@ internal fun CrimsonSearchScreen(
     onTrackOptions: (AndroidTrack, Rect?) -> Unit,
     onTrackLongClick: (AndroidTrack, Rect?) -> Unit,
     onOpenPlaylist: (AndroidPlaylist) -> Unit,
+    onOpenCard: (AndroidHomeCard) -> Unit,
     onOpenAlbumOrPlaylist: (String, String, String?, String?, String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -651,7 +655,7 @@ internal fun CrimsonSearchScreen(
     val hasEnabledServers = remember(serversState.servers, searchState.serverSearchResult) {
         serversState.servers.any { it.enabled } || searchState.serverSearchResult != null
     }
-    var selectedSegment by remember(hasEnabledServers, serversState.personalOnlyMode) { mutableIntStateOf(0) }
+    var selectedSegment by remember(hasEnabledServers, serversState.personalOnlyMode, activeProvider, searchState.selectedExtensionProviderId) { mutableIntStateOf(0) }
     val searchDerived = rememberThemedSearchDerivedState(
         selectedSegment = selectedSegment,
         hasEnabledServers = hasEnabledServers,
@@ -778,60 +782,16 @@ internal fun CrimsonSearchScreen(
         } else {
             if (!isExtensionSearchActive) {
                 item(key = "crimson_search_segs", contentType = "segments") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        segments.forEachIndexed { idx, label ->
-                            val selected = idx == selectedSegment
-                            val segBg by animateColorAsState(
-                                targetValue = if (selected) tokens.petalLavender else tokens.eclipseCard,
-                                animationSpec = tween(180),
-                                label = "crimsonSearchSegBg",
-                            )
-                            val segText by animateColorAsState(
-                                targetValue = if (selected) Color.White else tokens.onSurfaceSecondary,
-                                animationSpec = tween(180),
-                                label = "crimsonSearchSegText",
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 38.dp)
-                                    .clip(CircleShape)
-                                    .background(segBg)
-                                    .border(
-                                        0.75.dp,
-                                        if (selected) tokens.petalLavender else tokens.cardStroke,
-                                        CircleShape,
-                                    )
-                                    .clickable {
-                                        if (!selected) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            selectedSegment = idx
-                                        }
-                                    }
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    ),
-                                    color = segText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
+                    dev.sonata.android.ui.PillSegmentedControl(
+                        options = segments,
+                        selectedIndex = selectedSegment,
+                        onSelect = { selectedSegment = it },
+                        modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
+                    )
                 }
             }
 
-            if ((searchState.loading && activeKey == "YOUTUBE") || (searchState.serverSearchLoading && activeKey == "SERVERS")) {
+            if ((searchState.loading && activeKey != SearchSection.SERVERS && activeKey != SearchSection.LIBRARY) || (searchState.serverSearchLoading && activeKey == SearchSection.SERVERS)) {
                 item(key = "crimson_search_loading") {
                     Box(
                         modifier = Modifier
@@ -844,8 +804,10 @@ internal fun CrimsonSearchScreen(
                 }
             }
 
+            searchCatalogItems(searchDerived, onOpenCard)
             when (activeKey) {
-                "YOUTUBE" -> {
+                SearchSection.ARTISTS, SearchSection.ALBUMS -> Unit
+                SearchSection.CATALOG, SearchSection.SONGS -> {
                     if (isExtensionSearchActive && !searchState.loading && searchState.tracks.isEmpty()) {
                         item(key = "crimson_ext_empty") {
                             Text(
@@ -873,8 +835,11 @@ internal fun CrimsonSearchScreen(
                             showDivider = idx < searchState.tracks.lastIndex,
                         )
                     }
+                    if (activeKey == SearchSection.CATALOG) {
+                        searchCatalogTrailingShelves(searchDerived, onOpenCard)
+                    }
                 }
-                "SERVERS" -> {
+                SearchSection.SERVERS -> {
                     val srv = searchState.serverSearchResult
                     val tracks = srv?.tracks.orEmpty()
                     itemsIndexed(tracks, key = { idx, tr -> "csrv_${idx}_${tr.id}" }) { idx, tr ->
@@ -901,7 +866,7 @@ internal fun CrimsonSearchScreen(
                         )
                     }
                 }
-                "LIBRARY" -> {
+                SearchSection.LIBRARY -> {
                     itemsIndexed(filteredLibTracks, key = { idx, tr -> "clib_${idx}_${tr.id}" }) { idx, tr ->
                         CrimsonTrackRow(
                             track = tr,
@@ -914,7 +879,7 @@ internal fun CrimsonSearchScreen(
                         )
                     }
                 }
-                else -> {
+                SearchSection.PLAYLISTS -> {
                     itemsIndexed(filteredPlaylists, key = { idx, pl -> "cpl_${idx}_${pl.id}" }) { _, pl ->
                         CrimsonLibRow(
                             icon = SonataIcons.TabLibrary,

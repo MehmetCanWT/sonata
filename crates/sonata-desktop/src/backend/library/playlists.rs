@@ -3,7 +3,9 @@
 //! 1. **YTM Playlists**: `create_ytm_playlist`, `edit_playlist`, `add_track_to_playlist`, `remove_track_from_playlist`, and `toggle_save_playlist`.
 //! 2. **Personal Playlists**: offloads local M3U8/JSON playlist storage (`PersonalPlaylistStore`) onto blocking tasks.
 
-use super::is_liked_songs_playlist_id;
+use super::{
+    desktop_playlist_cache_key, desktop_track_matches_provider, is_liked_songs_playlist_id,
+};
 use crate::backend::events::ytm_playlist_ids_match;
 use crate::backend::types::{InternalEvent, NavTarget};
 use crate::backend::BackendEngine;
@@ -11,7 +13,7 @@ use base64::Engine as _;
 use sonata_core::playlists::{
     is_personal_track_id, PersonalPlaylistStore, PERSONAL_PLAYLIST_ID_PREFIX,
 };
-use sonata_core::providers::{Playlist, ProviderSource, Track};
+use sonata_core::providers::{Playlist, Track};
 use std::path::PathBuf;
 
 impl BackendEngine {
@@ -38,13 +40,16 @@ impl BackendEngine {
             .iter()
             .find(|p| crate::settings::normalize_collection_id(&p.id) == norm_target)
             .cloned();
+        let source = sonata_core::providers::catalog::provider_from_catalog_id(&id)
+            .unwrap_or_else(|| self.catalog.active_provider())
+            .provider_source();
         let next_playlists = if save {
             if previous_entry.is_none() {
                 self.published.playlists.mutate(|pl| {
                     pl.ytm_playlists.push(Playlist {
                         id: id.clone(),
                         name: title.clone(),
-                        source: ProviderSource::YouTubeMusic,
+                        source,
                         track_count: None,
                         thumbnail_url,
                         is_owned: false,
@@ -340,11 +345,16 @@ impl BackendEngine {
             }
             if let Some(db) = cache_db {
                 let norm_id = crate::settings::normalize_collection_id(&playlist_id);
-                let cache_key = format!("YTM:{playlist_id}");
+                let cache_key = desktop_playlist_cache_key(&playlist_id);
+                let is_ytm =
+                    sonata_core::providers::catalog::provider_from_catalog_id(&playlist_id)
+                        .is_none();
                 let cache_key_vl = format!("YTM:VL{norm_id}");
                 let _ = tokio::task::spawn_blocking(move || {
                     db.invalidate_playlist(Some(&cache_key));
-                    db.invalidate_playlist(Some(&cache_key_vl));
+                    if is_ytm {
+                        db.invalidate_playlist(Some(&cache_key_vl));
+                    }
                 })
                 .await;
             }
@@ -395,13 +405,12 @@ impl BackendEngine {
                 sonata_runtime::i18n::fmt_adding_to_playlist(lang, &track.title, &playlist_name);
         });
         tokio::spawn(async move {
-            let vid = if !track.is_jiosaavn()
-                && !track.is_self_hosted()
-                && !track.is_local()
-                && !track.is_extension()
-            {
+            let target_provider =
+                sonata_core::providers::catalog::provider_from_catalog_id(&playlist_id)
+                    .unwrap_or(sonata_core::providers::CatalogProvider::YouTubeMusic);
+            let vid = if desktop_track_matches_provider(&track, target_provider) {
                 Some(track.id.clone())
-            } else {
+            } else if target_provider == sonata_core::providers::CatalogProvider::YouTubeMusic {
                 let q = format!("{} {}", track.artist, track.title);
                 catalog
                     .search_songs(&q)
@@ -409,12 +418,21 @@ impl BackendEngine {
                     .ok()
                     .and_then(|v| v.into_iter().next())
                     .map(|t| t.id)
+            } else {
+                None
             };
             let Some(vid) = vid else {
                 let s = sonata_runtime::i18n::strings(lang);
-                let _ = int_tx.send(InternalEvent::StatusMessage(
-                    s.could_not_match_ytm.to_string(),
-                ));
+                let msg =
+                    if target_provider == sonata_core::providers::CatalogProvider::YouTubeMusic {
+                        s.could_not_match_ytm.to_string()
+                    } else {
+                        format!(
+                            "Could not match track on {}",
+                            target_provider.display_name()
+                        )
+                    };
+                let _ = int_tx.send(InternalEvent::StatusMessage(msg));
                 return;
             };
             match catalog
@@ -423,7 +441,7 @@ impl BackendEngine {
             {
                 Ok(()) => {
                     if let Some(db) = cache_db.clone() {
-                        let cache_key = format!("YTM:{playlist_id}");
+                        let cache_key = desktop_playlist_cache_key(&playlist_id);
                         let _ = tokio::task::spawn_blocking(move || {
                             db.invalidate_playlist(Some(&cache_key));
                         })
@@ -503,7 +521,7 @@ impl BackendEngine {
             {
                 Ok(()) => {
                     if let Some(db) = cache_db.clone() {
-                        let cache_key = format!("YTM:{pl_id}");
+                        let cache_key = desktop_playlist_cache_key(&pl_id);
                         let _ = tokio::task::spawn_blocking(move || {
                             db.invalidate_playlist(Some(&cache_key));
                         })
@@ -937,6 +955,17 @@ impl BackendEngine {
                 .mutate(|st| st.status_line = s.personal_only_short.to_string());
             return;
         }
+        if sonata_core::providers::is_tidal_id(playlist_id)
+            || sonata_core::providers::is_qobuz_id(playlist_id)
+            || sonata_core::providers::is_deezer_id(playlist_id)
+        {
+            let provider_name = self.catalog.active_provider().display_name();
+            self.published.status.mutate(|st| {
+                st.status_line =
+                    format!("Reordering tracks is not supported on {provider_name} playlists")
+            });
+            return;
+        }
         if !self
             .catalog
             .is_provider_enabled(sonata_core::providers::CatalogProvider::YouTubeMusic)
@@ -1023,11 +1052,16 @@ impl BackendEngine {
                 Ok(()) => {
                     if let Some(db) = cache_db {
                         let norm_id = crate::settings::normalize_collection_id(&pl_id);
-                        let cache_key = format!("YTM:{pl_id}");
+                        let cache_key = desktop_playlist_cache_key(&pl_id);
+                        let is_ytm =
+                            sonata_core::providers::catalog::provider_from_catalog_id(&pl_id)
+                                .is_none();
                         let cache_key_vl = format!("YTM:VL{norm_id}");
                         let _ = tokio::task::spawn_blocking(move || {
                             db.invalidate_playlist(Some(&cache_key));
-                            db.invalidate_playlist(Some(&cache_key_vl));
+                            if is_ytm {
+                                db.invalidate_playlist(Some(&cache_key_vl));
+                            }
                         })
                         .await;
                     }

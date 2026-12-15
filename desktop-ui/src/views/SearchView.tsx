@@ -128,6 +128,31 @@ export function SearchView() {
   const topTrack = searchRich.top_track || songs[0];
   const topCard = searchRich.top_result;
 
+  const openTopCard = (card: NonNullable<typeof topCard>) => {
+    const kind =
+      card.kind ?? (card.is_artist ? "Artist" : card.is_album ? "Album" : "Playlist");
+    if (kind === "Artist") {
+      void dispatch({ type: "OpenArtist", id: card.id });
+    } else if (kind === "Album") {
+      void dispatch({
+        type: "OpenAlbum",
+        album_id: card.id,
+        title: card.title,
+        artist: card.subtitle,
+        thumbnail_url: card.thumbnail_url,
+      });
+    } else {
+      void dispatch({
+        type: "OpenCollection",
+        id: card.id,
+        title: card.title,
+        subtitle: card.subtitle,
+        thumbnail_url: card.thumbnail_url,
+        editable: false,
+      });
+    }
+  };
+
   return (
     <div className="sonata-scroll h-full overflow-y-auto px-6 @md:px-10 pt-6 pb-12 flex flex-col gap-6">
       <form
@@ -272,23 +297,47 @@ export function SearchView() {
         (songs.length > 0 ||
           topCard ||
           searchRich.albums.length > 0 ||
-          searchRich.artists.length > 0) && (
+          searchRich.artists.length > 0 ||
+          searchRich.playlists.length > 0) && (
           <div className="space-y-6">
             {(topCard || topTrack) && (
               <div className="grid grid-cols-1 @xl:grid-cols-[minmax(260px,40%)_minmax(0,60%)] overflow-hidden rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--border-hairline)]">
                 <div className="flex flex-col items-center justify-center p-6 text-center @xl:border-r @xl:border-[var(--border-hairline)]">
-                  <ArtworkImage
-                    src={topCard?.thumbnail_url || topTrack?.thumbnail_url}
-                    alt={topCard?.title || topTrack?.title || t.topResult}
-                    className="size-32 shrink-0"
-                    rounded={topCard?.is_artist ? "rounded-full" : "rounded-2xl"}
-                  />
-                  <div className="mt-4 max-w-full truncate text-xl font-extrabold tracking-tight text-[var(--md-on-surface)]">
-                    {topCard?.title || topTrack?.title}
-                  </div>
-                  <div className="mt-1 max-w-full truncate text-xs text-[var(--md-on-surface-variant)]">
-                    {topCard?.subtitle || topTrack?.artist}
-                  </div>
+                  {topCard ? (
+                    <button
+                      type="button"
+                      onClick={() => openTopCard(topCard)}
+                      className="flex max-w-full flex-col items-center rounded-xl p-1 transition-opacity hover:opacity-85"
+                    >
+                      <ArtworkImage
+                        src={topCard.thumbnail_url || topTrack?.thumbnail_url}
+                        alt={topCard.title || topTrack?.title || t.topResult}
+                        className="size-32 shrink-0"
+                        rounded={topCard.is_artist ? "rounded-full" : "rounded-2xl"}
+                      />
+                      <div className="mt-4 max-w-full truncate text-xl font-extrabold tracking-tight text-[var(--md-on-surface)]">
+                        {topCard.title || topTrack?.title}
+                      </div>
+                      <div className="mt-1 max-w-full truncate text-xs text-[var(--md-on-surface-variant)]">
+                        {topCard.subtitle || topTrack?.artist}
+                      </div>
+                    </button>
+                  ) : (
+                    <>
+                      <ArtworkImage
+                        src={topTrack?.thumbnail_url}
+                        alt={topTrack?.title || t.topResult}
+                        className="size-32 shrink-0"
+                        rounded="rounded-2xl"
+                      />
+                      <div className="mt-4 max-w-full truncate text-xl font-extrabold tracking-tight text-[var(--md-on-surface)]">
+                        {topTrack?.title}
+                      </div>
+                      <div className="mt-1 max-w-full truncate text-xs text-[var(--md-on-surface-variant)]">
+                        {topTrack?.artist}
+                      </div>
+                    </>
+                  )}
                   {topTrack && (
                     <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
                       <Button

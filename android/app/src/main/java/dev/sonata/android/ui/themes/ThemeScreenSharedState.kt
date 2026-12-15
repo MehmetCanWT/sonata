@@ -263,10 +263,37 @@ internal fun ThemedCreatePersonalPlaylistDialog(
     }
 }
 
+internal enum class SearchSection(val kind: AndroidHomeCardKind? = null) {
+    CATALOG, SONGS, ARTISTS(AndroidHomeCardKind.ARTIST), ALBUMS(AndroidHomeCardKind.ALBUM),
+    PLAYLISTS(AndroidHomeCardKind.PLAYLIST), LIBRARY, SERVERS,
+}
+
+internal fun searchSections(personalOnly: Boolean, servers: Boolean): List<SearchSection> = buildList {
+    add(SearchSection.CATALOG)
+    if (!personalOnly) {
+        add(SearchSection.SONGS)
+        add(SearchSection.ARTISTS)
+        add(SearchSection.ALBUMS)
+    }
+    add(SearchSection.PLAYLISTS)
+    add(SearchSection.LIBRARY)
+    if (servers) add(SearchSection.SERVERS)
+}
+
+internal fun searchCardsForSection(
+    section: SearchSection,
+    cards: List<AndroidHomeCard>,
+): List<AndroidHomeCard> = when (section) {
+    SearchSection.CATALOG -> cards.distinctBy { it.kind to it.id }
+    else -> cards.filter { it.kind == section.kind }.distinctBy { it.id }
+}
+
 internal data class ThemedSearchDerivedState(
     val segments: List<String>,
     val isExtensionSearchActive: Boolean,
-    val activeKey: String,
+    val activeKey: SearchSection,
+    val visibleCards: List<AndroidHomeCard>,
+    val showEmpty: Boolean,
     val recentTracks: List<AndroidTrack>,
     val filteredLibTracks: List<AndroidTrack>,
     val filteredPlaylists: List<AndroidPlaylist>,
@@ -287,29 +314,27 @@ internal fun rememberThemedSearchDerivedState(
     val primarySegmentLabel = remember(serversState.personalOnlyMode, appLanguage, activeProvider) {
         if (serversState.personalOnlyMode) sourcesStrings(appLanguage).tabLocal else activeProvider.displayName()
     }
-    val segments = remember(strings, hasEnabledServers, primarySegmentLabel) {
-        if (hasEnabledServers) {
-            listOf(primarySegmentLabel, strings.servers.serversTab, strings.libraryHeading, strings.playlists)
-        } else {
-            listOf(primarySegmentLabel, strings.libraryHeading, strings.playlists)
+    val sections = remember(serversState.personalOnlyMode, hasEnabledServers) {
+        searchSections(serversState.personalOnlyMode, hasEnabledServers)
+    }
+    val segments = remember(strings, sections, primarySegmentLabel) {
+        sections.map {
+            when (it) {
+                SearchSection.CATALOG -> primarySegmentLabel
+                SearchSection.SONGS -> strings.songs
+                SearchSection.ARTISTS -> strings.artists
+                SearchSection.ALBUMS -> strings.albums
+                SearchSection.PLAYLISTS -> strings.playlists
+                SearchSection.LIBRARY -> strings.libraryHeading
+                SearchSection.SERVERS -> strings.servers.serversTab
+            }
         }
     }
     val isExtensionSearchActive = !searchState.selectedExtensionProviderId.isNullOrBlank()
-    val activeKey = if (isExtensionSearchActive) {
-        "YOUTUBE"
-    } else if (hasEnabledServers) {
-        when (selectedSegment) {
-            0 -> "YOUTUBE"
-            1 -> "SERVERS"
-            2 -> "LIBRARY"
-            else -> "PLAYLISTS"
-        }
-    } else {
-        when (selectedSegment) {
-            0 -> "YOUTUBE"
-            1 -> "LIBRARY"
-            else -> "PLAYLISTS"
-        }
+    val activeKey = if (isExtensionSearchActive) SearchSection.CATALOG else sections.getOrElse(selectedSegment) { SearchSection.CATALOG }
+    val visibleCards = remember(searchState.catalogCards, activeKey, isExtensionSearchActive, serversState.personalOnlyMode) {
+        if (isExtensionSearchActive || serversState.personalOnlyMode) emptyList()
+        else searchCardsForSection(activeKey, searchState.catalogCards)
     }
 
     val recentTracks = remember(libraryState.lastPlayedTracks, homeState.tracks, serversState.personalOnlyMode) {
@@ -330,15 +355,25 @@ internal fun rememberThemedSearchDerivedState(
                 it.album.contains(searchState.query, ignoreCase = true)
         }
     }
-    val filteredPlaylists = remember(libraryState.playlists, searchState.query) {
-        if (searchState.query.isBlank()) libraryState.playlists
-        else libraryState.playlists.filter { it.name.contains(searchState.query, ignoreCase = true) }
+    val filteredPlaylists = remember(libraryState.playlists, searchState.query, visibleCards) {
+        val shown = visibleCards.mapTo(hashSetOf()) { it.id }
+        libraryState.playlists.filter { it.id !in shown && it.name.contains(searchState.query.trim(), ignoreCase = true) }
     }
+    val showEmpty = !isExtensionSearchActive && !searchState.loading && searchState.query.trim().length >= 2 &&
+        when (activeKey) {
+            SearchSection.CATALOG, SearchSection.SONGS -> visibleCards.isEmpty() && searchState.tracks.isEmpty()
+            SearchSection.ARTISTS, SearchSection.ALBUMS -> visibleCards.isEmpty()
+            SearchSection.PLAYLISTS -> visibleCards.isEmpty() && filteredPlaylists.isEmpty()
+            SearchSection.LIBRARY -> filteredLibTracks.isEmpty()
+            SearchSection.SERVERS -> false
+        }
 
     return ThemedSearchDerivedState(
         segments = segments,
         isExtensionSearchActive = isExtensionSearchActive,
         activeKey = activeKey,
+        visibleCards = visibleCards,
+        showEmpty = showEmpty,
         recentTracks = recentTracks,
         filteredLibTracks = filteredLibTracks,
         filteredPlaylists = filteredPlaylists,

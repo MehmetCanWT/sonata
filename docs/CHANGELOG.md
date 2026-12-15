@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-16
+
+### Fixed & Changed
+- **Multi-Provider Catalog Search, Playlist Isolation & Native Sharing (`sonata-core`, `sonata-desktop`, `desktop-ui`, `sonata-tui`, `android`)**:
+  - Added full catalog search (`songs`, `artists`, `albums`, `playlists`) across Deezer, Tidal, Qobuz, and YouTube Music ranked by listens/popularity and artist followers, with side-by-side circular artist portraits and cover grids in Android Search and rich search tabs + clickable Top Result in Desktop UI.
+  - Enforced strict provider track-ID isolation in `CatalogSession` and native Deezer/Tidal/Qobuz playlist mutations (rejecting foreign track IDs instead of YTM matching or silent no-ops), isolated JioSaavn search strictly to YouTube Music on Desktop, updated Desktop/TUI playlist cache invalidation keys across all providers, and generated native Deezer/Tidal/Qobuz share URLs on Android.
+- **Android UI, Now Playing & Liquid Glass (`android`)**:
+  - Wired Now Playing artist name taps to open Artist pages across Basic, Crimson Reliquary, and Material 3 themes.
+  - Fixed Liquid Glass backdrop coordinate handoff across theme switches, downsampled AGSL lens corner-radius scaling, translucent floating control tints, and foreground backdrop binding for Artist, Now Playing, and Held Context Menus.
+  - Removed rounded-corner outer clipping on gallery cards (`M3GalleryCard`, `CrimsonGalleryCard`, `ServersScreen`) so bottom-left titles and subtitles no longer clip.
+
 ## [1.2.0] - 2026-12-15
 
 ### Changed

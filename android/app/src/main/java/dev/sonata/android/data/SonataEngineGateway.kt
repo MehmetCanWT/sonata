@@ -136,6 +136,7 @@ interface CatalogAuthGateway {
     suspend fun fetchMoodCategory(browseId: String, params: String): List<AndroidHomeShelf>
     suspend fun fetchHomeMoodChips(): List<AndroidMoodChip>
     suspend fun fetchHomeMoodFeed(params: String?): List<AndroidHomeShelf>
+    suspend fun searchCatalog(query: String): AndroidHomeShelf
     suspend fun searchSongs(query: String): List<AndroidTrack>
     suspend fun fetchCollectionTracks(browseId: String): List<AndroidTrack>
     suspend fun fetchArtistPage(browseId: String): AndroidArtistPage
@@ -542,6 +543,7 @@ class NativeSonataEngineGateway(
     override suspend fun fetchHomeMoodFeed(params: String?): List<AndroidHomeShelf> =
         engine.fetchHomeMoodFeed(params)
 
+    override suspend fun searchCatalog(query: String): AndroidHomeShelf = engine.searchCatalog(query)
     override suspend fun searchSongs(query: String): List<AndroidTrack> = engine.searchSongs(query)
 
     override suspend fun fetchCollectionTracks(browseId: String): List<AndroidTrack> =

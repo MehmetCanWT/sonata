@@ -59,6 +59,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -696,7 +697,6 @@ internal fun M3GalleryCard(
     Column(
         modifier = modifier
             .onGloballyPositioned { bounds.coordinates = it }
-            .clip(RoundedCornerShape(16.dp))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick?.let { cb ->
@@ -706,6 +706,7 @@ internal fun M3GalleryCard(
                     }
                 },
             ),
+        horizontalAlignment = if (isCircle) Alignment.CenterHorizontally else Alignment.Start,
     ) {
         Box(
             modifier = Modifier
@@ -739,6 +740,8 @@ internal fun M3GalleryCard(
             color = scheme.onBackground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            textAlign = if (isCircle) TextAlign.Center else TextAlign.Start,
+            modifier = Modifier.fillMaxWidth(),
         )
         if (subtitle.isNotBlank()) {
             Text(
@@ -747,6 +750,8 @@ internal fun M3GalleryCard(
                 color = scheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                textAlign = if (isCircle) TextAlign.Center else TextAlign.Start,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }

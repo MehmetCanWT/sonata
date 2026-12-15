@@ -670,11 +670,17 @@ pub(crate) fn parse_deezer_artist_cards(val: &Value) -> Vec<HomeCard> {
             if name.is_empty() {
                 return None;
             }
+            let subtitle = a
+                .get("nb_fan")
+                .and_then(Value::as_u64)
+                .filter(|&n| n > 0)
+                .map(super::browse::format_fan_count)
+                .unwrap_or_else(|| "Artist".to_string());
             Some(HomeCard {
                 kind: HomeCardKind::Artist,
                 id: format_deezer_artist_id(&id),
                 title: name,
-                subtitle: "Artist".to_string(),
+                subtitle,
                 thumbnail_url: extract_deezer_public_image(a),
                 track: None,
             })

@@ -88,6 +88,9 @@ import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberLayoutBoundsHolder
 import dev.sonata.android.ui.themes.ThemedCreatePersonalPlaylistDialog
 import dev.sonata.android.ui.themes.rememberThemedLibraryDerivedState
+import dev.sonata.android.searchCatalogItems
+import dev.sonata.android.searchCatalogTrailingShelves
+import dev.sonata.android.ui.themes.SearchSection
 import dev.sonata.android.ui.themes.rememberThemedSearchDerivedState
 import dev.sonata.android.viewmodel.AuthUiState
 import dev.sonata.android.viewmodel.HomeExploreUiState
@@ -522,6 +525,7 @@ internal fun Material3SearchScreen(
     onTrackOptions: (AndroidTrack, Rect?) -> Unit,
     onTrackLongClick: (AndroidTrack, Rect?) -> Unit,
     onOpenPlaylist: (AndroidPlaylist) -> Unit,
+    onOpenCard: (AndroidHomeCard) -> Unit,
     onOpenAlbumOrPlaylist: (String, String, String?, String?, String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -531,7 +535,7 @@ internal fun Material3SearchScreen(
     val hasEnabledServers = remember(serversState.servers, searchState.serverSearchResult) {
         serversState.servers.any { it.enabled } || searchState.serverSearchResult != null
     }
-    var selectedSegment by remember(hasEnabledServers, serversState.personalOnlyMode) { mutableIntStateOf(0) }
+    var selectedSegment by remember(hasEnabledServers, serversState.personalOnlyMode, activeProvider, searchState.selectedExtensionProviderId) { mutableIntStateOf(0) }
     val searchDerived = rememberThemedSearchDerivedState(
         selectedSegment = selectedSegment,
         hasEnabledServers = hasEnabledServers,
@@ -671,7 +675,7 @@ internal fun Material3SearchScreen(
                 }
             }
 
-            if ((searchState.loading && activeKey == "YOUTUBE") || (searchState.serverSearchLoading && activeKey == "SERVERS")) {
+            if ((searchState.loading && activeKey != SearchSection.SERVERS && activeKey != SearchSection.LIBRARY) || (searchState.serverSearchLoading && activeKey == SearchSection.SERVERS)) {
                 item(key = "m3_search_loading") {
                     Box(
                         modifier = Modifier
@@ -684,8 +688,10 @@ internal fun Material3SearchScreen(
                 }
             }
 
+            searchCatalogItems(searchDerived, onOpenCard)
             when (activeKey) {
-                "YOUTUBE" -> {
+                SearchSection.ARTISTS, SearchSection.ALBUMS -> Unit
+                SearchSection.CATALOG, SearchSection.SONGS -> {
                     if (isExtensionSearchActive && !searchState.loading && searchState.tracks.isEmpty()) {
                         item(key = "m3_ext_empty") {
                             Text(
@@ -723,8 +729,11 @@ internal fun Material3SearchScreen(
                             }
                         }
                     }
+                    if (activeKey == SearchSection.CATALOG) {
+                        searchCatalogTrailingShelves(searchDerived, onOpenCard)
+                    }
                 }
-                "SERVERS" -> {
+                SearchSection.SERVERS -> {
                     val srv = searchState.serverSearchResult
                     val tracks = srv?.tracks.orEmpty()
                     if (tracks.isNotEmpty()) {
@@ -781,7 +790,7 @@ internal fun Material3SearchScreen(
                         }
                     }
                 }
-                "LIBRARY" -> {
+                SearchSection.LIBRARY -> {
                     if (filteredLibTracks.isNotEmpty()) {
                         item(key = "m3_lib_search_group") {
                             Surface(
@@ -807,7 +816,7 @@ internal fun Material3SearchScreen(
                         }
                     }
                 }
-                else -> {
+                SearchSection.PLAYLISTS -> {
                     itemsIndexed(filteredPlaylists, key = { idx, pl -> "m3_spl_${idx}_${pl.id}" }) { _, pl ->
                         Row(
                             modifier = Modifier

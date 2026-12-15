@@ -597,8 +597,8 @@ internal fun NowPlayingScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(palette.background)
-                .layerBackdrop(nowPlayingBackdrop),
+                .layerBackdrop(nowPlayingBackdrop)
+                .background(palette.background),
         ) {
 
         // Smooth crossfade between selected Now Playing backdrop and FullArtworkBlurBackdrop (lyrics/queue mode)
@@ -769,6 +769,7 @@ internal fun NowPlayingScreen(
 
             if (isLandscapePlayer) {
                 NowPlayingLandscapeLayout(
+                    onOpenArtist = onOpenArtist,
                     track = track,
                     playbackState = playbackState,
                     lyricsState = lyricsState,
@@ -836,6 +837,7 @@ internal fun NowPlayingScreen(
                 )
             } else {
                 NowPlayingPortraitLayout(
+                    onOpenArtist = onOpenArtist,
                     track = track,
                     playbackState = playbackState,
                     lyricsState = lyricsState,
@@ -1074,6 +1076,7 @@ internal fun MixingStatusPill(
 
 @Composable
 internal fun NowPlayingLandscapeLayout(
+    onOpenArtist: () -> Unit,
     track: AndroidTrack,
     playbackState: PlaybackUiState,
     lyricsState: LyricsUiState,
@@ -1315,6 +1318,7 @@ internal fun NowPlayingLandscapeLayout(
                                     )
                                     Text(
                                         text = track.artist,
+                                        modifier = Modifier.clickable(enabled = track.artist.isNotBlank(), onClick = onOpenArtist),
                                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
                                         color = Color.White.copy(alpha = 0.70f),
                                         maxLines = 1,
@@ -1401,6 +1405,7 @@ internal fun NowPlayingLandscapeLayout(
                                 Spacer(Modifier.height(4.dp))
                                 Text(
                                     text = track.artist,
+                                    modifier = Modifier.clickable(enabled = track.artist.isNotBlank(), onClick = onOpenArtist),
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         fontSize = 17.sp,
                                         fontWeight = FontWeight.Normal,
@@ -1473,6 +1478,7 @@ internal fun NowPlayingLandscapeLayout(
 
 @Composable
 internal fun NowPlayingPortraitLayout(
+    onOpenArtist: () -> Unit,
     track: AndroidTrack,
     playbackState: PlaybackUiState,
     lyricsState: LyricsUiState,
@@ -1598,6 +1604,7 @@ internal fun NowPlayingPortraitLayout(
                                 )
                                 Text(
                                     text = track.artist,
+                                    modifier = Modifier.clickable(enabled = track.artist.isNotBlank(), onClick = onOpenArtist),
                                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp),
                                     color = Color.White.copy(alpha = 0.72f),
                                     maxLines = 1,
@@ -1804,6 +1811,7 @@ internal fun NowPlayingPortraitLayout(
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     text = track.artist,
+                                    modifier = Modifier.clickable(enabled = track.artist.isNotBlank(), onClick = onOpenArtist),
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         fontSize = 16.sp,
                                         fontWeight = FontWeight.Normal,
@@ -2016,20 +2024,51 @@ private fun musicShareChooser(url: String, title: String, chooserFallback: Strin
 internal fun encodeUrlQuery(value: String): String =
     java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
+internal fun buildShareUrlForTrack(trackId: String, title: String, artist: String): String {
+    val cleanId = trackId.trim()
+    val details = listOf(title, artist).filter { it.isNotBlank() }
+    return when {
+        cleanId.startsWith("deezer:track:") ->
+            "https://www.deezer.com/track/${cleanId.removePrefix("deezer:track:")}"
+        cleanId.startsWith("tidal:track:") ->
+            "https://listen.tidal.com/track/${cleanId.removePrefix("tidal:track:")}"
+        cleanId.startsWith("qobuz:track:") ->
+            "https://play.qobuz.com/track/${cleanId.removePrefix("qobuz:track:")}"
+        cleanId.matches(Regex("[a-zA-Z0-9_-]{11}")) ->
+            "https://music.youtube.com/watch?v=$cleanId"
+        else -> {
+            val query = encodeUrlQuery(details.joinToString(" "))
+            "https://music.youtube.com/search?q=$query"
+        }
+    }
+}
+
 internal fun trackShareChooser(trackId: String, title: String, artist: String): Intent {
     val details = listOf(title, artist).filter { it.isNotBlank() }
-    val url = if (trackId.matches(Regex("[a-zA-Z0-9_-]{11}"))) {
-        "https://music.youtube.com/watch?v=$trackId"
-    } else {
-        val query = encodeUrlQuery(details.joinToString(" "))
-        "https://music.youtube.com/search?q=$query"
-    }
-    return musicShareChooser(url, details.joinToString(" — "))
+    return musicShareChooser(buildShareUrlForTrack(trackId, title, artist), details.joinToString(" — "))
 }
 
 internal fun buildShareUrlForCollection(browseId: String, title: String): String {
     val cleanId = browseId.trim()
     return when {
+        cleanId.startsWith("deezer:album:") ->
+            "https://www.deezer.com/album/${cleanId.removePrefix("deezer:album:")}"
+        cleanId.startsWith("deezer:playlist:") ->
+            "https://www.deezer.com/playlist/${cleanId.removePrefix("deezer:playlist:")}"
+        cleanId.startsWith("deezer:artist:") ->
+            "https://www.deezer.com/artist/${cleanId.removePrefix("deezer:artist:")}"
+        cleanId.startsWith("tidal:album:") ->
+            "https://listen.tidal.com/album/${cleanId.removePrefix("tidal:album:")}"
+        cleanId.startsWith("tidal:playlist:") ->
+            "https://listen.tidal.com/playlist/${cleanId.removePrefix("tidal:playlist:")}"
+        cleanId.startsWith("tidal:artist:") ->
+            "https://listen.tidal.com/artist/${cleanId.removePrefix("tidal:artist:")}"
+        cleanId.startsWith("qobuz:album:") ->
+            "https://play.qobuz.com/album/${cleanId.removePrefix("qobuz:album:")}"
+        cleanId.startsWith("qobuz:playlist:") ->
+            "https://play.qobuz.com/playlist/${cleanId.removePrefix("qobuz:playlist:")}"
+        cleanId.startsWith("qobuz:artist:") ->
+            "https://play.qobuz.com/artist/${cleanId.removePrefix("qobuz:artist:")}"
         cleanId.startsWith("VL") -> "https://music.youtube.com/playlist?list=${cleanId.removePrefix("VL")}"
         cleanId.startsWith("PL") || cleanId.startsWith("OLAK") || cleanId.startsWith("RD") ->
             "https://music.youtube.com/playlist?list=$cleanId"

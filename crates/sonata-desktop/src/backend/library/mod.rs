@@ -61,6 +61,35 @@ fn extract_primary_artist_name(raw: &str) -> String {
 
 pub(super) use sonata_core::providers::is_liked_songs_playlist_id;
 
+pub(in crate::backend) fn desktop_playlist_cache_key(id: &str) -> String {
+    if sonata_core::providers::is_tidal_id(id)
+        || sonata_core::providers::is_qobuz_id(id)
+        || sonata_core::providers::is_deezer_id(id)
+    {
+        id.to_string()
+    } else {
+        format!("YTM:{id}")
+    }
+}
+
+fn desktop_track_matches_provider(
+    track: &Track,
+    provider: sonata_core::providers::CatalogProvider,
+) -> bool {
+    let id_provider = sonata_core::providers::catalog::provider_from_catalog_id(&track.id);
+    match provider {
+        sonata_core::providers::CatalogProvider::YouTubeMusic => {
+            id_provider.is_none()
+                && !track.is_jiosaavn()
+                && !track.is_self_hosted()
+                && !track.is_local()
+                && !track.is_extension()
+                && sonata_core::providers::is_valid_ytm_video_id(&track.id)
+        }
+        other => id_provider == Some(other),
+    }
+}
+
 impl BackendEngine {
     pub(super) fn sync_loaded_tracks_liked(&mut self, tracks: &mut [Track]) {
         let has_new_liked = tracks
@@ -818,9 +847,11 @@ impl BackendEngine {
         })
         .await;
         if let Some(db) = self.cache_db.clone() {
+            let liked_key =
+                desktop_playlist_cache_key(self.catalog.active_provider().liked_playlist_id());
             let _ = tokio::task::spawn_blocking(move || {
                 db.put_library("ytm", &[]);
-                db.invalidate_playlist(Some("YTM:VLLM"));
+                db.invalidate_playlist(Some(&liked_key));
             })
             .await;
         }
@@ -1918,11 +1949,7 @@ impl BackendEngine {
         let is_non_ytm_provider = sonata_core::providers::is_tidal_id(&id)
             || sonata_core::providers::is_qobuz_id(&id)
             || sonata_core::providers::is_deezer_id(&id);
-        let cache_key = if is_non_ytm_provider {
-            id.clone()
-        } else {
-            format!("YTM:{id}")
-        };
+        let cache_key = desktop_playlist_cache_key(&id);
         let mut had_cached = false;
         if !force_refresh {
             if let Some(db) = self.cache_db.clone() {
@@ -2103,7 +2130,10 @@ impl BackendEngine {
         self.search_req_id = self.search_req_id.wrapping_add(1);
         let req_id = self.search_req_id;
         let personal_only = self.published.config.personal_only_mode;
-        let jiosaavn_enabled = self.published.config.effective_jiosaavn_enabled();
+        let is_ytm_active = self
+            .catalog
+            .is_provider_active(sonata_core::providers::CatalogProvider::YouTubeMusic);
+        let jiosaavn_enabled = is_ytm_active && self.published.config.effective_jiosaavn_enabled();
         let lang = self.published.config.language;
         let provider_name = self.catalog.active_provider().display_name();
         self.published.status.mutate(|st| {
@@ -2209,24 +2239,52 @@ impl BackendEngine {
                 return;
             }
 
+            let is_ytm =
+                catalog.is_provider_active(sonata_core::providers::CatalogProvider::YouTubeMusic);
             let jio_fut = async {
-                if jiosaavn_enabled {
+                if is_ytm && jiosaavn_enabled {
                     sonata_core::providers::jiosaavn::search_tracks(&http, &q, 10).await
                 } else {
                     Vec::new()
                 }
             };
-            let is_ytm =
-                catalog.is_provider_active(sonata_core::providers::CatalogProvider::YouTubeMusic);
-            let rich_fut = async {
-                if is_ytm {
-                    catalog.ytm().search_rich(&q).await
-                } else {
-                    Ok(crate::backend::RichSearchResult::default())
-                }
+            let (ytm_res, rich_res, jio_tracks, server_results) = if is_ytm {
+                let ytm_client = catalog.ytm();
+                tokio::join!(
+                    catalog.search_songs(&q),
+                    ytm_client.search_rich(&q),
+                    jio_fut,
+                    servers_fut
+                )
+            } else {
+                let (cat_res, server_results) =
+                    tokio::join!(catalog.search_catalog(&q), servers_fut);
+                let (songs_res, rich_res) = match cat_res {
+                    Ok(shelf) => {
+                        let mut r = crate::backend::RichSearchResult {
+                            songs: shelf.tracks.clone(),
+                            ..Default::default()
+                        };
+                        for card in shelf.cards {
+                            match card.kind {
+                                sonata_core::providers::catalog::HomeCardKind::Artist => {
+                                    r.artists.push(card);
+                                }
+                                sonata_core::providers::catalog::HomeCardKind::Album => {
+                                    r.albums.push(card);
+                                }
+                                sonata_core::providers::catalog::HomeCardKind::Playlist => {
+                                    r.playlists.push(card);
+                                }
+                                _ => {}
+                            }
+                        }
+                        (Ok(shelf.tracks), Ok(r))
+                    }
+                    Err(e) => (Err(e), Ok(crate::backend::RichSearchResult::default())),
+                };
+                (songs_res, rich_res, Vec::new(), server_results)
             };
-            let (ytm_res, rich_res, jio_tracks, server_results) =
-                tokio::join!(catalog.search_songs(&q), rich_fut, jio_fut, servers_fut);
             let mut rich = rich_res.unwrap_or_default();
             let mut server_tracks = local_matches;
             for sr in server_results.into_iter().flatten() {
@@ -2412,13 +2470,12 @@ impl BackendEngine {
         let title = track.title.clone();
         let original_track_id = track.id.clone();
         tokio::spawn(async move {
-            let vid = if !track.is_jiosaavn()
-                && !track.is_self_hosted()
-                && !track.is_local()
-                && !track.is_extension()
-            {
+            let target_provider =
+                sonata_core::providers::catalog::provider_from_catalog_id(&track.id)
+                    .unwrap_or_else(|| catalog.active_provider());
+            let vid = if desktop_track_matches_provider(&track, target_provider) {
                 Some(track.id)
-            } else {
+            } else if target_provider == sonata_core::providers::CatalogProvider::YouTubeMusic {
                 let q = format!("{} {}", track.artist, track.title);
                 catalog
                     .search_songs(&q)
@@ -2426,24 +2483,37 @@ impl BackendEngine {
                     .ok()
                     .and_then(|v| v.into_iter().next())
                     .map(|t| t.id)
+            } else {
+                None
             };
             let Some(vid) = vid else {
                 let s = sonata_runtime::i18n::strings(lang);
+                let msg =
+                    if target_provider == sonata_core::providers::CatalogProvider::YouTubeMusic {
+                        s.could_not_match_ytm.to_string()
+                    } else {
+                        format!(
+                            "Could not match track on {}",
+                            target_provider.display_name()
+                        )
+                    };
                 let _ = int_tx.send(InternalEvent::LikeMutationFinished {
                     track: track_for_event,
                     track_id: original_track_id,
                     title,
                     target_liked,
                     vllm_restore,
-                    error: Some(s.could_not_match_ytm.to_string()),
+                    error: Some(msg),
                 });
                 return;
             };
             let error = match catalog.set_like_status(&vid, target_liked).await {
                 Ok(()) => {
                     if let Some(db) = cache_db {
+                        let liked_key =
+                            desktop_playlist_cache_key(target_provider.liked_playlist_id());
                         let _ = tokio::task::spawn_blocking(move || {
-                            db.invalidate_playlist(Some("YTM:VLLM"));
+                            db.invalidate_playlist(Some(&liked_key));
                         })
                         .await;
                     }

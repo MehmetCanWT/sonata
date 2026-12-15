@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -57,6 +58,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -82,7 +84,12 @@ import dev.sonata.android.viewmodel.HomeExploreUiState
 import dev.sonata.android.viewmodel.LibraryUiState
 import dev.sonata.android.viewmodel.SearchUiState
 import dev.sonata.android.viewmodel.ServersSourcesUiState
-import dev.sonata.android.viewmodel.displayName
+import androidx.compose.foundation.lazy.LazyListScope
+import dev.sonata.android.ui.themes.ThemedSearchDerivedState
+import dev.sonata.android.ui.themes.SearchSection
+import dev.sonata.android.ui.themes.rememberThemedSearchDerivedState
+import uniffi.sonata_android.AndroidHomeCard
+import uniffi.sonata_android.AndroidHomeCardKind
 import uniffi.sonata_android.AndroidCatalogProvider
 
 
@@ -107,6 +114,7 @@ internal fun SearchTabContent(
     onTrackOptions: (AndroidTrack, Rect?) -> Unit = { _, _ -> },
     onTrackLongClick: (AndroidTrack, Rect?) -> Unit = { _, _ -> },
     onOpenPlaylist: (AndroidPlaylist) -> Unit,
+    onOpenCard: (AndroidHomeCard) -> Unit,
     onOpenAlbumOrPlaylist: (String, String, String?, String?, String?) -> Unit = { _, _, _, _, _ -> },
 ) {
     when (LocalLunariaColors.current.designTheme) {
@@ -129,6 +137,7 @@ internal fun SearchTabContent(
                 onTrackOptions = onTrackOptions,
                 onTrackLongClick = onTrackLongClick,
                 onOpenPlaylist = onOpenPlaylist,
+                onOpenCard = onOpenCard,
                 onOpenAlbumOrPlaylist = onOpenAlbumOrPlaylist,
                 modifier = modifier,
             )
@@ -153,6 +162,7 @@ internal fun SearchTabContent(
                 onTrackOptions = onTrackOptions,
                 onTrackLongClick = onTrackLongClick,
                 onOpenPlaylist = onOpenPlaylist,
+                onOpenCard = onOpenCard,
                 onOpenAlbumOrPlaylist = onOpenAlbumOrPlaylist,
                 modifier = modifier,
             )
@@ -179,64 +189,16 @@ internal fun SearchTabContent(
     }
 
     val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-    val primarySegmentLabel = remember(serversState.personalOnlyMode, appLanguage, activeProvider) {
-        if (serversState.personalOnlyMode) {
-            dev.sonata.android.ui.i18n.sourcesStrings(appLanguage).tabLocal
-        } else {
-            activeProvider.displayName()
-        }
-    }
-    val hasEnabledServers = remember(serversState.servers, searchState.serverSearchResult) {
-        serversState.servers.any { it.enabled } || searchState.serverSearchResult != null
-    }
-    var selectedSegment by remember(hasEnabledServers, serversState.personalOnlyMode) { mutableIntStateOf(0) }
-    val segments = remember(strings, hasEnabledServers, primarySegmentLabel) {
-        if (hasEnabledServers) {
-            listOf(primarySegmentLabel, strings.servers.serversTab, strings.libraryHeading, strings.playlists)
-        } else {
-            listOf(primarySegmentLabel, strings.libraryHeading, strings.playlists)
-        }
-    }
-    val isExtensionSearchActive = !searchState.selectedExtensionProviderId.isNullOrBlank()
-    val activeSegmentKey = remember(selectedSegment, hasEnabledServers, isExtensionSearchActive) {
-        if (isExtensionSearchActive) {
-            "YOUTUBE"
-        } else if (hasEnabledServers) {
-            when (selectedSegment) {
-                0 -> "YOUTUBE"
-                1 -> "SERVERS"
-                2 -> "LIBRARY"
-                else -> "PLAYLISTS"
-            }
-        } else {
-            when (selectedSegment) {
-                0 -> "YOUTUBE"
-                1 -> "LIBRARY"
-                else -> "PLAYLISTS"
-            }
-        }
-    }
-    val filteredLibraryTracks = remember(
-        serversState.localMusicLibrary.tracks,
-        libraryState.lastPlayedTracks,
-        searchState.query,
-        selectedSegment,
-    ) {
-        val libraryPool = (
-            serversState.localMusicLibrary.tracks.map { it.toAndroidTrack() } +
-                libraryState.lastPlayedTracks
-            ).distinctBy { it.id }
-        if (searchState.query.isBlank()) libraryPool
-        else libraryPool.filter {
-            it.title.contains(searchState.query, ignoreCase = true) ||
-                it.artist.contains(searchState.query, ignoreCase = true) ||
-                it.album.contains(searchState.query, ignoreCase = true)
-        }
-    }
-    val filteredPlaylists = remember(libraryState.playlists, searchState.query, selectedSegment) {
-        if (searchState.query.isBlank()) libraryState.playlists
-        else libraryState.playlists.filter { it.name.contains(searchState.query, ignoreCase = true) }
-    }
+    val hasEnabledServers = serversState.servers.any { it.enabled } || searchState.serverSearchResult != null
+    var selectedSegment by remember(hasEnabledServers, serversState.personalOnlyMode, activeProvider, searchState.selectedExtensionProviderId) { mutableIntStateOf(0) }
+    val searchDerived = rememberThemedSearchDerivedState(
+        selectedSegment, hasEnabledServers, searchState, homeState, libraryState, serversState, appLanguage, activeProvider,
+    )
+    val segments = searchDerived.segments
+    val isExtensionSearchActive = searchDerived.isExtensionSearchActive
+    val activeKey = searchDerived.activeKey
+    val filteredLibraryTracks = searchDerived.filteredLibTracks
+    val filteredPlaylists = searchDerived.filteredPlaylists
 
     // Quick suggestion pills (recent searches + top artists from user's personalized feed)
     val quickChips = remember(searchState.recentSearches, libraryState.lastPlayedTracks, homeState.shelves, serversState.personalOnlyMode, maxQuickChips) {
@@ -475,7 +437,7 @@ internal fun SearchTabContent(
                 }
             }
 
-            if (searchState.loading && activeSegmentKey == "YOUTUBE") {
+            if (searchState.loading && activeKey != SearchSection.SERVERS && activeKey != SearchSection.LIBRARY) {
                 item(key = "search_loading") {
                     Box(
                         modifier = Modifier
@@ -488,8 +450,10 @@ internal fun SearchTabContent(
                 }
             }
 
-            when (activeSegmentKey) {
-                "YOUTUBE" -> {
+            searchCatalogItems(searchDerived, onOpenCard)
+            when (activeKey) {
+                SearchSection.ARTISTS, SearchSection.ALBUMS -> Unit
+                SearchSection.CATALOG, SearchSection.SONGS -> {
                     if (searchState.tracks.isNotEmpty()) {
                         item(key = "search_results_header", contentType = "section_header") {
                             SectionHeader(title = searchState.listTitle)
@@ -523,9 +487,12 @@ internal fun SearchTabContent(
                             )
                         }
                     }
+                    if (activeKey == SearchSection.CATALOG) {
+                        searchCatalogTrailingShelves(searchDerived, onOpenCard)
+                    }
                 }
 
-                "SERVERS" -> {
+                SearchSection.SERVERS -> {
                     if (searchState.serverSearchLoading) {
                         item(key = "server_search_loading") {
                             Box(
@@ -721,7 +688,7 @@ internal fun SearchTabContent(
                     }
                 }
 
-                "LIBRARY" -> {
+                SearchSection.LIBRARY -> {
                     itemsIndexed(
                         items = filteredLibraryTracks,
                         key = { idx, tr -> "lib_search_${idx}_${tr.id}" },
@@ -742,7 +709,7 @@ internal fun SearchTabContent(
                     }
                 }
 
-                else -> {
+                SearchSection.PLAYLISTS -> {
                     itemsIndexed(
                         items = filteredPlaylists,
                         key = { idx, pl -> "pl_search_${idx}_${pl.id}" },
@@ -1031,3 +998,304 @@ internal fun SearchSamplePortraitCard(
     }
 }
 
+
+internal fun LazyListScope.searchCatalogItems(
+    results: ThemedSearchDerivedState,
+    onOpenCard: (AndroidHomeCard) -> Unit,
+) {
+    if (results.showEmpty) {
+        item(key = "search_empty") {
+            Text(
+                text = dev.sonata.android.ui.i18n.LocalSonataStrings.current.noSearchResults,
+                color = LocalLunariaColors.current.onSurfaceSecondary,
+                modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 24.dp),
+            )
+        }
+    }
+
+    val artists = results.visibleCards.filter { it.kind == AndroidHomeCardKind.ARTIST }
+    val albums = results.visibleCards.filter { it.kind == AndroidHomeCardKind.ALBUM }
+    val playlists = results.visibleCards.filter { it.kind == AndroidHomeCardKind.PLAYLIST }
+
+    when (results.activeKey) {
+        SearchSection.CATALOG -> {
+            if (artists.isNotEmpty()) {
+                item(key = "search_catalog_artists_hdr", contentType = "section_header") {
+                    SectionHeader(title = dev.sonata.android.ui.i18n.LocalSonataStrings.current.artists)
+                }
+                item(key = "search_catalog_artists_row", contentType = "search_artists_row") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = PAGE_GUTTER, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        items(artists, key = { "cat_art_${it.id}" }) { card ->
+                            SearchArtistCircleCard(
+                                card = card,
+                                onClick = { onOpenCard(card) },
+                                modifier = Modifier.width(96.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+            }
+        }
+
+        SearchSection.ARTISTS -> {
+            if (artists.isNotEmpty()) {
+                val artistRows = artists.chunked(3)
+                itemsIndexed(
+                    items = artistRows,
+                    key = { idx, row -> "search_art_grid_${idx}_${row.first().id}" },
+                    contentType = { _, _ -> "search_artists_grid_row" },
+                ) { _, row ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        row.forEach { card ->
+                            SearchArtistCircleCard(
+                                card = card,
+                                onClick = { onOpenCard(card) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        repeat((3 - row.size).coerceAtLeast(0)) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        SearchSection.ALBUMS, SearchSection.PLAYLISTS -> {
+            val gridCards = if (results.activeKey == SearchSection.ALBUMS) albums else playlists
+            if (gridCards.isNotEmpty()) {
+                val cardRows = gridCards.chunked(2)
+                itemsIndexed(
+                    items = cardRows,
+                    key = { idx, row -> "search_col_grid_${idx}_${row.first().id}" },
+                    contentType = { _, _ -> "search_collection_grid_row" },
+                ) { _, row ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        row.forEach { card ->
+                            SearchCollectionSquareCard(
+                                card = card,
+                                onClick = { onOpenCard(card) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        repeat((2 - row.size).coerceAtLeast(0)) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        else -> Unit
+    }
+}
+
+internal fun LazyListScope.searchCatalogTrailingShelves(
+    results: ThemedSearchDerivedState,
+    onOpenCard: (AndroidHomeCard) -> Unit,
+) {
+    if (results.activeKey != SearchSection.CATALOG) return
+    val albums = results.visibleCards.filter { it.kind == AndroidHomeCardKind.ALBUM }
+    val playlists = results.visibleCards.filter { it.kind == AndroidHomeCardKind.PLAYLIST }
+
+    if (albums.isNotEmpty()) {
+        item(key = "search_catalog_albums_hdr", contentType = "section_header") {
+            Spacer(Modifier.height(8.dp))
+            SectionHeader(title = dev.sonata.android.ui.i18n.LocalSonataStrings.current.albums)
+        }
+        item(key = "search_catalog_albums_row", contentType = "search_albums_row") {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = PAGE_GUTTER, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(albums, key = { "cat_alb_${it.id}" }) { card ->
+                    SearchCollectionSquareCard(
+                        card = card,
+                        onClick = { onOpenCard(card) },
+                        modifier = Modifier.width(138.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    if (playlists.isNotEmpty()) {
+        item(key = "search_catalog_playlists_hdr", contentType = "section_header") {
+            Spacer(Modifier.height(8.dp))
+            SectionHeader(title = dev.sonata.android.ui.i18n.LocalSonataStrings.current.playlists)
+        }
+        item(key = "search_catalog_playlists_row", contentType = "search_playlists_row") {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = PAGE_GUTTER, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(playlists, key = { "cat_pl_${it.id}" }) { card ->
+                    SearchCollectionSquareCard(
+                        card = card,
+                        onClick = { onOpenCard(card) },
+                        modifier = Modifier.width(138.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchArtistCircleCard(
+    card: AndroidHomeCard,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalLunariaColors.current
+    val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
+    val thumb = remember(card.thumbnailUrl) { card.thumbnailUrl.artworkAt(CARD_ART_PX) }
+    val request = rememberArtworkRequest(thumb, 360, 360)
+    val sub = remember(card.subtitle, strings.artistDefault) {
+        card.subtitle.trim().takeUnless {
+            it.isBlank() || it.equals(strings.artistDefault, ignoreCase = true) ||
+                it.equals("Artist", ignoreCase = true)
+        }
+    }
+    Column(
+        modifier = modifier.clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(CircleShape)
+                .background(tokens.eclipseCard)
+                .border(
+                    width = 1.dp,
+                    color = if (tokens.isCrimsonReliquary) tokens.petalLavender.copy(alpha = 0.45f)
+                    else tokens.cardStroke,
+                    shape = CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (request != null) {
+                AsyncImage(
+                    model = request,
+                    contentDescription = card.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(
+                    imageVector = SonataIcons.Person,
+                    contentDescription = null,
+                    tint = tokens.onSurfaceSecondary,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(7.dp))
+        Text(
+            text = card.title,
+            style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
+            color = tokens.onSurfacePrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (sub != null) {
+            Text(
+                text = sub,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.onSurfaceSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchCollectionSquareCard(
+    card: AndroidHomeCard,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalLunariaColors.current
+    val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
+    val thumb = remember(card.thumbnailUrl) { card.thumbnailUrl.artworkAt(CARD_ART_PX) }
+    val request = rememberArtworkRequest(thumb, 360, 360)
+    val artShape = when (tokens.designTheme) {
+        DesignTheme.MATERIAL_3 -> RoundedCornerShape(16.dp)
+        DesignTheme.CRIMSON_RELIQUARY -> RoundedCornerShape(12.dp)
+        DesignTheme.BASIC -> RoundedCornerShape(14.dp)
+    }
+    val kind = if (card.kind == AndroidHomeCardKind.ALBUM) strings.albumLabel else strings.playlistLabel
+    val sub = remember(card.subtitle, kind) {
+        card.subtitle.trim().takeUnless {
+            it.isBlank() || it.equals(kind, ignoreCase = true) ||
+                it.equals("Album", ignoreCase = true) ||
+                it.equals("Playlist", ignoreCase = true)
+        }
+    }
+    Column(
+        modifier = modifier.clickable(onClick = onClick),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(artShape)
+                .background(tokens.eclipseCard)
+                .border(0.75.dp, tokens.cardStroke, artShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (request != null) {
+                AsyncImage(
+                    model = request,
+                    contentDescription = card.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(
+                    imageVector = if (card.kind == AndroidHomeCardKind.PLAYLIST) SonataIcons.TabLibrary else SonataIcons.MusicNote,
+                    contentDescription = null,
+                    tint = tokens.onSurfaceSecondary,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(7.dp))
+        Text(
+            text = card.title,
+            style = MaterialTheme.typography.titleSmall,
+            color = tokens.onSurfacePrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            text = sub ?: kind,
+            style = MaterialTheme.typography.bodySmall,
+            color = tokens.onSurfaceSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}

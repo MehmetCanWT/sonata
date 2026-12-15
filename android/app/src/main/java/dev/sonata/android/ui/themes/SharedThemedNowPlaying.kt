@@ -444,8 +444,8 @@ internal fun SharedThemedNowPlayingScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(palette.background)
-                .layerBackdrop(nowPlayingBackdrop),
+                .layerBackdrop(nowPlayingBackdrop)
+                .background(palette.background),
         ) {
             Crossfade(
                 targetState = panelOpen to settings.playerBackdropMode,
@@ -658,6 +658,7 @@ internal fun SharedThemedNowPlayingScreen(
                         ) {
                             ThemedNowPlayingControls(
                                 style = style,
+                                onOpenArtist = onOpenArtist,
                                 track = track,
                                 playbackState = playbackState,
                                 lyricsState = lyricsState,
@@ -779,6 +780,7 @@ internal fun SharedThemedNowPlayingScreen(
                                                 )
                                                 Text(
                                                     text = track.artist,
+                                                    modifier = Modifier.clickable(enabled = track.artist.isNotBlank(), onClick = onOpenArtist),
                                                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp),
                                                     color = Color.White.copy(alpha = 0.72f),
                                                     maxLines = 1,
@@ -955,6 +957,7 @@ internal fun SharedThemedNowPlayingScreen(
                                                 Spacer(Modifier.height(2.dp))
                                                 Text(
                                                     text = track.artist,
+                                                    modifier = Modifier.clickable(enabled = track.artist.isNotBlank(), onClick = onOpenArtist),
                                                     style = MaterialTheme.typography.titleMedium.copy(
                                                         fontSize = 16.sp,
                                                         fontWeight = FontWeight.Normal,
@@ -1311,6 +1314,7 @@ private fun ThemedNowPlayingStage(
 @Composable
 private fun ThemedNowPlayingControls(
     style: ThemedNowPlayingStyle,
+    onOpenArtist: () -> Unit,
     track: AndroidTrack,
     playbackState: PlaybackUiState,
     lyricsState: LyricsUiState,
@@ -1377,6 +1381,7 @@ private fun ThemedNowPlayingControls(
                 )
                 MarqueeText(
                     text = track.artist,
+                    modifier = Modifier.clickable(enabled = track.artist.isNotBlank(), onClick = onOpenArtist),
                     style = MaterialTheme.typography.bodyMedium,
                     color = style.landscapeArtistColor,
                 )

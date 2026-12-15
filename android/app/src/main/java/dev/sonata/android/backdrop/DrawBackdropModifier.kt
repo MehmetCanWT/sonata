@@ -33,6 +33,7 @@ import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.ObserverModifierNode
+import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.node.observeReads
 import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.InspectorInfo
@@ -198,6 +199,13 @@ private class DrawBackdropElement(
                 node.shapeProvider != shapeProvider ||
                 node.effects != effects ||
                 node.backdropScale != backdropScale
+        val drawInputsChanged =
+            effectInputsChanged ||
+                node.exportedBackdrop != exportedBackdrop ||
+                node.onDrawBehind != onDrawBehind ||
+                node.onDrawBackdrop != onDrawBackdrop ||
+                node.onDrawSurface != onDrawSurface ||
+                node.onDrawFront != onDrawFront
         node.backdrop = backdrop
         node.shapeProvider = shapeProvider
         node.effects = effects
@@ -205,6 +213,7 @@ private class DrawBackdropElement(
         if (node.exportedBackdrop != exportedBackdrop) {
             node.exportedBackdrop?.layerCoordinates = null
             node.exportedBackdrop = exportedBackdrop
+            node.syncExportCoordinates()
         }
         node.onDrawBehind = onDrawBehind
         node.onDrawBackdrop = onDrawBackdrop
@@ -213,6 +222,9 @@ private class DrawBackdropElement(
         node.backdropScale = backdropScale
         if (effectInputsChanged) {
             node.invalidateDrawCache()
+        }
+        if (drawInputsChanged) {
+            node.invalidateDraw()
         }
     }
 
@@ -408,6 +420,10 @@ private class DrawBackdropNode(
             }
             exportedBackdrop?.layerCoordinates = coordinates
         }
+    }
+
+    fun syncExportCoordinates() {
+        exportedBackdrop?.layerCoordinates = layoutCoordinates?.takeIf { it.isAttached }
     }
 
     override fun onObservedReadsChanged() {

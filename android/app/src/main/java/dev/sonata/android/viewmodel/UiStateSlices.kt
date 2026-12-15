@@ -248,6 +248,7 @@ data class SearchUiState(
     val query: String = "",
     val loading: Boolean = false,
     val tracks: List<AndroidTrack> = emptyList(),
+    val catalogCards: List<AndroidHomeCard> = emptyList(),
     val listTitle: String = "",
     val recentSearches: List<String> = emptyList(),
     val serverSearchResult: AndroidServerSearchResult? = null,

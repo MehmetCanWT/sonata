@@ -96,6 +96,7 @@ import dev.sonata.android.DetailShareIcon
 import dev.sonata.android.R
 import dev.sonata.android.backdrop.Backdrop
 import dev.sonata.android.buildShareUrlForCollection
+import dev.sonata.android.buildShareUrlForTrack
 import dev.sonata.android.encodeUrlQuery
 import dev.sonata.android.shareYouTubeMusicUrl
 import dev.sonata.android.ui.ArtworkPalette
@@ -129,15 +130,7 @@ sealed interface SonataShareTarget {
         override val eyebrowLabel: String get() = "SONG"
         override val artworkUrl: String? get() = track.thumbnailUrl
         override val shareUrl: String
-            get() = if (track.id.isNotBlank() &&
-                !track.id.startsWith("jiosaavn:") &&
-                !track.id.startsWith("local:")
-            ) {
-                "https://music.youtube.com/watch?v=${track.id}"
-            } else {
-                val query = listOf(track.title, track.artist).filter { it.isNotBlank() }.joinToString(" ")
-                "https://music.youtube.com/search?q=${encodeUrlQuery(query)}"
-            }
+            get() = buildShareUrlForTrack(track.id, track.title, track.artist)
     }
 
     data class Collection(
@@ -179,11 +172,7 @@ sealed interface SonataShareTarget {
         override val eyebrowLabel: String get() = "ARTIST"
         override val artworkUrl: String? get() = avatarUrl
         override val shareUrl: String
-            get() = if (artistId.startsWith("UC")) {
-                "https://music.youtube.com/channel/$artistId"
-            } else {
-                "https://music.youtube.com/search?q=${encodeUrlQuery(artistName)}"
-            }
+            get() = buildShareUrlForCollection(artistId, artistName)
     }
 }
 

@@ -5,6 +5,7 @@ use super::{
     format_tidal_album_id, format_tidal_artist_id, format_tidal_artist_radio_id, json_id_string,
     tidal_image_url, TidalClient,
 };
+use crate::providers::catalog::HomeShelf;
 use crate::providers::catalog::{ArtistPage, HomeCard};
 use crate::providers::{
     Track, TIDAL_ALBUM_PREFIX, TIDAL_ARTIST_PREFIX, TIDAL_ARTIST_RADIO_PREFIX, TIDAL_LIKED_ID,
@@ -14,7 +15,7 @@ use anyhow::{anyhow, Result};
 use serde_json::Value;
 
 impl TidalClient {
-    /// Searches Tidal tracks for `query`.
+    /// Searches Tidal tracks for `query`, sorted by popularity descending.
     pub async fn search_songs(&self, query: &str) -> Result<Vec<Track>> {
         let q = query.trim();
         if q.is_empty() {
@@ -26,7 +27,60 @@ impl TidalClient {
                 &[("query", q.to_string()), ("limit", "30".to_string())],
             )
             .await?;
-        Ok(parse_tidal_items_tracks(&data))
+        let sorted = sort_tidal_items_by_popularity(&data);
+        Ok(parse_tidal_items_tracks(&sorted))
+    }
+
+    pub(crate) async fn search_catalog(&self, q: &str) -> Result<HomeShelf> {
+        let params = [("query", q.to_string()), ("limit", "20".to_string())];
+        let (tracks, artists, albums, playlists) = tokio::join!(
+            self.search_songs(q),
+            self.get_json("search/artists", &params),
+            self.get_json("search/albums", &params),
+            self.get_json("search/playlists", &params),
+        );
+        let mut cards = Vec::new();
+        if let Ok(data) = artists {
+            let sorted = sort_tidal_items_by_popularity(&data);
+            cards.extend(
+                sorted["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| parse_tidal_card(v, "ARTIST_LIST")),
+            );
+        }
+        if let Ok(data) = albums {
+            let sorted = sort_tidal_items_by_popularity(&data);
+            cards.extend(
+                sorted["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| parse_tidal_card(v, "ALBUM_LIST")),
+            );
+        }
+        if let Ok(data) = playlists {
+            let sorted = sort_tidal_items_by_popularity(&data);
+            cards.extend(
+                sorted["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| parse_tidal_card(v, "PLAYLIST_LIST")),
+            );
+        }
+        // One unavailable category must not hide successful results from the others.
+        let tracks = if cards.is_empty() {
+            tracks?
+        } else {
+            tracks.unwrap_or_default()
+        };
+        Ok(HomeShelf {
+            title: q.into(),
+            tracks,
+            cards,
+        })
     }
 
     /// Resolves an artist name to its canonical `tidal:artist:<id>` browse ID.
@@ -38,7 +92,7 @@ impl TidalClient {
         let data = self
             .get_json(
                 "search/artists",
-                &[("query", primary.to_string()), ("limit", "5".to_string())],
+                &[("query", primary.to_string()), ("limit", "10".to_string())],
             )
             .await?;
         let items = data
@@ -47,12 +101,19 @@ impl TidalClient {
             .map(Vec::as_slice)
             .unwrap_or(&[]);
         let target = primary.to_ascii_lowercase();
-        let exact = items.iter().find(|a| {
-            a.get("name")
-                .and_then(Value::as_str)
-                .is_some_and(|n| n.trim().to_ascii_lowercase() == target)
+        let exact = items
+            .iter()
+            .filter(|a| {
+                a.get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| n.trim().to_ascii_lowercase() == target)
+            })
+            .max_by_key(|a| a.get("popularity").and_then(Value::as_u64).unwrap_or(0));
+        let picked = exact.or_else(|| {
+            items
+                .iter()
+                .max_by_key(|a| a.get("popularity").and_then(Value::as_u64).unwrap_or(0))
         });
-        let picked = exact.or_else(|| items.first());
         Ok(picked
             .and_then(|a| a.get("id"))
             .and_then(json_id_string)
@@ -248,6 +309,17 @@ pub(crate) fn parse_tidal_artist_page(
         releases,
         related_artists,
     }
+}
+
+fn sort_tidal_items_by_popularity(val: &Value) -> Value {
+    let Some(arr) = val.get("items").and_then(Value::as_array) else {
+        return val.clone();
+    };
+    let mut items = arr.clone();
+    items.sort_by_key(|item| {
+        std::cmp::Reverse(item.get("popularity").and_then(Value::as_u64).unwrap_or(0))
+    });
+    serde_json::json!({ "items": items })
 }
 
 /// Strips `[wimpLink ...]` markup tags from Tidal artist biographies.

@@ -241,6 +241,12 @@ impl TidalClient {
         description: &str,
         track_ids: &[String],
     ) -> Result<String> {
+        if track_ids
+            .iter()
+            .any(|id| parse_tidal_track_id(id).is_none())
+        {
+            return Err(anyhow!("One or more track IDs do not belong to Tidal"));
+        }
         let session = self.ensure_valid_session(false).await?;
         let uid = session.user_id.trim();
         let data = self
@@ -259,7 +265,7 @@ impl TidalClient {
             .ok_or_else(|| anyhow!("Tidal playlist creation did not return a UUID"))?;
         let canonical = format_tidal_playlist_id(uuid);
         if !track_ids.is_empty() {
-            let _ = self.add_tracks_to_playlist(&canonical, track_ids).await;
+            self.add_tracks_to_playlist(&canonical, track_ids).await?;
         }
         Ok(canonical)
     }
@@ -280,12 +286,15 @@ impl TidalClient {
             .trim()
             .strip_prefix(TIDAL_PLAYLIST_PREFIX)
             .ok_or_else(|| anyhow!("Invalid Tidal playlist ID `{playlist_id}`"))?;
+        if track_ids.is_empty() {
+            return Ok(());
+        }
         let raw_ids: Vec<&str> = track_ids
             .iter()
             .filter_map(|id| parse_tidal_track_id(id))
             .collect();
-        if raw_ids.is_empty() {
-            return Ok(());
+        if raw_ids.len() != track_ids.len() {
+            return Err(anyhow!("One or more track IDs do not belong to Tidal"));
         }
         let (_, etag) = self
             .get_json_with_etag(&format!("playlists/{uuid}"), &[])

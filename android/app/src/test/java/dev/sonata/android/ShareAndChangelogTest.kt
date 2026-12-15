@@ -60,6 +60,18 @@ class ShareAndChangelogTest {
             "https://music.youtube.com/search?q=Night%20Mix",
             buildShareUrlForCollection("local:pl_1", "Night Mix"),
         )
+        assertEquals(
+            "https://www.deezer.com/track/42",
+            SonataShareTarget.Track(ytmTrack.track.copy(id = "deezer:track:42")).shareUrl,
+        )
+        assertEquals(
+            "https://listen.tidal.com/album/77",
+            buildShareUrlForCollection("tidal:album:77", "Album"),
+        )
+        assertEquals(
+            "https://play.qobuz.com/artist/88",
+            SonataShareTarget.Artist("qobuz:artist:88", "Artist", null, null).shareUrl,
+        )
 
         val albumCollection = SonataShareTarget.Collection(
             browseId = "MPREb_999",

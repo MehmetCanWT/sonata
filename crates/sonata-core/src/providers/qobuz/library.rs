@@ -139,6 +139,12 @@ impl QobuzClient {
         description: &str,
         track_ids: &[String],
     ) -> Result<String> {
+        if track_ids
+            .iter()
+            .any(|id| parse_qobuz_track_id(id).is_none())
+        {
+            return Err(anyhow!("One or more track IDs do not belong to Qobuz"));
+        }
         let data = self
             .post_form(
                 "playlist/create",
@@ -155,7 +161,7 @@ impl QobuzClient {
             .ok_or_else(|| anyhow!("Qobuz playlist creation did not return an ID"))?;
         let canonical = format_qobuz_playlist_id(&raw_id);
         if !track_ids.is_empty() {
-            let _ = self.add_tracks_to_playlist(&canonical, track_ids).await;
+            self.add_tracks_to_playlist(&canonical, track_ids).await?;
         }
         Ok(canonical)
     }
@@ -176,12 +182,15 @@ impl QobuzClient {
             .trim()
             .strip_prefix(QOBUZ_PLAYLIST_PREFIX)
             .ok_or_else(|| anyhow!("Invalid Qobuz playlist ID `{playlist_id}`"))?;
+        if track_ids.is_empty() {
+            return Ok(());
+        }
         let raw_tids: Vec<&str> = track_ids
             .iter()
             .filter_map(|id| parse_qobuz_track_id(id))
             .collect();
-        if raw_tids.is_empty() {
-            return Ok(());
+        if raw_tids.len() != track_ids.len() {
+            return Err(anyhow!("One or more track IDs do not belong to Qobuz"));
         }
         self.post_form(
             "playlist/addTracks",

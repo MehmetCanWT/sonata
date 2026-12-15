@@ -1,11 +1,14 @@
 //! Deezer catalog search, album/playlist/liked/Flow browsing, and full Artist page assembly.
 
-use super::feeds::{parse_deezer_album_cards, parse_deezer_artist_cards};
+use super::feeds::{
+    parse_deezer_album_cards, parse_deezer_artist_cards, parse_deezer_playlist_cards,
+};
 use super::{
     deezer_id_str, extract_deezer_public_image, format_deezer_album_id, format_deezer_artist_id,
     format_deezer_artist_radio_id, parse_deezer_gw_track, parse_deezer_public_track, DeezerClient,
 };
 use crate::providers::catalog::ArtistPage;
+use crate::providers::catalog::HomeShelf;
 use crate::providers::{
     Track, DEEZER_ALBUM_PREFIX, DEEZER_ARTIST_PREFIX, DEEZER_ARTIST_RADIO_PREFIX, DEEZER_FLOW_ID,
     DEEZER_LIKED_ID, DEEZER_MIX_PREFIX, DEEZER_PLAYLIST_PREFIX,
@@ -15,7 +18,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 impl DeezerClient {
-    /// Searches Deezer tracks for `query`.
+    /// Searches Deezer tracks for `query`, ranked by popularity (`rank` descending).
     pub async fn search_songs(&self, query: &str) -> Result<Vec<Track>> {
         let q = query.trim();
         if q.is_empty() {
@@ -24,10 +27,60 @@ impl DeezerClient {
         let data = self
             .public_get_json(
                 "search/track",
-                &[("q", q.to_string()), ("limit", "30".to_string())],
+                &[
+                    ("q", q.to_string()),
+                    ("limit", "30".to_string()),
+                    ("order", "RANKING".to_string()),
+                ],
             )
             .await?;
-        Ok(parse_deezer_public_track_list(&data, "/data", None))
+        let sorted = sort_deezer_data_desc(&data, |item| {
+            item.get("rank").and_then(Value::as_u64).unwrap_or(0)
+        });
+        Ok(parse_deezer_public_track_list(&sorted, "/data", None))
+    }
+
+    pub(crate) async fn search_catalog(&self, q: &str) -> Result<HomeShelf> {
+        let params = [
+            ("q", q.to_string()),
+            ("limit", "20".to_string()),
+            ("order", "RANKING".to_string()),
+        ];
+        let (tracks, artists, albums, playlists) = tokio::join!(
+            self.search_songs(q),
+            self.public_get_json("search/artist", &params),
+            self.public_get_json("search/album", &params),
+            self.public_get_json("search/playlist", &params),
+        );
+        let mut cards = Vec::new();
+        if let Ok(data) = artists {
+            let sorted = sort_deezer_data_desc(&data, |item| {
+                item.get("nb_fan").and_then(Value::as_u64).unwrap_or(0)
+            });
+            cards.extend(parse_deezer_artist_cards(&sorted));
+        }
+        if let Ok(data) = albums {
+            cards.extend(parse_deezer_album_cards(&data));
+        }
+        if let Ok(data) = playlists {
+            let sorted = sort_deezer_data_desc(&data, |item| {
+                let fans = item.get("fans").and_then(Value::as_u64).unwrap_or(0);
+                let tracks = item.get("nb_tracks").and_then(Value::as_u64).unwrap_or(0);
+                fans.saturating_mul(1_000).saturating_add(tracks)
+            });
+            cards.extend(parse_deezer_playlist_cards(&sorted));
+        }
+        // One unavailable category must not hide successful results from the others.
+        let tracks = if cards.is_empty() {
+            tracks?
+        } else {
+            tracks.unwrap_or_default()
+        };
+        Ok(HomeShelf {
+            title: q.into(),
+            tracks,
+            cards,
+        })
     }
 
     /// Resolves an artist name to its canonical `deezer:artist:<id>` browse ID.
@@ -39,7 +92,11 @@ impl DeezerClient {
         let data = self
             .public_get_json(
                 "search/artist",
-                &[("q", primary.to_string()), ("limit", "5".to_string())],
+                &[
+                    ("q", primary.to_string()),
+                    ("limit", "10".to_string()),
+                    ("order", "RANKING".to_string()),
+                ],
             )
             .await?;
         let items = data
@@ -48,12 +105,19 @@ impl DeezerClient {
             .map(Vec::as_slice)
             .unwrap_or(&[]);
         let target = primary.to_ascii_lowercase();
-        let exact = items.iter().find(|a| {
-            a.get("name")
-                .and_then(Value::as_str)
-                .is_some_and(|n| n.trim().to_ascii_lowercase() == target)
+        let exact = items
+            .iter()
+            .filter(|a| {
+                a.get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| n.trim().to_ascii_lowercase() == target)
+            })
+            .max_by_key(|a| a.get("nb_fan").and_then(Value::as_u64).unwrap_or(0));
+        let picked = exact.or_else(|| {
+            items
+                .iter()
+                .max_by_key(|a| a.get("nb_fan").and_then(Value::as_u64).unwrap_or(0))
         });
-        let picked = exact.or_else(|| items.first());
         Ok(picked
             .and_then(|a| a.get("id"))
             .and_then(deezer_id_str)
@@ -297,7 +361,19 @@ pub(crate) fn parse_deezer_artist_page(
     }
 }
 
-fn format_fan_count(n: u64) -> String {
+pub(crate) fn sort_deezer_data_desc<F>(val: &Value, key: F) -> Value
+where
+    F: Fn(&Value) -> u64,
+{
+    let Some(arr) = val.get("data").and_then(Value::as_array) else {
+        return val.clone();
+    };
+    let mut items = arr.clone();
+    items.sort_by_key(|item| std::cmp::Reverse(key(item)));
+    json!({ "data": items })
+}
+
+pub(crate) fn format_fan_count(n: u64) -> String {
     if n >= 1_000_000 {
         format!("{:.1}M fans", n as f64 / 1_000_000.0)
     } else if n >= 1_000 {

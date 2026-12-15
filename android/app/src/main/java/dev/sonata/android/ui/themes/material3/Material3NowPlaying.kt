@@ -710,8 +710,8 @@ internal fun Material3ExpressiveNowPlayingScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(colors.background)
-                .layerBackdrop(nowPlayingBackdrop),
+                .layerBackdrop(nowPlayingBackdrop)
+                .background(colors.background),
         ) {
             Column(
                 modifier = Modifier
@@ -784,6 +784,7 @@ internal fun Material3ExpressiveNowPlayingScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             M3StageContent(
+                                onOpenArtist = onOpenArtist,
                                 track = track,
                                 prevTrack = prevTrack,
                                 nextTrack = nextTrack,
@@ -892,6 +893,7 @@ internal fun Material3ExpressiveNowPlayingScreen(
                                             .padding(horizontal = 24.dp, vertical = 4.dp),
                                     ) {
                                         M3PanelCompactTrackHeader(
+                                            onOpenArtist = onOpenArtist,
                                             track = track,
                                             isPlaying = playbackState.isPlaying,
                                             lyricsState = lyricsState,
@@ -910,6 +912,7 @@ internal fun Material3ExpressiveNowPlayingScreen(
                                                 .fillMaxWidth(),
                                         ) {
                                             M3StageContent(
+                                                onOpenArtist = onOpenArtist,
                                                 track = track,
                                                 prevTrack = prevTrack,
                                                 nextTrack = nextTrack,
@@ -962,6 +965,7 @@ internal fun Material3ExpressiveNowPlayingScreen(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         M3StageContent(
+                                            onOpenArtist = onOpenArtist,
                                             track = track,
                                             prevTrack = prevTrack,
                                             nextTrack = nextTrack,
@@ -1235,6 +1239,7 @@ private fun M3ExpressiveTopBar(
 
 @Composable
 private fun M3PanelCompactTrackHeader(
+    onOpenArtist: () -> Unit,
     track: AndroidTrack,
     isPlaying: Boolean,
     lyricsState: LyricsUiState? = null,
@@ -1291,6 +1296,7 @@ private fun M3PanelCompactTrackHeader(
                 )
                 Text(
                     text = track.artist,
+                    modifier = Modifier.clickable(enabled = track.artist.isNotBlank(), onClick = onOpenArtist),
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
                     color = Color.White.copy(alpha = 0.72f),
                     maxLines = 1,
@@ -1313,6 +1319,7 @@ private fun M3PanelCompactTrackHeader(
 
 @Composable
 private fun M3StageContent(
+    onOpenArtist: () -> Unit,
     track: AndroidTrack,
     prevTrack: AndroidTrack?,
     nextTrack: AndroidTrack?,
@@ -1366,6 +1373,7 @@ private fun M3StageContent(
             Column(modifier = Modifier.fillMaxSize()) {
                 if (isLandscape) {
                     M3PanelCompactTrackHeader(
+                        onOpenArtist = onOpenArtist,
                         track = track,
                         isPlaying = playbackState.isPlaying,
                         lyricsState = lyricsState,

@@ -842,14 +842,19 @@ impl BackendEngine {
                 });
                 self.put_library_async("ytm", next_playlists);
                 if let Some(db) = self.cache_db.clone() {
-                    let key_raw = format!("YTM:{playlist_id}");
+                    let key_raw = super::library::desktop_playlist_cache_key(&playlist_id);
+                    let is_ytm =
+                        sonata_core::providers::catalog::provider_from_catalog_id(&playlist_id)
+                            .is_none();
                     let key_vl = format!("YTM:VL{norm}");
                     let key_norm = format!("YTM:{norm}");
                     tokio::spawn(async move {
                         let _ = tokio::task::spawn_blocking(move || {
                             db.invalidate_playlist(Some(&key_raw));
-                            db.invalidate_playlist(Some(&key_vl));
-                            db.invalidate_playlist(Some(&key_norm));
+                            if is_ytm {
+                                db.invalidate_playlist(Some(&key_vl));
+                                db.invalidate_playlist(Some(&key_norm));
+                            }
                         })
                         .await;
                     });

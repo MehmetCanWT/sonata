@@ -2,12 +2,14 @@
 
 use super::feeds::{
     parse_qobuz_album_cards, parse_qobuz_artist_cards, parse_qobuz_artist_top_tracks,
+    parse_qobuz_playlist_cards,
 };
 use super::{
     extract_qobuz_image, format_qobuz_album_id, format_qobuz_artist_id,
     format_qobuz_artist_radio_id, parse_qobuz_track, qobuz_id_str, QobuzClient,
 };
 use crate::providers::catalog::ArtistPage;
+use crate::providers::catalog::HomeShelf;
 use crate::providers::{
     Track, QOBUZ_ALBUM_PREFIX, QOBUZ_ARTIST_PREFIX, QOBUZ_ARTIST_RADIO_PREFIX, QOBUZ_LIKED_ID,
     QOBUZ_PLAYLIST_PREFIX,
@@ -23,13 +25,41 @@ impl QobuzClient {
         if q.is_empty() {
             return Ok(Vec::new());
         }
+        Ok(self.search_catalog(q).await?.tracks)
+    }
+
+    pub(crate) async fn search_catalog(&self, q: &str) -> Result<HomeShelf> {
         let data = self
             .get_json(
                 "catalog/search",
                 &[("query", q.to_string()), ("limit", "30".to_string())],
             )
             .await?;
-        Ok(parse_qobuz_track_list(&data, "/tracks/items", None))
+        let sorted_artists = sort_qobuz_section_desc(&data, "artists", |item| {
+            item.get("albums_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+        });
+        let sorted_albums = sort_qobuz_section_desc(&data, "albums", |item| {
+            item.get("popularity").and_then(Value::as_u64).unwrap_or(0)
+        });
+        let sorted_playlists = sort_qobuz_section_desc(&data, "playlists", |item| {
+            item.get("users_count")
+                .or_else(|| item.get("tracks_count"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+        });
+        let sorted_tracks = sort_qobuz_section_desc(&data, "tracks", |item| {
+            item.get("popularity").and_then(Value::as_u64).unwrap_or(0)
+        });
+        let mut cards = parse_qobuz_artist_cards(&sorted_artists);
+        cards.extend(parse_qobuz_album_cards(&sorted_albums));
+        cards.extend(parse_qobuz_playlist_cards(&sorted_playlists));
+        Ok(HomeShelf {
+            title: q.into(),
+            tracks: parse_qobuz_track_list(&sorted_tracks, "/tracks/items", None),
+            cards,
+        })
     }
 
     /// Resolves an artist name to its canonical `qobuz:artist:<id>` browse ID.
@@ -234,6 +264,22 @@ pub(crate) fn parse_qobuz_artist_page(
         releases,
         related_artists,
     }
+}
+
+fn sort_qobuz_section_desc<F>(val: &Value, section: &str, key: F) -> Value
+where
+    F: Fn(&Value) -> u64,
+{
+    let Some(arr) = val
+        .get(section)
+        .and_then(|s| s.get("items"))
+        .and_then(Value::as_array)
+    else {
+        return val.clone();
+    };
+    let mut items = arr.clone();
+    items.sort_by_key(|item| std::cmp::Reverse(key(item)));
+    serde_json::json!({ section: { "items": items } })
 }
 
 fn strip_basic_html_tags(raw: &str) -> String {

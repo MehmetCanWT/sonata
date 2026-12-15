@@ -982,7 +982,7 @@ impl App {
                 sonata_runtime::i18n::fmt_sign_in_provider_sync_likes(lang, provider_name);
             return;
         }
-        if track.is_self_hosted() {
+        if track.is_self_hosted() || is_personal_track_id(&track.id) || track.is_local() {
             self.status_line = s.self_hosted_no_ytm_likes.to_string();
             return;
         }
@@ -1176,7 +1176,10 @@ impl App {
             {
                 Ok(()) => {
                     if let Some(db) = cache_db.clone() {
-                        let key = format!("YTM:{pl_id}");
+                        let tag = sonata_core::providers::catalog::provider_from_catalog_id(&pl_id)
+                            .map(|p| p.provider_source().short_tag())
+                            .unwrap_or("YTM");
+                        let key = format!("{tag}:{pl_id}");
                         let _ = tokio::task::spawn_blocking(move || {
                             db.invalidate_playlist(Some(&key));
                         })

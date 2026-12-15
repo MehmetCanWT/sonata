@@ -491,6 +491,14 @@ impl SonataAndroidEngine {
         Ok(shelves.into_iter().map(AndroidHomeShelf::from).collect())
     }
 
+    /// Returns playable tracks and navigable artist, album and playlist cards.
+    pub async fn search_catalog(
+        &self,
+        query: String,
+    ) -> Result<AndroidHomeShelf, SonataAndroidError> {
+        Ok(self.catalog.search_catalog(&query).await?.into())
+    }
+
     /// Searches songs strictly on the active signed-in provider.
     pub async fn search_songs(
         &self,

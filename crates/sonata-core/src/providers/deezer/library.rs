@@ -314,6 +314,9 @@ impl DeezerClient {
             .filter_map(|id| parse_deezer_track_id(id))
             .map(|raw| json!([raw, 0]))
             .collect();
+        if !track_ids.is_empty() && songs.len() != track_ids.len() {
+            return Err(anyhow!("One or more track IDs do not belong to Deezer"));
+        }
         let data = self
             .gw_call(
                 "playlist.create",
@@ -347,13 +350,16 @@ impl DeezerClient {
             .trim()
             .strip_prefix(DEEZER_PLAYLIST_PREFIX)
             .ok_or_else(|| anyhow!("Invalid Deezer playlist ID `{playlist_id}`"))?;
+        if track_ids.is_empty() {
+            return Ok(());
+        }
         let songs: Vec<Value> = track_ids
             .iter()
             .filter_map(|id| parse_deezer_track_id(id))
             .map(|raw| json!([raw, 0]))
             .collect();
-        if songs.is_empty() {
-            return Ok(());
+        if songs.len() != track_ids.len() {
+            return Err(anyhow!("One or more track IDs do not belong to Deezer"));
         }
         self.gw_call(
             "playlist.addSongs",

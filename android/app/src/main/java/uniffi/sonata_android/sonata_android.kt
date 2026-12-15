@@ -1021,6 +1021,8 @@ internal open class UniffiVTableCallbackInterfaceAndroidJsCipherSolver(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1257,6 +1259,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_scrobble_now_playi
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_scrobble_submit(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_search_all_servers(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_search_catalog(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_search_jiosaavn(
 ): Short
@@ -1583,6 +1587,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_scrobble_now_playing(`pt
 fun uniffi_sonata_android_fn_method_sonataandroidengine_scrobble_submit(`ptr`: Pointer,`track`: RustBuffer.ByValue,`timestampUnix`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_search_all_servers(`ptr`: Pointer,`query`: RustBuffer.ByValue,`limitPerServer`: Int,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_search_catalog(`ptr`: Pointer,`query`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_search_jiosaavn(`ptr`: Pointer,`query`: RustBuffer.ByValue,`limit`: Int,
 ): Long
@@ -2097,6 +2103,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_search_all_servers() != 32685.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_search_catalog() != 55338.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_search_jiosaavn() != 28156.toShort()) {
@@ -3275,6 +3284,11 @@ public interface SonataAndroidEngineInterface {
      * Searches all enabled self-hosted servers concurrently and merges results.
      */
     suspend fun `searchAllServers`(`query`: kotlin.String, `limitPerServer`: kotlin.UInt): AndroidServerSearchResult
+    
+    /**
+     * Returns playable tracks and navigable artist, album and playlist cards.
+     */
+    suspend fun `searchCatalog`(`query`: kotlin.String): AndroidHomeShelf
     
     /**
      * Searches JioSaavn catalog using the shared Rust provider parser and YTM attribution.
@@ -6055,6 +6069,30 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterTypeAndroidServerSearchResult.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Returns playable tracks and navigable artist, album and playlist cards.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `searchCatalog`(`query`: kotlin.String) : AndroidHomeShelf {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_search_catalog(
+                thisPtr,
+                FfiConverterString.lower(`query`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidHomeShelf.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )

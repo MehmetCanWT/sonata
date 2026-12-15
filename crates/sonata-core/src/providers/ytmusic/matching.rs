@@ -12,6 +12,7 @@ use super::parsers::{
 use super::radio::is_valid_ytm_video_id;
 use super::search::{parse_rich_search_json, parse_search_suggestions_json, RichSearchResult};
 use super::YtMusicClient;
+use crate::providers::catalog::HomeShelf;
 use crate::providers::{ProviderSource, Track};
 use anyhow::{anyhow, Result};
 use regex::Regex;
@@ -22,9 +23,22 @@ use std::time::{Duration, Instant};
 
 impl YtMusicClient {
     pub async fn search_songs(&self, query: &str) -> Result<Vec<Track>> {
+        let shelf = self.search_catalog(query).await?;
+        if shelf.tracks.is_empty() && !query.trim().is_empty() {
+            return Err(anyhow!("No YouTube Music results found"));
+        }
+        Ok(shelf.tracks)
+    }
+
+    pub(crate) async fn search_catalog(&self, query: &str) -> Result<HomeShelf> {
         let q = query.trim();
+        let mut shelf = HomeShelf {
+            title: q.into(),
+            tracks: vec![],
+            cards: vec![],
+        };
         if q.is_empty() {
-            return Ok(Vec::new());
+            return Ok(shelf);
         }
         let mut filtered_body = self.base_context().await;
         filtered_body["query"] = json!(q);
@@ -44,20 +58,28 @@ impl YtMusicClient {
             Err(err) => {
                 if !filtered_tracks.is_empty() {
                     prefer_explicit_order(&mut filtered_tracks);
-                    return Ok(filtered_tracks);
+                    shelf.tracks = filtered_tracks;
+                    return Ok(shelf);
                 }
                 return Err(err);
             }
         };
 
         let mut merged = merge_hybrid_search_tracks(q, &rich, filtered_tracks);
-        if merged.is_empty() {
+        shelf.cards = rich
+            .artists
+            .into_iter()
+            .chain(rich.albums)
+            .chain(rich.playlists)
+            .collect();
+        if merged.is_empty() && shelf.cards.is_empty() {
             return Err(filtered_res
                 .err()
                 .unwrap_or_else(|| anyhow!("No YouTube Music results found")));
         }
         prefer_explicit_order(&mut merged);
-        Ok(merged)
+        shelf.tracks = merged;
+        Ok(shelf)
     }
 
     /// Resolves an explicit counterpart track when `track` is unbadged or clean/edited.

@@ -76,11 +76,11 @@ fun isGlassSupported(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = sdkInt >= B
 
 // Crystal-clear neutral Liquid Glass optical constants
 private const val VIBRANCY = 1f
-private const val BLUR_RADIUS_DP = 8f
+private const val BLUR_RADIUS_DP = 5f
 private const val LENS_HEIGHT = 0.5f
 private const val LENS_AMOUNT = 0.5f
 private const val LENS_MAX_DP = 48f
-private const val GLASS_RESOLUTION_SCALE = 0.33f
+private const val GLASS_RESOLUTION_SCALE = 0.5f
 private const val FROST_BLUR_RADIUS_DP = 16f
 private const val FROST_RESOLUTION_SCALE = 0.25f
 
@@ -179,7 +179,8 @@ fun Modifier.liquidGlass(
     val blurPx = with(density) { blurRadiusDp.dp.toPx() } * resolutionScale
     val lensHeightPx = with(density) { (LENS_HEIGHT * LENS_MAX_DP).dp.toPx() } * resolutionScale
     val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP).dp.toPx() } * resolutionScale
-    val surfaceTintColor = surfaceTint ?: tokens.glassTint
+    // Keep floating controls translucent even when the theme uses a denser tint for menus.
+    val surfaceTintColor = surfaceTint ?: tokens.glassTint.copy(alpha = if (tokens.isDark) 0.28f else 0.34f)
 
     val shapeBlock: () -> Shape = remember(shape) { { shape } }
     val effectsBlock: dev.sonata.android.backdrop.BackdropEffectScope.() -> Unit = remember(

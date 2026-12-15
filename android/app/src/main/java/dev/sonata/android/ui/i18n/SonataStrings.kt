@@ -97,7 +97,7 @@ data class CommonStrings(
     val signInToEditPlaylists: String,
     val selectAtLeastOnePlaylist: String,
     val playlistNameEmpty: String,
-    val noYtmMatchFound: String,
+    val noProviderMatchFound: String,
     val failedUpdatePlaylist: String,
     val failedCreatePlaylist: String,
     val failedUploadCover: String,
@@ -277,6 +277,7 @@ data class FeedStrings(
     val recentlyPlayedSubtitle: String,
     val personalizedShelvesCount: (Int) -> String,
     val searchingQueryStatus: (String) -> String,
+    val noSearchResults: String,
     val searchResultsHeader: (String) -> String,
     val songsFoundCount: (Int) -> String,
     val songsFoundYtmJioCount: (Int) -> String,
@@ -2090,7 +2091,7 @@ data class SonataStrings(
     val signInToEditPlaylists: String get() = common.signInToEditPlaylists
     val selectAtLeastOnePlaylist: String get() = common.selectAtLeastOnePlaylist
     val playlistNameEmpty: String get() = common.playlistNameEmpty
-    val noYtmMatchFound: String get() = common.noYtmMatchFound
+    val noProviderMatchFound: String get() = common.noProviderMatchFound
     val failedUpdatePlaylist: String get() = common.failedUpdatePlaylist
     val failedCreatePlaylist: String get() = common.failedCreatePlaylist
     val failedUploadCover: String get() = common.failedUploadCover
@@ -2268,6 +2269,7 @@ data class SonataStrings(
     val recentlyPlayedSubtitle: String get() = feed.recentlyPlayedSubtitle
     val personalizedShelvesCount: (Int) -> String get() = feed.personalizedShelvesCount
     val searchingQueryStatus: (String) -> String get() = feed.searchingQueryStatus
+    val noSearchResults: String get() = feed.noSearchResults
     val searchResultsHeader: (String) -> String get() = feed.searchResultsHeader
     val songsFoundCount: (Int) -> String get() = feed.songsFoundCount
     val songsFoundYtmJioCount: (Int) -> String get() = feed.songsFoundYtmJioCount
@@ -3022,7 +3024,7 @@ val EnglishSonataStrings = SonataStrings(
         signInToEditPlaylists = "Sign in to YouTube Music to edit playlists",
         selectAtLeastOnePlaylist = "Select at least one playlist",
         playlistNameEmpty = "Playlist name cannot be empty",
-        noYtmMatchFound = "No YouTube Music track match found",
+        noProviderMatchFound = "Some tracks are unavailable on the selected music service.",
         failedUpdatePlaylist = "Failed to update playlist",
         failedCreatePlaylist = "Failed to create playlist",
         failedUploadCover = "Failed to upload playlist cover",
@@ -3225,6 +3227,7 @@ val EnglishSonataStrings = SonataStrings(
         recentlyPlayedSubtitle = "Recently played",
         personalizedShelvesCount = { n -> "$n personalized shelves" },
         searchingQueryStatus = { q -> "Searching \"$q\"..." },
+        noSearchResults = "No results found",
         searchResultsHeader = { q -> "Search: $q" },
         songsFoundCount = { n -> "$n songs found" },
         songsFoundYtmJioCount = { n -> "$n songs found (YTM + JioSaavn)" },
@@ -3908,7 +3911,7 @@ val TurkishSonataStrings = SonataStrings(
         signInToEditPlaylists = "Çalma listelerini düzenlemek için YouTube Music'e giriş yap",
         selectAtLeastOnePlaylist = "En az bir çalma listesi seç",
         playlistNameEmpty = "Çalma listesi adı boş olamaz",
-        noYtmMatchFound = "Eşleşen YouTube Music parçası bulunamadı",
+        noProviderMatchFound = "Bazı parçalar seçili müzik hizmetinde bulunamadı.",
         failedUpdatePlaylist = "Çalma listesi güncellenemedi",
         failedCreatePlaylist = "Çalma listesi oluşturulamadı",
         failedUploadCover = "Çalma listesi kapağı yüklenemedi",
@@ -4106,6 +4109,7 @@ val TurkishSonataStrings = SonataStrings(
         recentlyPlayedSubtitle = "Son çalınan",
         personalizedShelvesCount = { n -> "$n kişiselleştirilmiş raf" },
         searchingQueryStatus = { q -> "\"$q\" aranıyor..." },
+        noSearchResults = "Sonuç bulunamadı",
         searchResultsHeader = { q -> "Arama: $q" },
         songsFoundCount = { n -> "$n şarkı bulundu" },
         songsFoundYtmJioCount = { n -> "$n şarkı bulundu (YTM + JioSaavn)" },
@@ -4785,7 +4789,7 @@ val RussianSonataStrings = SonataStrings(
         signInToEditPlaylists = "Войдите в YouTube Music, чтобы редактировать плейлисты",
         selectAtLeastOnePlaylist = "Выберите хотя бы один плейлист",
         playlistNameEmpty = "Название плейлиста не может быть пустым",
-        noYtmMatchFound = "Совпадающий трек в YouTube Music не найден",
+        noProviderMatchFound = "Некоторые треки недоступны в выбранном музыкальном сервисе.",
         failedUpdatePlaylist = "Не удалось обновить плейлист",
         failedCreatePlaylist = "Не удалось создать плейлист",
         failedUploadCover = "Не удалось загрузить обложку плейлиста",
@@ -5021,6 +5025,7 @@ val RussianSonataStrings = SonataStrings(
         recentlyPlayedSubtitle = "Недавно прослушанное",
         personalizedShelvesCount = { n -> "$n персональных полок" },
         searchingQueryStatus = { q -> "Поиск «$q»..." },
+        noSearchResults = "Ничего не найдено",
         searchResultsHeader = { q -> "Поиск: $q" },
         songsFoundCount = { n -> "Найдено треков: $n" },
         songsFoundYtmJioCount = { n -> "Найдено треков: $n (YTM + JioSaavn)" },

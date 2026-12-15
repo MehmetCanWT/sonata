@@ -140,21 +140,29 @@ internal class SearchAndExploreController(
         )
     }
 
+    private fun SearchUiState.clearResults() = copy(
+        tracks = emptyList(),
+        catalogCards = emptyList(),
+        listTitle = "",
+        loading = false,
+        serverSearchResult = null,
+        serverSearchLoading = false,
+        extensionSearchError = null,
+    )
+
     fun onQueryChange(newQuery: String) {
-        _searchState.update { it.copy(query = newQuery) }
+        searchDebounceJob?.cancel()
+        searchJob?.cancel()
+        _searchState.update { it.clearResults().copy(query = newQuery) }
     }
 
     fun searchDebounced(newQuery: String) {
-        _searchState.update { it.copy(query = newQuery) }
-        searchDebounceJob?.cancel()
-        val trimmed = newQuery.trim()
-        if (trimmed.length < 2) {
-            searchJob?.cancel()
-            _searchState.update { it.copy(loading = false, serverSearchLoading = false) }
-            return
-        }
+        onQueryChange(newQuery)
+        if (newQuery.trim().length < 2) return
+        _searchState.update { it.copy(loading = true) }
         searchDebounceJob = scope.launch(mainDispatcher) {
             delay(320L)
+            searchDebounceJob = null
             search(overrideQuery = null)
         }
     }
@@ -197,6 +205,7 @@ internal class SearchAndExploreController(
         val current = _searchState.value
         val normalized = extId?.takeIf { id -> current.availableExtensionProviders.any { it.id == id } }
         if (current.selectedExtensionProviderId == normalized) return
+        onQueryChange(current.query)
         _searchState.update { it.copy(selectedExtensionProviderId = normalized) }
         if (current.query.trim().length >= 2) {
             search(overrideQuery = current.query)
@@ -207,7 +216,11 @@ internal class SearchAndExploreController(
         val q = (overrideQuery ?: _searchState.value.query).trim()
         if (q.isEmpty()) return
         onCancelPrefetch()
+        searchDebounceJob?.cancel()
         searchJob?.cancel()
+        val providerKey = activeProviderKeyProvider()
+        val selectedExtAtStart = _searchState.value.selectedExtensionProviderId
+        _searchState.update { it.clearResults().copy(query = overrideQuery?.trim() ?: it.query, loading = true) }
         searchJob = scope.launch(ioDispatcher) {
             val engine = catalogAuthProvider() ?: run {
                 val msg = engineUnavailableMessage()
@@ -215,22 +228,19 @@ internal class SearchAndExploreController(
                 statusEmitter(msg)
                 return@launch
             }
+            if (!isActive || providerKey != activeProviderKeyProvider()) return@launch
             val s = stringsProvider()
             val currentSettings = preferences.state.value
             val personalOnly = currentSettings.personalOnlyMode
             val includeJioSaavn = currentSettings.effectiveJioSaavnEnabled()
             val hasEnabledServers = serversProvider().any { it.enabled }
             onPrepareSearchNavigation()
-            val selectedExtAtStart = _searchState.value.selectedExtensionProviderId
             _searchState.update { state ->
                 val updatedHistory = (listOf(q) + state.recentSearches.filterNot { it.equals(q, ignoreCase = true) }).take(12)
                 state.copy(
-                    query = if (overrideQuery != null) q else state.query,
                     recentSearches = updatedHistory,
                     loading = !personalOnly || !selectedExtAtStart.isNullOrBlank(),
                     serverSearchLoading = hasEnabledServers && selectedExtAtStart.isNullOrBlank(),
-                    serverSearchResult = if (hasEnabledServers) state.serverSearchResult else null,
-                    extensionSearchError = null,
                 )
             }
             statusEmitter(s.searchingQueryStatus(q))
@@ -257,7 +267,7 @@ internal class SearchAndExploreController(
             }
             val offlinePool = (localMatches + downloadMatches).distinctBy { it.id }
 
-            val selectedExtId = _searchState.value.selectedExtensionProviderId
+            val selectedExtId = selectedExtAtStart
             if (!selectedExtId.isNullOrBlank()) {
                 val providerLabel = _searchState.value.availableExtensionProviders
                     .firstOrNull { it.id == selectedExtId }
@@ -384,8 +394,8 @@ internal class SearchAndExploreController(
             } else {
                 null
             }
-            val (ytResult, jioTracks, extTracks) = coroutineScope {
-                val ytDeferred = async { runSuspendCatching { engine.searchSongs(q) } }
+            val (catalogResult, jioTracks, extTracks) = coroutineScope {
+                val catalogDeferred = async { runSuspendCatching { engine.searchCatalog(q) } }
                 val jioDeferred = if (includeJioSaavn) {
                     async {
                         val media = mediaProvider() ?: return@async emptyList<AndroidTrack>()
@@ -403,21 +413,22 @@ internal class SearchAndExploreController(
                     }.orEmpty()
                 }
                 Triple(
-                    ytDeferred.await(),
+                    catalogDeferred.await(),
                     jioDeferred?.await().orEmpty(),
                     extDeferred.await(),
                 )
             }
-            if (!isActive) {
+            if (!isActive || providerKey != activeProviderKeyProvider()) {
                 serverJob?.cancel()
                 return@launch
             }
-            ytResult
-                .onSuccess { ytTracks ->
+            catalogResult
+                .onSuccess { shelf ->
+                    val catalogTracks = shelf.tracks
                     val merged = if (jioTracks.isEmpty() && extTracks.isEmpty()) {
-                        (ytTracks + offlinePool).distinctBy { it.id }
+                        (catalogTracks + offlinePool).distinctBy { it.id }
                     } else {
-                        val seenKeys = ytTracks.mapTo(HashSet()) {
+                        val seenKeys = catalogTracks.mapTo(HashSet()) {
                             "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}"
                         }
                         val extraExt = extTracks.filter { ext ->
@@ -426,28 +437,31 @@ internal class SearchAndExploreController(
                         val extraJio = jioTracks.filter { js ->
                             seenKeys.add("${js.title.trim().lowercase()}|${js.artist.trim().lowercase()}")
                         }
-                        (extraExt + ytTracks + extraJio + offlinePool).distinctBy { it.id }
+                        (extraExt + catalogTracks + extraJio + offlinePool).distinctBy { it.id }
                     }
                     _searchState.update { state ->
                         if (state.query.trim() != q) return@update state
                         state.copy(
                             loading = false,
                             tracks = merged,
+                            catalogCards = shelf.cards,
                             listTitle = s.searchResultsHeader(q),
                         )
                     }
                     if (_searchState.value.query.trim() == q) {
-                        val statusText = if (includeJioSaavn && jioTracks.isNotEmpty()) {
+                        val statusText = if (merged.isEmpty() && shelf.cards.isNotEmpty()) {
+                            s.searchResultsHeader(q)
+                        } else if (providerKey == "ytm" && includeJioSaavn && jioTracks.isNotEmpty()) {
                             s.songsFoundYtmJioCount(merged.size)
                         } else {
                             s.songsFoundCount(merged.size)
                         }
                         statusEmitter(statusText)
-                        onPrefetchSearchResults(ytTracks.take(2))
+                        onPrefetchSearchResults(catalogTracks.take(2))
                     }
                 }
                 .onFailure { err ->
-                    val fallback = (jioTracks + offlinePool).distinctBy { it.id }
+                    val fallback = (extTracks + jioTracks + offlinePool).distinctBy { it.id }
                     if (fallback.isNotEmpty()) {
                         _searchState.update { state ->
                             if (state.query.trim() != q) return@update state
@@ -458,7 +472,7 @@ internal class SearchAndExploreController(
                             )
                         }
                         if (_searchState.value.query.trim() == q) {
-                            statusEmitter(s.songsFoundJioCount(fallback.size))
+                            statusEmitter(s.songsFoundCount(fallback.size))
                         }
                     } else {
                         _searchState.update { state ->
@@ -1063,6 +1077,7 @@ internal class SearchAndExploreController(
     }
 
     override fun resetOnAuthChange() {
+        onQueryChange("")
         clearSwrCaches()
         refreshJob?.cancel()
         radioRefreshJob?.cancel()
@@ -1091,7 +1106,7 @@ internal class SearchAndExploreController(
         radioRefreshJob?.cancel()
         homeMoodChipJob?.cancel()
         moodCategoryJob?.cancel()
-        searchJob?.cancel()
+        onQueryChange("")
         homeFetchInFlight = false
         radioFetchInFlight = false
         _homeExploreState.update {
@@ -1108,12 +1123,6 @@ internal class SearchAndExploreController(
                 moodCategoryTitle = null,
                 moodCategoryShelves = emptyList(),
                 moodCategoryLoading = false,
-            )
-        }
-        _searchState.update {
-            it.copy(
-                serverSearchResult = null,
-                serverSearchLoading = false,
             )
         }
     }

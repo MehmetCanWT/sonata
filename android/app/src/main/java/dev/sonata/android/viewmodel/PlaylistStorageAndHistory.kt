@@ -82,6 +82,15 @@ internal fun isDismissedHistoryTrack(
         (key.isNotBlank() && key in dismissedKeys)
 }
 
+internal fun nativePlaylistTrackId(provider: String, rawId: String): String? {
+    if (provider != "deezer" && provider != "tidal" && provider != "qobuz") return null
+    val id = rawId.trim()
+    val prefix = "$provider:track:"
+    if (!id.startsWith(prefix)) return null
+    val number = id.removePrefix(prefix)
+    return id.takeIf { number.isNotEmpty() && number.all { it in '0'..'9' } }
+}
+
 internal fun isTidalTrackId(trackId: String): Boolean =
     trackId.trim().startsWith("tidal:", ignoreCase = true)
 

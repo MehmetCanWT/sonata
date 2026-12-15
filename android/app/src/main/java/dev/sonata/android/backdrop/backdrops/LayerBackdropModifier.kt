@@ -33,6 +33,8 @@ private class LayerBackdropElement(
 
     override fun update(node: LayerBackdropNode) {
         if (node.backdrop != backdrop) {
+            // A theme change can replace the source without a new placement pass.
+            backdrop.layerCoordinates = node.backdrop.layerCoordinates?.takeIf { it.isAttached }
             node.backdrop.layerCoordinates = null
             node.backdrop = backdrop
             node.invalidateDraw()

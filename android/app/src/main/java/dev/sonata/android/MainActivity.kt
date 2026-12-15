@@ -1261,19 +1261,21 @@ private fun SonataAppContent(
         }
 
         // iOS-style Held Long-Press Context Menu (sibling OUTSIDE appBackdrop & ArtistScreen — zero RenderNode cycles)
-        HeldContextMenuHost(
-            vm = vm,
-            target = heldContextTarget,
-            backdrop = activeOverlayBackdrop,
-            onToggleReordering = { isReorderingCollection = !isReorderingCollection },
-            onEditPlaylist = { showEditPlaylistDialog = true },
-            onDeletePlaylist = { col -> pendingDeletePlaylist = col },
-            onDismiss = { heldContextTarget = null },
-            onShare = { shareTarget = it },
-            onShowAudioPipeline = { showAudioPipeline = true },
-            onSetCollectionPickerMeta = { collectionPickerMeta = it },
-            onSetPendingAddBrowseId = { pendingAddToPlaylistBrowseId = it },
-        )
+        CompositionLocalProvider(LocalAppBackdrop provides activeOverlayBackdrop) {
+            HeldContextMenuHost(
+                vm = vm,
+                target = heldContextTarget,
+                backdrop = activeOverlayBackdrop,
+                onToggleReordering = { isReorderingCollection = !isReorderingCollection },
+                onEditPlaylist = { showEditPlaylistDialog = true },
+                onDeletePlaylist = { col -> pendingDeletePlaylist = col },
+                onDismiss = { heldContextTarget = null },
+                onShare = { shareTarget = it },
+                onShowAudioPipeline = { showAudioPipeline = true },
+                onSetCollectionPickerMeta = { collectionPickerMeta = it },
+                onSetPendingAddBrowseId = { pendingAddToPlaylistBrowseId = it },
+            )
+        }
 
         // Floating Liquid Glass Account Menu (sibling OUTSIDE appBackdrop & ArtistScreen — zero RenderNode cycles)
         UserMenuHost(
@@ -2187,6 +2189,7 @@ private fun SearchTabHost(
             onTrackOptions = onTrackOptions,
             onTrackLongClick = onTrackLongClick,
             onOpenPlaylist = vm::openPlaylist,
+            onOpenCard = { vm.openCard(it) },
             onOpenAlbumOrPlaylist = { id, title, cover, sub, kind ->
                 vm.openAlbumOrPlaylist(
                     id = id,

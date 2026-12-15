@@ -1048,10 +1048,21 @@ internal class LibraryAndPlaylistsController(
         return match
     }
 
-    suspend fun resolveYtmVideoIds(
-        catalogAuth: CatalogAuthGateway,
+    private suspend fun resolvePlaylistTrackIds(
+        engine: CatalogAuthGateway,
         tracks: List<AndroidTrack>,
-    ): List<String> = tracks.mapNotNull { resolveYtmVideoIdForTrack(catalogAuth, it) }.distinct()
+    ): List<String> {
+        val provider = activeProviderKeyProvider()
+        return tracks.map { track ->
+            val id = if (provider == "ytm") {
+                resolveYtmVideoIdForTrack(engine, track)?.takeIf(::isYtmNativeTrackId)
+            } else {
+                nativePlaylistTrackId(provider, track.id)
+            }
+            // Reject the whole selection before writing. The UI must not report skipped tracks as added.
+            id ?: return emptyList()
+        }.distinct()
+    }
 
     private fun persistLocalLikedIdChange(trackId: String, nowLiked: Boolean) {
         val cleanId = trackId.trim()
@@ -1898,7 +1909,6 @@ internal class LibraryAndPlaylistsController(
             return
         }
         val hasPersonalTrack = cleanTracks.any { isPersonalTrackId(it.id) }
-        val ytmOnlyTracks = cleanTracks.filterNot { isPersonalTrackId(it.id) }
         scope.launch(ioDispatcher) {
             val engine = catalogAuthProvider() ?: run {
                 val msg = engineUnavailableMessage()
@@ -1910,10 +1920,10 @@ internal class LibraryAndPlaylistsController(
             val personalStats = personalStatsProvider()
             val personalOnly = preferences.state.value.personalOnlyMode
             val signedIn = !personalOnly && runCatching { engine.isSignedIn() }.getOrDefault(false)
-            val resolvedVideoIds = if (signedIn && !hasPersonalTrack && ytmOnlyTracks.isNotEmpty() &&
+            val resolvedTrackIds = if (signedIn && !hasPersonalTrack &&
                 cleanPlaylistIds.any { !it.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) && !it.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) }
             ) {
-                resolveYtmVideoIds(engine, ytmOnlyTracks)
+                resolvePlaylistTrackIds(engine, cleanTracks)
             } else {
                 emptyList()
             }
@@ -1942,11 +1952,11 @@ internal class LibraryAndPlaylistsController(
                             !signedIn -> {
                                 Result.failure(IllegalStateException(s.signInToEditPlaylists))
                             }
-                            resolvedVideoIds.isEmpty() -> {
-                                Result.failure(IllegalStateException(s.noYtmMatchFound))
+                            resolvedTrackIds.isEmpty() -> {
+                                Result.failure(IllegalStateException(s.noProviderMatchFound))
                             }
                             else -> {
-                                runSuspendCatching { engine.addTracksToPlaylist(plId, resolvedVideoIds) }
+                                runSuspendCatching { engine.addTracksToPlaylist(plId, resolvedTrackIds) }
                             }
                         }
                     }
@@ -2077,14 +2087,11 @@ internal class LibraryAndPlaylistsController(
                 return@launch
             }
 
-            val activeProviderKey = activeProviderKeyProvider()
-            val resolvedVideoIds = when (activeProviderKey) {
-                "deezer" -> cleanTracks.map { it.id }.filter(::isDeezerTrackId).distinct()
-                "tidal" -> cleanTracks.map { it.id }.filter(::isTidalTrackId).distinct()
-                "qobuz" -> cleanTracks.map { it.id }.filter(::isQobuzTrackId).distinct()
-                else -> resolveYtmVideoIds(engine, cleanTracks)
+            val resolvedTrackIds = resolvePlaylistTrackIds(engine, cleanTracks)
+            val remoteResult = runSuspendCatching {
+                check(cleanTracks.isEmpty() || resolvedTrackIds.isNotEmpty()) { s.noProviderMatchFound }
+                engine.createPlaylist(cleanTitle, "", resolvedTrackIds)
             }
-            val remoteResult = runSuspendCatching { engine.createPlaylist(cleanTitle, "", resolvedVideoIds) }
             if (remoteResult.isSuccess) {
                 val createdId = remoteResult.getOrNull().orEmpty()
                 val updatedRemote = runSuspendCatching { engine.fetchLibraryPlaylists() }.getOrNull()

@@ -231,6 +231,11 @@ internal class FakeCatalogAuthGateway : CatalogAuthGateway {
 
     override suspend fun fetchHomeMoodFeed(params: String?): List<AndroidHomeShelf> = emptyList()
 
+    var searchCatalogHandler: (suspend (String) -> AndroidHomeShelf)? = null
+
+    override suspend fun searchCatalog(query: String): AndroidHomeShelf =
+        searchCatalogHandler?.invoke(query) ?: AndroidHomeShelf(query, searchSongs(query), emptyList())
+
     override suspend fun searchSongs(query: String): List<AndroidTrack> {
         return try {
             searchSongsHandler?.invoke(query) ?: emptyList()

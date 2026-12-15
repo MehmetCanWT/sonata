@@ -1305,7 +1305,6 @@ private fun ServerAlbumGridTile(
     val req = rememberArtworkRequest(cover, 360, 360)
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick),
     ) {
         Box(

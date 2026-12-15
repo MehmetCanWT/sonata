@@ -470,9 +470,11 @@ async fn run_backend_loop(
 
     let (int_tx, mut int_rx) = mpsc::unbounded_channel();
     let tray_handle = spawn_tray(cmd_tx, win_tx.clone()).await;
+    let initial_liked_key =
+        library::desktop_playlist_cache_key(catalog.active_provider().liked_playlist_id());
     let initial_liked_ids: HashSet<String> = if let Some(db) = cache_db.clone() {
         tokio::task::spawn_blocking(move || {
-            db.get_playlist("YTM:VLLM")
+            db.get_playlist(&initial_liked_key)
                 .map(|(_, tracks, _)| tracks.into_iter().map(|t| t.id).collect())
                 .unwrap_or_default()
         })

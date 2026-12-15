@@ -26,8 +26,9 @@ use crate::providers::tidal::{
 };
 use crate::providers::ytmusic::{AlbumDetail, YtMusicClient};
 use crate::providers::{
-    is_deezer_id, is_qobuz_id, is_tidal_id, is_valid_ytm_video_id, CatalogProvider, Playlist,
-    StreamQualityTier, Track,
+    is_deezer_id, is_qobuz_id, is_tidal_id, is_valid_ytm_video_id, parse_deezer_track_id,
+    parse_qobuz_track_id, parse_tidal_track_id, CatalogProvider, Playlist, StreamQualityTier,
+    Track,
 };
 use anyhow::{anyhow, Result};
 use reqwest::Client;
@@ -678,6 +679,12 @@ impl CatalogSession {
         self.adapter(active).search_songs(query).await
     }
 
+    /// Returns songs and navigable cards from the same active catalog.
+    pub async fn search_catalog(&self, query: &str) -> Result<HomeShelf> {
+        let active = self.require_active_browse_provider()?;
+        self.adapter(active).search_catalog(query.trim()).await
+    }
+
     pub async fn fetch_collection_tracks(&self, browse_id: &str) -> Result<Vec<Track>> {
         let target = self.resolve_browse_target(browse_id)?;
         self.adapter(target)
@@ -814,6 +821,7 @@ impl CatalogSession {
     pub async fn set_like_status(&self, track_id: &str, liked: bool) -> Result<()> {
         let trimmed = track_id.trim();
         let target = self.resolve_enabled_target(trimmed)?;
+        ensure_track_id_matches_provider(target, trimmed)?;
         self.adapter(target).set_like_status(trimmed, liked).await
     }
 
@@ -863,6 +871,9 @@ impl CatalogSession {
         track_ids: &[String],
     ) -> Result<String> {
         let target = self.require_active_signed_in_provider()?;
+        if !track_ids.is_empty() {
+            ensure_track_ids_match_provider(target, track_ids)?;
+        }
         self.adapter(target)
             .create_playlist(title, description, track_ids)
             .await
@@ -874,6 +885,7 @@ impl CatalogSession {
         track_ids: &[String],
     ) -> Result<()> {
         let target = self.resolve_enabled_target(playlist_id)?;
+        ensure_track_ids_match_provider(target, track_ids)?;
         self.adapter(target)
             .add_tracks_to_playlist(playlist_id, track_ids)
             .await
@@ -993,6 +1005,32 @@ impl CatalogSession {
     pub fn active_liked_collection_id(&self) -> &'static str {
         self.active_provider().liked_playlist_id()
     }
+}
+
+fn ensure_track_id_matches_provider(provider: CatalogProvider, raw: &str) -> Result<()> {
+    let trimmed = raw.trim();
+    let valid = match provider {
+        CatalogProvider::YouTubeMusic => {
+            provider_from_catalog_id(trimmed).is_none() && is_valid_ytm_video_id(trimmed)
+        }
+        CatalogProvider::Deezer => parse_deezer_track_id(trimmed).is_some(),
+        CatalogProvider::Tidal => parse_tidal_track_id(trimmed).is_some(),
+        CatalogProvider::Qobuz => parse_qobuz_track_id(trimmed).is_some(),
+    };
+    if !valid {
+        return Err(anyhow!(
+            "Track `{trimmed}` does not belong to {}",
+            provider.display_name()
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_track_ids_match_provider(provider: CatalogProvider, track_ids: &[String]) -> Result<()> {
+    for raw in track_ids {
+        ensure_track_id_matches_provider(provider, raw)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1160,6 +1198,16 @@ mod tests {
             };
             let track = self.sample_track(id);
             Box::pin(async move { Ok(vec![track]) })
+        }
+
+        fn search_catalog<'a>(&'a self, query: &'a str) -> BoxFuture<'a, Result<HomeShelf>> {
+            Box::pin(async move {
+                Ok(HomeShelf {
+                    title: query.into(),
+                    tracks: self.search_songs(query).await?,
+                    cards: vec![],
+                })
+            })
         }
 
         fn fetch_collection_tracks<'a>(
@@ -1689,12 +1737,17 @@ mod tests {
             ]
         );
 
+        let shelf = session.search_catalog("  daft punk  ").await.unwrap();
+        assert_eq!(shelf.tracks[0].id, "qobuz:track:2");
+        assert_eq!(qobuz.take_calls(), vec!["search_songs:daft punk"]);
+
         // Switching to signed-out YTM with require_ytm_sign_in_for_browse(true) blocks browse.
         strict_session
             .set_active_provider(CatalogProvider::YouTubeMusic, None)
             .await
             .unwrap();
         assert!(strict_session.search_songs("daft punk").await.is_err());
+        assert!(strict_session.search_catalog("daft punk").await.is_err());
         assert!(strict_session.fetch_home_feed().await.is_err());
         assert!(ytm.take_calls().is_empty());
 
@@ -1705,6 +1758,72 @@ mod tests {
             .unwrap();
         assert!(session.search_songs("daft punk").await.is_ok());
         assert_eq!(ytm.take_calls(), vec!["search_songs:daft punk"]);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn fake_adapters_reject_foreign_track_ids_in_playlist_mutations() {
+        let (root, paths) = temp_paths("playlist_track_isolation");
+        let (session, ytm, tidal, qobuz, deezer) = make_fake_session(paths, true, true, true, true);
+
+        let cases = [
+            (
+                CatalogProvider::YouTubeMusic,
+                "VLPL123",
+                "dQw4w9WgXcQ",
+                "deezer:track:77",
+                &ytm,
+            ),
+            (
+                CatalogProvider::Deezer,
+                "deezer:playlist:1",
+                "deezer:track:77",
+                "dQw4w9WgXcQ",
+                &deezer,
+            ),
+            (
+                CatalogProvider::Tidal,
+                "tidal:playlist:1",
+                "tidal:track:10",
+                "qobuz:track:20",
+                &tidal,
+            ),
+            (
+                CatalogProvider::Qobuz,
+                "qobuz:playlist:1",
+                "qobuz:track:20",
+                "tidal:track:10",
+                &qobuz,
+            ),
+        ];
+
+        for (provider, pl_id, own_track, foreign_track, adapter) in cases {
+            session.set_active_provider(provider, None).await.unwrap();
+            let _ = adapter.take_calls();
+
+            assert!(session
+                .create_playlist("Mix", "", &[foreign_track.to_string()])
+                .await
+                .is_err());
+            assert!(session
+                .add_tracks_to_playlist(pl_id, &[foreign_track.to_string()])
+                .await
+                .is_err());
+            assert!(adapter.take_calls().is_empty());
+
+            session
+                .create_playlist("Mix", "", &[own_track.to_string()])
+                .await
+                .unwrap();
+            session
+                .add_tracks_to_playlist(pl_id, &[own_track.to_string()])
+                .await
+                .unwrap();
+            let calls = adapter.take_calls();
+            assert!(calls.contains(&"create_playlist:Mix".to_string()));
+            assert!(calls.contains(&format!("add_tracks_to_playlist:{pl_id}:{own_track}")));
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }

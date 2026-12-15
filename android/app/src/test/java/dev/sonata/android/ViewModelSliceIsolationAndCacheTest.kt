@@ -51,7 +51,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -445,8 +447,20 @@ class ViewModelSliceIsolationAndCacheTest {
         assertEquals(1, searchEmissions.size)
         assertEquals(1, homeEmissions.size)
 
+        val artist = AndroidHomeCard(AndroidHomeCardKind.ARTIST, "deezer:artist:42", "Test", "", null, null)
+        val playlist = AndroidHomeCard(AndroidHomeCardKind.PLAYLIST, "deezer:playlist:17", "Test mix", "", null, null)
+        gateway.catalogAuth.searchCatalogHandler = { query ->
+            AndroidHomeShelf(query, emptyList(), listOf(artist, playlist))
+        }
         controller.searchDebounced("test query")
-        advanceUntilIdle()
+        advanceTimeBy(321)
+        runCurrent()
+        assertEquals(listOf(artist, playlist), controller.searchState.value.catalogCards)
+        assertFalse(controller.searchState.value.loading)
+        controller.searchDebounced("t")
+        runCurrent()
+        assertTrue(controller.searchState.value.catalogCards.isEmpty())
+        assertTrue(controller.searchState.value.tracks.isEmpty())
 
         assertTrue(searchEmissions.any { it.query == "test query" })
         assertSame(initialHomeSnapshot, controller.homeExploreState.value)

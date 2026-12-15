@@ -114,6 +114,8 @@ import dev.sonata.android.PlaybackClockState
 import dev.sonata.android.ReorderableDetailTrackRow
 import dev.sonata.android.Shape8
 import dev.sonata.android.SonataViewModel
+import androidx.compose.runtime.CompositionLocalProvider
+import dev.sonata.android.LocalAppBackdrop
 import dev.sonata.android.adaptiveLiquidGlass
 import dev.sonata.android.backdrop.backdrops.LayerBackdrop
 import dev.sonata.android.backdrop.backdrops.layerBackdrop
@@ -634,6 +636,9 @@ internal fun Material3ArtistScreen(
                 statusTop = statusTop,
                 moodyWash = scheme.surfaceContainerLow,
                 bottomPadding = contentBottomPadding.calculateBottomPadding(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(localBackdrop),
             )
         } else if (artist != null) {
             val heroUrl = remember(artist) {
@@ -936,47 +941,49 @@ internal fun Material3ArtistScreen(
             }
         }
 
-        // Sibling floating top bar outside artist backdrop
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .padding(top = statusTop + 6.dp, start = PAGE_GUTTER, end = PAGE_GUTTER),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
+        CompositionLocalProvider(LocalAppBackdrop provides localBackdrop) {
+            // Sibling floating top bar outside artist backdrop
+            Row(
                 modifier = Modifier
-                    .size(44.dp)
-                    .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = scheme.surfaceContainerHigh)
-                    .clip(CircleShape)
-                    .clickable(onClick = onBack),
-                contentAlignment = Alignment.Center,
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(top = statusTop + 6.dp, start = PAGE_GUTTER, end = PAGE_GUTTER),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(SonataIcons.ChevronLeft, contentDescription = strings.back, tint = scheme.onSurface, modifier = Modifier.size(20.dp))
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (artist != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = scheme.surfaceContainerHigh)
-                            .clip(CircleShape)
-                            .clickable { onShareArtist(artist) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(DetailShareIcon, contentDescription = strings.shareArtist, tint = scheme.onSurface, modifier = Modifier.size(18.dp))
-                    }
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = scheme.surfaceContainerHigh)
+                        .clip(CircleShape)
+                        .clickable(onClick = onBack),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(SonataIcons.ChevronLeft, contentDescription = strings.back, tint = scheme.onSurface, modifier = Modifier.size(20.dp))
                 }
-                AvatarCircleContent(
-                    profile = userAvatarUrl?.let {
-                        uniffi.sonata_android.AndroidAccountProfile(name = "", email = null, handle = null, avatarUrl = it)
-                    },
-                    signedIn = !userAvatarUrl.isNullOrBlank(),
-                    size = 44.dp,
-                    onClick = onAvatarClick,
-                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (artist != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = scheme.surfaceContainerHigh)
+                                .clip(CircleShape)
+                                .clickable { onShareArtist(artist) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(DetailShareIcon, contentDescription = strings.shareArtist, tint = scheme.onSurface, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    AvatarCircleContent(
+                        profile = userAvatarUrl?.let {
+                            uniffi.sonata_android.AndroidAccountProfile(name = "", email = null, handle = null, avatarUrl = it)
+                        },
+                        signedIn = !userAvatarUrl.isNullOrBlank(),
+                        size = 44.dp,
+                        onClick = onAvatarClick,
+                    )
+                }
             }
         }
     }

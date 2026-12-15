@@ -846,7 +846,6 @@ internal fun CrimsonGalleryCard(
     Column(
         modifier = modifier
             .onGloballyPositioned { bounds.coordinates = it }
-            .clip(CrimsonCardShape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick?.let { cb ->
