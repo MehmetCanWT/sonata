@@ -25,7 +25,7 @@ pub const DESKTOP_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36
 
 const APPLE_BROWSE_URL: &str = "https://music.apple.com/us/browse";
 const APPLE_AMP_BASE: &str = "https://amp-api.music.apple.com/v1/catalog";
-const APPLE_TOKEN_RETRY_BACKOFF: Duration = Duration::from_secs(30 * 60);
+const APPLE_TOKEN_RETRY_BACKOFF: Duration = Duration::from_secs(120);
 
 const TIDAL_SEARCH_URL: &str = "https://api.tidal.com/v1/search";
 const TIDAL_EMBED_TOKEN: &str = "vNVdglQOjFJJGG2U";
@@ -1219,7 +1219,7 @@ pub fn select_motion_hls_variant_url(master_m3u8: &str) -> Option<String> {
         let Some(inf) = pending_inf.take() else {
             continue;
         };
-        if line.ends_with("_iframes.m3u8") || !inf.contains("avc1") {
+        if line.ends_with("_iframes.m3u8") || !inf.to_ascii_lowercase().contains("avc1") {
             continue;
         }
         let res = crate::media::parse_m3u8_resolution(inf);
@@ -1244,13 +1244,19 @@ fn parse_m3u8_bandwidth(inf: &str) -> Option<u64> {
     token.trim().parse().ok()
 }
 
-fn parse_byterange_value(raw: &str) -> Option<ByteRange> {
+fn parse_byterange_value(raw: &str, prev_end_offset: Option<u64>) -> Option<ByteRange> {
     let clean = raw.trim().trim_matches('"');
-    let (len_str, off_str) = clean.split_once('@')?;
-    Some(ByteRange {
-        length: len_str.trim().parse().ok()?,
-        offset: off_str.trim().parse().ok()?,
-    })
+    if let Some((len_str, off_str)) = clean.split_once('@') {
+        Some(ByteRange {
+            length: len_str.trim().parse().ok()?,
+            offset: off_str.trim().parse().ok()?,
+        })
+    } else {
+        // RFC 8216 §4.3.2.2: omitted `@offset` means immediately following the previous sub-range.
+        let length: u64 = clean.parse().ok()?;
+        let offset = prev_end_offset?;
+        Some(ByteRange { length, offset })
+    }
 }
 
 /// Parses `#EXT-X-MAP` and `#EXT-X-BYTERANGE` segment entries from an Apple Music variant `.m3u8`.
@@ -1258,6 +1264,7 @@ pub fn parse_variant_m3u8(m3u8: &str) -> Option<HlsSegmentSpec> {
     let mut map_uri: Option<String> = None;
     let mut map_range: Option<ByteRange> = None;
     let mut pending_range: Option<ByteRange> = None;
+    let mut last_end_offset: Option<u64> = None;
     let mut pending_dur: f32 = 2.0;
     let mut segments = Vec::new();
 
@@ -1272,7 +1279,10 @@ pub fn parse_variant_m3u8(m3u8: &str) -> Option<HlsSegmentSpec> {
                 if let Some(uri) = p.strip_prefix("URI=") {
                     map_uri = Some(uri.trim_matches('"').to_string());
                 } else if let Some(br) = p.strip_prefix("BYTERANGE=") {
-                    map_range = parse_byterange_value(br);
+                    map_range = parse_byterange_value(br, None);
+                    if let Some(ref r) = map_range {
+                        last_end_offset = Some(r.offset.saturating_add(r.length));
+                    }
                 }
             }
             continue;
@@ -1286,7 +1296,10 @@ pub fn parse_variant_m3u8(m3u8: &str) -> Option<HlsSegmentSpec> {
             continue;
         }
         if let Some(rest) = line.strip_prefix("#EXT-X-BYTERANGE:") {
-            pending_range = parse_byterange_value(rest);
+            pending_range = parse_byterange_value(rest, last_end_offset);
+            if let Some(ref r) = pending_range {
+                last_end_offset = Some(r.offset.saturating_add(r.length));
+            }
             continue;
         }
         if line.starts_with('#') {

@@ -61,6 +61,7 @@ import dev.sonata.android.data.AudioPipelineInfo
 import dev.sonata.android.data.NormalizationMode
 import dev.sonata.android.data.formatPcmEncodingLabel
 import dev.sonata.android.data.pcmEncodingToBitDepth
+import dev.sonata.android.playback.AndroidBitPerfectState
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.SonataStrings
@@ -161,8 +162,10 @@ fun AudioPipelineModal(
         "—"
     }
 
-    val outputRateHz = deviceOutputRateHz ?: decoderRateHz
-    val isResampling = decoderRateHz > 0 && outputRateHz > 0 && decoderRateHz != outputRateHz
+    val outputRateHz = info.negotiatedMixerSampleRateHz.takeIf { it > 0 }
+        ?: deviceOutputRateHz
+        ?: decoderRateHz
+    val isResampling = !info.usbBitPerfectActive && decoderRateHz > 0 && outputRateHz > 0 && decoderRateHz != outputRateHz
     val resamplerIoRateDisplay = if (decoderRateHz > 0 && outputRateHz > 0) {
         "${formatHzDisplay(decoderRateHz)} → ${formatHzDisplay(outputRateHz)}"
     } else {
@@ -307,6 +310,22 @@ fun AudioPipelineModal(
                     color = themeTokens.onSurfaceSecondary,
                     textAlign = TextAlign.Center,
                 )
+                val bpBadgeLabel = when (info.bitPerfectState) {
+                    AndroidBitPerfectState.ACTIVE -> outStrings.bitPerfectActiveLabel
+                    AndroidBitPerfectState.RATE_MATCHED_SHARED -> outStrings.bitPerfectRateMatchedLabel
+                    AndroidBitPerfectState.UNSUPPORTED_BY_DEVICE_OR_OS -> outStrings.bitPerfectUnsupportedLabel
+                    AndroidBitPerfectState.RESAMPLED -> outStrings.resamplerActive
+                    AndroidBitPerfectState.BYPASSED_BY_DSP -> outStrings.stageDsp
+                    AndroidBitPerfectState.DISABLED -> null
+                }
+                if (bpBadgeLabel != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    StatusBadge(
+                        label = bpBadgeLabel,
+                        highlighted = info.bitPerfectState == AndroidBitPerfectState.ACTIVE,
+                        accent = activeAccent,
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))

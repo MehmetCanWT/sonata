@@ -13,7 +13,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,7 +30,6 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -47,9 +45,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,18 +57,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.SonataEngineGateway
+import dev.sonata.android.ui.SonataIcons
+import dev.sonata.android.ui.components.DragHandleSide
+import dev.sonata.android.ui.components.ReorderableColumn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -78,7 +75,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
-import kotlin.math.roundToInt
 
 internal data class ExtStrings(
     val pageTitle: String,
@@ -557,6 +553,7 @@ internal fun ExtensionsCategoryContent(
     primaryText: Color,
     secondaryText: Color,
     onVerificationRequested: (String, String) -> Unit,
+    onDraggingChanged: (Boolean) -> Unit = {},
 ) {
     if (gateway == null) return
     val context = LocalContext.current
@@ -573,6 +570,11 @@ internal fun ExtensionsCategoryContent(
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var isDraggingPriority by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose { onDraggingChanged(false) }
+    }
     suspend fun reload() {
         runCatching { gateway.extensionsSnapshotJson() }
             .onSuccess { snapshot = parseSnapshotJson(it) }
@@ -598,7 +600,9 @@ internal fun ExtensionsCategoryContent(
         }
         while (kotlinx.coroutines.currentCoroutineContext().isActive) {
             kotlinx.coroutines.delay(5_000L)
-            reload()
+            if (!isDraggingPriority) {
+                reload()
+            }
         }
     }
 
@@ -1155,6 +1159,10 @@ internal fun ExtensionsCategoryContent(
                         dividerColor = dividerColor,
                         primaryText = primaryText,
                         secondaryText = secondaryText,
+                        onDraggingChanged = { dragging ->
+                            isDraggingPriority = dragging
+                            onDraggingChanged(dragging)
+                        },
                         onReorderCommit = { orderedIds ->
                             scope.launch {
                                 runCatching { gateway.extensionsSetPriorityJson("stream", orderedIds) }
@@ -1272,110 +1280,78 @@ private fun DraggableStreamPriorityList(
     dividerColor: Color,
     primaryText: Color,
     secondaryText: Color,
+    onDraggingChanged: (Boolean) -> Unit,
     onReorderCommit: (List<String>) -> Unit,
 ) {
-    var localOrder by remember(items) { mutableStateOf(items) }
-    var draggingIdx by remember { mutableIntStateOf(-1) }
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
-    val rowHeightPx = with(LocalDensity.current) { 58.dp.toPx() }
-
-    Column(
+    ReorderableColumn(
+        items = items,
+        itemKey = { it.id },
+        onReorderCommit = { ordered -> onReorderCommit(ordered.map { it.id }) },
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-    ) {
-        localOrder.forEachIndexed { idx, item ->
-            val isDragging = draggingIdx == idx
-            if (idx > 0) HorizontalDivider(color = dividerColor.copy(alpha = 0.5f))
-            Row(
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        itemSpacing = 6.dp,
+        handleSide = DragHandleSide.End,
+        handleZoneWidth = 64.dp,
+        onDraggingChanged = onDraggingChanged,
+    ) { idx, item, isDragging ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (isDragging) primaryText.copy(alpha = 0.12f) else primaryText.copy(alpha = 0.04f))
+                .border(
+                    width = if (isDragging) 1.dp else 0.75.dp,
+                    color = if (isDragging) primaryText.copy(alpha = 0.36f) else dividerColor.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(12.dp),
+                )
+                .padding(horizontal = 10.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .zIndex(if (isDragging) 2f else 0f)
-                    .graphicsLayer {
-                        translationY = if (isDragging) dragOffsetY else 0f
-                        scaleX = if (isDragging) 1.02f else 1f
-                        scaleY = if (isDragging) 1.02f else 1f
-                    }
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (isDragging) primaryText.copy(alpha = 0.08f) else Color.Transparent)
-                    .padding(horizontal = 6.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(primaryText.copy(alpha = 0.10f)),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(primaryText.copy(alpha = 0.10f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "${idx + 1}",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = primaryText,
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.displayName,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = primaryText,
-                    )
-                    Text(
-                        text = if (item.enabled && item.roleDownload) strings.statusActive else strings.statusDisabled,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = secondaryText,
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .pointerInput(localOrder.size) {
-                            detectVerticalDragGestures(
-                                onDragStart = {
-                                    draggingIdx = localOrder.indexOfFirst { it.id == item.id }
-                                    dragOffsetY = 0f
-                                },
-                                onVerticalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    if (draggingIdx < 0) return@detectVerticalDragGestures
-                                    dragOffsetY += dragAmount
-                                    val steps = (dragOffsetY / rowHeightPx).roundToInt()
-                                    if (steps != 0) {
-                                        val target = (draggingIdx + steps).coerceIn(0, localOrder.lastIndex)
-                                        if (target != draggingIdx) {
-                                            val mutable = localOrder.toMutableList()
-                                            val moved = mutable.removeAt(draggingIdx)
-                                            mutable.add(target, moved)
-                                            localOrder = mutable
-                                            dragOffsetY -= (target - draggingIdx) * rowHeightPx
-                                            draggingIdx = target
-                                        }
-                                    }
-                                },
-                                onDragEnd = {
-                                    draggingIdx = -1
-                                    dragOffsetY = 0f
-                                    onReorderCommit(localOrder.map { it.id })
-                                },
-                                onDragCancel = {
-                                    draggingIdx = -1
-                                    dragOffsetY = 0f
-                                    localOrder = items
-                                },
-                            )
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Menu,
-                        contentDescription = strings.dragToReorderCd,
-                        tint = secondaryText,
-                    )
-                }
+                Text(
+                    text = "${idx + 1}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = primaryText,
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.displayName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = primaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (item.enabled && item.roleDownload) strings.statusActive else strings.statusDisabled,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = secondaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = SonataIcons.DragHandle,
+                    contentDescription = strings.dragToReorderCd,
+                    tint = if (isDragging) primaryText else secondaryText,
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
     }

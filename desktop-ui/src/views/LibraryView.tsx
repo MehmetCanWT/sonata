@@ -14,6 +14,7 @@ import {
 import { type ChangeEvent, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { MediaCard } from "@/components/MediaCard";
+import { getCatalogProviderLabel } from "@/components/StreamingPlatformPicker";
 import { TrackRow } from "@/components/TrackRow";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -41,6 +42,7 @@ export function LibraryView() {
     libraryAlbums,
     libraryArtists,
     signedInBrowser,
+    providerState,
     personalPlaylists,
     ytmPlaylists,
     lastPlayedTracks,
@@ -61,6 +63,7 @@ export function LibraryView() {
       libraryAlbums: s.snapshot.library_albums,
       libraryArtists: s.snapshot.library_artists,
       signedInBrowser: s.snapshot.signed_in_browser,
+      providerState: s.snapshot.provider_state,
       personalPlaylists: s.snapshot.personal_playlists,
       ytmPlaylists: s.snapshot.ytm_playlists,
       lastPlayedTracks: s.snapshot.last_played_tracks,
@@ -85,6 +88,9 @@ export function LibraryView() {
   const [importError, setImportError] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const t = getStrings(language);
+  const activePlatformLabel = getCatalogProviderLabel(
+    providerState?.active_provider ?? "YouTubeMusic",
+  );
 
   const handleImportChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const input = e.target;
@@ -229,7 +235,7 @@ export function LibraryView() {
           ))}
           {libraryArtists.length === 0 && (
             <p className="col-span-full text-sm text-[var(--ink-muted)]">
-              {t.followArtistsPrompt}
+              {t.followArtistsPrompt.replace("{platform}", activePlatformLabel)}
             </p>
           )}
         </div>
@@ -263,14 +269,18 @@ export function LibraryView() {
               className="hidden"
               onChange={(e) => void handleImportChange(e)}
             />
-            {signedInBrowser && !personalOnlyMode && (
+            {(signedInBrowser ||
+              providerState?.accounts.some(
+                (a) => a.provider === providerState.active_provider && a.signed_in,
+              )) &&
+              !personalOnlyMode && (
               <Button
                 size="sm"
                 variant="secondary"
                 onClick={() => setModal({ type: "createPlaylist", kind: "ytm" })}
               >
                 <Plus className="h-3.5 w-3.5" />
-                {t.newYtmPlaylist}
+                {t.newYtmPlaylist.replace("{platform}", activePlatformLabel)}
               </Button>
             )}
           </div>
@@ -280,70 +290,92 @@ export function LibraryView() {
             </p>
           )}
           <div className="grid grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-3">
-            {personalPlaylists.map((pl) => (
-              <div key={pl.id} className="relative group">
-                <MediaCard
-                  layout="grid"
-                  card={{
-                    id: pl.id,
-                    title: pl.name,
-                    subtitle: `${pl.tracks.length} ${t.tracks} • ${t.localTag}`,
-                    thumbnail_url: pl.tracks[0]?.thumbnail_url,
-                    is_album: false,
-                    is_playlist: true,
-                    is_artist: false,
-                    source: "YouTubeMusic",
-                  }}
-                />
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      size="icon"
-                      variant="secondary"
-                      aria-label={`${t.moreOptions} ${pl.name}`}
-                      onClick={(e) => e.stopPropagation()}
-                      className="absolute top-2 right-2 size-7 rounded-full opacity-80 sm:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 shadow-md"
-                    >
-                      <MoreHorizontal className="h-3.5 w-3.5" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      onSelect={() =>
-                        setModal({
-                          type: "editPlaylist",
-                          playlistId: pl.id,
-                          currentTitle: pl.name,
-                          isPersonal: true,
-                        })
-                      }
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                      {t.editPlaylist}
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      onSelect={() =>
-                        setModal({
-                          type: "deletePlaylist",
-                          playlistId: pl.id,
-                          title: pl.name,
-                        })
-                      }
-                    >
-                      <Trash2 className="h-3.5 w-3.5 text-red-400" />
-                      {t.deletePlaylist}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-            ))}
-            {ytmPlaylists.map((pl) => {
-              const canEditYtm = pl.is_owned && pl.id !== "VLLM" && pl.id !== "LM";
+            {personalPlaylists.map((pl) => {
+              const editPersonal = () =>
+                setModal({
+                  type: "editPlaylist",
+                  playlistId: pl.id,
+                  currentTitle: pl.name,
+                  isPersonal: true,
+                });
+              const deletePersonal = () =>
+                setModal({
+                  type: "deletePlaylist",
+                  playlistId: pl.id,
+                  title: pl.name,
+                });
               return (
-                <div key={pl.id} className="relative group">
+                <div key={pl.id} className="relative group min-w-0">
                   <MediaCard
                     layout="grid"
+                    onEdit={editPersonal}
+                    onDelete={deletePersonal}
+                    card={{
+                      id: pl.id,
+                      title: pl.name,
+                      subtitle: `${pl.tracks.length} ${t.tracks} • ${t.localTag}`,
+                      thumbnail_url: pl.tracks[0]?.thumbnail_url,
+                      is_album: false,
+                      is_playlist: true,
+                      is_artist: false,
+                      source: "YouTubeMusic",
+                    }}
+                  />
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        size="icon"
+                        variant="secondary"
+                        aria-label={`${t.moreOptions} ${pl.name}`}
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute top-2 right-2 size-7 rounded-full opacity-80 sm:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 shadow-md"
+                      >
+                        <MoreHorizontal className="h-3.5 w-3.5" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem onSelect={editPersonal}>
+                        <Pencil className="h-3.5 w-3.5" />
+                        {t.editPlaylist}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem onSelect={deletePersonal}>
+                        <Trash2 className="h-3.5 w-3.5 text-[var(--md-error)]" />
+                        {t.deletePlaylist}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              );
+            })}
+            {ytmPlaylists.map((pl) => {
+              const isSystemLiked =
+                pl.id === "VLLM" ||
+                pl.id === "LM" ||
+                pl.id === "TIDAL:LIKED" ||
+                pl.id === "QOBUZ:LIKED" ||
+                pl.id === "DEEZER:LIKED";
+              const canEditYtm = pl.is_owned && !isSystemLiked;
+              const editRemote = () =>
+                setModal({
+                  type: "editPlaylist",
+                  playlistId: pl.id,
+                  currentTitle: pl.name,
+                  isPersonal: false,
+                  ...(pl.thumbnail_url ? { currentCoverUrl: pl.thumbnail_url } : {}),
+                });
+              const deleteRemote = () =>
+                setModal({
+                  type: "deletePlaylist",
+                  playlistId: pl.id,
+                  title: pl.name,
+                });
+              return (
+                <div key={pl.id} className="relative group min-w-0">
+                  <MediaCard
+                    layout="grid"
+                    onEdit={canEditYtm ? editRemote : undefined}
+                    onDelete={canEditYtm ? deleteRemote : undefined}
                     card={{
                       id: pl.id,
                       title: pl.name,
@@ -369,19 +401,14 @@ export function LibraryView() {
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
-                        <DropdownMenuItem
-                          onSelect={() =>
-                            setModal({
-                              type: "editPlaylist",
-                              playlistId: pl.id,
-                              currentTitle: pl.name,
-                              isPersonal: false,
-                              ...(pl.thumbnail_url ? { currentCoverUrl: pl.thumbnail_url } : {}),
-                            })
-                          }
-                        >
+                        <DropdownMenuItem onSelect={editRemote}>
                           <Pencil className="h-3.5 w-3.5" />
                           {t.editPlaylist}
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem onSelect={deleteRemote}>
+                          <Trash2 className="h-3.5 w-3.5 text-[var(--md-error)]" />
+                          {t.deletePlaylist}
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>

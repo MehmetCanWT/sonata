@@ -381,18 +381,13 @@ internal fun Material3BottomChrome(
         ) {
             tabs.forEach { (tab, label, icon) ->
                 val selected = tab == effectiveTab
-                val pillBg by animateColorAsState(
-                    targetValue = if (selected) scheme.secondaryContainer else Color.Transparent,
-                    animationSpec = tween(200),
-                    label = "m3NavPillBg",
-                )
                 val iconTint by animateColorAsState(
-                    targetValue = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant.copy(alpha = 0.70f),
+                    targetValue = if (selected) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.36f),
                     animationSpec = tween(180),
                     label = "m3NavIconTint",
                 )
                 val labelColor by animateColorAsState(
-                    targetValue = if (selected) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    targetValue = if (selected) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.36f),
                     animationSpec = tween(180),
                     label = "m3NavLabelColor",
                 )
@@ -401,31 +396,22 @@ internal fun Material3BottomChrome(
                         .weight(1f)
                         .clip(RoundedCornerShape(20.dp))
                         .clickable { onTabSelected(tab) }
-                        .padding(vertical = 4.dp),
+                        .padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Box(
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = label,
+                        tint = iconTint,
                         modifier = Modifier
-                            .height(30.dp)
-                            .width(56.dp)
-                            .clip(CircleShape)
-                            .background(pillBg),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = label,
-                            tint = iconTint,
-                            modifier = Modifier
-                                .size(21.dp)
-                                .graphicsLayer {
-                                    val s = if (selected) 1.06f else 1f
-                                    scaleX = s
-                                    scaleY = s
-                                },
-                        )
-                    }
+                            .size(22.dp)
+                            .graphicsLayer {
+                                val s = if (selected) 1.08f else 1f
+                                scaleX = s
+                                scaleY = s
+                            },
+                    )
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelSmall.copy(

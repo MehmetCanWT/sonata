@@ -55,6 +55,13 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
     @Volatile
     private var spectrumEnabled: Boolean = false
 
+    @Volatile
+    private var bitPerfectBypass: Boolean = false
+
+    fun setBitPerfectBypass(enabled: Boolean) {
+        bitPerfectBypass = enabled
+    }
+
     private val paramLock = Any()
     private val spectrumLock = Any()
 
@@ -187,6 +194,11 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
             inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT ||
             inputAudioFormat.encoding == C.ENCODING_PCM_24BIT ||
             inputAudioFormat.encoding == C.ENCODING_PCM_32BIT
+        if (bitPerfectBypass) {
+            // Let Media3 skip this processor completely so native 16/24/32-bit PCM reaches
+            // Android 14+ MIXER_BEHAVIOR_BIT_PERFECT AudioTrack without float conversion.
+            return AudioProcessor.AudioFormat.NOT_SET
+        }
         if (!supported) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
@@ -267,17 +279,24 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
         }
 
         val eq = activeEqSnapshot
-        val eqProcessingNeeded = eqOn && eq.hasNonFlatDspStage()
-        val spectrumOn = spectrumEnabled
-        val targetGain = (targetSleepFadeMultiplier * targetCrossfadeMultiplier)
-            .coerceIn(0f, 1f)
-            .toDouble()
+        val bypass = bitPerfectBypass
+        val eqProcessingNeeded = !bypass && eqOn && eq.hasNonFlatDspStage()
+        val spectrumOn = !bypass && spectrumEnabled
+        val targetGain = if (bypass) {
+            1.0
+        } else {
+            (targetSleepFadeMultiplier * targetCrossfadeMultiplier)
+                .coerceIn(0f, 1f)
+                .toDouble()
+        }
 
         val passthroughEligible = (activeEncoding == C.ENCODING_PCM_16BIT || activeEncoding == C.ENCODING_PCM_FLOAT) &&
-            !eqProcessingNeeded &&
-            activeNormMode == NormalizationMode.OFF &&
-            targetGain >= 1.0 &&
-            currentGain >= 1.0 &&
+            (bypass || (
+                !eqProcessingNeeded &&
+                    activeNormMode == NormalizationMode.OFF &&
+                    targetGain >= 1.0 &&
+                    currentGain >= 1.0
+                )) &&
             currentNormGain == 1.0 &&
             !spectrumOn
 

@@ -14,6 +14,7 @@ export default defineConfig({
   },
   clearScreen: false,
   build: {
+    target: "esnext",
     rollupOptions: {
       output: {
         manualChunks(id) {

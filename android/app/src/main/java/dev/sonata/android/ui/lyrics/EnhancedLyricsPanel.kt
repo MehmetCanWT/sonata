@@ -51,15 +51,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -121,6 +119,9 @@ import dev.sonata.android.ui.LYRIC_SYNC_LEAD_MS
 import dev.sonata.android.ui.LyricsSkeleton
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.SweptKaraokeLyricText
+import dev.sonata.android.ui.components.DragHandleSide
+import dev.sonata.android.ui.components.ReorderableColumn
+import dev.sonata.android.ui.components.rememberDragLockNestedScrollConnection
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.viewmodel.LyricsProviderResult
@@ -1139,7 +1140,12 @@ internal fun LyricsProviderPickerSheet(
     val tokens = LocalLunariaColors.current
     val strings = LocalSonataStrings.current
     val designTheme = tokens.designTheme
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var isDraggingProvider by remember { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { !isDraggingProvider },
+    )
 
     val containerColor = when (designTheme) {
         DesignTheme.CRIMSON_RELIQUARY -> Color(0xFF120A0D)
@@ -1182,8 +1188,10 @@ internal fun LyricsProviderPickerSheet(
     val isDefaultOrder = orderedIds.take(SonataPreferences.DEFAULT_LYRICS_PROVIDER_ORDER.size) ==
         SonataPreferences.DEFAULT_LYRICS_PROVIDER_ORDER
 
+    val sheetDragLock = rememberDragLockNestedScrollConnection { isDraggingProvider }
+
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isDraggingProvider) onDismiss() },
         sheetState = sheetState,
         containerColor = containerColor,
         contentColor = contentColor,
@@ -1192,6 +1200,7 @@ internal fun LyricsProviderPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .nestedScroll(sheetDragLock)
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 22.dp),
@@ -1286,16 +1295,21 @@ internal fun LyricsProviderPickerSheet(
             Spacer(Modifier.height(12.dp))
 
             val activeId = lyricsState.activeProvider?.providerId?.trim()?.lowercase()
-            LazyColumn(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(scrollState, enabled = !isDraggingProvider),
             ) {
-                itemsIndexed(
+                ReorderableColumn(
                     items = orderedIds,
-                    key = { _, id -> id },
-                ) { index, providerId ->
+                    itemKey = { it },
+                    onReorderCommit = onReorderProviders,
+                    itemSpacing = 8.dp,
+                    handleSide = DragHandleSide.End,
+                    handleZoneWidth = 64.dp,
+                    onDraggingChanged = { isDraggingProvider = it },
+                ) { index, providerId, isDragging ->
                     val provider = providersById[providerId]
                     val isSelected = provider != null && providerId == activeId
                     LyricsProviderPriorityRow(
@@ -1303,33 +1317,16 @@ internal fun LyricsProviderPickerSheet(
                         providerId = providerId,
                         provider = provider,
                         isSelected = isSelected,
-                        canMoveUp = index > 0,
-                        canMoveDown = index < orderedIds.lastIndex,
+                        isDragging = isDragging,
                         shape = cardShape,
                         contentColor = contentColor,
                         mutedColor = mutedColor,
                         accentColor = accentColor,
                         designTheme = designTheme,
                         onSelect = {
-                            if (provider != null) {
+                            if (!isDraggingProvider && provider != null) {
                                 onSelectProvider(provider.providerId)
                                 onDismiss()
-                            }
-                        },
-                        onMoveUp = {
-                            if (index > 0) {
-                                val next = orderedIds.toMutableList()
-                                val item = next.removeAt(index)
-                                next.add(index - 1, item)
-                                onReorderProviders(next)
-                            }
-                        },
-                        onMoveDown = {
-                            if (index < orderedIds.lastIndex) {
-                                val next = orderedIds.toMutableList()
-                                val item = next.removeAt(index)
-                                next.add(index + 1, item)
-                                onReorderProviders(next)
                             }
                         },
                     )
@@ -1345,16 +1342,13 @@ private fun LyricsProviderPriorityRow(
     providerId: String,
     provider: LyricsProviderResult?,
     isSelected: Boolean,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
+    isDragging: Boolean,
     shape: RoundedCornerShape,
     contentColor: Color,
     mutedColor: Color,
     accentColor: Color,
     designTheme: DesignTheme,
     onSelect: () -> Unit,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
 ) {
     val strings = LocalSonataStrings.current
     val available = provider != null && provider.lines.isNotEmpty()
@@ -1362,6 +1356,8 @@ private fun LyricsProviderPriorityRow(
         ?: lyricsProviderDisplayName(providerId)
 
     val rowBg = when {
+        isDragging && designTheme == DesignTheme.BASIC -> Color.White.copy(alpha = 0.18f)
+        isDragging -> accentColor.copy(alpha = 0.22f)
         isSelected && designTheme == DesignTheme.BASIC -> Color.White.copy(alpha = 0.14f)
         isSelected -> accentColor.copy(alpha = 0.16f)
         !available -> contentColor.copy(alpha = 0.03f)
@@ -1369,6 +1365,8 @@ private fun LyricsProviderPriorityRow(
         else -> Color.White.copy(alpha = 0.06f)
     }
     val rowBorder = when {
+        isDragging && designTheme == DesignTheme.BASIC -> Color.White.copy(alpha = 0.65f)
+        isDragging -> accentColor.copy(alpha = 0.80f)
         isSelected && designTheme == DesignTheme.BASIC -> Color.White.copy(alpha = 0.42f)
         isSelected -> accentColor.copy(alpha = 0.58f)
         else -> contentColor.copy(alpha = if (available) 0.12f else 0.06f)
@@ -1379,7 +1377,7 @@ private fun LyricsProviderPriorityRow(
         enabled = available,
         shape = shape,
         color = rowBg,
-        border = BorderStroke(if (isSelected) 1.dp else 0.75.dp, rowBorder),
+        border = BorderStroke(if (isSelected || isDragging) 1.dp else 0.75.dp, rowBorder),
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 60.dp),
@@ -1387,7 +1385,7 @@ private fun LyricsProviderPriorityRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -1506,34 +1504,18 @@ private fun LyricsProviderPriorityRow(
                 }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(0.dp),
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape),
+                contentAlignment = Alignment.Center,
             ) {
-                IconButton(
-                    onClick = onMoveUp,
-                    enabled = canMoveUp,
-                    modifier = Modifier.size(34.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowUp,
-                        contentDescription = strings.lyricsProviderMoveUpCd,
-                        tint = if (canMoveUp) contentColor.copy(alpha = 0.85f) else mutedColor.copy(alpha = 0.25f),
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                IconButton(
-                    onClick = onMoveDown,
-                    enabled = canMoveDown,
-                    modifier = Modifier.size(34.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = strings.lyricsProviderMoveDownCd,
-                        tint = if (canMoveDown) contentColor.copy(alpha = 0.85f) else mutedColor.copy(alpha = 0.25f),
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+                Icon(
+                    imageVector = SonataIcons.DragHandle,
+                    contentDescription = strings.reorderSongs,
+                    tint = if (isDragging) accentColor else mutedColor,
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
     }

@@ -24,10 +24,7 @@ use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry};
 
 fn sample_desktop_snapshot() -> DesktopSnapshot {
     DesktopSnapshot {
-        audio_devices: vec![AudioOutputDevice {
-            name: "auto".to_string(),
-            description: "Auto".to_string(),
-        }],
+        audio_devices: vec![AudioOutputDevice::new("auto", "Auto")],
         audio_pipeline: AudioPipelineTelemetry {
             delivery: "stream".to_string(),
             configured_device: "auto".to_string(),
@@ -109,8 +106,10 @@ fn tiling_wm_detection_hides_controls_on_hyprland_and_keeps_on_floating_des() {
         None,
         None,
         None,
+        None,
     ));
     assert!(is_tiling_wm_env(
+        None,
         None,
         None,
         None,
@@ -124,11 +123,23 @@ fn tiling_wm_detection_hides_controls_on_hyprland_and_keeps_on_floating_des() {
         Some("/run/user/1000/sway-ipc.sock"),
         None,
         None,
+        None,
         Some("sway"),
         None,
         None,
     ));
+    assert!(is_tiling_wm_env(
+        None,
+        None,
+        None,
+        None,
+        Some("/run/user/1000/umbriel-wayland-0.sock"),
+        Some("umbriel"),
+        None,
+        None,
+    ));
     assert!(!is_tiling_wm_env(
+        None,
         None,
         None,
         None,
@@ -142,11 +153,14 @@ fn tiling_wm_detection_hides_controls_on_hyprland_and_keeps_on_floating_des() {
         None,
         None,
         None,
+        None,
         Some("KDE"),
         Some("plasma"),
         None,
     ));
-    assert!(!is_tiling_wm_env(None, None, None, None, None, None, None));
+    assert!(!is_tiling_wm_env(
+        None, None, None, None, None, None, None, None
+    ));
 }
 
 #[test]
@@ -368,10 +382,10 @@ fn snapshot_revision_gate_emits_on_every_structural_bump_and_serializes_dsp_fiel
     snap.config.normalization_mode = NormalizationMode::Dynamic;
     snap.config.audio_device = "alsa/hw:CARD=DAC,DEV=0".to_string();
     snap.config.audio_exclusive = true;
-    snap.audio_devices.push(AudioOutputDevice {
-        name: "pipewire/alsa_output.pci".to_string(),
-        description: "Built-in Audio".to_string(),
-    });
+    snap.audio_devices.push(AudioOutputDevice::new(
+        "pipewire/alsa_output.pci",
+        "Built-in Audio",
+    ));
     snap.audio_pipeline.output_sample_rate_hz = Some(96_000);
     snap.audio_pipeline.device_fallback_active = true;
 
@@ -464,14 +478,8 @@ fn audio_pipeline_and_device_dtos_serialize_expected_contract() {
     snap.config.audio_device = "alsa/hw:CARD=DAC,DEV=0".to_string();
     snap.config.audio_exclusive = true;
     snap.audio_devices = vec![
-        AudioOutputDevice {
-            name: "auto".to_string(),
-            description: "Auto".to_string(),
-        },
-        AudioOutputDevice {
-            name: "alsa/hw:CARD=DAC,DEV=0".to_string(),
-            description: "USB DAC".to_string(),
-        },
+        AudioOutputDevice::new("auto", "Auto"),
+        AudioOutputDevice::new("alsa/hw:CARD=DAC,DEV=0", "USB DAC"),
     ];
     snap.audio_pipeline = AudioPipelineTelemetry {
         source_label: "Jellyfin".to_string(),
@@ -491,6 +499,7 @@ fn audio_pipeline_and_device_dtos_serialize_expected_contract() {
         device_fallback_active: true,
         audio_exclusive: true,
         exclusive_supported: true,
+        ..AudioPipelineTelemetry::default()
     };
 
     let dto_json =

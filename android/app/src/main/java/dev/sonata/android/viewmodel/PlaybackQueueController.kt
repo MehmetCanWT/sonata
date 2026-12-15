@@ -530,6 +530,7 @@ internal class PlaybackQueueController(
     fun applyAudioSettings(state: SonataSettingsState) {
         PlaybackAudioBridge.applyPlaybackSpeed(state.playbackSpeed)
         PlaybackAudioBridge.applySkipSilence(state.skipSilenceEnabled)
+        PlaybackAudioBridge.applyUsbBitPerfect(state.usbBitPerfectEnabled)
         PlaybackAudioBridge.applyEqualizer(state.toEqualizerState())
         PlaybackAudioBridge.applyNormalizationMode(state.normalizationMode)
         PlaybackAudioBridge.applyGapless(state.gaplessEnabled)

@@ -83,8 +83,10 @@ internal fun DownloadsCategoryContent(
     onCancelSmartSync: () -> Unit = {},
     losslessUpgradeStatus: LosslessUpgradeStatus = LosslessUpgradeStatus(),
     onUpdateDownloadsToFlac: () -> Unit = {},
+    activeProvider: uniffi.sonata_android.AndroidCatalogProvider = uniffi.sonata_android.AndroidCatalogProvider.YOU_TUBE_MUSIC,
 ) {
     val strings = LocalSonataStrings.current
+    val isYtmProvider = activeProvider == uniffi.sonata_android.AndroidCatalogProvider.YOU_TUBE_MUSIC
     SettingsGroup(
         cardBg = cardBg,
         dividerColor = dividerColor,
@@ -139,7 +141,7 @@ internal fun DownloadsCategoryContent(
                 },
             )
         }
-        if (search.matches(
+        if (isYtmProvider && search.matches(
                 "Update Downloads",
                 "İndirmeleri Güncelle",
                 "Обновить загрузки",
@@ -802,6 +804,16 @@ internal fun PlaybackCategoryContent(
                 primaryText = primaryText,
                 secondaryText = secondaryText,
                 onCheckedChange = { enabled -> onUpdateSettings { it.copy(skipSilenceEnabled = enabled) } },
+            )
+        }
+        if (search.matches("USB", "DAC", "Bit-Perfect", "Bit Perfect", "Exclusive", "Özel", "ЦАП")) {
+            SettingsSwitchRow(
+                title = strings.audioOutput.usbBitPerfectTitle,
+                subtitle = strings.audioOutput.usbBitPerfectDesc,
+                checked = settings.usbBitPerfectEnabled,
+                primaryText = primaryText,
+                secondaryText = secondaryText,
+                onCheckedChange = { enabled -> onUpdateSettings { it.copy(usbBitPerfectEnabled = enabled) } },
             )
         }
         if (search.matches("Sleep Timer", "Fade Out", "Fade", "Uyku", "Таймер")) {

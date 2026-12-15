@@ -45,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -259,6 +260,8 @@ fun SonataSettingsScreen(
     val statusTop = rememberSafeTopInset()
     val coroutineScope = rememberCoroutineScope()
     var route by remember { mutableStateOf<SettingsRoute>(SettingsRoute.Root) }
+    var isDraggingReorder by remember { mutableStateOf(false) }
+    LaunchedEffect(route) { isDraggingReorder = false }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var confirmClearDownloads by remember { mutableStateOf(false) }
     var showDiscordConsentDialog by remember { mutableStateOf(false) }
@@ -445,7 +448,7 @@ fun SonataSettingsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(activeScrollState)
+                        .verticalScroll(activeScrollState, enabled = !isDraggingReorder)
                         .padding(bottom = 36.dp),
                 ) {
                     when (activeRoute) {
@@ -779,6 +782,7 @@ fun SonataSettingsScreen(
                                             onCancelSmartSync = onCancelSmartSync,
                                             losslessUpgradeStatus = losslessUpgradeStatus,
                                             onUpdateDownloadsToFlac = onUpdateDownloadsToFlac,
+                                            activeProvider = activeProvider,
                                         )
                                     }
 
@@ -1224,49 +1228,51 @@ fun SonataSettingsScreen(
                                     }
 
                                     SettingsCategory.SOURCES -> {
-                                        SettingsGroup(
-                                            cardBg = cardBg,
-                                            dividerColor = dividerColor,
-                                            header = strings.hdrYtmAccount,
-                                            secondaryText = secondaryText,
-                                        ) {
-                                            SettingsRow(
-                                                icon = SonataIcons.Person,
-                                                title = if (signedIn) {
-                                                    accountProfile?.name?.takeIf { it.isNotBlank() } ?: strings.connectedStatus
-                                                } else {
-                                                    strings.notSignedInStatus
-                                                },
-                                                subtitle = if (signedIn) {
-                                                    accountProfile?.handle?.takeIf { it.isNotBlank() } ?: strings.ytmSessionActive
-                                                } else {
-                                                    strings.signInYtmSettingsSubtitle
-                                                },
-                                                avatarUrl = if (signedIn) accountProfile?.avatarUrl else null,
-                                                primaryText = primaryText,
+                                        if (activeProvider == uniffi.sonata_android.AndroidCatalogProvider.YOU_TUBE_MUSIC) {
+                                            SettingsGroup(
+                                                cardBg = cardBg,
+                                                dividerColor = dividerColor,
+                                                header = strings.hdrYtmAccount,
                                                 secondaryText = secondaryText,
-                                                showChevron = false,
-                                                onClick = if (signedIn) null else onSignIn,
-                                            )
-                                            if (signedIn) {
-                                                SettingsActionRow(
-                                                    title = strings.signOut,
-                                                    subtitle = strings.signOutDesc,
-                                                    titleColor = tokens.destructive,
+                                            ) {
+                                                SettingsRow(
+                                                    icon = SonataIcons.Person,
+                                                    title = if (signedIn) {
+                                                        accountProfile?.name?.takeIf { it.isNotBlank() } ?: strings.connectedStatus
+                                                    } else {
+                                                        strings.notSignedInStatus
+                                                    },
+                                                    subtitle = if (signedIn) {
+                                                        accountProfile?.handle?.takeIf { it.isNotBlank() } ?: strings.ytmSessionActive
+                                                    } else {
+                                                        strings.signInYtmSettingsSubtitle
+                                                    },
+                                                    avatarUrl = if (signedIn) accountProfile?.avatarUrl else null,
+                                                    primaryText = primaryText,
                                                     secondaryText = secondaryText,
-                                                    onClick = onSignOut,
+                                                    showChevron = false,
+                                                    onClick = if (signedIn) null else onSignIn,
                                                 )
-                                            } else {
-                                                SettingsActionRow(
-                                                    title = strings.signInYtmTitle,
-                                                    subtitle = strings.signInYtmDesc,
-                                                    titleColor = primaryText,
-                                                    secondaryText = secondaryText,
-                                                    onClick = onSignIn,
-                                                )
+                                                if (signedIn) {
+                                                    SettingsActionRow(
+                                                        title = strings.signOut,
+                                                        subtitle = strings.signOutDesc,
+                                                        titleColor = tokens.destructive,
+                                                        secondaryText = secondaryText,
+                                                        onClick = onSignOut,
+                                                    )
+                                                } else {
+                                                    SettingsActionRow(
+                                                        title = strings.signInYtmTitle,
+                                                        subtitle = strings.signInYtmDesc,
+                                                        titleColor = primaryText,
+                                                        secondaryText = secondaryText,
+                                                        onClick = onSignIn,
+                                                    )
+                                                }
                                             }
+                                            SonataSectionDivider(alpha = 0.7f, modifier = Modifier.padding(vertical = 10.dp))
                                         }
-                                        SonataSectionDivider(alpha = 0.7f, modifier = Modifier.padding(vertical = 10.dp))
                                         SourcesHubContent(
                                             settings = settings,
                                             signedIn = signedIn,
@@ -1315,6 +1321,7 @@ fun SonataSettingsScreen(
                                             dividerColor = dividerColor,
                                             primaryText = primaryText,
                                             secondaryText = secondaryText,
+                                            onDraggingChanged = { isDraggingReorder = it },
                                         )
                                     }
 
@@ -1338,6 +1345,7 @@ fun SonataSettingsScreen(
                                             onCancelSmartSync = onCancelSmartSync,
                                             losslessUpgradeStatus = losslessUpgradeStatus,
                                             onUpdateDownloadsToFlac = onUpdateDownloadsToFlac,
+                                            activeProvider = activeProvider,
                                         )
                                         SonataSectionDivider(alpha = 0.7f, modifier = Modifier.padding(vertical = 10.dp))
                                         StorageCategoryContent(

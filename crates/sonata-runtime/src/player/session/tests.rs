@@ -1279,14 +1279,8 @@ async fn tracks_audio_devices_fallback_exclusive_and_pipeline_telemetry() {
 
     // 1. Device list arrives WITHOUT the configured USB DAC -> fallback to "auto" while preserving configured_device
     let partial_devices = vec![
-        AudioOutputDevice {
-            name: "auto".to_string(),
-            description: "Auto".to_string(),
-        },
-        AudioOutputDevice {
-            name: "pipewire/built-in".to_string(),
-            description: "Built-in Audio".to_string(),
-        },
+        AudioOutputDevice::new("auto", "Auto"),
+        AudioOutputDevice::new("pipewire/built-in", "Built-in Audio"),
     ];
     h.send_mpv(MpvEvent::AudioDevices(partial_devices)).await;
     h.send_mpv(MpvEvent::CurrentAo(Some("pipewire".to_string())))
@@ -1326,18 +1320,9 @@ async fn tracks_audio_devices_fallback_exclusive_and_pipeline_telemetry() {
     // 2. Refresh devices and plug USB DAC back in -> restores configured device automatically
     h.send(SessionCommand::RefreshAudioDevices).await;
     let full_devices = vec![
-        AudioOutputDevice {
-            name: "auto".to_string(),
-            description: "Auto".to_string(),
-        },
-        AudioOutputDevice {
-            name: "pipewire".to_string(),
-            description: "PipeWire".to_string(),
-        },
-        AudioOutputDevice {
-            name: "alsa/hw:CARD=USB_DAC,DEV=0".to_string(),
-            description: "USB DAC".to_string(),
-        },
+        AudioOutputDevice::new("auto", "Auto"),
+        AudioOutputDevice::new("pipewire", "PipeWire"),
+        AudioOutputDevice::new("alsa/hw:CARD=USB_DAC,DEV=0", "USB DAC"),
     ];
     h.send_mpv(MpvEvent::AudioDevices(full_devices)).await;
     h.send_mpv(MpvEvent::CurrentAo(Some("alsa".to_string())))
@@ -2288,6 +2273,97 @@ async fn restore_position_is_cleared_if_user_skips_before_resuming() {
         )
     })
     .await;
+
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn exclusive_mode_auto_bypasses_and_restores_dsp_and_pauses_on_dac_unplug() {
+    use sonata_core::player::BitPerfectState;
+
+    let mut h = SessionHarness::spawn_static("https://audio.example/hi-res.flac", "FLAC");
+    let full_devices = vec![
+        AudioOutputDevice::new("auto", "Auto"),
+        AudioOutputDevice::new("alsa/hw:CARD=USB_DAC,DEV=0", "FiiO K7 USB DAC"),
+    ];
+    h.send_mpv(MpvEvent::AudioDevices(full_devices)).await;
+    h.send(SessionCommand::SetAudioDevice(
+        "alsa/hw:CARD=USB_DAC,DEV=0".to_string(),
+    ))
+    .await;
+    h.send_mpv(MpvEvent::CurrentAo(Some("alsa".to_string())))
+        .await;
+
+    // Enable EQ, Normalization, Skip-Silence, and Speed != 1.0x
+    let custom_eq = [3.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.5, 2.0];
+    h.send(SessionCommand::SetEqualizer {
+        enabled: true,
+        bands_db: custom_eq,
+    })
+    .await;
+    h.send(SessionCommand::SetNormalizationMode(
+        NormalizationMode::Dynamic,
+    ))
+    .await;
+    h.send(SessionCommand::SetSkipSilence(true)).await;
+    h.send(SessionCommand::SetPlaybackSpeed(1.25)).await;
+    tokio::time::sleep(Duration::from_millis(25)).await;
+
+    // Engage Exclusive Mode -> automatically bypasses all software DSP non-destructively
+    h.driver.clear_calls();
+    h.send(SessionCommand::SetAudioExclusive(true)).await;
+    let active_pipe = h
+        .recv_matching(|e| {
+            matches!(
+                e,
+                SessionEvent::AudioPipelineUpdated(p)
+                    if p.audio_exclusive && p.bit_perfect_state == BitPerfectState::Active
+            )
+        })
+        .await;
+    assert!(matches!(active_pipe, SessionEvent::AudioPipelineUpdated(_)));
+
+    let bypass_calls = h.driver.calls();
+    assert!(bypass_calls.contains(&TestDriverCall::Equalizer {
+        enabled: false,
+        bands_db: [0.0; crate::config::EQ_BAND_COUNT],
+        preamp_db: 0.0,
+    }));
+    assert!(bypass_calls.contains(&TestDriverCall::NormalizationMode(NormalizationMode::Off)));
+    assert!(bypass_calls.contains(&TestDriverCall::SkipSilence(false)));
+    assert!(bypass_calls.contains(&TestDriverCall::Speed(1.0)));
+    assert!(bypass_calls.contains(&TestDriverCall::AudioExclusive(true)));
+
+    // Start playing on the external USB DAC, then unplug it -> playback pauses safely
+    h.play_queue(vec![make_track("dac-1", 180)]).await;
+    h.wait_any_loaded().await;
+    h.send_mpv(MpvEvent::PlaybackStarted).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    h.driver.clear_calls();
+    h.send_mpv(MpvEvent::AudioDevices(vec![AudioOutputDevice::new(
+        "auto", "Auto",
+    )]))
+    .await;
+    h.recv_matching(|e| matches!(e, SessionEvent::PausedChanged { paused: true, .. }))
+        .await;
+    assert!(h.driver.calls().contains(&TestDriverCall::Paused(true)));
+
+    // Disable Exclusive Mode -> saved EQ, Normalization, Skip-Silence, and Speed are restored
+    h.driver.clear_calls();
+    h.send(SessionCommand::SetAudioExclusive(false)).await;
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    let restore_calls = h.driver.calls();
+    assert!(restore_calls.contains(&TestDriverCall::Equalizer {
+        enabled: true,
+        bands_db: custom_eq,
+        preamp_db: 0.0,
+    }));
+    assert!(restore_calls.contains(&TestDriverCall::NormalizationMode(
+        NormalizationMode::Dynamic
+    )));
+    assert!(restore_calls.contains(&TestDriverCall::SkipSilence(true)));
+    assert!(restore_calls.contains(&TestDriverCall::Speed(1.25)));
 
     h.shutdown().await;
 }

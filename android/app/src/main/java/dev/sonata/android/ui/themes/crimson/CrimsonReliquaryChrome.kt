@@ -386,7 +386,7 @@ internal fun CrimsonBottomChrome(
             tabs.forEach { (tab, label, icon) ->
                 val selected = tab == effectiveTab
                 val itemTint by animateColorAsState(
-                    targetValue = if (selected) tokens.petalLavender else tokens.onSurfaceSecondary.copy(alpha = 0.56f),
+                    targetValue = if (selected) tokens.petalLavender else tokens.onSurfaceSecondary.copy(alpha = 0.36f),
                     animationSpec = tween(180),
                     label = "crimsonNavTint",
                 )
@@ -395,7 +395,7 @@ internal fun CrimsonBottomChrome(
                         .weight(1f)
                         .clip(RoundedCornerShape(12.dp))
                         .clickable { onTabSelected(tab) }
-                        .padding(vertical = 4.dp),
+                        .padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
@@ -404,7 +404,7 @@ internal fun CrimsonBottomChrome(
                         contentDescription = label,
                         tint = itemTint,
                         modifier = Modifier
-                            .size(21.dp)
+                            .size(22.dp)
                             .graphicsLayer {
                                 val s = if (selected) 1.08f else 1f
                                 scaleX = s
@@ -420,13 +420,6 @@ internal fun CrimsonBottomChrome(
                         color = itemTint,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                    )
-                    Box(
-                        modifier = Modifier
-                            .width(20.dp)
-                            .height(2.5.dp)
-                            .clip(CircleShape)
-                            .background(if (selected) tokens.petalLavender else Color.Transparent),
                     )
                 }
             }

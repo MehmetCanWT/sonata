@@ -1,45 +1,55 @@
 import { Disc3 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { resolveArtworkSrc } from "@/lib/ipc";
 import { cn } from "@/lib/utils";
 
-const MAX_MOTION_BLOB_CACHE = 2;
+const MAX_MOTION_BLOB_CACHE = 4;
 const MAX_MOTION_BLOB_BYTES = 64 * 1024 * 1024;
-const motionBlobCache = new Map<string, string>();
+interface MotionBlobEntry {
+  url: string;
+  refs: number;
+}
+const motionBlobCache = new Map<string, MotionBlobEntry>();
 
-function evictInactiveMotionBlobs(keepKey?: string) {
-  for (const [key, blobUrl] of motionBlobCache.entries()) {
-    if (key === keepKey) continue;
+function retainMotionBlob(key: string): string | undefined {
+  const entry = motionBlobCache.get(key);
+  if (!entry) return undefined;
+  entry.refs += 1;
+  motionBlobCache.delete(key);
+  motionBlobCache.set(key, entry);
+  return entry.url;
+}
+
+function releaseMotionBlob(key: string) {
+  const entry = motionBlobCache.get(key);
+  if (!entry) return;
+  entry.refs = Math.max(0, entry.refs - 1);
+  evictUnreferencedMotionBlobs();
+}
+
+function evictUnreferencedMotionBlobs(keepKey?: string, forceAllUnreferenced = false) {
+  for (const [key, entry] of motionBlobCache.entries()) {
+    if (key === keepKey || entry.refs > 0) continue;
+    if (!forceAllUnreferenced && motionBlobCache.size <= MAX_MOTION_BLOB_CACHE) break;
     motionBlobCache.delete(key);
-    URL.revokeObjectURL(blobUrl);
+    URL.revokeObjectURL(entry.url);
   }
 }
 
-function getCachedMotionBlob(key: string): string | undefined {
+function setCachedMotionBlob(key: string, blobUrl: string): string {
   const existing = motionBlobCache.get(key);
-  if (!existing) return undefined;
-  // Refresh LRU order.
-  motionBlobCache.delete(key);
-  motionBlobCache.set(key, existing);
-  return existing;
-}
-
-function setCachedMotionBlob(key: string, blobUrl: string) {
-  const existing = motionBlobCache.get(key);
-  if (existing && existing !== blobUrl) {
-    URL.revokeObjectURL(existing);
-  }
-  motionBlobCache.delete(key);
-  motionBlobCache.set(key, blobUrl);
-  while (motionBlobCache.size > MAX_MOTION_BLOB_CACHE) {
-    const oldestKey = motionBlobCache.keys().next().value;
-    if (!oldestKey) break;
-    const oldestVal = motionBlobCache.get(oldestKey);
-    motionBlobCache.delete(oldestKey);
-    if (oldestVal) {
-      URL.revokeObjectURL(oldestVal);
+  if (existing) {
+    if (existing.url !== blobUrl) {
+      URL.revokeObjectURL(blobUrl);
     }
+    existing.refs += 1;
+    motionBlobCache.delete(key);
+    motionBlobCache.set(key, existing);
+    return existing.url;
   }
+  motionBlobCache.set(key, { url: blobUrl, refs: 1 });
+  evictUnreferencedMotionBlobs(key, false);
+  return blobUrl;
 }
 
 interface ArtworkImageProps {
@@ -50,9 +60,10 @@ interface ArtworkImageProps {
   className?: string;
   imgClassName?: string;
   rounded?: string;
+  loading?: "eager" | "lazy";
 }
 
-export function ArtworkImage({
+export const ArtworkImage = memo(function ArtworkImage({
   src,
   motionSrc,
   motionPaused = false,
@@ -60,55 +71,71 @@ export function ArtworkImage({
   className,
   imgClassName,
   rounded = "rounded-lg",
+  loading = "eager",
 }: ArtworkImageProps) {
   const [failed, setFailed] = useState(false);
   const directMotionUrl = resolveArtworkSrc(motionSrc);
-  const initialCached = directMotionUrl ? getCachedMotionBlob(directMotionUrl) : undefined;
-  const [videoSrc, setVideoSrc] = useState<string | undefined>(initialCached ?? directMotionUrl);
+  const [videoSrc, setVideoSrc] = useState<string | undefined>(undefined);
   const [videoReady, setVideoReady] = useState(false);
-  const [usedBlobFallback, setUsedBlobFallback] = useState(Boolean(initialCached));
+  const [usedBlobFallback, setUsedBlobFallback] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
+  const [settledSrc, setSettledSrc] = useState<string | undefined>(undefined);
+  const [imgLoaded, setImgLoaded] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stallTimerRef = useRef<number | null>(null);
   const errorAbortRef = useRef<AbortController | null>(null);
   const activeMotionUrlRef = useRef<string | undefined>(directMotionUrl);
   activeMotionUrlRef.current = directMotionUrl;
+  const retainedBlobKeyRef = useRef<string | null>(null);
   const videoSrcRef = useRef<string | undefined>(videoSrc);
   videoSrcRef.current = videoSrc;
 
   useEffect(() => {
     setFailed(false);
+    setImgLoaded(false);
   }, [src]);
 
   useEffect(() => {
+    const releasePrevious = () => {
+      if (retainedBlobKeyRef.current) {
+        releaseMotionBlob(retainedBlobKeyRef.current);
+        retainedBlobKeyRef.current = null;
+      }
+    };
     if (stallTimerRef.current !== null) {
       window.clearTimeout(stallTimerRef.current);
       stallTimerRef.current = null;
     }
     if (!directMotionUrl) {
+      releasePrevious();
       setVideoSrc(undefined);
       setVideoReady(false);
       setUsedBlobFallback(false);
       setVideoFailed(false);
       return;
     }
-    const cached = getCachedMotionBlob(directMotionUrl);
+    const cached = retainMotionBlob(directMotionUrl);
     if (cached) {
+      releasePrevious();
+      retainedBlobKeyRef.current = directMotionUrl;
       setVideoSrc(cached);
       if (videoSrcRef.current !== cached || (videoRef.current?.readyState ?? 0) < 2) {
         setVideoReady(false);
       }
       setUsedBlobFallback(true);
       setVideoFailed(false);
-      return;
+      return () => {
+        releasePrevious();
+      };
     }
 
-    // Eagerly preload into a RAM blob URL so seamless looping never stalls on Tauri asset IPC.
+    // Preload once into a ref-counted RAM blob URL so seamless looping never stalls on Tauri asset IPC.
     let cancelled = false;
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    releasePrevious();
     setVideoSrc(undefined);
     setVideoReady(false);
-    setUsedBlobFallback(true);
+    setUsedBlobFallback(false);
     setVideoFailed(false);
 
     if (typeof fetch === "function") {
@@ -130,11 +157,14 @@ export function ArtworkImage({
             throw new Error("Motion artwork too large");
           }
           const blobUrl = URL.createObjectURL(new Blob([buf], { type: "video/mp4" }));
-          setCachedMotionBlob(directMotionUrl, blobUrl);
-          setVideoSrc(blobUrl);
+          const retainedUrl = setCachedMotionBlob(directMotionUrl, blobUrl);
+          retainedBlobKeyRef.current = directMotionUrl;
+          setUsedBlobFallback(true);
+          setVideoSrc(retainedUrl);
         })
         .catch(() => {
           if (cancelled) return;
+          setUsedBlobFallback(false);
           setVideoSrc(directMotionUrl);
         });
     } else {
@@ -151,6 +181,13 @@ export function ArtworkImage({
         window.clearTimeout(stallTimerRef.current);
         stallTimerRef.current = null;
       }
+      const el = videoRef.current;
+      if (el) {
+        el.pause();
+        el.removeAttribute("src");
+        el.load();
+      }
+      releasePrevious();
     };
   }, [directMotionUrl]);
 
@@ -177,7 +214,7 @@ export function ArtworkImage({
     const onResume = () => {
       if (document.visibilityState === "hidden") {
         videoRef.current?.pause();
-        evictInactiveMotionBlobs(directMotionUrl);
+        evictUnreferencedMotionBlobs(directMotionUrl, true);
       } else {
         ensurePlaying();
       }
@@ -234,8 +271,12 @@ export function ArtworkImage({
           throw new Error("Motion artwork too large");
         }
         const blobUrl = URL.createObjectURL(new Blob([buf], { type: "video/mp4" }));
-        setCachedMotionBlob(targetUrl, blobUrl);
-        setVideoSrc(blobUrl);
+        const retainedUrl = setCachedMotionBlob(targetUrl, blobUrl);
+        if (retainedBlobKeyRef.current && retainedBlobKeyRef.current !== targetUrl) {
+          releaseMotionBlob(retainedBlobKeyRef.current);
+        }
+        retainedBlobKeyRef.current = targetUrl;
+        setVideoSrc(retainedUrl);
       })
       .catch(() => {
         if (controller?.signal.aborted || activeMotionUrlRef.current !== targetUrl) {
@@ -248,19 +289,37 @@ export function ArtworkImage({
   return (
     <div
       className={cn(
-        "relative shrink-0 overflow-hidden bg-[var(--bg-elevated)] border border-[var(--border-hairline)] flex items-center justify-center",
+        "art-frame relative shrink-0 overflow-hidden bg-[var(--md-surface-container-highest)] border border-[var(--border-hairline)] flex items-center justify-center",
         rounded,
         className,
       )}
     >
+      {settledSrc && settledSrc !== resolved && !imgLoaded && (
+        <img
+          src={settledSrc}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          decoding="async"
+          className={cn("pointer-events-none absolute inset-0 h-full w-full object-cover", imgClassName)}
+        />
+      )}
       {resolved ? (
         <img
           src={resolved}
           alt={alt}
-          loading="lazy"
+          loading={loading}
           decoding="async"
-          onError={() => setFailed(true)}
-          className={cn("h-full w-full object-cover", imgClassName)}
+          draggable={false}
+          onLoad={() => {
+            setImgLoaded(true);
+            setSettledSrc(resolved);
+          }}
+          onError={() => {
+            setFailed(true);
+            setImgLoaded(false);
+          }}
+          className={cn("relative h-full w-full object-cover", imgClassName)}
         />
       ) : (
         <Disc3 className="h-2/5 w-2/5 text-[var(--ink-muted)]" />
@@ -268,6 +327,7 @@ export function ArtworkImage({
 
       {videoSrc && !videoFailed && (
         <video
+          key={videoSrc}
           ref={videoRef}
           src={videoSrc}
           autoPlay={!motionPaused}
@@ -307,4 +367,4 @@ export function ArtworkImage({
       )}
     </div>
   );
-}
+});

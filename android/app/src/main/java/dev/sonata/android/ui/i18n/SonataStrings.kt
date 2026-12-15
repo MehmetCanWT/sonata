@@ -90,6 +90,7 @@ data class CommonStrings(
     val artistDefault: String,
     val unknownArtist: String,
     val unknownAlbum: String,
+    val variousArtists: String = "Various Artists",
     val unknownTrack: String,
     val badgeLocal: String,
     val nothingToUpdate: String,
@@ -927,6 +928,23 @@ data class AudioOutputStrings(
     val dspPlaybackSpeed: (String) -> String,
     val fieldTransport: String,
     val fieldOutputCodecHw: String,
+    val usbBitPerfectTitle: String = "USB DAC Bit-Perfect",
+    val usbBitPerfectDesc: String = "Bypass Android 14+ mixer for bit-exact USB DAC output and auto-bypass software DSP",
+    val bitPerfectActiveLabel: String = "Bit-Perfect Active",
+    val bitPerfectRateMatchedLabel: String = "Rate Matched (Shared)",
+    val bitPerfectUnsupportedLabel: String = "Shared Mixer (Android 14+ USB DAC required)",
+    val bitPerfectAutoBypassNote: String = "DSP auto-bypassed while USB Bit-Perfect is active",
+    val transportBluetoothA2dp: String = "Bluetooth A2DP",
+    val transportBluetoothLeAudio: String = "Bluetooth LE Audio (LC3)",
+    val transportBluetoothAsha: String = "Bluetooth ASHA",
+    val transportUsbDac: String = "USB Audio / DAC",
+    val transportWired35mm: String = "Wired 3.5mm",
+    val transportLineAnalog: String = "Line Out (Analog)",
+    val transportLineDigital: String = "Line Out (Digital)",
+    val transportHdmi: String = "HDMI",
+    val transportSpeaker: String = "Speaker",
+    val transportFallback: String = "Audio Output",
+    val codecA2dpSystem: String = "A2DP (System BT Codec)",
 )
 
 data class OnboardingStrings(
@@ -980,7 +998,11 @@ data class FontPickerStrings(
     val categorySerif: String,
     val categoryMono: String,
     val categoryCustom: String,
-)
+    val categoryDisplay: String = "Display",
+    val styleHints: Map<String, String> = emptyMap(),
+) {
+    fun styleHintFor(fontId: String, fallback: String): String = styleHints[fontId] ?: fallback
+}
 
 data class OverhaulExtraStrings(
     val sortMenuTitle: String,
@@ -1185,6 +1207,23 @@ private val EnglishAudioOutputStrings = AudioOutputStrings(
     dspPlaybackSpeed = { speed -> "Playback Speed ($speed)" },
     fieldTransport = "Transport",
     fieldOutputCodecHw = "Output Codec / HW",
+    usbBitPerfectTitle = "USB DAC Bit-Perfect (Android 14+)",
+    usbBitPerfectDesc = "Bypass Android mixer for native PCM USB DAC output and auto-bypass software DSP",
+    bitPerfectActiveLabel = "Bit-Perfect Active",
+    bitPerfectRateMatchedLabel = "Rate Matched (Shared)",
+    bitPerfectUnsupportedLabel = "Shared Mixer (Android 14+ USB DAC required)",
+    bitPerfectAutoBypassNote = "EQ, normalization, speed, and skip-silence auto-bypassed in Bit-Perfect mode",
+    transportBluetoothA2dp = "Bluetooth A2DP",
+    transportBluetoothLeAudio = "Bluetooth LE Audio (LC3)",
+    transportBluetoothAsha = "Bluetooth ASHA",
+    transportUsbDac = "USB Audio / DAC",
+    transportWired35mm = "Wired 3.5mm",
+    transportLineAnalog = "Line Out (Analog)",
+    transportLineDigital = "Line Out (Digital)",
+    transportHdmi = "HDMI",
+    transportSpeaker = "Speaker",
+    transportFallback = "Audio Output",
+    codecA2dpSystem = "A2DP (System BT Codec)",
 )
 
 private val EnglishOnboardingStrings = OnboardingStrings(
@@ -1238,6 +1277,7 @@ private val EnglishFontPickerStrings = FontPickerStrings(
     categorySerif = "Serif",
     categoryMono = "Mono",
     categoryCustom = "Custom",
+    categoryDisplay = "Display",
 )
 
 private val EnglishOverhaulExtraStrings = OverhaulExtraStrings(
@@ -1358,6 +1398,23 @@ private val TurkishAudioOutputStrings = AudioOutputStrings(
     dspPlaybackSpeed = { speed -> "Çalma Hızı ($speed)" },
     fieldTransport = "Aktarım",
     fieldOutputCodecHw = "Çıkış Kodeği / Donanım",
+    usbBitPerfectTitle = "USB DAC Bit-Perfect (Android 14+)",
+    usbBitPerfectDesc = "Doğrudan USB DAC çıkışı için Android mikserini ve yazılım DSP'lerini otomatik atla",
+    bitPerfectActiveLabel = "Bit-Perfect Aktif",
+    bitPerfectRateMatchedLabel = "Doğal Hız (Paylaşılan)",
+    bitPerfectUnsupportedLabel = "Paylaşılan Mikser (Android 14+ USB DAC gerekir)",
+    bitPerfectAutoBypassNote = "Bit-Perfect modunda EQ, normalizasyon, hız ve sessizlik atlama otomatik devre dışıdır",
+    transportBluetoothA2dp = "Bluetooth A2DP",
+    transportBluetoothLeAudio = "Bluetooth LE Audio (LC3)",
+    transportBluetoothAsha = "Bluetooth ASHA",
+    transportUsbDac = "USB Ses / DAC",
+    transportWired35mm = "Kablolu 3.5mm",
+    transportLineAnalog = "Hat Çıkışı (Analog)",
+    transportLineDigital = "Hat Çıkışı (Dijital)",
+    transportHdmi = "HDMI",
+    transportSpeaker = "Hoparlör",
+    transportFallback = "Ses Çıkışı",
+    codecA2dpSystem = "A2DP (Sistem BT Kodeği)",
 )
 
 private val TurkishOnboardingStrings = OnboardingStrings(
@@ -1411,6 +1468,33 @@ private val TurkishFontPickerStrings = FontPickerStrings(
     categorySerif = "Serif",
     categoryMono = "Mono",
     categoryCustom = "Özel",
+    categoryDisplay = "Başlık",
+    styleHints = mapOf(
+        "inter" to "Temiz Neo-Grotesk",
+        "plus_jakarta_sans" to "Modern Geometrik",
+        "poppins" to "Samimi Geometrik",
+        "montserrat" to "Kent Editoryal",
+        "dm_sans" to "Keskin Minimalist",
+        "outfit" to "Yuvarlatılmış Çağdaş",
+        "space_grotesk" to "Teknik Geometrik",
+        "manrope" to "Dengeli Nötr",
+        "rubik" to "Yumuşak Köşeli",
+        "nunito" to "Sıcak Yuvarlak",
+        "raleway" to "İnce Başlık",
+        "sora" to "İfadeli Modern",
+        "urbanist" to "Düşük Kontrastlı Temiz",
+        "bricolage_grotesque" to "Karakterli Başlık",
+        "lora" to "Kaligrafik Serif",
+        "playfair_display" to "Yüksek Kontrastlı Editoryal",
+        "merriweather" to "Okunaklı Klasik",
+        "cormorant_garamond" to "Zarif Edebi",
+        "crimson_pro" to "Kitap Sıcaklığı",
+        "eb_garamond" to "Zamansız Klasik",
+        "libre_baskerville" to "Keskin Edebiyat",
+        "fraunces" to "Yumuşak İfadeli Serif",
+        "jetbrains_mono" to "Hassas Eşit Genişlik",
+        "fira_code" to "Teknik Monospace",
+    ),
 )
 
 private val TurkishOverhaulExtraStrings = OverhaulExtraStrings(
@@ -1499,6 +1583,23 @@ private val RussianAudioOutputStrings = AudioOutputStrings(
     dspPlaybackSpeed = { speed -> "Скорость ($speed)" },
     fieldTransport = "Транспорт",
     fieldOutputCodecHw = "Кодек вывода / Оборудование",
+    usbBitPerfectTitle = "USB ЦАП Bit-Perfect (Android 14+)",
+    usbBitPerfectDesc = "Обход микшера Android для прямого PCM вывода на USB ЦАП и авто-обход DSP",
+    bitPerfectActiveLabel = "Bit-Perfect активен",
+    bitPerfectRateMatchedLabel = "Частота 1:1 (общий)",
+    bitPerfectUnsupportedLabel = "Общий микшер (нужен Android 14+ и USB ЦАП)",
+    bitPerfectAutoBypassNote = "EQ, нормализация, скорость и пропуск тишины отключены в режиме Bit-Perfect",
+    transportBluetoothA2dp = "Bluetooth A2DP",
+    transportBluetoothLeAudio = "Bluetooth LE Audio (LC3)",
+    transportBluetoothAsha = "Bluetooth ASHA",
+    transportUsbDac = "USB Аудио / ЦАП",
+    transportWired35mm = "Проводные 3,5 мм",
+    transportLineAnalog = "Линейный выход (Аналог)",
+    transportLineDigital = "Линейный выход (Цифра)",
+    transportHdmi = "HDMI",
+    transportSpeaker = "Динамик",
+    transportFallback = "Аудиовыход",
+    codecA2dpSystem = "A2DP (Системный BT-кодек)",
 )
 
 private val RussianOnboardingStrings = OnboardingStrings(
@@ -1552,6 +1653,33 @@ private val RussianFontPickerStrings = FontPickerStrings(
     categorySerif = "С засечками",
     categoryMono = "Моно",
     categoryCustom = "Свои",
+    categoryDisplay = "Акцидентный",
+    styleHints = mapOf(
+        "inter" to "Чистый неогротеск",
+        "plus_jakarta_sans" to "Современная геометрия",
+        "poppins" to "Дружелюбная геометрия",
+        "montserrat" to "Городской редакционный",
+        "dm_sans" to "Чёткий минимализм",
+        "outfit" to "Округлый современный",
+        "space_grotesk" to "Техно-геометрический",
+        "manrope" to "Сбалансированный нейтральный",
+        "rubik" to "Мягкие углы",
+        "nunito" to "Тёплый округлый",
+        "raleway" to "Лёгкий акцидентный",
+        "sora" to "Выразительный современный",
+        "urbanist" to "Чистый малоконтрастный",
+        "bricolage_grotesque" to "Характерный акцидентный",
+        "lora" to "Каллиграфическая антиква",
+        "playfair_display" to "Контрастный журнальный",
+        "merriweather" to "Читаемая классика",
+        "cormorant_garamond" to "Изысканный литературный",
+        "crimson_pro" to "Книжная теплота",
+        "eb_garamond" to "Вневременная классика",
+        "libre_baskerville" to "Чёткий литературный",
+        "fraunces" to "Мягкая выразительная антиква",
+        "jetbrains_mono" to "Точный моноширинный",
+        "fira_code" to "Технический моноширинный",
+    ),
 )
 
 private val RussianOverhaulExtraStrings = OverhaulExtraStrings(
@@ -1955,6 +2083,7 @@ data class SonataStrings(
     val artistDefault: String get() = common.artistDefault
     val unknownArtist: String get() = common.unknownArtist
     val unknownAlbum: String get() = common.unknownAlbum
+    val variousArtists: String get() = common.variousArtists
     val unknownTrack: String get() = common.unknownTrack
     val badgeLocal: String get() = common.badgeLocal
     val nothingToUpdate: String get() = common.nothingToUpdate
@@ -3772,6 +3901,7 @@ val TurkishSonataStrings = SonataStrings(
         artistDefault = "Sanatçı",
         unknownArtist = "Bilinmeyen Sanatçı",
         unknownAlbum = "Bilinmeyen Albüm",
+        variousArtists = "Çeşitli Sanatçılar",
         unknownTrack = "Bilinmeyen Parça",
         badgeLocal = "Yerel",
         nothingToUpdate = "Güncellenecek bir şey yok",
@@ -4648,6 +4778,7 @@ val RussianSonataStrings = SonataStrings(
         artistDefault = "Исполнитель",
         unknownArtist = "Неизвестный исполнитель",
         unknownAlbum = "Неизвестный альбом",
+        variousArtists = "Разные исполнители",
         unknownTrack = "Неизвестный трек",
         badgeLocal = "Локально",
         nothingToUpdate = "Нечего обновлять",

@@ -24,6 +24,7 @@ pub(crate) use commands::{format_dedup_status, validate_save_queue_as_playlist};
 pub(crate) use sonata_core::providers::ytmusic::{
     AlbumDetail, MoodCategoryTile, MoodChip, RichSearchResult,
 };
+use sonata_core::providers::CatalogProvider;
 pub(crate) use types::{
     BackendCmd, BackendHandle, DesktopSnapshot, NavTarget, ScrobbleUiStatus, SnapshotRevisions,
     UiWindowCmd,
@@ -42,6 +43,9 @@ use sonata_core::cache::{enforce_media_cache_limit_async, start_media_cache_main
 use sonata_core::lyrics::LyricsState;
 use sonata_core::player::{PlaybackState, PlaybackTaskSet};
 use sonata_core::playlists::PersonalPlaylistStore;
+use sonata_core::providers::catalog::{
+    ActiveProviderState, ActiveProviderStore, ProviderCapabilities,
+};
 use sonata_core::providers::local::LocalScanResult;
 use sonata_core::providers::servers::{load_server_profiles, ServerClient, ServerProfile};
 use sonata_core::providers::ytmusic::YtMusicClient;
@@ -50,6 +54,7 @@ use sonata_core::scrobble::{ScrobbleClient, ScrobbleConfig};
 use sonata_core::stats::{StatsSummary, StatsWindow};
 use sonata_runtime::auth::{list_supported_browsers, BrowserOption};
 use sonata_runtime::automix::AutomixService;
+use sonata_runtime::catalog::CatalogSession;
 use sonata_runtime::config::{
     sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands, sanitize_eq_preamp_db,
     sanitize_playback_speed, AppConfig,
@@ -142,17 +147,28 @@ pub(crate) fn spawn_backend(
     } else {
         NavTarget::Home
     };
+    let initial_active_provider = ActiveProviderStore::load(&paths);
     let s = sonata_runtime::i18n::strings(config.language);
     let initial_status = if config.personal_only_mode {
         s.personal_only_active.to_string()
-    } else {
+    } else if initial_active_provider == CatalogProvider::YouTubeMusic {
         s.loading_ytm_home.to_string()
+    } else {
+        sonata_runtime::i18n::fmt_loading_item(
+            config.language,
+            initial_active_provider.display_name(),
+        )
     };
 
     let initial_bit_transparent_dsp = compute_bit_transparent_dsp_startup(&config);
     let initial_automix_status =
         sonata_core::automix::inspect_models_status(&paths.automix_models_dir(), false, None);
 
+    let initial_provider_state = ActiveProviderState {
+        active_provider: initial_active_provider,
+        capabilities: ProviderCapabilities::for_provider(initial_active_provider),
+        accounts: Vec::new(),
+    };
     let initial_snapshot = Arc::new(DesktopSnapshot {
         snapshot_revision: 0,
         revisions: SnapshotRevisions::default(),
@@ -165,6 +181,8 @@ pub(crate) fn spawn_backend(
         user_avatar_path: None,
         signing_in: false,
         sign_in_error: None,
+        provider_state: initial_provider_state,
+        tidal_device_auth: None,
         ytm_playlists: ytm_playlists.clone(),
         library_albums: Vec::new(),
         library_artists: Vec::new(),
@@ -231,6 +249,8 @@ pub(crate) fn spawn_backend(
         music_video_candidate: None,
         available_video_qualities: Vec::new(),
         lyrics: LyricsState::Idle,
+        lyrics_providers: Vec::new(),
+        active_lyrics_provider_id: None,
         lyrics_offset_ms: 0,
         translated_lyrics: None,
         romanized_lyrics: None,
@@ -245,6 +265,7 @@ pub(crate) fn spawn_backend(
         synced_collection_ids: synced_collection_ids.clone(),
         downloaded_track_ids: downloaded_track_ids.clone(),
         downloading_track_ids: HashSet::new(),
+        upgrading_downloads: false,
         downloads_total_bytes,
         discord_status: initial_discord_status,
         server_profiles: server_profiles.clone(),
@@ -305,7 +326,7 @@ pub(crate) fn spawn_backend(
         .spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
-                .max_blocking_threads(4)
+                .max_blocking_threads(8)
                 .thread_name("sonata-bg")
                 .enable_all()
                 .build()
@@ -407,6 +428,20 @@ async fn run_backend_loop(
     config.eq_preamp_db = sanitize_eq_preamp_db(config.eq_preamp_db);
     config.audio_device = sanitize_audio_device(&config.audio_device);
     let ytm = YtMusicClient::new(http.clone(), cookies.clone()).with_language(initial_lang.code());
+    let catalog = Arc::new(CatalogSession::new(
+        http.clone(),
+        paths.clone(),
+        ytm.clone(),
+        cache_db.clone(),
+        initial_lang.code(),
+        config.audio_quality,
+    ));
+    let initial_provider_state_loop = catalog.active_provider_state(None);
+    let initial_active_profile = initial_provider_state_loop
+        .accounts
+        .iter()
+        .find(|a| a.provider == initial_provider_state_loop.active_provider && a.signed_in)
+        .and_then(|a| a.profile.clone());
     let mut resolver = LinuxStreamResolver::with_profile(
         http.clone(),
         ytm.clone(),
@@ -414,11 +449,20 @@ async fn run_backend_loop(
         cache_db.clone(),
         paths.clone(),
         linux_resolver_profile(&config),
-    );
+    )
+    .with_catalog_session(Arc::clone(&catalog));
+    resolver.set_quality_tier(config.audio_quality).await;
     resolver.set_extension_manager(extensions);
     if let Some(ref store) = download_store {
         resolver = resolver.with_downloads_store(store.clone());
     }
+    sonata_runtime::active_users::spawn_heartbeat(
+        http.clone(),
+        paths.clone(),
+        config.active_user_counter_enabled,
+        "desktop",
+        env!("CARGO_PKG_VERSION"),
+    );
     let discord_rpc = DiscordRpcHandle::spawn(playback::discord_config_from(&config));
     let mut discord_status_rx = discord_rpc.subscribe_status();
     let server_client = ServerClient::new().with_cache_dir(paths.cache_dir.clone());
@@ -429,9 +473,17 @@ async fn run_backend_loop(
 
     let (mpv_tx, mpv_rx) = mpsc::channel(64);
     let init_strings = sonata_runtime::i18n::strings(initial_lang);
+    let active_provider_name = catalog.active_provider().display_name();
     let (driver, initial_status): (Arc<dyn PlaybackAudioDriver>, String) =
         match DualDeckMpvDriver::spawn_desktop(config.volume, mpv_tx).await {
-            Ok(ctrl) => (Arc::new(ctrl), init_strings.loading_ytm.to_string()),
+            Ok(ctrl) => (
+                Arc::new(ctrl),
+                if catalog.active_provider() == CatalogProvider::YouTubeMusic {
+                    init_strings.loading_ytm.to_string()
+                } else {
+                    sonata_runtime::i18n::fmt_loading_item(initial_lang, active_provider_name)
+                },
+            ),
             Err(e) => (
                 Arc::new(NoopAudioDriver),
                 format!("{}: {e}", init_strings.audio_warning),
@@ -519,6 +571,7 @@ async fn run_backend_loop(
         http,
         cookies,
         ytm,
+        catalog,
         resolver,
         cache_db,
         session,
@@ -542,10 +595,13 @@ async fn run_backend_loop(
         status_line: initial_status,
         available_browsers,
         signed_in_browser: initial_browser.clone(),
-        user_profile: None,
+        ytm_profile: None,
+        user_profile: initial_active_profile,
         user_avatar_path: None,
         signing_in: false,
         sign_in_error: None,
+        provider_state: initial_provider_state_loop,
+        tidal_device_auth: None,
         auth_req_id: 0,
         ytm_playlists,
         library_albums: Vec::new(),
@@ -592,11 +648,13 @@ async fn run_backend_loop(
         playback,
         muted: false,
         lyrics: LyricsState::Idle,
+        lyrics_providers: Vec::new(),
+        active_lyrics_provider_id: None,
         lyrics_offset_ms: 0,
         art_path: None,
         motion_cover_path: None,
         motion_cover_attempted_play_seq: None,
-        missing_motion_covers: HashSet::new(),
+        missing_motion_covers: HashMap::new(),
         ambient_rgb: (28, 28, 34),
         spotify_notice: None,
         update_info: None,
@@ -640,6 +698,8 @@ async fn run_backend_loop(
         synced_collection_ids,
         downloaded_track_ids,
         downloading_track_ids: HashSet::new(),
+        upgrading_downloads: false,
+        last_smart_sync_at: None,
         in_flight_collection_owners: HashMap::new(),
         collection_download_tasks: HashMap::new(),
         downloads_total_bytes,
@@ -701,8 +761,19 @@ async fn run_backend_loop(
     }
 
     if !engine.config.personal_only_mode {
-        if let Some(browser_id) = initial_browser {
-            engine.start_sign_in(browser_id);
+        let active_provider = engine.catalog.active_provider();
+        if active_provider == sonata_core::providers::CatalogProvider::YouTubeMusic {
+            if let Some(browser_id) = initial_browser {
+                engine.start_sign_in(browser_id);
+            } else if engine.catalog.is_active_signed_in() {
+                engine.refresh_account();
+            } else {
+                engine.load_home_feed();
+                engine.load_explore();
+                engine.load_radio_mixes();
+            }
+        } else if engine.catalog.is_active_signed_in() {
+            engine.refresh_account();
         } else {
             engine.load_home_feed();
             engine.load_explore();
@@ -744,6 +815,8 @@ async fn run_backend_loop(
     listen_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut sleep_tick = tokio::time::interval(Duration::from_secs(1));
     sleep_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut smart_sync_tick = tokio::time::interval(Duration::from_secs(60));
+    smart_sync_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         let active_play = !engine.playback.paused
@@ -751,11 +824,13 @@ async fn run_backend_loop(
             && engine.playback.current_track().is_some();
 
         tokio::select! {
-            _ = smooth_tick.tick(), if active_play && engine.window_visible && !engine.ui_compact => {
+            _ = smooth_tick.tick(), if active_play => {
                 if engine.tick_playback() {
-                    let _ = engine
-                        .progress_tx
-                        .send((engine.playback.position_secs, engine.playback.duration_secs));
+                    if engine.window_visible && !engine.ui_compact {
+                        let _ = engine
+                            .progress_tx
+                            .send((engine.playback.position_secs, engine.playback.duration_secs));
+                    }
                     engine.export_now_playing();
                 }
             }
@@ -781,6 +856,21 @@ async fn run_backend_loop(
                     engine.publish(false).await;
                 } else if remaining.map(|s| s.div_ceil(60)) != engine.last_published_sleep_mins {
                     engine.publish(false).await;
+                }
+            }
+            _ = smart_sync_tick.tick(), if !engine.config.personal_only_mode && (engine.config.auto_download_liked || engine.config.auto_upgrade_downloads_to_flac) => {
+                let interval = Duration::from_secs(u64::from(engine.config.smart_sync_interval_hours.max(1)) * 3600);
+                let due = engine
+                    .last_smart_sync_at
+                    .is_none_or(|prev| prev.elapsed() >= interval);
+                if due {
+                    engine.last_smart_sync_at = Some(std::time::Instant::now());
+                    if engine.config.auto_download_liked {
+                        engine.trigger_auto_download_liked_sync().await;
+                    }
+                    if engine.config.auto_upgrade_downloads_to_flac {
+                        engine.upgrade_lossy_downloads().await;
+                    }
                 }
             }
             Ok(()) = discord_status_rx.changed() => {

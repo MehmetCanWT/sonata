@@ -47,89 +47,9 @@ import {
   type RegistryDocumentDto,
   type ServiceHealthStatusDto,
 } from "@/lib/extensionsIpc";
+import { getStrings } from "@/i18n";
 import { isTauriRuntime } from "@/lib/ipc";
-
 import { useSonataStore } from "@/store/useSonataStore";
-import type { AppLanguage } from "@/types/sonata";
-
-function getExtStrings(lang: AppLanguage) {
-  if (lang === "tr") {
-    return {
-      title: "Eklentiler",
-      subtitle:
-        "Kendi eklenti registry adresini veya yerel eklenti paketini ekle. Her sağlayıcı için Metadata, Stream, Şarkı Sözü ve yardımcı rolleri yönet.",
-      allowLocalNetwork: "Yerel Ağ Erişimine İzin Ver",
-      addRegistry: "Registry Ekle",
-      installPackage: "Paket Yükle",
-      registries: "Registry'ler",
-      browse: "Göz At",
-      catalog: "Katalog",
-      close: "Kapat",
-      install: "Kur",
-      update: "Güncelle",
-      reinstall: "Yeniden Kur",
-      installedTitle: "Kurulu Eklentiler",
-      roleMetadata: "Metadata Sağlayıcı",
-      roleStream: "Stream Sağlayıcı",
-      roleLyrics: "Şarkı Sözü Sağlayıcı",
-      roleEnrichment: "Zenginleştirme",
-      roleUrlHandler: "URL Yakalayıcı",
-      streamQuality: "Akış Kalitesi",
-      saved: "kayıtlı",
-      save: "Kaydet",
-    };
-  }
-  if (lang === "ru") {
-    return {
-      title: "Расширения",
-      subtitle:
-        "Добавьте свой URL реестра или локальный пакет расширения. Настройте роли Metadata, Stream, Lyrics и вспомогательные функции.",
-      allowLocalNetwork: "Доступ к локальной сети",
-      addRegistry: "Добавить реестр",
-      installPackage: "Установить пакет",
-      registries: "Реестры",
-      browse: "Обзор",
-      catalog: "Каталог",
-      close: "Закрыть",
-      install: "Установить",
-      update: "Обновить",
-      reinstall: "Переустановить",
-      installedTitle: "Установленные расширения",
-      roleMetadata: "Провайдер метаданных",
-      roleStream: "Провайдер потока",
-      roleLyrics: "Провайдер текстов",
-      roleEnrichment: "Обогащение",
-      roleUrlHandler: "Обработчик URL",
-      streamQuality: "Качество потока",
-      saved: "сохранено",
-      save: "Сохранить",
-    };
-  }
-  return {
-    title: "Extensions",
-    subtitle:
-      "Add your own extension registry URL or local extension package. Configure Metadata, Stream, Lyrics, and helper roles per provider.",
-    allowLocalNetwork: "Allow Local Network",
-    addRegistry: "Add Registry",
-    installPackage: "Install Package",
-    registries: "Registries",
-    browse: "Browse",
-    catalog: "Catalog",
-    close: "Close",
-    install: "Install",
-    update: "Update",
-    reinstall: "Reinstall",
-    installedTitle: "Installed Extensions",
-    roleMetadata: "Metadata Provider",
-    roleStream: "Stream Provider",
-    roleLyrics: "Lyrics Provider",
-    roleEnrichment: "Enrichment",
-    roleUrlHandler: "URL Handler",
-    streamQuality: "Stream Quality",
-    saved: "saved",
-    save: "Save",
-  };
-}
 
 function supportsRole(ext: InstalledExtensionViewDto, role: keyof ExtensionRoleConfigDto): boolean {
   const types = ext.manifest.type ?? [];
@@ -160,7 +80,30 @@ function supportsRole(ext: InstalledExtensionViewDto, role: keyof ExtensionRoleC
 
 export function ExtensionsSettingsSection() {
   const language = useSonataStore((s) => s.snapshot.config.language);
-  const et = getExtStrings(language);
+  const t = getStrings(language);
+  const et = {
+    title: t.extTitle,
+    subtitle: t.extSubtitle,
+    allowLocalNetwork: t.extAllowLocalNetwork,
+    addRegistry: t.extAddRegistry,
+    installPackage: t.extInstallPackage,
+    registries: t.extRegistries,
+    browse: t.extBrowse,
+    catalog: t.extCatalog,
+    close: t.cmdHintClose,
+    install: t.extInstall,
+    update: t.extUpdate,
+    reinstall: t.extReinstall,
+    installedTitle: t.extInstalledTitle,
+    roleMetadata: t.extRoleMetadata,
+    roleStream: t.extRoleStream,
+    roleLyrics: t.extRoleLyrics,
+    roleEnrichment: t.extRoleEnrichment,
+    roleUrlHandler: t.extRoleUrlHandler,
+    streamQuality: t.extStreamQuality,
+    saved: t.extSaved,
+    save: t.save,
+  };
   const [snapshot, setSnapshot] = useState<ExtensionsSnapshotDto>(emptyExtensionsSnapshot);
   const [registryUrlInput, setRegistryUrlInput] = useState("");
   const [localFileInput, setLocalFileInput] = useState("");
@@ -195,9 +138,11 @@ export function ExtensionsSettingsSection() {
         const { extId, ok, error } = event.payload;
         if (ok) {
           setErrorMsg(null);
-          setStatusMsg(`Verified ${extId} session.`);
+          setStatusMsg(t.extVerifiedMsg.replace("{extId}", extId));
         } else if (error) {
-          setErrorMsg(`Verification failed for ${extId}: ${error}`);
+          setErrorMsg(
+            t.extVerifyFailedMsg.replace("{extId}", extId).replace("{error}", error),
+          );
         }
         void refresh();
       },
@@ -207,7 +152,7 @@ export function ExtensionsSettingsSection() {
     return () => {
       unlisten?.();
     };
-  }, [refresh]);
+  }, [refresh, t.extVerifiedMsg, t.extVerifyFailedMsg]);
 
   const handleStartVerification = async (extId: string) => {
     setBusy(`verify:${extId}`);
@@ -217,9 +162,9 @@ export function ExtensionsSettingsSection() {
       const pending = await startExtensionVerification(extId);
       await refresh();
       if (pending) {
-        setStatusMsg(`Verification window opened for ${extId}. Complete the check to authenticate.`);
+        setStatusMsg(t.extVerifyOpenedMsg.replace("{extId}", extId));
       } else {
-        setStatusMsg(`${extId} session is already authenticated.`);
+        setStatusMsg(t.extAlreadyAuthedMsg.replace("{extId}", extId));
       }
     } catch (e) {
       setErrorMsg(String(e));
@@ -238,7 +183,7 @@ export function ExtensionsSettingsSection() {
       const next = await completeExtensionGrant(extId, raw);
       setSnapshot(next);
       setGrantInputByExt((prev) => ({ ...prev, [extId]: "" }));
-      setStatusMsg(`Authenticated ${extId} session.`);
+      setStatusMsg(t.extAuthedMsg.replace("{extId}", extId));
     } catch (e) {
       setErrorMsg(String(e));
     } finally {
@@ -253,7 +198,7 @@ export function ExtensionsSettingsSection() {
     try {
       const next = await clearExtensionSession(extId);
       setSnapshot(next);
-      setStatusMsg(`Cleared ${extId} session.`);
+      setStatusMsg(t.extClearedSessionMsg.replace("{extId}", extId));
     } catch (e) {
       setErrorMsg(String(e));
     } finally {
@@ -273,7 +218,7 @@ export function ExtensionsSettingsSection() {
       setSelectedRegistryUrl(trimmed);
       setCatalog(doc);
       await refresh();
-      setStatusMsg(`Registry loaded (${doc.extensions.length} JS extensions).`);
+      setStatusMsg(t.extRegistryLoadedMsg.replace("{count}", String(doc.extensions.length)));
     } catch (e) {
       setErrorMsg(String(e));
     } finally {
@@ -319,7 +264,11 @@ export function ExtensionsSettingsSection() {
     try {
       const installed = await installExtensionFromRegistry(registryUrl, extId);
       await refresh();
-      setStatusMsg(`Installed ${installed.manifest.displayName || installed.id} v${installed.manifest.version}.`);
+      setStatusMsg(
+        t.extInstalledMsg
+          .replace("{name}", installed.manifest.displayName || installed.id)
+          .replace("{version}", installed.manifest.version),
+      );
     } catch (e) {
       setErrorMsg(String(e));
     } finally {
@@ -337,7 +286,9 @@ export function ExtensionsSettingsSection() {
       const installed = await installExtensionFromFile(trimmed);
       setLocalFileInput("");
       await refresh();
-      setStatusMsg(`Installed local package ${installed.manifest.displayName || installed.id}.`);
+      setStatusMsg(
+        t.extInstalledLocalMsg.replace("{name}", installed.manifest.displayName || installed.id),
+      );
     } catch (e) {
       setErrorMsg(String(e));
     } finally {
@@ -485,7 +436,7 @@ export function ExtensionsSettingsSection() {
           <Input
             value={localFileInput}
             onChange={(e) => setLocalFileInput(e.target.value)}
-            placeholder="/path/to/extension-package"
+            placeholder={t.extLocalPkgPlaceholder}
             className="pl-9 text-xs"
           />
         </div>
@@ -627,7 +578,7 @@ export function ExtensionsSettingsSection() {
                         }
                       >
                         <ShieldCheck className="mr-1 h-3 w-3" />
-                        {ext.sessionAuthenticated ? "Verified Session" : "Verify Required"}
+                        {ext.sessionAuthenticated ? t.extVerifiedSession : t.extVerifyRequired}
                       </Badge>
                     )}
                   </div>
@@ -639,7 +590,7 @@ export function ExtensionsSettingsSection() {
                           variant="ghost"
                           disabled={streamIdx === 0}
                           onClick={() => void handleMoveStreamPriority(ext.id, -1)}
-                          title="Move stream priority up"
+                          title={t.extMoveStreamUp}
                         >
                           <ArrowUp className="h-3.5 w-3.5" />
                         </Button>
@@ -648,7 +599,7 @@ export function ExtensionsSettingsSection() {
                           variant="ghost"
                           disabled={streamIdx === snapshot.streamPriority.length - 1}
                           onClick={() => void handleMoveStreamPriority(ext.id, 1)}
-                          title="Move stream priority down"
+                          title={t.extMoveStreamDown}
                         >
                           <ArrowDown className="h-3.5 w-3.5" />
                         </Button>
@@ -660,7 +611,7 @@ export function ExtensionsSettingsSection() {
                         variant="ghost"
                         disabled={busy !== null}
                         onClick={() => void handleCheckHealth(ext.id)}
-                        title="Check provider health"
+                        title={t.extCheckHealth}
                       >
                         <Activity className="h-3.5 w-3.5" />
                       </Button>
@@ -688,8 +639,8 @@ export function ExtensionsSettingsSection() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[var(--ink-secondary)]">
                         {ext.sessionAuthenticated
-                          ? "Gateway session is authenticated."
-                          : "Complete in-app gateway verification to stream from this extension."}
+                          ? t.extGatewayAuthenticated
+                          : t.extGatewayVerifyPrompt}
                       </span>
                       <div className="flex items-center gap-1.5">
                         <Button
@@ -699,7 +650,7 @@ export function ExtensionsSettingsSection() {
                           onClick={() => void handleStartVerification(ext.id)}
                         >
                           <ShieldCheck className="h-3.5 w-3.5" />
-                          {ext.sessionAuthenticated ? "Re-verify" : "Verify"}
+                          {ext.sessionAuthenticated ? t.extReverify : t.extVerify}
                         </Button>
                         {ext.sessionAuthenticated && (
                           <Button
@@ -708,7 +659,7 @@ export function ExtensionsSettingsSection() {
                             disabled={busy !== null}
                             onClick={() => void handleClearSession(ext.id)}
                           >
-                            Reset
+                            {t.extReset}
                           </Button>
                         )}
                       </div>
@@ -720,7 +671,7 @@ export function ExtensionsSettingsSection() {
                           onChange={(e) =>
                             setGrantInputByExt((prev) => ({ ...prev, [ext.id]: e.target.value }))
                           }
-                          placeholder="Paste grant token (gr_...) or callback URL (optional fallback)"
+                          placeholder={t.extGrantPlaceholder}
                           className="h-7 text-[11px]"
                         />
                         <Button
@@ -729,7 +680,7 @@ export function ExtensionsSettingsSection() {
                           disabled={busy !== null || !(grantInputByExt[ext.id] ?? "").trim()}
                           onClick={() => void handleCompleteGrant(ext.id)}
                         >
-                          Apply
+                          {t.extApply}
                         </Button>
                       </div>
                     )}

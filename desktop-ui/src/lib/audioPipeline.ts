@@ -1,5 +1,11 @@
 import type { UiStrings } from "@/i18n/types";
-import type { AudioOutputDeviceDto, NormalizationMode } from "@/types/sonata";
+import type {
+  AudioDeviceKind,
+  AudioOutputDeviceDto,
+  AudioPipelineDto,
+  BitPerfectState,
+  NormalizationMode,
+} from "@/types/sonata";
 
 export const EQ_BAND_FREQS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
 export const EQ_BAND_LABELS = [
@@ -473,20 +479,95 @@ export function buildOutputDevices(
   const outputDevices: AudioOutputDeviceDto[] = [];
   const seen = new Set<string>();
 
-  const pushDevice = (name: string, description: string) => {
+  const pushDevice = (
+    name: string,
+    description: string,
+    extra?: Pick<AudioOutputDeviceDto, "kind" | "backend" | "supports_exclusive">,
+  ) => {
     const trimmed = name.trim();
     if (!trimmed || seen.has(trimmed)) return;
     seen.add(trimmed);
-    outputDevices.push({ name: trimmed, description: description.trim() || trimmed });
+    outputDevices.push({
+      name: trimmed,
+      description: description.trim() || trimmed,
+      ...extra,
+    });
   };
 
-  pushDevice("auto", t.audioOutputAuto);
+  pushDevice("auto", t.audioOutputAuto, {
+    kind: "system_default",
+    backend: "auto",
+    supports_exclusive: false,
+  });
   for (const dev of audioDevices) {
     if (dev.name === "auto") continue;
-    pushDevice(dev.name, dev.description || dev.name);
+    pushDevice(dev.name, dev.description || dev.name, {
+      kind: dev.kind,
+      backend: dev.backend,
+      supports_exclusive: dev.supports_exclusive,
+    });
   }
   if (configuredDevice !== "auto" && !seen.has(configuredDevice)) {
     pushDevice(configuredDevice, configuredDevice);
   }
   return outputDevices;
+}
+
+export function resolveBitPerfectState(
+  pipeline: AudioPipelineDto,
+  bitTransparentDsp: boolean,
+): BitPerfectState {
+  if (pipeline.bit_perfect_state) {
+    return pipeline.bit_perfect_state;
+  }
+  if (pipeline.audio_exclusive) {
+    if (!pipeline.exclusive_supported) return "unsupported_by_device_or_os";
+    if (!bitTransparentDsp) return "bypassed_by_dsp";
+    if (pipeline.resampled) return "resampled";
+    return "active";
+  }
+  if (pipeline.resampled) return "resampled";
+  if (!bitTransparentDsp) return "bypassed_by_dsp";
+  if (
+    pipeline.input_sample_rate_hz != null &&
+    pipeline.output_sample_rate_hz != null &&
+    pipeline.input_sample_rate_hz === pipeline.output_sample_rate_hz
+  ) {
+    return "rate_matched_shared";
+  }
+  return "disabled";
+}
+
+export function formatBitPerfectStateLabel(state: BitPerfectState, t: UiStrings): string {
+  switch (state) {
+    case "active":
+      return t.bitPerfectActive;
+    case "rate_matched_shared":
+      return t.bitPerfectRateMatched;
+    case "resampled":
+      return t.pipelineResampled;
+    case "bypassed_by_dsp":
+      return t.dspActiveBadge;
+    case "unsupported_by_device_or_os":
+      return t.bitPerfectUnsupported;
+    default:
+      return t.bitPerfectDisabled;
+  }
+}
+
+export function formatDeviceKindLabel(kind: AudioDeviceKind | undefined, t: UiStrings): string | null {
+  switch (kind) {
+    case "usb_dac":
+      return t.deviceKindUsbDac;
+    case "digital_out":
+      return t.deviceKindDigital;
+    case "wired":
+      return t.deviceKindWired;
+    case "bluetooth":
+      return t.deviceKindBluetooth;
+    case "speaker":
+      return t.deviceKindSpeaker;
+    default:
+      return null;
+  }
 }

@@ -95,6 +95,8 @@ pub struct NowPlayingExport {
     pub artist: Option<String>,
     pub album: Option<String>,
     pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_name: Option<String>,
     pub quality: Option<String>,
     pub is_playing: bool,
     pub is_paused: bool,
@@ -117,6 +119,8 @@ pub struct NowPlayingExport {
     pub class: String,
     pub tooltip: String,
     pub updated_at: u64,
+    #[serde(default)]
+    pub updated_at_ms: u64,
     pub playback: NowPlayingPlayback,
     pub artwork: NowPlayingArtwork,
     pub lyrics: NowPlayingLyrics,
@@ -155,6 +159,8 @@ pub struct LyricsExport {
     pub active_index: Option<usize>,
     pub lines: Vec<ExportedLyricLine>,
     pub updated_at: u64,
+    #[serde(default)]
+    pub updated_at_ms: u64,
 }
 
 pub struct NowPlayingInput<'a> {
@@ -253,16 +259,35 @@ fn build_preview(
     }
 }
 
+fn readable_source_name(tag: &str) -> &'static str {
+    match tag {
+        "YTM" => "YouTube Music",
+        "SPF" => "Spotify",
+        "DZR" => "Deezer",
+        "TDL" => "Tidal",
+        "QBZ" => "Qobuz",
+        "JIO" => "JioSaavn",
+        "LOC" => "Local",
+        "JLF" => "Jellyfin",
+        "NAV" => "Navidrome",
+        "SUB" => "Subsonic",
+        "SMB" => "SMB",
+        "EXT" => "Extension",
+        _ => "Sonata",
+    }
+}
+
 impl NowPlayingExport {
     pub fn build(input: NowPlayingInput<'_>) -> Self {
         Self::build_internal(input, None)
     }
 
     fn build_internal(input: NowPlayingInput<'_>, legacy_lyric: Option<&str>) -> Self {
-        let updated_at = std::time::SystemTime::now()
+        let now_dur = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+            .unwrap_or_default();
+        let updated_at = now_dur.as_secs();
+        let updated_at_ms = u64::try_from(now_dur.as_millis()).unwrap_or(u64::MAX);
         let pos_ms = secs_to_ms_clamped(input.position_secs);
         let dur_ms = secs_to_ms_clamped(input.duration_secs);
         let remaining_ms = dur_ms.saturating_sub(pos_ms);
@@ -459,6 +484,9 @@ impl NowPlayingExport {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
             source: input.track.map(|t| t.source_tag().to_string()),
+            source_name: input
+                .track
+                .map(|t| readable_source_name(t.source_tag()).to_string()),
             quality: (input.track.is_some() && !input.quality.is_empty())
                 .then(|| input.quality.to_string()),
             is_playing: input.status == "Playing",
@@ -482,6 +510,7 @@ impl NowPlayingExport {
             class: status_lower,
             tooltip: tooltip_lines.join("\n"),
             updated_at,
+            updated_at_ms,
             playback: NowPlayingPlayback {
                 status: input.status.to_string(),
                 position_ms: pos_ms,
@@ -512,10 +541,11 @@ impl LyricsExport {
         translated_lyrics: Option<&[String]>,
         romanized_lyrics: Option<&[String]>,
     ) -> Self {
-        let updated_at = std::time::SystemTime::now()
+        let now_dur = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+            .unwrap_or_default();
+        let updated_at = now_dur.as_secs();
+        let updated_at_ms = u64::try_from(now_dur.as_millis()).unwrap_or(u64::MAX);
         let (is_synced, active_index, lines) = match lyrics {
             LyricsState::Synced(raw_lines) => {
                 let active_idx = active_line_index(raw_lines, lyric_position_secs);
@@ -578,6 +608,7 @@ impl LyricsExport {
             active_index,
             lines,
             updated_at,
+            updated_at_ms,
         }
     }
 }

@@ -6,7 +6,9 @@
 
 use super::push_plain_char;
 use crate::app::{ActiveModal, App, TextInputTarget};
-use crate::ui::modals::SettingsRow;
+use crate::ui::modals::{
+    settings_row_at, settings_row_index, visible_settings_count, SettingsRow, SETTINGS_TAB_COUNT,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use sonata_runtime::config::{EQ_BAND_COUNT, EQ_STEP_DB};
 
@@ -76,57 +78,90 @@ pub(super) fn handle_theme_picker_key(app: &mut App, key: KeyEvent) {
 }
 
 pub(super) fn handle_settings_key(app: &mut App, key: KeyEvent) {
-    let n = SettingsRow::COUNT;
-    let ActiveModal::Settings(ref mut sel) = app.modal else {
-        return;
+    let n = visible_settings_count(app);
+    let cur = match app.modal {
+        ActiveModal::Settings(sel) => {
+            if n == 0 {
+                0
+            } else {
+                sel.min(n - 1)
+            }
+        }
+        _ => return,
     };
-    let cur = *sel;
+    let cur_row = settings_row_at(app, cur);
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('S') => {
             app.modal = ActiveModal::None;
+        }
+        KeyCode::Tab => {
+            app.settings_tab = (app.settings_tab + 1) % SETTINGS_TAB_COUNT;
+            app.modal = ActiveModal::Settings(0);
+        }
+        KeyCode::BackTab => {
+            app.settings_tab = (app.settings_tab + SETTINGS_TAB_COUNT - 1) % SETTINGS_TAB_COUNT;
+            app.modal = ActiveModal::Settings(0);
+        }
+        KeyCode::Char(c @ '1'..='6') => {
+            app.settings_tab = (c as usize) - ('1' as usize);
+            app.modal = ActiveModal::Settings(0);
         }
         KeyCode::Char('u') => {
             app.check_for_updates();
         }
         KeyCode::Char('r') => {
-            if cur == SettingsRow::AudioDevice as usize {
+            if cur_row == Some(SettingsRow::AudioDevice) {
                 app.refresh_audio_devices();
             } else {
                 app.refresh_account();
             }
         }
-        KeyCode::Down | KeyCode::Char('j') => *sel = (cur + 1) % n,
-        KeyCode::Up | KeyCode::Char('k') => *sel = (cur + n - 1) % n,
-        KeyCode::Enter if SettingsRow::from_index(cur) == Some(SettingsRow::Equalizer) => {
+        KeyCode::Down | KeyCode::Char('j') if n > 0 => {
+            app.modal = ActiveModal::Settings((cur + 1) % n);
+        }
+        KeyCode::Up | KeyCode::Char('k') if n > 0 => {
+            app.modal = ActiveModal::Settings((cur + n - 1) % n);
+        }
+        KeyCode::Enter if cur_row == Some(SettingsRow::Equalizer) => {
             app.open_equalizer_modal();
         }
         KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter | KeyCode::Char(' ') => {
-            if let Some(row) = SettingsRow::from_index(cur) {
+            if let Some(row) = cur_row {
                 activate_settings_row(app, row);
             }
         }
         KeyCode::Left | KeyCode::Char('h') => {
-            if let Some(row) = SettingsRow::from_index(cur) {
+            if let Some(row) = cur_row {
                 step_settings_row_left(app, row);
             }
         }
-        KeyCode::Char('d') | KeyCode::Delete
-            if SettingsRow::from_index(cur) == Some(SettingsRow::AutomixModels) =>
-        {
+        KeyCode::Char('d') | KeyCode::Delete if cur_row == Some(SettingsRow::AutomixModels) => {
             app.delete_automix_models();
         }
         _ => {}
+    }
+    if matches!(app.modal, ActiveModal::Settings(_)) {
+        let next_n = visible_settings_count(app);
+        if let ActiveModal::Settings(ref mut sel) = app.modal {
+            if next_n == 0 {
+                *sel = 0;
+            } else if *sel >= next_n {
+                *sel = next_n - 1;
+            }
+        }
     }
 }
 
 pub(super) fn activate_settings_row(app: &mut App, row: SettingsRow) {
     match row {
+        SettingsRow::StreamingPlatform => app.cycle_active_provider(true),
+        SettingsRow::ProviderAccounts => app.modal = ActiveModal::ProviderAccounts(0),
         SettingsRow::PersonalOnlyMode => app.toggle_personal_only_mode(),
         SettingsRow::JioSaavn => app.toggle_jiosaavn(),
         SettingsRow::AttributePersonalToYtm => app.toggle_attribute_personal_to_ytm(),
         SettingsRow::LocalMusic => app.modal = ActiveModal::LocalMusicManager(0),
         SettingsRow::Servers => app.modal = ActiveModal::ServerManager(0),
-        SettingsRow::ProviderMode => app.cycle_provider_mode(true),
+        SettingsRow::AudioQuality => app.cycle_audio_quality(true),
         SettingsRow::HifiSubstitution => app.toggle_hifi_substitution(),
         SettingsRow::Autoplay => app.toggle_autoplay(),
         SettingsRow::PlaybackSpeed => app.step_playback_speed(true),
@@ -170,6 +205,10 @@ pub(super) fn activate_settings_row(app: &mut App, row: SettingsRow) {
         }
         SettingsRow::ClearDownloads => app.clear_all_downloads(),
         SettingsRow::AutoDownloadLiked => app.toggle_auto_download_liked(),
+        SettingsRow::AutoUpgradeFlac => app.toggle_auto_upgrade_downloads_to_flac(),
+        SettingsRow::UpdateDownloadsNow => app.upgrade_lossy_downloads(),
+        SettingsRow::SmartSyncInterval => app.cycle_smart_sync_interval(true),
+        SettingsRow::ActiveUserCounter => app.toggle_active_user_counter(),
         SettingsRow::DiscordRpc => app.toggle_discord_rpc(),
         SettingsRow::LastFm => {
             app.modal = ActiveModal::LastFmConfig(crate::app::LastFmFormState::from_config(
@@ -209,11 +248,12 @@ pub(super) fn activate_settings_row(app: &mut App, row: SettingsRow) {
 
 pub(super) fn step_settings_row_left(app: &mut App, row: SettingsRow) {
     match row {
+        SettingsRow::StreamingPlatform => app.cycle_active_provider(false),
         SettingsRow::PersonalOnlyMode => app.toggle_personal_only_mode(),
         SettingsRow::JioSaavn => app.toggle_jiosaavn(),
         SettingsRow::AttributePersonalToYtm => app.toggle_attribute_personal_to_ytm(),
         SettingsRow::LocalMusic => app.toggle_local_music_enabled(),
-        SettingsRow::ProviderMode => app.cycle_provider_mode(false),
+        SettingsRow::AudioQuality => app.cycle_audio_quality(false),
         SettingsRow::HifiSubstitution => app.toggle_hifi_substitution(),
         SettingsRow::Autoplay => app.toggle_autoplay(),
         SettingsRow::PlaybackSpeed => app.step_playback_speed(false),
@@ -236,6 +276,9 @@ pub(super) fn step_settings_row_left(app: &mut App, row: SettingsRow) {
         SettingsRow::CacheLimit => app.step_cache_limit(false),
         SettingsRow::DownloadsLimit => app.step_downloads_limit(false),
         SettingsRow::AutoDownloadLiked => app.toggle_auto_download_liked(),
+        SettingsRow::AutoUpgradeFlac => app.toggle_auto_upgrade_downloads_to_flac(),
+        SettingsRow::SmartSyncInterval => app.cycle_smart_sync_interval(false),
+        SettingsRow::ActiveUserCounter => app.toggle_active_user_counter(),
         SettingsRow::DiscordRpc => app.toggle_discord_rpc(),
         SettingsRow::LastFm => app.toggle_lastfm_enabled(),
         SettingsRow::ListenBrainz => app.toggle_listenbrainz_enabled(),
@@ -257,11 +300,14 @@ pub(super) fn handle_text_input_key(app: &mut App, key: KeyEvent) {
         KeyCode::Esc => {
             app.modal = match target {
                 TextInputTarget::DownloadsDir => {
-                    ActiveModal::Settings(SettingsRow::DownloadsDir as usize)
+                    ActiveModal::Settings(settings_row_index(app, SettingsRow::DownloadsDir))
                 }
                 TextInputTarget::LocalMusicDir => ActiveModal::LocalMusicManager(0),
                 TextInputTarget::ConnectDeviceName => {
-                    ActiveModal::Settings(SettingsRow::ConnectName as usize)
+                    ActiveModal::Settings(settings_row_index(app, SettingsRow::ConnectName))
+                }
+                TextInputTarget::DeezerArl | TextInputTarget::QobuzToken => {
+                    ActiveModal::ProviderAccounts(0)
                 }
             };
         }
@@ -278,7 +324,7 @@ pub(super) fn handle_text_input_key(app: &mut App, key: KeyEvent) {
                         Some(std::path::PathBuf::from(val))
                     };
                     app.set_downloads_dir(dir);
-                    ActiveModal::Settings(SettingsRow::DownloadsDir as usize)
+                    ActiveModal::Settings(settings_row_index(app, SettingsRow::DownloadsDir))
                 }
                 TextInputTarget::LocalMusicDir => {
                     if !val.is_empty() {
@@ -288,7 +334,19 @@ pub(super) fn handle_text_input_key(app: &mut App, key: KeyEvent) {
                 }
                 TextInputTarget::ConnectDeviceName => {
                     app.set_connect_device_name(&val);
-                    ActiveModal::Settings(SettingsRow::ConnectName as usize)
+                    ActiveModal::Settings(settings_row_index(app, SettingsRow::ConnectName))
+                }
+                TextInputTarget::DeezerArl => {
+                    if !val.is_empty() {
+                        app.sign_in_deezer_arl(&val);
+                    }
+                    ActiveModal::ProviderAccounts(1)
+                }
+                TextInputTarget::QobuzToken => {
+                    if !val.is_empty() {
+                        app.sign_in_qobuz_token(&val);
+                    }
+                    ActiveModal::ProviderAccounts(3)
                 }
             };
         }
@@ -364,12 +422,15 @@ pub(super) fn handle_equalizer_key(app: &mut App, key: KeyEvent) {
 
 pub(super) fn handle_audio_pipeline_key(app: &mut App, key: KeyEvent) {
     match key.code {
+        KeyCode::Char('b') | KeyCode::Char('B') => {
+            app.toggle_bit_perfect_mode();
+        }
         KeyCode::Char('r') | KeyCode::Char('R') => {
             app.refresh_audio_devices();
         }
         KeyCode::Char('o') | KeyCode::Char('O') => {
             app.audio_pipeline_opened_from_settings = false;
-            app.modal = ActiveModal::Settings(SettingsRow::AudioDevice as usize);
+            app.modal = ActiveModal::Settings(settings_row_index(app, SettingsRow::AudioDevice));
         }
         KeyCode::Char('A') => {
             app.audio_pipeline_opened_from_settings = false;
@@ -377,7 +438,7 @@ pub(super) fn handle_audio_pipeline_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('I') | KeyCode::Enter => {
             app.modal = if app.audio_pipeline_opened_from_settings {
-                ActiveModal::Settings(SettingsRow::AudioPipeline as usize)
+                ActiveModal::Settings(settings_row_index(app, SettingsRow::AudioPipeline))
             } else {
                 ActiveModal::None
             };

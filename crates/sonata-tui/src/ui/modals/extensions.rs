@@ -14,6 +14,7 @@ pub(super) fn render_extension_manager(
     app: &mut App,
     selected: usize,
 ) {
+    let s = sonata_runtime::i18n::strings(app.config.language);
     let snap = app.resolver.extension_manager().map(|m| m.snapshot());
 
     let ext_count = snap.as_ref().map_or(0, |s| s.installed.len());
@@ -23,7 +24,7 @@ pub(super) fn render_extension_manager(
 
     let block = Block::default()
         .title(Span::styled(
-            " Extensions ",
+            format!(" {} ", s.extensions_title),
             Style::default()
                 .fg(app.theme.accent)
                 .add_modifier(Modifier::BOLD),
@@ -48,11 +49,16 @@ pub(super) fn render_extension_manager(
     let reg_count = snap.as_ref().map_or(0, |s| s.registries.len());
     let header = Paragraph::new(Line::from(vec![
         Span::styled(
-            format!(" Registries: {reg_count}  ·  Installed: {ext_count}  ·  Local Network: "),
+            format!(
+                " {}: {reg_count}  ·  {}: {ext_count}  ·  {}: ",
+                s.extensions_registries_label,
+                s.extensions_installed_label,
+                s.extensions_local_network_label
+            ),
             Style::default().fg(app.theme.muted),
         ),
         Span::styled(
-            if local_net { "ON" } else { "OFF" },
+            if local_net { s.on_label } else { s.off },
             Style::default().fg(if local_net {
                 app.theme.accent
             } else {
@@ -66,11 +72,11 @@ pub(super) fn render_extension_manager(
         if snap.installed.is_empty() {
             let empty = Paragraph::new(vec![
                 Line::from(Span::styled(
-                    "No extensions installed.",
+                    s.extensions_none_installed,
                     Style::default().fg(app.theme.muted),
                 )),
                 Line::from(Span::styled(
-                    "Install via: sonata ext add-registry <url>  or  sonata ext install-file <path>",
+                    s.extensions_install_hint,
                     Style::default().fg(app.theme.muted),
                 )),
             ])
@@ -81,7 +87,7 @@ pub(super) fn render_extension_manager(
             let mut lines = Vec::with_capacity(snap.installed.len());
             for (idx, ext) in snap.installed.iter().enumerate() {
                 let is_sel = idx == sel;
-                let status = if ext.enabled { "ON " } else { "OFF" };
+                let status = if ext.enabled { s.on_label } else { s.off };
                 let roles = format!(
                     "[M:{} S:{} L:{}]",
                     if ext.roles.metadata { "✓" } else { "·" },
@@ -99,7 +105,7 @@ pub(super) fn render_extension_manager(
                 };
                 lines.push(Line::from(Span::styled(
                     format!(
-                        " {} {:<20} v{:<8} {}  q:{}",
+                        " {:<6} {:<20} v{:<8} {}  q:{}",
                         status,
                         ext.manifest.label(),
                         ext.manifest.version,
@@ -115,11 +121,11 @@ pub(super) fn render_extension_manager(
 
     let footer = Paragraph::new(vec![
         Line::from(Span::styled(
-            "Enter/Space: Toggle  m: Metadata  s: Stream  l: Lyrics  q: Quality",
+            s.extensions_hints_line1,
             Style::default().fg(app.theme.muted),
         )),
         Line::from(Span::styled(
-            "n: Local Network  x: Uninstall  Esc: Back  |  Search: ext:<id> <query>",
+            s.extensions_hints_line2,
             Style::default().fg(app.theme.muted),
         )),
     ])

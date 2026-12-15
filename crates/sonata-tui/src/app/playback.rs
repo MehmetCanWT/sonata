@@ -23,10 +23,10 @@ use sonata_runtime::media;
 pub(crate) use sonata_runtime::player::merge_measured_audio_badge;
 use sonata_runtime::player::{
     discord_config_from as shared_discord_config_from,
-    discord_track_info as shared_discord_track_info, mpv::audio_backend_supports_exclusive,
-    now_unix_secs, spawn_lyrics_transforms, spawn_record_finalized_listen,
-    spawn_scrobble_now_playing, spawn_scrobble_submit, ActiveListenSession, SessionCommand,
-    SessionEvent,
+    discord_track_info as shared_discord_track_info, lyrics_provider_result_to_state,
+    mpv::audio_backend_supports_exclusive, now_unix_secs, order_lyrics_provider_results,
+    spawn_lyrics_transforms, spawn_record_finalized_listen_for_catalog, spawn_scrobble_now_playing,
+    spawn_scrobble_submit, ActiveListenSession, SessionCommand, SessionEvent,
 };
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -193,10 +193,10 @@ impl App {
         let refresh_win =
             matches!(self.modal, ActiveModal::ListeningStats(_)).then_some(self.stats_window);
         let tx = self.tx.clone();
-        spawn_record_finalized_listen(
+        spawn_record_finalized_listen_for_catalog(
             finalized,
             self.config.personal_only_mode,
-            &self.ytm,
+            &self.catalog,
             self.stats_db.clone(),
             refresh_win,
             "tui",
@@ -654,6 +654,9 @@ impl App {
     }
 
     pub(crate) fn is_bit_transparent_dsp(&self) -> bool {
+        if self.config.audio_exclusive && self.audio_pipeline.exclusive_supported {
+            return true;
+        }
         let crossfade = if self.video_mode || self.config.audio_exclusive {
             0
         } else {
@@ -964,8 +967,11 @@ impl App {
                         let lyrics_paths = self.paths.clone();
                         let lyrics_limit = self.config.cache_limit_bytes();
                         let lyrics_ext = self.resolver.extension_manager();
+                        let lyrics_order = self.config.lyrics_provider_order.clone();
+                        let allow_ytm_native = self.catalog.active_provider()
+                            == sonata_core::providers::CatalogProvider::YouTubeMusic;
                         self.media_tasks.spawn(async move {
-                            let lyrics = lrclib::fetch_lyrics_with_extensions(
+                            let raw_providers = lrclib::fetch_all_lyrics_providers_with_options(
                                 &lyrics_http,
                                 &lyrics_ytm,
                                 &lyrics_track,
@@ -973,12 +979,20 @@ impl App {
                                 &lyrics_paths,
                                 lyrics_limit,
                                 lyrics_ext.as_deref(),
+                                allow_ytm_native,
                             )
                             .await;
+                            let providers =
+                                order_lyrics_provider_results(raw_providers, &lyrics_order);
+                            let lyrics = providers
+                                .first()
+                                .map(lyrics_provider_result_to_state)
+                                .unwrap_or(LyricsState::NotFound);
                             let _ = lyrics_tx.send(AppEvent::LyricsReady {
                                 play_seq,
                                 track_id: lyrics_track.id,
                                 lyrics,
+                                providers,
                             });
                         });
                     }
@@ -1248,6 +1262,31 @@ impl App {
         self.enqueue_session_cmd(SessionCommand::RefreshAudioDevices);
         let s = sonata_runtime::i18n::strings(self.config.language);
         self.status_line = format!("{}: {}", s.output_device, s.refresh);
+    }
+
+    /// One-key Bit-Perfect Mode toggle: enabling automatically picks the best direct hardware DAC
+    /// (e.g. `alsa/hw:*`, `wasapi/*`, `coreaudio*`) when available, then engages Exclusive Mode.
+    pub(crate) fn toggle_bit_perfect_mode(&mut self) {
+        let next = !self.config.audio_exclusive;
+        if next {
+            if let Some(best_device) = sonata_runtime::player::recommend_bit_perfect_device(
+                &self.audio_devices,
+                &self.config.audio_device,
+            ) {
+                let sanitized = sanitize_audio_device(&best_device);
+                if sanitized != sanitize_audio_device(&self.config.audio_device) {
+                    self.config.audio_device = sanitized.clone();
+                    self.audio_pipeline.configured_device = sanitized.clone();
+                    self.audio_pipeline.active_device = sanitized.clone();
+                    self.audio_pipeline.exclusive_supported = audio_backend_supports_exclusive(
+                        &sanitized,
+                        self.audio_pipeline.current_ao.as_deref(),
+                    );
+                    self.enqueue_session_cmd(SessionCommand::SetAudioDevice(sanitized));
+                }
+            }
+        }
+        self.toggle_audio_exclusive();
     }
 
     pub(crate) fn toggle_audio_exclusive(&mut self) {
@@ -1585,6 +1624,9 @@ impl App {
         self.cover_started_play_seq = None;
         self.reload_lyrics_offset_for_track_id(Some(&track.id));
         self.lyrics = LyricsState::Loading;
+        self.lyrics_providers.clear();
+        self.active_lyrics_provider_id = None;
+        self.lyrics_manual_scroll_until = None;
         self.translated_lyrics = None;
         self.romanized_lyrics = None;
         self.lyrics_scroll_init = false;
@@ -1597,6 +1639,7 @@ impl App {
         self.kitty_art_png = None;
         self.anim_art_frames.clear();
         self.kitty_motion_b64.clear();
+        self.kitty_motion_uploaded_frames.clear();
         self.motion_cover_path = None;
         self.anim_art_idx = 0;
         self.last_anim_step = Instant::now();
@@ -1611,8 +1654,11 @@ impl App {
         let lyrics_limit = self.config.cache_limit_bytes();
         let lyrics_track = track.clone();
         let lyrics_ext = self.resolver.extension_manager();
+        let lyrics_order = self.config.lyrics_provider_order.clone();
+        let allow_ytm_native =
+            self.catalog.active_provider() == sonata_core::providers::CatalogProvider::YouTubeMusic;
         self.media_tasks.spawn(async move {
-            let lyrics = lrclib::fetch_lyrics_with_extensions(
+            let raw_providers = lrclib::fetch_all_lyrics_providers_with_options(
                 &lyrics_http,
                 &lyrics_ytm,
                 &lyrics_track,
@@ -1620,12 +1666,19 @@ impl App {
                 &lyrics_paths,
                 lyrics_limit,
                 lyrics_ext.as_deref(),
+                allow_ytm_native,
             )
             .await;
+            let providers = order_lyrics_provider_results(raw_providers, &lyrics_order);
+            let lyrics = providers
+                .first()
+                .map(lyrics_provider_result_to_state)
+                .unwrap_or(LyricsState::NotFound);
             let _ = lyrics_tx.send(AppEvent::LyricsReady {
                 play_seq,
                 track_id: lyrics_track.id,
                 lyrics,
+                providers,
             });
         });
 
@@ -1659,111 +1712,96 @@ impl App {
             });
         }
         self.start_cover_enrichment();
+        self.spawn_motion_cover_for_track(play_seq, track);
+    }
 
-        if !self.config.personal_only_mode && self.config.motion_covers {
-            let anim_tx = self.tx.clone();
-            let anim_http = http;
-            let anim_track = track;
-            let anim_paths = self.paths.clone();
-            let anim_enabled = self.config.motion_covers;
-            if self.config.reduce_motion {
-                self.media_tasks.spawn(async move {
-                    if let Some(motion_path) = sonata_runtime::motion::resolve_motion_cover_path(
-                        &anim_http,
-                        &anim_track,
-                        &anim_paths,
-                        anim_enabled,
-                    )
-                    .await
-                    {
-                        if tokio::fs::metadata(&motion_path)
-                            .await
-                            .is_ok_and(|m| m.is_file())
+    pub(crate) fn start_motion_cover_for_current_track(&mut self) {
+        if let Some(track) = self.playback.current_track().cloned() {
+            let play_seq = self.play_seq;
+            self.spawn_motion_cover_for_track(play_seq, track);
+        }
+    }
+
+    fn spawn_motion_cover_for_track(&mut self, play_seq: u64, track: Track) {
+        if self.config.personal_only_mode || !self.config.motion_covers || self.config.reduce_motion
+        {
+            return;
+        }
+        let anim_tx = self.tx.clone();
+        let anim_http = self.http.clone();
+        let anim_paths = self.paths.clone();
+        let picker = self.picker.clone();
+        let need_kitty_png = picker.protocol_type() == ProtocolType::Kitty;
+        let (max_dim, target_fps, max_frames) = if need_kitty_png {
+            (320, 15.0, crate::ui::kitty::MAX_KITTY_MOTION_FRAMES)
+        } else {
+            (320, 15.0, 36)
+        };
+        self.media_tasks.spawn(async move {
+            let Some((motion_path, motion)) =
+                sonata_runtime::motion::resolve_motion_cover_with_path(
+                    &anim_http,
+                    &track,
+                    &anim_paths,
+                    true,
+                    max_dim,
+                    target_fps,
+                    max_frames,
+                )
+                .await
+            else {
+                return;
+            };
+            let fps = motion.fps;
+            let frames = tokio::task::spawn_blocking(move || {
+                use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+                use image::ImageEncoder as _;
+
+                let mut decoded = Vec::with_capacity(motion.frames_rgba.len());
+                for rgba in motion.frames_rgba {
+                    if need_kitty_png {
+                        let mut buf = Vec::new();
+                        let encoder = PngEncoder::new_with_quality(
+                            &mut buf,
+                            CompressionType::Fast,
+                            FilterType::Sub,
+                        );
+                        if encoder
+                            .write_image(
+                                &rgba,
+                                motion.width,
+                                motion.height,
+                                image::ExtendedColorType::Rgba8,
+                            )
+                            .is_err()
                         {
-                            let _ = anim_tx.send(AppEvent::MotionPathReady {
-                                play_seq,
-                                track_id: anim_track.id,
-                                motion_path,
-                            });
+                            continue;
                         }
+                        decoded.push((None, buf));
+                    } else {
+                        let Some(img_buf) =
+                            image::RgbaImage::from_raw(motion.width, motion.height, rgba)
+                        else {
+                            continue;
+                        };
+                        let dyn_img = image::DynamicImage::ImageRgba8(img_buf);
+                        decoded.push((Some(picker.new_resize_protocol(dyn_img)), Vec::new()));
                     }
-                });
-            } else {
-                let picker = self.picker.clone();
-                let need_kitty_png = picker.protocol_type() == ProtocolType::Kitty;
-                let (max_dim, target_fps, max_frames) = if need_kitty_png {
-                    (320, 15.0, 40)
-                } else {
-                    (360, 15.0, 40)
-                };
-                self.media_tasks.spawn(async move {
-                    let Some((motion_path, motion)) =
-                        sonata_runtime::motion::resolve_motion_cover_with_path(
-                            &anim_http,
-                            &anim_track,
-                            &anim_paths,
-                            anim_enabled,
-                            max_dim,
-                            target_fps,
-                            max_frames,
-                        )
-                        .await
-                    else {
-                        return;
-                    };
-                    let fps = motion.fps;
-                    let frames = tokio::task::spawn_blocking(move || {
-                        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-                        use image::ImageEncoder as _;
-
-                        let mut decoded = Vec::with_capacity(motion.frames_rgba.len());
-                        for rgba in motion.frames_rgba {
-                            if need_kitty_png {
-                                let mut buf = Vec::new();
-                                let encoder = PngEncoder::new_with_quality(
-                                    &mut buf,
-                                    CompressionType::Fast,
-                                    FilterType::Sub,
-                                );
-                                if encoder
-                                    .write_image(
-                                        &rgba,
-                                        motion.width,
-                                        motion.height,
-                                        image::ExtendedColorType::Rgba8,
-                                    )
-                                    .is_err()
-                                {
-                                    continue;
-                                }
-                                decoded.push((None, buf));
-                            } else {
-                                let Some(img_buf) =
-                                    image::RgbaImage::from_raw(motion.width, motion.height, rgba)
-                                else {
-                                    continue;
-                                };
-                                let dyn_img = image::DynamicImage::ImageRgba8(img_buf);
-                                decoded
-                                    .push((Some(picker.new_resize_protocol(dyn_img)), Vec::new()));
-                            }
-                        }
-                        decoded
-                    })
-                    .await
-                    .unwrap_or_default();
-                    if !frames.is_empty() {
-                        let _ = anim_tx.send(AppEvent::AnimatedArtworkReady {
-                            play_seq,
-                            track_id: anim_track.id,
-                            fps,
-                            motion_path,
-                            frames,
-                        });
-                    }
+                }
+                decoded
+            })
+            .await
+            .unwrap_or_default();
+            if !frames.is_empty() {
+                let _ = anim_tx.send(AppEvent::AnimatedArtworkReady {
+                    play_seq,
+                    track_id: track.id,
+                    fps,
+                    motion_path,
+                    frames,
                 });
             }
-        }
+        });
     }
 
     pub(crate) fn play_selected_track(&mut self) {
@@ -1807,131 +1845,197 @@ impl App {
     pub(crate) fn clear_kitty_images(&mut self) {
         if self.picker.protocol_type() == ProtocolType::Kitty {
             let mut out = std::io::stdout();
-            let _ = out.write_all(b"\x1b_Ga=d,d=A,q=2\x1b\\");
+            let count = self
+                .kitty_motion_count
+                .max(self.kitty_motion_uploaded_frames.len());
+            let _ = crate::ui::kitty::write_delete_sonata_images(&mut out, count);
             let _ = out.flush();
             self.kitty_drawn_track = None;
             self.kitty_motion_uploaded_track = None;
+            self.kitty_motion_uploaded_frames.clear();
             self.kitty_motion_b64.clear();
             self.kitty_motion_count = 0;
-            self.kitty_motion_last_drawn = None;
-            self.kitty_motion_buf_slot = 0;
         }
     }
 
-    pub(crate) fn sync_kitty_artwork(&mut self) {
-        if self.picker.protocol_type() != ProtocolType::Kitty {
-            return;
+    /// Ensures the active static or motion cover frame is uploaded as a Kitty virtual placement
+    /// (`U=1`) matching `rect` and returns its 256-color image ID for `ratatui` placeholder cells.
+    pub(crate) fn prepare_kitty_artwork_id(&mut self, rect: ratatui::layout::Rect) -> Option<u8> {
+        if self.picker.protocol_type() != ProtocolType::Kitty || rect.width == 0 || rect.height == 0
+        {
+            return None;
         }
-        if self.modal != ActiveModal::None {
-            if self.kitty_drawn_track.is_some() || self.kitty_motion_last_drawn.is_some() {
-                self.clear_kitty_images();
-            }
-            return;
-        }
-        let (Some(track_id), Some(rect)) = (self.album_art_track_id.clone(), self.last_art_rect)
-        else {
-            return;
-        };
-        if rect.width == 0 || rect.height == 0 {
-            return;
-        }
+        let track_id = self.album_art_track_id.clone()?;
 
         if !self.anim_art_frames.is_empty()
             && self.config.motion_covers
             && !self.config.reduce_motion
         {
-            let count = self.anim_art_frames.len();
-            let idx = self.anim_art_idx % count;
-            if self.kitty_motion_uploaded_track.as_deref() == Some(track_id.as_str())
-                && self.kitty_motion_last_drawn == Some((idx, rect))
-            {
-                return;
+            let count = self
+                .anim_art_frames
+                .len()
+                .min(crate::ui::kitty::MAX_KITTY_MOTION_FRAMES);
+            if count == 0 {
+                return None;
             }
-            if self.kitty_motion_b64.len() != count
-                || self.kitty_motion_uploaded_track.as_deref() != Some(track_id.as_str())
+            let idx = self.anim_art_idx % count;
+            let image_id = crate::ui::kitty::KITTY_MOTION_BASE_ID + (idx as u8);
+            if self.kitty_motion_uploaded_track.as_deref() != Some(track_id.as_str())
+                || self.kitty_motion_uploaded_frames.len() != count
             {
                 self.kitty_motion_b64 = vec![String::new(); count];
+                self.kitty_motion_uploaded_frames = vec![None; count];
+                self.kitty_motion_uploaded_track = Some(track_id);
+                self.kitty_motion_count = count;
             }
-            if self.kitty_motion_b64[idx].is_empty() {
-                let png = &self.anim_art_frames[idx].1;
-                if png.is_empty() {
-                    return;
+            match self.kitty_motion_uploaded_frames[idx] {
+                Some(uploaded_rect) if uploaded_rect == rect => {
+                    return Some(image_id);
                 }
-                self.kitty_motion_b64[idx] = base64::engine::general_purpose::STANDARD.encode(png);
-            }
-            let b64_bytes = self.kitty_motion_b64[idx].as_bytes();
-            if b64_bytes.is_empty() {
-                return;
-            }
-
-            let next_id: u32 = if self.kitty_motion_buf_slot == 0 {
-                2
-            } else {
-                3
-            };
-            let prev_id: u32 = if next_id == 2 { 3 } else { 2 };
-            let mut out = std::io::stdout();
-            if self.kitty_drawn_track.is_some() {
-                let _ = out.write_all(b"\x1b_Ga=d,d=i,i=1,q=2\x1b\\");
-                self.kitty_drawn_track = None;
-            }
-            let total_chunks = b64_bytes.len().div_ceil(4096);
-            let _ = write!(out, "\x1b[s\x1b[{};{}H", rect.y + 1, rect.x + 1);
-            for (c_idx, chunk) in b64_bytes.chunks(4096).enumerate() {
-                let more = usize::from(c_idx + 1 < total_chunks);
-                if c_idx == 0 {
-                    let _ = write!(
-                        out,
-                        "\x1b_Ga=T,f=100,i={next_id},p=1,c={},r={},C=1,z=-1,q=2,m={more};",
-                        rect.width, rect.height
+                Some(_) => {
+                    let mut out = std::io::stdout();
+                    let _ =
+                        crate::ui::kitty::write_update_virtual_placement(&mut out, image_id, rect);
+                    let _ = out.flush();
+                    self.kitty_motion_uploaded_frames[idx] = Some(rect);
+                    return Some(image_id);
+                }
+                None => {
+                    if self.kitty_motion_b64[idx].is_empty() {
+                        let png = &self.anim_art_frames[idx].1;
+                        if png.is_empty() {
+                            return None;
+                        }
+                        self.kitty_motion_b64[idx] =
+                            base64::engine::general_purpose::STANDARD.encode(png);
+                    }
+                    let b64_bytes = self.kitty_motion_b64[idx].as_bytes();
+                    if b64_bytes.is_empty() {
+                        return None;
+                    }
+                    let mut out = std::io::stdout();
+                    let _ = crate::ui::kitty::write_upload_virtual_b64(
+                        &mut out, image_id, b64_bytes, rect,
                     );
-                } else {
-                    let _ = write!(out, "\x1b_Gm={more};");
+                    let _ = out.flush();
+                    // Drop the base64 string once uploaded to avoid double RAM retention.
+                    self.kitty_motion_b64[idx].clear();
+                    self.kitty_motion_b64[idx].shrink_to_fit();
+                    self.kitty_motion_uploaded_frames[idx] = Some(rect);
+                    return Some(image_id);
                 }
-                let _ = out.write_all(chunk);
-                let _ = out.write_all(b"\x1b\\");
             }
-            let _ = write!(out, "\x1b[u\x1b_Ga=d,d=i,i={prev_id},q=2\x1b\\");
-            let _ = out.flush();
-            self.kitty_motion_buf_slot = 1 - self.kitty_motion_buf_slot;
-            self.kitty_motion_uploaded_track = Some(track_id);
-            self.kitty_motion_count = count;
-            self.kitty_motion_last_drawn = Some((idx, rect));
-            return;
         }
 
-        let Some(png) = self.kitty_art_png.as_ref() else {
+        let png = self.kitty_art_png.as_ref()?;
+        let static_id = crate::ui::kitty::KITTY_STATIC_IMAGE_ID;
+        match &self.kitty_drawn_track {
+            Some((drawn_track, drawn_rect)) if drawn_track == &track_id && *drawn_rect == rect => {
+                return Some(static_id);
+            }
+            Some((drawn_track, _)) if drawn_track == &track_id => {
+                let mut out = std::io::stdout();
+                let _ = crate::ui::kitty::write_update_virtual_placement(&mut out, static_id, rect);
+                let _ = out.flush();
+                self.kitty_drawn_track = Some((track_id, rect));
+                return Some(static_id);
+            }
+            _ => {}
+        }
+
+        let mut out = std::io::stdout();
+        let _ = crate::ui::kitty::write_upload_virtual_png(&mut out, static_id, png, rect);
+        let _ = out.flush();
+        self.kitty_drawn_track = Some((track_id, rect));
+        Some(static_id)
+    }
+
+    /// Retained as a no-op hook because Kitty artwork now renders via `U=1` Unicode placeholders
+    /// directly inside `ratatui`'s cell buffer during `ui::render`.
+    pub(crate) fn sync_kitty_artwork(&mut self) {}
+
+    pub(crate) fn select_lyrics_provider(&mut self, provider_id: &str) {
+        let Some(found) = self
+            .lyrics_providers
+            .iter()
+            .find(|p| p.provider_id.eq_ignore_ascii_case(provider_id))
+            .cloned()
+        else {
             return;
         };
-        let target = (track_id, rect);
-        if self.kitty_drawn_track.as_ref() == Some(&target) {
+        self.active_lyrics_provider_id = Some(found.provider_id.clone());
+        self.lyrics = lyrics_provider_result_to_state(&found);
+        self.translated_lyrics = None;
+        self.romanized_lyrics = None;
+        self.lyrics_cache_rev = self.lyrics_cache_rev.wrapping_add(1);
+        self.lyrics_layout_cache = None;
+        self.lyrics_scroll_init = false;
+        self.lyrics_scroll_target = 0.0;
+        self.lyrics_scroll_vel = 0.0;
+        self.lyrics_prev_active = None;
+        self.lyrics_cur_active = None;
+        self.lyrics_manual_scroll_until = None;
+        self.refresh_lyrics_transforms();
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        self.status_line = format!("{}: {}", s.lyrics_source, found.provider_name);
+    }
+
+    pub(crate) fn move_lyrics_provider_priority(&mut self, idx: usize, delta: isize) -> usize {
+        if self.lyrics_providers.is_empty() || idx >= self.lyrics_providers.len() {
+            return 0;
+        }
+        let target = idx as isize + delta;
+        if target < 0 || (target as usize) >= self.lyrics_providers.len() {
+            return idx;
+        }
+        let target = target as usize;
+        let moved_id = self.lyrics_providers[idx].provider_id.clone();
+        let mut order = self.config.lyrics_provider_order.clone();
+        for p in &self.lyrics_providers {
+            if !order
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(&p.provider_id))
+            {
+                order.push(p.provider_id.clone());
+            }
+        }
+        if let Some(pos) = order
+            .iter()
+            .position(|id| id.eq_ignore_ascii_case(&moved_id))
+        {
+            let new_pos =
+                (pos as isize + delta).clamp(0, order.len().saturating_sub(1) as isize) as usize;
+            order.swap(pos, new_pos);
+        }
+        self.config.lyrics_provider_order =
+            sonata_runtime::config::sanitize_lyrics_provider_order(order);
+        self.save_config_async();
+        let existing = std::mem::take(&mut self.lyrics_providers);
+        self.lyrics_providers =
+            order_lyrics_provider_results(existing, &self.config.lyrics_provider_order);
+        target
+    }
+
+    pub(crate) fn manual_scroll_lyrics(&mut self, delta_rows: f32) {
+        if !matches!(self.lyrics, LyricsState::Synced(_)) {
             return;
         }
+        self.lyrics_scroll_init = true;
+        self.lyrics_scroll_row = (self.lyrics_scroll_row + delta_rows).max(-8.0);
+        self.lyrics_scroll_target = self.lyrics_scroll_row;
+        self.lyrics_scroll_vel = 0.0;
+        self.lyrics_manual_scroll_until = Some(Instant::now() + Duration::from_secs(5));
+    }
 
-        let b64 = base64::engine::general_purpose::STANDARD.encode(png);
-        let bytes = b64.as_bytes();
-        let mut out = std::io::stdout();
-        let _ = out.write_all(b"\x1b_Ga=d,d=i,i=1,q=2\x1b\\");
-        let _ = write!(out, "\x1b[s\x1b[{};{}H", rect.y + 1, rect.x + 1);
-
-        let chunks: Vec<&[u8]> = bytes.chunks(4096).collect();
-        for (idx, chunk) in chunks.iter().enumerate() {
-            let more = usize::from(idx + 1 < chunks.len());
-            if idx == 0 {
-                let _ = write!(
-                    out,
-                    "\x1b_Ga=T,f=100,i=1,q=2,C=1,c={},r={},m={};",
-                    rect.width, rect.height, more
-                );
-            } else {
-                let _ = write!(out, "\x1b_Gm={more};");
+    pub(crate) fn check_lyrics_auto_realign(&mut self) -> bool {
+        if let Some(until) = self.lyrics_manual_scroll_until {
+            if Instant::now() >= until {
+                self.lyrics_manual_scroll_until = None;
+                self.lyrics_scroll_vel = 0.0;
+                return true;
             }
-            let _ = out.write_all(chunk);
-            let _ = out.write_all(b"\x1b\\");
         }
-        let _ = out.write_all(b"\x1b[u");
-        let _ = out.flush();
-        self.kitty_drawn_track = Some(target);
+        false
     }
 
     pub(crate) fn play_next_track(&mut self) {
@@ -2063,17 +2167,7 @@ impl App {
             });
 
         let art_path = cached_art_path;
-        let safe_art_url = track.and_then(|t| {
-            if t.is_local() || t.is_self_hosted() {
-                return None;
-            }
-            t.thumbnail_url.as_deref().and_then(|u| {
-                let trimmed = u.trim();
-                (!trimmed.starts_with("http://")
-                    && !sonata_core::redaction::url_has_sensitive_auth(trimmed))
-                .then_some(trimmed)
-            })
-        });
+        let safe_art_url = track.and_then(sonata_runtime::mpris::sanitize_external_art_fallback);
         let motion_art_path = self.motion_cover_path.as_deref();
         let motion_art_path_str = motion_art_path.map(|p| p.to_string_lossy().into_owned());
         let motion_art_url = motion_art_path.and_then(media::path_to_file_url);
@@ -2095,7 +2189,7 @@ impl App {
             translated_lyrics: self.translated_lyrics.as_deref(),
             romanized_lyrics: self.romanized_lyrics.as_deref(),
             art_path: art_path.as_deref(),
-            art_url: safe_art_url,
+            art_url: safe_art_url.as_deref(),
             motion_art_path: motion_art_path_str.as_deref(),
             motion_art_url: motion_art_url.as_deref(),
             ambient_rgb,
@@ -2128,6 +2222,7 @@ impl App {
             &export,
             self.translated_lyrics.is_some(),
             self.romanized_lyrics.is_some(),
+            i64::from(self.lyrics_offset_ms),
             art_path.clone(),
             motion_art_path_str,
             pos_secs,
@@ -2330,18 +2425,9 @@ mod tests {
         let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
         app.pending_session_cmds.clear();
         app.audio_devices = vec![
-            AudioOutputDevice {
-                name: "auto".to_string(),
-                description: "Autoselect device".to_string(),
-            },
-            AudioOutputDevice {
-                name: "pipewire/alsa_output.pci".to_string(),
-                description: "PipeWire Built-in Audio".to_string(),
-            },
-            AudioOutputDevice {
-                name: "alsa/hw:CARD=DAC,DEV=0".to_string(),
-                description: "USB Audio DAC".to_string(),
-            },
+            AudioOutputDevice::new("auto", "Autoselect device"),
+            AudioOutputDevice::new("pipewire/alsa_output.pci", "PipeWire Built-in Audio"),
+            AudioOutputDevice::new("alsa/hw:CARD=DAC,DEV=0", "USB Audio DAC"),
         ];
 
         // Forward cycling: auto -> pipewire -> alsa -> auto
@@ -2408,6 +2494,7 @@ mod tests {
             device_fallback_active: true,
             audio_exclusive: true,
             exclusive_supported: false,
+            ..Default::default()
         }));
         let audio = app.now_playing_audio_telemetry();
         assert_eq!(audio.audio_device, "auto");
@@ -2508,18 +2595,9 @@ mod tests {
 
         let (mut app, _srx, _arx) = App::new_for_test(cfg);
         app.audio_devices = vec![
-            AudioOutputDevice {
-                name: "auto".to_string(),
-                description: "Autoselect device".to_string(),
-            },
-            AudioOutputDevice {
-                name: "alsa/hw:CARD=DAC,DEV=0".to_string(),
-                description: "USB DAC".to_string(),
-            },
-            AudioOutputDevice {
-                name: "pipewire/hdmi".to_string(),
-                description: "HDMI Audio".to_string(),
-            },
+            AudioOutputDevice::new("auto", "Autoselect device"),
+            AudioOutputDevice::new("alsa/hw:CARD=DAC,DEV=0", "USB DAC"),
+            AudioOutputDevice::new("pipewire/hdmi", "HDMI Audio"),
         ];
         app.pending_session_cmds.clear();
 

@@ -66,6 +66,7 @@ pub(super) fn handle_global_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('\\') => app.reset_lyrics_offset(),
         KeyCode::Char('T') => app.toggle_lyrics_translate(),
         KeyCode::Char('O') => app.toggle_lyrics_romanize(),
+        KeyCode::Char('P') => app.modal = ActiveModal::LyricsProviders(0),
         KeyCode::Char('+') | KeyCode::Char('=') => app.adjust_volume(5),
         KeyCode::Char('-') | KeyCode::Char('_') => app.adjust_volume(-5),
         KeyCode::Char('s') => app.toggle_shuffle(),
@@ -101,18 +102,24 @@ pub(super) fn handle_global_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('x') | KeyCode::Delete => {
             if app.focus == FocusPane::Sidebar {
-                if let Some(SidebarEntry::PersonalPlaylist(ppl)) =
-                    app.sidebar_items.get(app.sidebar_idx).cloned()
-                {
-                    app.delete_personal_playlist(&ppl.id);
-                    return;
+                match app.sidebar_items.get(app.sidebar_idx).cloned() {
+                    Some(SidebarEntry::PersonalPlaylist(ppl)) => {
+                        app.delete_personal_playlist(&ppl.id);
+                        return;
+                    }
+                    Some(SidebarEntry::Playlist(pl)) if pl.is_owned => {
+                        app.delete_remote_playlist(&pl.id);
+                        return;
+                    }
+                    _ => {}
                 }
             }
             app.remove_selected_from_playlist();
         }
         KeyCode::Char('c') => {
+            let active_provider = app.catalog.active_provider();
             let personal = app.config.personal_only_mode
-                || !app.ytm.is_authenticated()
+                || !app.catalog.is_provider_signed_in(active_provider)
                 || app.active_source != TuiLibrarySource::YouTube;
             app.modal = ActiveModal::CreatePlaylist {
                 buf: String::new(),

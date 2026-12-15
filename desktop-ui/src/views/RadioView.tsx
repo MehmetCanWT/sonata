@@ -31,7 +31,7 @@ export function RadioView() {
         <div className="flex items-center gap-2">
           <Button
             size="pill"
-            variant="accent"
+            variant="default"
             onClick={() => void dispatch({ type: "StartQuickRadio" })}
           >
             <Radio className="h-4 w-4" />
@@ -39,7 +39,7 @@ export function RadioView() {
           </Button>
           <Button
             size="sm"
-            variant="ghost"
+            variant="tonal"
             onClick={() => void dispatch({ type: "RefreshRadio" })}
           >
             <RefreshCw className={cn("h-3.5 w-3.5", radioLoading && "animate-spin")} />

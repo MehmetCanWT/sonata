@@ -88,6 +88,21 @@ pub(super) fn render_listening_stats(
     frame.render_widget(Paragraph::new(Line::from(win_spans)), chunks[0]);
 
     let summary = &app.stats_summary;
+    let format_source_tag = |tag: &str| -> String {
+        match tag.trim().to_ascii_uppercase().as_str() {
+            "DZR" => "Deezer".to_string(),
+            "TDL" => "Tidal".to_string(),
+            "QBZ" => "Qobuz".to_string(),
+            "YTM" => "YouTube Music".to_string(),
+            "SPF" => "Spotify".to_string(),
+            "LOC" => s.local.to_string(),
+            "JFN" => "Jellyfin".to_string(),
+            "SUB" => "Subsonic".to_string(),
+            "SMB" => "SMB".to_string(),
+            "DAV" => "WebDAV".to_string(),
+            other => sanitize_tui_text(other),
+        }
+    };
     let src_text = if summary.source_breakdown.is_empty() {
         "-".to_string()
     } else {
@@ -95,7 +110,7 @@ pub(super) fn render_listening_stats(
             .source_breakdown
             .iter()
             .take(5)
-            .map(|b| format!("{}:{}", b.source_tag, b.plays))
+            .map(|b| format!("{}:{}", format_source_tag(&b.source_tag), b.plays))
             .collect::<Vec<_>>()
             .join("  ")
     };
@@ -214,7 +229,7 @@ pub(super) fn render_listening_stats(
                     i + 1,
                     sanitize_tui_text(&t.title),
                     sanitize_tui_text(&t.artist),
-                    sanitize_tui_text(&t.source_tag),
+                    format_source_tag(&t.source_tag),
                     t.plays,
                     s.plays_word,
                     t.minutes,

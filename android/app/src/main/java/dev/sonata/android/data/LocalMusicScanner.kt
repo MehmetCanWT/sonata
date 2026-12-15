@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
+import dev.sonata.android.ui.i18n.SonataStringsResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import uniffi.sonata_android.AndroidTrack
@@ -357,12 +358,13 @@ object LocalMusicScanner {
                     ),
                 )
                 val head = sortedTracks.first()
-                val albumTitle = head.album.trim().ifEmpty { "Unknown Album" }
+                val strings = SonataStringsResolver.current()
+                val albumTitle = head.album.trim().ifEmpty { strings.unknownAlbum }
                 val artists = sortedTracks.map { it.artist.trim() }.filter { it.isNotEmpty() }.distinct()
                 val albumArtist = when {
-                    artists.isEmpty() -> "Unknown Artist"
+                    artists.isEmpty() -> strings.unknownArtist
                     artists.size == 1 -> artists.first()
-                    else -> "Various Artists"
+                    else -> strings.variousArtists
                 }
                 val albumArt = sortedTracks.firstNotNullOfOrNull { it.albumArtUri }
                 LocalAlbumGroup(
@@ -498,10 +500,11 @@ object LocalMusicScanner {
                     if (mediaId <= 0L) continue
                     val rawTitle = if (titleCol >= 0) cursor.getString(titleCol).orEmpty().trim() else ""
                     val title = rawTitle.ifEmpty { "Track $mediaId" }
+                    val strings = SonataStringsResolver.current()
                     val rawArtist = if (artistCol >= 0) cursor.getString(artistCol).orEmpty().trim() else ""
-                    val artist = if (rawArtist.isEmpty() || rawArtist == "<unknown>") "Unknown Artist" else rawArtist
+                    val artist = if (rawArtist.isEmpty() || rawArtist == "<unknown>") strings.unknownArtist else rawArtist
                     val rawAlbum = if (albumCol >= 0) cursor.getString(albumCol).orEmpty().trim() else ""
-                    val album = if (rawAlbum.isEmpty() || rawAlbum == "<unknown>") "Unknown Album" else rawAlbum
+                    val album = if (rawAlbum.isEmpty() || rawAlbum == "<unknown>") strings.unknownAlbum else rawAlbum
                     val albumId = if (albumIdCol >= 0) cursor.getLong(albumIdCol) else 0L
                     val durationMs = if (durationCol >= 0) cursor.getLong(durationCol).coerceAtLeast(0L) else 0L
                     val fileSizeBytes = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L

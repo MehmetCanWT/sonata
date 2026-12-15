@@ -46,6 +46,14 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
             settings::handle_settings_key(app, key);
             return;
         }
+        ActiveModal::ProviderAccounts(_) => {
+            handle_provider_accounts_key(app, key);
+            return;
+        }
+        ActiveModal::LyricsProviders(_) => {
+            handle_lyrics_providers_key(app, key);
+            return;
+        }
         ActiveModal::SpotifyImport(_) => {
             library_modals::handle_spotify_import_key(app, key);
             return;
@@ -133,30 +141,140 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
     navigation::handle_global_key(app, key);
 }
 
-fn handle_extension_manager_key(app: &mut App, key: crossterm::event::KeyEvent) {
-    use crate::ui::modals::SettingsRow;
-    use crossterm::event::KeyCode;
+fn handle_provider_accounts_key(app: &mut App, key: crossterm::event::KeyEvent) {
+    use crate::app::TextInputTarget;
+    use crate::ui::modals::{settings_row_index, SettingsRow};
+    use sonata_core::providers::CatalogProvider;
 
-    let ActiveModal::ExtensionManager(ref mut sel) = app.modal else {
-        return;
+    let s = sonata_runtime::i18n::strings(app.config.language);
+    let providers = [
+        CatalogProvider::YouTubeMusic,
+        CatalogProvider::Deezer,
+        CatalogProvider::Tidal,
+        CatalogProvider::Qobuz,
+    ];
+    let cur = match app.modal {
+        ActiveModal::ProviderAccounts(sel) => sel.min(providers.len() - 1),
+        _ => return,
     };
-    let Some(mgr) = app.resolver.extension_manager() else {
-        app.modal = ActiveModal::Settings(SettingsRow::Extensions as usize);
-        return;
-    };
-    let snap = mgr.snapshot();
-    let count = snap.installed.len();
-    let cur = (*sel).min(count.saturating_sub(1));
-
+    let prov = providers[cur];
     match key.code {
-        KeyCode::Esc => {
-            app.modal = ActiveModal::Settings(SettingsRow::Extensions as usize);
+        KeyCode::Esc | KeyCode::Char('q') => {
+            app.modal =
+                ActiveModal::Settings(settings_row_index(app, SettingsRow::ProviderAccounts));
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.modal = ActiveModal::ProviderAccounts((cur + 1) % providers.len());
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.modal =
+                ActiveModal::ProviderAccounts((cur + providers.len() - 1) % providers.len());
+        }
+        KeyCode::Char('s') => {
+            app.set_active_provider(prov);
+        }
+        KeyCode::Char('o') => {
+            app.sign_out_provider(prov);
+        }
+        KeyCode::Char('p') => {
+            app.poll_tidal_device_auth();
+        }
+        KeyCode::Enter | KeyCode::Char(' ') => match prov {
+            CatalogProvider::YouTubeMusic => {
+                app.set_active_provider(CatalogProvider::YouTubeMusic);
+                app.refresh_account();
+            }
+            CatalogProvider::Deezer => {
+                app.modal = ActiveModal::TextInput {
+                    title: s.deezer_arl_title.to_string(),
+                    prompt: s.deezer_arl_prompt.to_string(),
+                    buf: String::new(),
+                    target: TextInputTarget::DeezerArl,
+                };
+            }
+            CatalogProvider::Tidal => {
+                if app.tidal_device_auth.is_some() {
+                    app.poll_tidal_device_auth();
+                } else {
+                    app.start_tidal_device_auth();
+                }
+            }
+            CatalogProvider::Qobuz => {
+                app.modal = ActiveModal::TextInput {
+                    title: s.qobuz_token_title.to_string(),
+                    prompt: s.qobuz_token_prompt.to_string(),
+                    buf: String::new(),
+                    target: TextInputTarget::QobuzToken,
+                };
+            }
+        },
+        _ => {}
+    }
+}
+
+fn handle_lyrics_providers_key(app: &mut App, key: crossterm::event::KeyEvent) {
+    let ActiveModal::LyricsProviders(ref mut sel) = app.modal else {
+        return;
+    };
+    let count = app.lyrics_providers.len();
+    let cur = (*sel).min(count.saturating_sub(1));
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('P') => {
+            app.modal = ActiveModal::None;
         }
         KeyCode::Down | KeyCode::Char('j') if count > 0 => {
             *sel = (cur + 1) % count;
         }
         KeyCode::Up | KeyCode::Char('k') if count > 0 => {
             *sel = (cur + count - 1) % count;
+        }
+        KeyCode::Char('u') | KeyCode::Char('K') if count > 1 => {
+            let next = app.move_lyrics_provider_priority(cur, -1);
+            if let ActiveModal::LyricsProviders(ref mut s) = app.modal {
+                *s = next;
+            }
+        }
+        KeyCode::Char('d') | KeyCode::Char('J') if count > 1 => {
+            let next = app.move_lyrics_provider_priority(cur, 1);
+            if let ActiveModal::LyricsProviders(ref mut s) = app.modal {
+                *s = next;
+            }
+        }
+        KeyCode::Enter | KeyCode::Char(' ') if count > 0 => {
+            if let Some(prov) = app.lyrics_providers.get(cur).cloned() {
+                app.select_lyrics_provider(&prov.provider_id);
+                app.modal = ActiveModal::None;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_extension_manager_key(app: &mut App, key: crossterm::event::KeyEvent) {
+    use crate::ui::modals::{settings_row_index, SettingsRow};
+    use crossterm::event::KeyCode;
+
+    let cur_sel = match app.modal {
+        ActiveModal::ExtensionManager(sel) => sel,
+        _ => return,
+    };
+    let Some(mgr) = app.resolver.extension_manager() else {
+        app.modal = ActiveModal::Settings(settings_row_index(app, SettingsRow::Extensions));
+        return;
+    };
+    let snap = mgr.snapshot();
+    let count = snap.installed.len();
+    let cur = cur_sel.min(count.saturating_sub(1));
+
+    match key.code {
+        KeyCode::Esc => {
+            app.modal = ActiveModal::Settings(settings_row_index(app, SettingsRow::Extensions));
+        }
+        KeyCode::Down | KeyCode::Char('j') if count > 0 => {
+            app.modal = ActiveModal::ExtensionManager((cur + 1) % count);
+        }
+        KeyCode::Up | KeyCode::Char('k') if count > 0 => {
+            app.modal = ActiveModal::ExtensionManager((cur + count - 1) % count);
         }
         KeyCode::Char('n') => {
             let _ = mgr.set_allow_local_network(!snap.allow_local_network);
@@ -230,7 +348,7 @@ fn handle_extension_manager_key(app: &mut App, key: crossterm::event::KeyEvent) 
         KeyCode::Char('x') | KeyCode::Delete if count > 0 => {
             let ext = &snap.installed[cur];
             let _ = mgr.uninstall(&ext.id);
-            *sel = cur.min(count.saturating_sub(2));
+            app.modal = ActiveModal::ExtensionManager(cur.min(count.saturating_sub(2)));
         }
         _ => {}
     }

@@ -32,7 +32,7 @@ pub(crate) use library::{
 };
 pub(crate) use playback::{
     AudioOutputDeviceDto, AudioPipelineDto, MixingStateDto, ProgressTickDto, UiAudioSliceDto,
-    UiLyricsDto, UiLyricsSliceDto, UiPlaybackSliceDto, UiQueueSliceDto,
+    UiLyricsDto, UiLyricsProviderDto, UiLyricsSliceDto, UiPlaybackSliceDto, UiQueueSliceDto,
 };
 pub(crate) use servers::UiServersSliceDto;
 pub(crate) use settings::{
@@ -53,11 +53,13 @@ use crate::settings::DesktopSettings;
 use serde::{Deserialize, Serialize};
 use sonata_core::player::RepeatMode;
 use sonata_core::playlists::PersonalPlaylist;
+use sonata_core::providers::catalog::ActiveProviderState;
 use sonata_core::providers::hifi::VideoQualityStream;
 use sonata_core::providers::servers::{
     ServerHealthReport, ServerKind, ServerLibrary, ServerProfile, ServerSpeedTestReport,
 };
-use sonata_core::providers::{Playlist, ProviderSource, Track};
+use sonata_core::providers::tidal::TidalDeviceAuthSession;
+use sonata_core::providers::{CatalogProvider, Playlist, ProviderSource, StreamQualityTier, Track};
 use sonata_core::stats::StatsWindow;
 use sonata_runtime::config::NormalizationMode;
 use sonata_runtime::connect::{PairedDeviceInfo, PendingPairRequest};
@@ -89,6 +91,8 @@ pub(crate) struct UiSnapshotDto {
     pub user_avatar_path: Option<String>,
     pub signing_in: bool,
     pub sign_in_error: Option<String>,
+    pub provider_state: ActiveProviderState,
+    pub tidal_device_auth: Option<TidalDeviceAuthSession>,
     pub ytm_playlists: Vec<Playlist>,
     pub library_albums: Vec<HomeCardDto>,
     pub library_artists: Vec<HomeCardDto>,
@@ -155,6 +159,8 @@ pub(crate) struct UiSnapshotDto {
     pub has_music_video_candidate: bool,
     pub available_video_qualities: Vec<String>,
     pub lyrics: UiLyricsDto,
+    pub lyrics_providers: Vec<UiLyricsProviderDto>,
+    pub active_lyrics_provider_id: Option<String>,
     pub lyrics_offset_ms: i32,
     pub translated_lyrics: Option<Vec<String>>,
     pub romanized_lyrics: Option<Vec<String>>,
@@ -170,6 +176,7 @@ pub(crate) struct UiSnapshotDto {
     pub synced_collection_ids: Vec<String>,
     pub downloaded_track_ids: Vec<String>,
     pub downloading_track_ids: Vec<String>,
+    pub upgrading_downloads: bool,
     pub downloads_total_bytes: u64,
     pub discord_status: String,
     pub server_profiles: Vec<ServerProfile>,
@@ -225,6 +232,8 @@ impl From<&DesktopSnapshot> for UiSnapshotDto {
                 .map(|p| p.to_string_lossy().into_owned()),
             signing_in: s.signing_in,
             sign_in_error: s.sign_in_error.clone(),
+            provider_state: s.provider_state.clone(),
+            tidal_device_auth: s.tidal_device_auth.clone(),
             ytm_playlists: s.ytm_playlists.clone(),
             library_albums: s.library_albums.iter().map(HomeCardDto::from).collect(),
             library_artists: s.library_artists.iter().map(HomeCardDto::from).collect(),
@@ -307,6 +316,12 @@ impl From<&DesktopSnapshot> for UiSnapshotDto {
                 .map(|q: &VideoQualityStream| q.quality_label.clone())
                 .collect(),
             lyrics: UiLyricsDto::from(&s.lyrics),
+            lyrics_providers: s
+                .lyrics_providers
+                .iter()
+                .map(UiLyricsProviderDto::from)
+                .collect(),
+            active_lyrics_provider_id: s.active_lyrics_provider_id.clone(),
             lyrics_offset_ms: s.lyrics_offset_ms,
             translated_lyrics: s.translated_lyrics.clone(),
             romanized_lyrics: s.romanized_lyrics.clone(),
@@ -328,6 +343,7 @@ impl From<&DesktopSnapshot> for UiSnapshotDto {
             synced_collection_ids: s.synced_collection_ids.iter().cloned().collect(),
             downloaded_track_ids: s.downloaded_track_ids.iter().cloned().collect(),
             downloading_track_ids: s.downloading_track_ids.iter().cloned().collect(),
+            upgrading_downloads: s.upgrading_downloads,
             downloads_total_bytes: s.downloads_total_bytes,
             discord_status: format_discord_status(&s.discord_status, s.config.language),
             server_profiles: s
@@ -626,9 +642,6 @@ pub(crate) enum BackendCmdDto {
     ToggleLike {
         track: Track,
     },
-    DislikeTrack {
-        track: Track,
-    },
     ToggleSaveAlbum,
     ToggleSavePlaylist {
         id: String,
@@ -815,6 +828,7 @@ pub(crate) enum BackendCmdDto {
     SetAudioExclusive {
         enabled: bool,
     },
+    ToggleBitPerfectMode,
     RefreshAudioDevices,
     SaveScrobbleConfig {
         lastfm_enabled: bool,
@@ -846,6 +860,53 @@ pub(crate) enum BackendCmdDto {
     },
     RejectConnectPair {
         request_id: String,
+    },
+    SetActiveProvider {
+        provider: CatalogProvider,
+    },
+    SignOutProvider {
+        provider: CatalogProvider,
+    },
+    SignInDeezerArl {
+        arl: String,
+    },
+    SignInQobuzCredentials {
+        email_or_username: String,
+        password: String,
+    },
+    SignInQobuzToken {
+        token: String,
+    },
+    StartTidalDeviceAuth,
+    PollTidalDeviceAuth {
+        device_code: String,
+    },
+    CancelTidalDeviceAuth,
+    SetAudioQuality {
+        tier: StreamQualityTier,
+    },
+    SelectLyricsProvider {
+        provider_id: String,
+    },
+    SetLyricsProviderOrder {
+        order: Vec<String>,
+    },
+    SetAutoUpgradeDownloadsToFlac {
+        enabled: bool,
+    },
+    UpgradeLossyDownloads,
+    SetSmartSyncIntervalHours {
+        hours: u8,
+    },
+    SetActiveUserCounterEnabled {
+        enabled: bool,
+    },
+    DeleteRemotePlaylist {
+        playlist_id: String,
+    },
+    ToggleFollowArtist {
+        channel_id: String,
+        subscribe: bool,
     },
 }
 
@@ -962,7 +1023,6 @@ impl From<BackendCmdDto> for BackendCmd {
             BackendCmdDto::SetVideoMode { enabled } => Self::SetVideoMode(enabled),
             BackendCmdDto::SetVideoQuality { quality } => Self::SetVideoQuality(quality),
             BackendCmdDto::ToggleLike { track } => Self::ToggleLike(track),
-            BackendCmdDto::DislikeTrack { track } => Self::DislikeTrack(track),
             BackendCmdDto::ToggleSaveAlbum => Self::ToggleSaveAlbum,
             BackendCmdDto::ToggleSavePlaylist {
                 id,
@@ -1191,6 +1251,7 @@ impl From<BackendCmdDto> for BackendCmd {
             BackendCmdDto::SetNormalizationMode { mode } => Self::SetNormalizationMode(mode),
             BackendCmdDto::SetAudioDevice { device } => Self::SetAudioDevice { device },
             BackendCmdDto::SetAudioExclusive { enabled } => Self::SetAudioExclusive { enabled },
+            BackendCmdDto::ToggleBitPerfectMode => Self::ToggleBitPerfectMode,
             BackendCmdDto::RefreshAudioDevices => Self::RefreshAudioDevices,
             BackendCmdDto::SaveScrobbleConfig {
                 lastfm_enabled,
@@ -1229,6 +1290,47 @@ impl From<BackendCmdDto> for BackendCmd {
                 Self::ApproveConnectPair(request_id)
             }
             BackendCmdDto::RejectConnectPair { request_id } => Self::RejectConnectPair(request_id),
+            BackendCmdDto::SetActiveProvider { provider } => Self::SetActiveProvider(provider),
+            BackendCmdDto::SignOutProvider { provider } => Self::SignOutProvider(provider),
+            BackendCmdDto::SignInDeezerArl { arl } => Self::SignInDeezerArl(arl),
+            BackendCmdDto::SignInQobuzCredentials {
+                email_or_username,
+                password,
+            } => Self::SignInQobuzCredentials {
+                email_or_username,
+                password,
+            },
+            BackendCmdDto::SignInQobuzToken { token } => Self::SignInQobuzToken(token),
+            BackendCmdDto::StartTidalDeviceAuth => Self::StartTidalDeviceAuth,
+            BackendCmdDto::PollTidalDeviceAuth { device_code } => {
+                Self::PollTidalDeviceAuth(device_code)
+            }
+            BackendCmdDto::CancelTidalDeviceAuth => Self::CancelTidalDeviceAuth,
+            BackendCmdDto::SetAudioQuality { tier } => Self::SetAudioQuality(tier),
+            BackendCmdDto::SelectLyricsProvider { provider_id } => {
+                Self::SelectLyricsProvider(provider_id)
+            }
+            BackendCmdDto::SetLyricsProviderOrder { order } => Self::SetLyricsProviderOrder(order),
+            BackendCmdDto::SetAutoUpgradeDownloadsToFlac { enabled } => {
+                Self::SetAutoUpgradeDownloadsToFlac(enabled)
+            }
+            BackendCmdDto::UpgradeLossyDownloads => Self::UpgradeLossyDownloads,
+            BackendCmdDto::SetSmartSyncIntervalHours { hours } => {
+                Self::SetSmartSyncIntervalHours(hours)
+            }
+            BackendCmdDto::SetActiveUserCounterEnabled { enabled } => {
+                Self::SetActiveUserCounterEnabled(enabled)
+            }
+            BackendCmdDto::DeleteRemotePlaylist { playlist_id } => {
+                Self::DeleteRemotePlaylist(playlist_id)
+            }
+            BackendCmdDto::ToggleFollowArtist {
+                channel_id,
+                subscribe,
+            } => Self::ToggleFollowArtist {
+                channel_id,
+                subscribe,
+            },
         }
     }
 }

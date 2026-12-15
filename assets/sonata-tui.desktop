@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Sonata TUI
+GenericName=Terminal Music Player
+Comment=Terminal Hi-Fi music player with synced lyrics and Bit-Perfect audio
+Exec=sonata
+Icon=sonata
+Terminal=true
+Type=Application
+Categories=AudioVideo;Audio;Player;ConsoleOnly;
+Keywords=music;player;tui;terminal;deezer;tidal;qobuz;youtube;lyrics;flac;hifi;
+StartupNotify=false

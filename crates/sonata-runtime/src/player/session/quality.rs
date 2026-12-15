@@ -6,11 +6,13 @@
 //!    `PlaybackStreamSource` once playback starts.
 
 use super::{AudioPipelineTelemetry, InternalResult, SessionActor, SessionEvent};
+use crate::config::DEFAULT_AUDIO_DEVICE;
 use crate::player::mpv::{
-    audio_backend_supports_exclusive, compute_bitrate_kbps_from_bytes, format_measured_audio_badge,
+    audio_backend_supports_exclusive, classify_audio_device, compute_bitrate_kbps_from_bytes,
+    evaluate_bit_perfect_state, format_measured_audio_badge, is_bit_transparent_dsp,
     normalize_audio_codec_label, resolve_effective_audio_device,
 };
-use sonata_core::player::PlaybackGeneration;
+use sonata_core::player::{AudioDeviceKind, PlaybackGeneration};
 use sonata_core::providers::hifi::{extract_badge_kbps, ResolvedStream};
 use sonata_core::providers::{ProviderSource, Track};
 use std::path::PathBuf;
@@ -148,6 +150,34 @@ impl SessionActor {
         );
         let exclusive_supported =
             audio_backend_supports_exclusive(&self.active_audio_device, self.current_ao.as_deref());
+        let device_kind = self
+            .available_audio_devices
+            .iter()
+            .find(|d| d.name == self.active_audio_device)
+            .map(|d| d.kind)
+            .unwrap_or_else(|| classify_audio_device(&self.active_audio_device, "").0);
+        let effective_bit_transparent = self.audio_exclusive
+            || is_bit_transparent_dsp(
+                self.skip_silence_pref,
+                self.video_mode,
+                self.eq_enabled,
+                &self.eq_bands_db,
+                self.eq_preamp_db,
+                self.normalization_mode,
+                self.playback_speed,
+                self.effective_crossfade_secs(),
+                !self.video_mode && !self.audio_exclusive && self.automix_enabled,
+            );
+        let bit_perfect_state = evaluate_bit_perfect_state(
+            self.audio_exclusive,
+            exclusive_supported,
+            effective_bit_transparent,
+            input_sample_rate_hz,
+            output_sample_rate_hz,
+            self.audio_quality.bit_depth,
+            self.output_bit_depth,
+            resampled,
+        );
         let delivery = if self.audio_quality.delivery.is_empty() {
             "stream".to_string()
         } else {
@@ -171,6 +201,9 @@ impl SessionActor {
             device_fallback_active: self.device_fallback_active,
             audio_exclusive: self.audio_exclusive,
             exclusive_supported,
+            bit_perfect_state,
+            device_kind,
+            dac_contention_notice: self.dac_contention_notice.clone(),
         }
     }
 
@@ -185,12 +218,27 @@ impl SessionActor {
     }
 
     pub(super) async fn reconcile_audio_devices(&mut self, force_emit: bool) {
+        let prev_device = self.active_audio_device.clone();
+        let prev_was_external_dac = prev_device != DEFAULT_AUDIO_DEVICE
+            && !self.device_fallback_active
+            && matches!(
+                classify_audio_device(&prev_device, "").0,
+                AudioDeviceKind::UsbDac | AudioDeviceKind::DigitalOut
+            );
         let (effective, fallback) = resolve_effective_audio_device(
             &self.configured_audio_device,
             &self.available_audio_devices,
         );
+        let reattached =
+            self.device_fallback_active && !fallback && effective != DEFAULT_AUDIO_DEVICE;
+        if fallback && prev_was_external_dac && !self.playback.paused {
+            self.set_paused(true).await;
+        }
         if effective != self.active_audio_device {
             self.driver.set_audio_device(&effective);
+            if reattached && self.audio_exclusive {
+                self.driver.set_audio_exclusive(true);
+            }
         }
         self.active_audio_device = effective;
         self.device_fallback_active = fallback;
@@ -290,6 +338,12 @@ impl SessionActor {
         ) else {
             return;
         };
+        if matches!(
+            track.source,
+            ProviderSource::Deezer | ProviderSource::Tidal | ProviderSource::Qobuz
+        ) {
+            return;
+        }
         if track.source == ProviderSource::Spotify
             && (!self.config.policy.hifi_substitution
                 || !self.source.needs_hifi_upgrade(&stream.badge, &stream.url))

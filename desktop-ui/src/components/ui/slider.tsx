@@ -16,26 +16,26 @@ export const Slider = React.forwardRef<
   <SliderPrimitive.Root
     ref={ref}
     className={cn(
-      "group relative flex w-full touch-none select-none items-center cursor-pointer",
+      "group relative flex w-full cursor-pointer touch-none select-none items-center",
       className,
     )}
     {...props}
   >
     <SliderPrimitive.Track
       className={cn(
-        "relative h-1 w-full grow overflow-hidden rounded-full bg-white/15 group-hover:h-1.5 transition-[height]",
+        "relative h-1.5 w-full grow overflow-hidden rounded-full bg-[var(--md-surface-container-highest)] transition-[height]",
         trackClassName,
       )}
     >
       <SliderPrimitive.Range
         className={cn(
-          "absolute h-full bg-[var(--ink-primary)] transition-colors",
+          "absolute h-full rounded-full bg-[var(--md-primary)] transition-colors",
           rangeClassName,
         )}
       />
     </SliderPrimitive.Track>
     {showThumb && (
-      <SliderPrimitive.Thumb className="block h-3 w-3 rounded-full bg-[var(--ink-primary)] opacity-0 shadow-sm transition-opacity group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none" />
+      <SliderPrimitive.Thumb className="block h-3.5 w-3.5 rounded-full bg-[var(--md-primary)] shadow-md ring-2 ring-[var(--md-surface-container-high)] transition-transform group-hover:scale-115 focus-visible:outline-none" />
     )}
   </SliderPrimitive.Root>
 ));

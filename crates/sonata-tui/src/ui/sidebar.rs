@@ -107,8 +107,15 @@ pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             app.theme.fg
         })
         .add_modifier(Modifier::BOLD);
+    let sidebar_title = app
+        .active_profile
+        .as_ref()
+        .map(|p| p.name.trim())
+        .filter(|n| !n.is_empty())
+        .map(|name| format!(" {} · {} ", s.library, super::sanitize_tui_text(name)))
+        .unwrap_or_else(|| format!(" {} ", s.library));
     let block = Block::default()
-        .title(format!(" {} ", s.library))
+        .title(sidebar_title)
         .title_style(title_style)
         .title_alignment(Alignment::Center)
         .borders(Borders::ALL)
@@ -135,7 +142,12 @@ pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             tab_x = tab_x.saturating_add(1);
         }
         let label = match src {
-            TuiLibrarySource::YouTube => s.youtube,
+            TuiLibrarySource::YouTube => match app.catalog.active_provider() {
+                sonata_core::providers::CatalogProvider::YouTubeMusic => s.youtube,
+                sonata_core::providers::CatalogProvider::Deezer => "Deezer",
+                sonata_core::providers::CatalogProvider::Tidal => "Tidal",
+                sonata_core::providers::CatalogProvider::Qobuz => "Qobuz",
+            },
             TuiLibrarySource::Local => s.local,
             TuiLibrarySource::Jellyfin => s.jellyfin,
             TuiLibrarySource::Subsonic => s.subsonic,

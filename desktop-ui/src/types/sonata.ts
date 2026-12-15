@@ -3,11 +3,42 @@ export type AppLanguage = "en" | "tr" | "ru";
 export type ThemeModePref = "system" | "dark" | "light";
 type RepeatMode = "off" | "all" | "one";
 export type NormalizationMode = "off" | "replaygain_track" | "replaygain_album" | "dynamic";
-type ProviderSource = "YouTubeMusic" | "Spotify";
+export type ProviderSource =
+  | "YouTubeMusic"
+  | "Tidal"
+  | "Qobuz"
+  | "Deezer"
+  | "Spotify"
+  | "Extension";
+export type CatalogProvider = "you_tube_music" | "tidal" | "qobuz" | "deezer";
+export type StreamQualityTier = "lossless" | "high" | "medium" | "low";
+export type LyricsSyncKind = "plain" | "line_synced" | "word_synced";
 type ProviderMode = "both" | "you_tube_music" | "spotify";
 export type ServerKind = "Jellyfin" | "Subsonic" | "Smb" | "WebDav";
 export type StatsWindow = "Week" | "Month" | "AllTime";
 type AudioDeliveryKind = "offline" | "cached" | "stream";
+export type BitPerfectState =
+  | "active"
+  | "rate_matched_shared"
+  | "resampled"
+  | "bypassed_by_dsp"
+  | "unsupported_by_device_or_os"
+  | "disabled";
+export type AudioDeviceKind =
+  | "usb_dac"
+  | "digital_out"
+  | "wired"
+  | "bluetooth"
+  | "speaker"
+  | "system_default";
+export type AudioBackendKind =
+  | "alsa_direct"
+  | "pipe_wire"
+  | "pulse_audio"
+  | "wasapi"
+  | "core_audio"
+  | "core_audio_exclusive"
+  | "auto";
 
 export const MIN_LYRIC_OFFSET_MS = -5000;
 export const MAX_LYRIC_OFFSET_MS = 5000;
@@ -16,6 +47,9 @@ export const LYRIC_OFFSET_STEP_MS = 100;
 export interface AudioOutputDeviceDto {
   name: string;
   description: string;
+  kind?: AudioDeviceKind;
+  backend?: AudioBackendKind;
+  supports_exclusive?: boolean;
 }
 
 interface CustomEqPresetDto {
@@ -23,7 +57,7 @@ interface CustomEqPresetDto {
   bands_db: number[];
 }
 
-interface AudioPipelineDto {
+export interface AudioPipelineDto {
   source_label: string;
   delivery: AudioDeliveryKind;
   codec: string | null;
@@ -41,6 +75,9 @@ interface AudioPipelineDto {
   device_fallback_active: boolean;
   audio_exclusive: boolean;
   exclusive_supported: boolean;
+  bit_perfect_state?: BitPerfectState;
+  device_kind?: AudioDeviceKind;
+  dac_contention_notice?: string | null;
 }
 
 export interface Track {
@@ -130,6 +167,8 @@ interface AlbumDetail {
 
 interface ArtistPage {
   id: string;
+  channel_id?: string | null;
+  is_subscribed?: boolean;
   name: string;
   description?: string | null;
   thumbnail_url?: string | null;
@@ -175,6 +214,52 @@ type LyricsState =
   | { kind: "Synced"; lines: TimedLine[]; source?: string }
   | { kind: "Plain"; text: string; source?: string }
   | { kind: "Unavailable" };
+
+export interface LyricsProviderDto {
+  provider_id: string;
+  provider_name: string;
+  sync_kind: LyricsSyncKind;
+  is_synced: boolean;
+  is_word_synced: boolean;
+}
+
+export interface ProviderCapabilitiesDto {
+  supports_music_video: boolean;
+  supports_remote_history: boolean;
+  supports_dislikes: boolean;
+  supports_playlist_cover_upload: boolean;
+  supports_explicit_switch: boolean;
+  supports_mood_chips: boolean;
+  supports_radio_mixes: boolean;
+}
+
+export interface ProviderAccountProfileDto {
+  name: string;
+  email?: string | null;
+  handle?: string | null;
+  avatar_url?: string | null;
+}
+
+export interface ProviderAccountStatusDto {
+  provider: CatalogProvider;
+  signed_in: boolean;
+  profile?: ProviderAccountProfileDto | null;
+}
+
+export interface ActiveProviderStateDto {
+  active_provider: CatalogProvider;
+  capabilities: ProviderCapabilitiesDto;
+  accounts: ProviderAccountStatusDto[];
+}
+
+export interface TidalDeviceAuthSessionDto {
+  device_code: string;
+  user_code: string;
+  verification_uri: string;
+  verification_uri_complete: string;
+  expires_in_secs: number;
+  interval_secs: number;
+}
 
 interface BrowserOption {
   id: string;
@@ -299,6 +384,7 @@ interface DesktopConfigDto {
   repeat_mode: RepeatMode;
   autoplay: boolean;
   provider_mode: ProviderMode;
+  audio_quality: StreamQualityTier;
   hifi_substitution: boolean;
   jiosaavn_enabled: boolean;
   cache_limit_gb: number;
@@ -313,10 +399,14 @@ interface DesktopConfigDto {
   skip_silence: boolean;
   lyrics_translate: boolean;
   lyrics_romanize: boolean;
+  lyrics_provider_order: string[];
   video_quality: string;
   scrobble_servers_to_ytm: boolean;
   personal_only_mode: boolean;
   auto_download_liked: boolean;
+  auto_upgrade_downloads_to_flac: boolean;
+  smart_sync_interval_hours: number;
+  active_user_counter_enabled: boolean;
   local_music_enabled: boolean;
   local_music_dirs: string[];
   gapless_enabled: boolean;
@@ -362,6 +452,8 @@ export interface UiSnapshotDto {
   user_avatar_path?: string | null;
   signing_in: boolean;
   sign_in_error?: string | null;
+  provider_state: ActiveProviderStateDto;
+  tidal_device_auth?: TidalDeviceAuthSessionDto | null;
   ytm_playlists: Playlist[];
   library_albums: HomeCard[];
   library_artists: HomeCard[];
@@ -428,6 +520,8 @@ export interface UiSnapshotDto {
   has_music_video_candidate?: boolean;
   available_video_qualities?: string[];
   lyrics: LyricsState;
+  lyrics_providers: LyricsProviderDto[];
+  active_lyrics_provider_id?: string | null;
   lyrics_offset_ms?: number;
   translated_lyrics?: string[] | null;
   romanized_lyrics?: string[] | null;
@@ -443,6 +537,7 @@ export interface UiSnapshotDto {
   synced_collection_ids: string[];
   downloaded_track_ids: string[];
   downloading_track_ids: string[];
+  upgrading_downloads: boolean;
   downloads_total_bytes: number;
   discord_status: string;
   server_profiles: ServerProfile[];
@@ -536,6 +631,8 @@ export interface UiSnapshotDeltaDto {
     | "user_avatar_path"
     | "signing_in"
     | "sign_in_error"
+    | "provider_state"
+    | "tidal_device_auth"
   >;
   playlists?: Pick<
     UiSnapshotDto,
@@ -618,7 +715,12 @@ export interface UiSnapshotDeltaDto {
   audio?: Pick<UiSnapshotDto, "audio_devices" | "audio_pipeline">;
   lyrics?: Pick<
     UiSnapshotDto,
-    "lyrics" | "lyrics_offset_ms" | "translated_lyrics" | "romanized_lyrics"
+    | "lyrics"
+    | "lyrics_providers"
+    | "active_lyrics_provider_id"
+    | "lyrics_offset_ms"
+    | "translated_lyrics"
+    | "romanized_lyrics"
   >;
   downloads?: Pick<
     UiSnapshotDto,
@@ -627,6 +729,7 @@ export interface UiSnapshotDeltaDto {
     | "synced_collection_ids"
     | "downloaded_track_ids"
     | "downloading_track_ids"
+    | "upgrading_downloads"
     | "downloads_total_bytes"
   >;
   servers?: Pick<
@@ -751,7 +854,6 @@ export type BackendCmdDto =
   | { type: "SetLyricsOffset"; offset_ms: number }
   | { type: "StepLyricsOffset"; delta_ms: number }
   | { type: "ToggleLike"; track: Track }
-  | { type: "DislikeTrack"; track: Track }
   | { type: "ToggleSaveAlbum" }
   | {
       type: "ToggleSavePlaylist";
@@ -852,6 +954,7 @@ export type BackendCmdDto =
   | { type: "SetNormalizationMode"; mode: NormalizationMode }
   | { type: "SetAudioDevice"; device: string }
   | { type: "SetAudioExclusive"; enabled: boolean }
+  | { type: "ToggleBitPerfectMode" }
   | { type: "RefreshAudioDevices" }
   | {
       type: "SaveScrobbleConfig";
@@ -871,4 +974,21 @@ export type BackendCmdDto =
   | { type: "RegenerateConnectPin" }
   | { type: "UnpairConnectDevice"; device_id: string }
   | { type: "ApproveConnectPair"; request_id: string }
-  | { type: "RejectConnectPair"; request_id: string };
+  | { type: "RejectConnectPair"; request_id: string }
+  | { type: "SetActiveProvider"; provider: CatalogProvider }
+  | { type: "SignOutProvider"; provider: CatalogProvider }
+  | { type: "SignInDeezerArl"; arl: string }
+  | { type: "SignInQobuzCredentials"; email_or_username: string; password: string }
+  | { type: "SignInQobuzToken"; token: string }
+  | { type: "StartTidalDeviceAuth" }
+  | { type: "PollTidalDeviceAuth"; device_code: string }
+  | { type: "CancelTidalDeviceAuth" }
+  | { type: "SetAudioQuality"; tier: StreamQualityTier }
+  | { type: "SelectLyricsProvider"; provider_id: string }
+  | { type: "SetLyricsProviderOrder"; order: string[] }
+  | { type: "SetAutoUpgradeDownloadsToFlac"; enabled: boolean }
+  | { type: "UpgradeLossyDownloads" }
+  | { type: "SetSmartSyncIntervalHours"; hours: number }
+  | { type: "SetActiveUserCounterEnabled"; enabled: boolean }
+  | { type: "DeleteRemotePlaylist"; playlist_id: string }
+  | { type: "ToggleFollowArtist"; channel_id: string; subscribe: boolean };

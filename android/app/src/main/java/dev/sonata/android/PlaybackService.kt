@@ -47,6 +47,9 @@ import dev.sonata.android.data.SmbDataSourceFactory
 import dev.sonata.android.data.parseHttpContentLength
 import dev.sonata.android.data.parseHttpContentRangeTotal
 import dev.sonata.android.playback.AudioOutputDeviceRouter
+import dev.sonata.android.playback.UsbBitPerfectController
+import dev.sonata.android.playback.UsbBitPerfectTelemetry
+import dev.sonata.android.playback.evaluateAndroidBitPerfectState
 import dev.sonata.android.playback.ChunkedDataSource
 import dev.sonata.android.playback.ClientAwareHttpDataSourceFactory
 import dev.sonata.android.playback.DualDeckCrossfadeController
@@ -255,6 +258,9 @@ object PlaybackAudioBridge {
     private var skipSilenceEnabled: Boolean = false
 
     @Volatile
+    private var usbBitPerfectEnabled: Boolean = false
+
+    @Volatile
     private var eqEnabled: Boolean = false
 
     @Volatile
@@ -441,6 +447,14 @@ object PlaybackAudioBridge {
         AudioPipelineBus.update { it.copy(skipSilenceActive = enabled) }
         activeService?.applySkipSilenceInternal(enabled)
     }
+
+    fun applyUsbBitPerfect(enabled: Boolean) {
+        usbBitPerfectEnabled = enabled
+        AudioPipelineBus.update { it.copy(usbBitPerfectRequested = enabled) }
+        activeService?.applyUsbBitPerfectInternal(enabled)
+    }
+
+    internal fun isUsbBitPerfectEnabled(): Boolean = usbBitPerfectEnabled
 
     fun applyEqualizer(enabled: Boolean, bandsDb: List<Float>) {
         val sanitized = migrateOrSanitizeBands(bandsDb)
@@ -760,6 +774,7 @@ object PlaybackAudioBridge {
         service.applyGaplessInternal(gaplessEnabled)
         service.applyCrossfadeInternal(crossfadeEnabled, crossfadeSeconds)
         service.applySleepFadeMultiplierInternal(sleepFadeMultiplier)
+        service.applyUsbBitPerfectInternal(usbBitPerfectEnabled)
         service.refreshOutputDeviceInternal()
     }
 }
@@ -776,6 +791,10 @@ class PlaybackService : MediaLibraryService() {
     private var playerHandler: Handler? = null
     private var dspProcessor: SonataDspAudioProcessor? = null
     private var outputDeviceRouter: AudioOutputDeviceRouter? = null
+    private var usbBitPerfectController: UsbBitPerfectController? = null
+    private var activeUsbAudioDevice: android.media.AudioDeviceInfo? = null
+    @Volatile
+    private var usbBitPerfectEnabledFlag: Boolean = false
     @OptIn(UnstableApi::class)
     private var pipelineTelemetry: MediaPipelineTelemetry? = null
     @OptIn(UnstableApi::class)
@@ -840,9 +859,17 @@ class PlaybackService : MediaLibraryService() {
         exoPlayerInstance = exoPlayer
         playerHandler = Handler(exoPlayer.applicationLooper)
 
+        usbBitPerfectController = UsbBitPerfectController(
+            context = applicationContext,
+            onTelemetryChanged = ::onUsbBitPerfectTelemetryChanged,
+        ).also { controller ->
+            controller.register(playerHandler)
+        }
+
         outputDeviceRouter = AudioOutputDeviceRouter(
             context = applicationContext,
             onDeviceChanged = PlaybackAudioBridge::updateOutputDevice,
+            onUsbDeviceChanged = ::onUsbAudioDeviceChanged,
         ).also { router ->
             router.register(playerHandler)
         }
@@ -1102,7 +1129,10 @@ class PlaybackService : MediaLibraryService() {
 
     @OptIn(UnstableApi::class)
     private fun buildDeckPlayer(handleAudioFocus: Boolean): Pair<ExoPlayer, SonataDspAudioProcessor> {
-        val processor = SonataDspAudioProcessor()
+        val processor = SonataDspAudioProcessor().apply {
+            setBitPerfectBypass(usbBitPerfectEnabledFlag && activeUsbAudioDevice != null)
+        }
+        val preferIntegerPcmForBitPerfect = usbBitPerfectEnabledFlag && activeUsbAudioDevice != null
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -1110,7 +1140,7 @@ class PlaybackService : MediaLibraryService() {
                 enableAudioTrackPlaybackParams: Boolean,
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(true)
+                    .setEnableFloatOutput(!preferIntegerPcmForBitPerfect)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .setAudioProcessors(arrayOf(processor))
                     .build()
@@ -1349,6 +1379,7 @@ class PlaybackService : MediaLibraryService() {
                 tracksFormat = telemetry.findSelectedAudioFormat(exoPlayer.currentTracks),
                 decoderFormat = format,
             )
+            renegotiateUsbBitPerfect()
         }
 
         override fun onTracksChanged(
@@ -1519,6 +1550,88 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun refreshOutputDeviceInternal() {
         outputDeviceRouter?.refreshCurrent()
+    }
+
+    @OptIn(UnstableApi::class)
+    internal fun applyUsbBitPerfectInternal(enabled: Boolean) {
+        usbBitPerfectEnabledFlag = enabled
+        postOnPlayer {
+            val usbDev = activeUsbAudioDevice
+            val bypassDsp = enabled && usbDev != null
+            dspProcessor?.setBitPerfectBypass(bypassDsp)
+            val player = exoPlayerInstance
+            if (player != null) {
+                runCatching {
+                    player.setPreferredAudioDevice(if (enabled) usbDev else null)
+                }
+                if (bypassDsp) {
+                    runCatching {
+                        player.skipSilenceEnabled = false
+                        player.setPlaybackSpeed(1.0f)
+                    }
+                } else {
+                    runCatching {
+                        player.skipSilenceEnabled = PlaybackAudioBridge.isSkipSilenceEnabled()
+                        player.setPlaybackSpeed(PlaybackAudioBridge.currentPlaybackSpeed())
+                    }
+                }
+            }
+            renegotiateUsbBitPerfect()
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun onUsbAudioDeviceChanged(usbDevice: android.media.AudioDeviceInfo?) {
+        val hadUsb = activeUsbAudioDevice != null
+        activeUsbAudioDevice = usbDevice
+        val player = exoPlayerInstance
+        if (hadUsb && usbDevice == null && usbBitPerfectEnabledFlag && player?.isPlaying == true) {
+            // Unplug safety: pause playback so headphone/DAC volume never blasts phone speakers.
+            runCatching { player.pause() }
+        }
+        if (player != null) {
+            runCatching {
+                player.setPreferredAudioDevice(if (usbBitPerfectEnabledFlag) usbDevice else null)
+            }
+        }
+        dspProcessor?.setBitPerfectBypass(usbBitPerfectEnabledFlag && usbDevice != null)
+        renegotiateUsbBitPerfect()
+    }
+
+    private fun renegotiateUsbBitPerfect() {
+        val controller = usbBitPerfectController ?: return
+        val pipeline = AudioPipelineBus.info.value
+        controller.negotiate(
+            usbDevice = activeUsbAudioDevice,
+            enabled = usbBitPerfectEnabledFlag,
+            sampleRateHz = pipeline.sampleRateHz,
+            bitDepthBits = pipeline.bitDepthBits,
+            channelCount = pipeline.channelCount,
+        )
+    }
+
+    private fun onUsbBitPerfectTelemetryChanged(telemetry: UsbBitPerfectTelemetry) {
+        AudioPipelineBus.update { current ->
+            val outputRate = telemetry.negotiatedSampleRateHz.takeIf { it > 0 }
+                ?: current.audioTrackSampleRateHz.takeIf { it > 0 }
+                ?: current.sampleRateHz
+            val nextState = evaluateAndroidBitPerfectState(
+                bitPerfectRequested = telemetry.requested,
+                apiLevel = android.os.Build.VERSION.SDK_INT,
+                usbDacConnected = telemetry.usbDacConnected,
+                negotiatedBitPerfect = telemetry.negotiatedBitPerfect,
+                bitTransparentDsp = current.isBitTransparentDsp || (telemetry.requested && telemetry.usbDacConnected),
+                sourceSampleRateHz = current.sampleRateHz,
+                outputSampleRateHz = outputRate,
+            )
+            current.copy(
+                usbBitPerfectRequested = telemetry.requested,
+                usbBitPerfectActive = telemetry.negotiatedBitPerfect,
+                usbDacConnected = telemetry.usbDacConnected,
+                bitPerfectState = nextState,
+                negotiatedMixerSampleRateHz = telemetry.negotiatedSampleRateHz,
+            )
+        }
     }
 
     internal fun currentNormalizationGainDb(): Float? = dspProcessor?.currentNormalizationGainDb()
@@ -1712,6 +1825,9 @@ class PlaybackService : MediaLibraryService() {
         SonataStringsResolver.clearProvider()
         outputDeviceRouter?.unregister()
         outputDeviceRouter = null
+        usbBitPerfectController?.release()
+        usbBitPerfectController = null
+        activeUsbAudioDevice = null
         pipelineTelemetry = null
         playerHandler?.removeCallbacksAndMessages(null)
         playerHandler = null

@@ -739,7 +739,7 @@ internal fun SonataGlassNavBar(
     val reduceBlur = LocalReduceDynamicBlur.current
     val contentColor = glassContentColor()
     val selectedColor = contentColor
-    val unselectedColor = contentColor.copy(alpha = 0.44f)
+    val unselectedColor = contentColor.copy(alpha = 0.34f)
     val fallbackSurface = themeTokens.eclipseSurface
     val strings = LocalSonataStrings.current
     val visibleTabs = remember(personalOnlyMode) {
@@ -833,7 +833,7 @@ internal fun SonataGlassNavBar(
         colors = FloatingTabBarDefaults.colors(
             backgroundColor = if (glassSupported) Color.Transparent else fallbackSurface,
             accessoryBackgroundColor = if (glassSupported) Color.Transparent else fallbackSurface,
-            indicatorColor = glassIndicatorColor(),
+            indicatorColor = Color.Transparent,
         ),
         shapes = FloatingTabBarDefaults.shapes(
             tabBarShape = navBarShape,

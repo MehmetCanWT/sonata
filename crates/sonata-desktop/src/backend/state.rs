@@ -12,10 +12,11 @@ use crate::integrations::mpris::MprisUpdate;
 use crate::integrations::tray::{TrayHandle, TrayState};
 use reqwest::Client;
 use sonata_core::auth::ExtractedCookies;
-use sonata_core::lyrics::LyricsState;
+use sonata_core::lyrics::{LyricsProviderResult, LyricsState};
 use sonata_core::paths::CorePaths;
 use sonata_core::player::{PlaybackState, PlaybackTaskSet};
 use sonata_core::playlists::PersonalPlaylist;
+use sonata_core::providers::catalog::ActiveProviderState;
 use sonata_core::providers::hifi::{
     FastStartMode, ResolvedMusicVideo, ResolverProfile, StreamFallbackMode, UpgradeDelivery,
 };
@@ -23,6 +24,7 @@ use sonata_core::providers::local::LocalScanResult;
 use sonata_core::providers::servers::{
     ServerClient, ServerHealthReport, ServerLibrary, ServerProfile, ServerSpeedTestReport,
 };
+use sonata_core::providers::tidal::TidalDeviceAuthSession;
 use sonata_core::providers::ytmusic::{
     AlbumDetail, ArtistPage, HomeCard, HomeShelf, MoodCategoryTile, MoodChip, MusicVideoCandidate,
     RichSearchResult, YtAccountProfile, YtMusicClient,
@@ -32,6 +34,7 @@ use sonata_core::scrobble::{ScrobbleClient, ScrobbleConfig, ScrobbleTracker};
 use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow};
 use sonata_runtime::auth::BrowserOption;
 use sonata_runtime::automix::AutomixService;
+use sonata_runtime::catalog::CatalogSession;
 use sonata_runtime::config::{sanitize_audio_device, AppConfig, DEFAULT_AUDIO_DEVICE};
 use sonata_runtime::connect::{ConnectHandle, PairedDeviceInfo, PendingPairRequest};
 use sonata_runtime::discord::DiscordRpcHandle;
@@ -76,10 +79,10 @@ pub(crate) fn default_audio_devices_for(
     lang: sonata_runtime::i18n::AppLanguage,
 ) -> Vec<AudioOutputDevice> {
     let s = sonata_runtime::i18n::strings(lang);
-    vec![AudioOutputDevice {
-        name: DEFAULT_AUDIO_DEVICE.to_string(),
-        description: s.output_device_auto.to_string(),
-    }]
+    vec![AudioOutputDevice::new(
+        DEFAULT_AUDIO_DEVICE,
+        s.output_device_auto,
+    )]
 }
 
 pub(crate) fn initial_audio_pipeline(config: &AppConfig) -> AudioPipelineTelemetry {
@@ -104,6 +107,7 @@ pub(super) struct BackendEngine {
     pub(super) http: Client,
     pub(super) cookies: ExtractedCookies,
     pub(super) ytm: YtMusicClient,
+    pub(super) catalog: Arc<CatalogSession>,
     pub(super) resolver: LinuxStreamResolver,
     pub(super) cache_db: Option<sonata_core::cache::CacheDb>,
     pub(super) session: PlaybackSessionHandle,
@@ -124,10 +128,13 @@ pub(super) struct BackendEngine {
     pub(super) status_line: String,
     pub(super) available_browsers: Vec<BrowserOption>,
     pub(super) signed_in_browser: Option<String>,
+    pub(super) ytm_profile: Option<YtAccountProfile>,
     pub(super) user_profile: Option<YtAccountProfile>,
     pub(super) user_avatar_path: Option<PathBuf>,
     pub(super) signing_in: bool,
     pub(super) sign_in_error: Option<String>,
+    pub(super) provider_state: ActiveProviderState,
+    pub(super) tidal_device_auth: Option<TidalDeviceAuthSession>,
     pub(super) auth_req_id: u64,
     pub(super) ytm_playlists: Vec<Playlist>,
     pub(super) library_albums: Vec<HomeCard>,
@@ -177,11 +184,13 @@ pub(super) struct BackendEngine {
     pub(super) playback: PlaybackState,
     pub(super) muted: bool,
     pub(super) lyrics: LyricsState,
+    pub(super) lyrics_providers: Vec<LyricsProviderResult>,
+    pub(super) active_lyrics_provider_id: Option<String>,
     pub(super) lyrics_offset_ms: i32,
     pub(super) art_path: Option<PathBuf>,
     pub(super) motion_cover_path: Option<PathBuf>,
     pub(super) motion_cover_attempted_play_seq: Option<u64>,
-    pub(super) missing_motion_covers: HashSet<String>,
+    pub(super) missing_motion_covers: HashMap<String, Instant>,
     pub(super) ambient_rgb: (u8, u8, u8),
     pub(super) spotify_notice: Option<String>,
     pub(super) update_info: Option<sonata_core::updater::UpdateCheckResult>,
@@ -225,6 +234,8 @@ pub(super) struct BackendEngine {
     pub(super) synced_collection_ids: HashSet<String>,
     pub(super) downloaded_track_ids: HashSet<String>,
     pub(super) downloading_track_ids: HashSet<String>,
+    pub(super) upgrading_downloads: bool,
+    pub(super) last_smart_sync_at: Option<Instant>,
     pub(super) in_flight_collection_owners:
         HashMap<String, Vec<sonata_runtime::downloads::DownloadCollectionRef>>,
     pub(super) collection_download_tasks: HashMap<String, tokio::task::JoinHandle<()>>,

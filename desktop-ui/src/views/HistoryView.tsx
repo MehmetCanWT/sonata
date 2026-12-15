@@ -26,10 +26,10 @@ export function HistoryView() {
   return (
     <div className="sonata-scroll h-full overflow-y-auto px-5 @md:px-8 pt-5 pb-36 flex flex-col gap-6">
       <div className="flex items-center justify-between">
-        <h1 className="text-3xl font-bold tracking-tight">{t.history}</h1>
+        <h1 className="text-[32px] font-bold tracking-tight text-[var(--md-on-surface)]">{t.history}</h1>
         <Button
           size="sm"
-          variant="ghost"
+          variant="tonal"
           onClick={() => void dispatch({ type: "RefreshHistory" })}
         >
           <RefreshCw className={cn("h-3.5 w-3.5", historyLoading && "animate-spin")} />

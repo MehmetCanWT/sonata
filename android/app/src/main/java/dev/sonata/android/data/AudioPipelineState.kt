@@ -4,6 +4,7 @@ import androidx.annotation.OptIn
 import androidx.compose.runtime.Immutable
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
+import dev.sonata.android.playback.AndroidBitPerfectState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,14 +43,21 @@ data class AudioPipelineInfo(
     val decoderName: String = "",
     val decoderOutputEncoding: Int = C.ENCODING_INVALID,
     val audioTrackSampleRateHz: Int = 0,
+    val usbBitPerfectRequested: Boolean = false,
+    val usbBitPerfectActive: Boolean = false,
+    val usbDacConnected: Boolean = false,
+    val bitPerfectState: AndroidBitPerfectState = AndroidBitPerfectState.DISABLED,
+    val negotiatedMixerSampleRateHz: Int = 0,
 ) {
     val isBitTransparentDsp: Boolean
-        get() = !skipSilenceActive &&
-            playbackSpeed == 1.0f &&
-            !eqActive &&
-            normalizationMode == NormalizationMode.OFF &&
-            !loudnessNormActive &&
-            crossfadeSeconds <= 0
+        get() = (usbBitPerfectRequested && usbDacConnected) || (
+            !skipSilenceActive &&
+                playbackSpeed == 1.0f &&
+                !eqActive &&
+                normalizationMode == NormalizationMode.OFF &&
+                !loudnessNormActive &&
+                crossfadeSeconds <= 0
+            )
 
     val channelLabel: String
         get() = when (channelCount) {

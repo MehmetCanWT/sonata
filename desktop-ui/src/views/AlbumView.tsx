@@ -2,11 +2,11 @@ import {
   ArrowDownUp,
   BadgeCheck,
   Check,
+  Clock3,
   CopyMinus,
   Download,
   FileDown,
   MoreHorizontal,
-  Music2,
   Pencil,
   Pin,
   Play,
@@ -15,11 +15,10 @@ import {
   Shuffle,
   Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ArtworkImage } from "@/components/ArtworkImage";
 import { TrackRow } from "@/components/TrackRow";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -34,7 +33,6 @@ import {
   sanitizePlaylistFilename,
   triggerTextFileDownload,
 } from "@/lib/ipc";
-import { sanitizeAccentRgb, sanitizeAmbientBgRgb } from "@/lib/utils";
 import { useSonataStore } from "@/store/useSonataStore";
 
 interface AlbumViewProps {
@@ -55,7 +53,6 @@ export function AlbumView({ mode }: AlbumViewProps) {
     playlistTracks,
     playlistEditable,
     syncedCollectionIds,
-    ambientRgb,
   } = useSonataStore(
     useShallow((s) => ({
       language: s.snapshot.config.language,
@@ -70,21 +67,21 @@ export function AlbumView({ mode }: AlbumViewProps) {
       playlistTracks: s.snapshot.playlist_tracks,
       playlistEditable: s.snapshot.playlist_editable,
       syncedCollectionIds: s.snapshot.synced_collection_ids ?? [],
-      ambientRgb: s.snapshot.ambient_rgb,
     })),
   );
   const pinnedCollections = useSonataStore((s) => s.settings.pinned_collections);
-  const adaptiveArtColor = useSonataStore((s) => s.settings.adaptive_art_color);
   const dispatch = useSonataStore((s) => s.dispatch);
   const setModal = useSonataStore((s) => s.setModal);
   const togglePin = useSonataStore((s) => s.togglePinCollection);
 
   const [filterText, setFilterText] = useState("");
-  const [sortBy, setSortBy] = useState<"default" | "title" | "duration">("default");
+  const [sortBy, setSortBy] = useState<"default" | "title" | "artist" | "duration">("default");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [exportingFormat, setExportingFormat] = useState<"m3u8" | "json" | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null);
+  const dragIndexRef = useRef<number | null>(null);
 
   const t = getStrings(language);
 
@@ -95,15 +92,24 @@ export function AlbumView({ mode }: AlbumViewProps) {
   const navPlaylistId = activeNav.kind === "Playlist" ? activeNav.id : "";
   const id = isPlaylist ? (playlistId || navPlaylistId) : (album?.id ?? "");
   const isPersonalPlaylist = isPlaylist && id.startsWith("personal:");
-  const isSystemPlaylist = id === "VLLM" || id === "LM" || id === "SONATA:DOWNLOADS";
+  const isSystemPlaylist =
+    id === "VLLM" ||
+    id === "LM" ||
+    id === "TIDAL:LIKED" ||
+    id === "QOBUZ:LIKED" ||
+    id === "DEEZER:LIKED" ||
+    id === "SONATA:DOWNLOADS";
   const canEditPlaylist = isPlaylist && playlistEditable && Boolean(id) && !isSystemPlaylist;
-  const canReorderTracks = canEditPlaylist && sortBy === "default" && filterText.trim() === "";
   const title = isPlaylist ? playlistHeading : (album?.title ?? t.albumLabel);
   const subtitle = isPlaylist ? playlistSubtitle : (album?.artist ?? "");
   const coverUrl = isPlaylist
     ? playlistCoverUrl || playlistTracks[0]?.thumbnail_url
     : album?.thumbnail_url;
   const tracks = isPlaylist ? playlistTracks : (album?.tracks ?? []);
+  const supportsTrackReorder =
+    isPersonalPlaylist || (tracks.length > 0 && tracks.every((tr) => Boolean(tr.set_video_id)));
+  const canReorderTracks =
+    canEditPlaylist && supportsTrackReorder && sortBy === "default" && filterText.trim() === "";
   const year = isPlaylist ? null : album?.year;
   const isSaved = album?.is_saved ?? false;
   const isPinned = pinnedCollections.some((p) => p.id === id);
@@ -116,7 +122,22 @@ export function AlbumView({ mode }: AlbumViewProps) {
     setExportNotice(null);
     setFilterText("");
     setSortBy("default");
+    setSortDir("asc");
   }, [id, mode]);
+
+  const selectSort = (next: "default" | "title" | "artist" | "duration") => {
+    if (next === "default") {
+      setSortBy("default");
+      setSortDir("asc");
+      return;
+    }
+    if (sortBy === next) {
+      setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
+    } else {
+      setSortBy(next);
+      setSortDir("asc");
+    }
+  };
 
   const handleExport = async (format: "m3u8" | "json") => {
     const playlistName = title.trim() || t.playlistLabel;
@@ -150,60 +171,74 @@ export function AlbumView({ mode }: AlbumViewProps) {
           track.artist.toLowerCase().includes(q),
       );
     }
+    const dir = sortDir === "asc" ? 1 : -1;
     if (sortBy === "title") {
-      list.sort((a, b) => a.track.title.localeCompare(b.track.title));
-    } else if (sortBy === "duration") {
       list.sort(
-        (a, b) => (a.track.duration_secs ?? 0) - (b.track.duration_secs ?? 0),
+        (a, b) =>
+          dir *
+          a.track.title.localeCompare(b.track.title, undefined, {
+            sensitivity: "base",
+            numeric: true,
+          }),
       );
+    } else if (sortBy === "artist") {
+      list.sort(
+        (a, b) =>
+          dir *
+          (a.track.artist.localeCompare(b.track.artist, undefined, {
+            sensitivity: "base",
+            numeric: true,
+          }) ||
+            a.track.title.localeCompare(b.track.title, undefined, {
+              sensitivity: "base",
+              numeric: true,
+            })),
+      );
+    } else if (sortBy === "duration") {
+      list.sort((a, b) => {
+        const da = a.track.duration_secs;
+        const db = b.track.duration_secs;
+        if (da == null && db == null) return 0;
+        if (da == null) return 1;
+        if (db == null) return -1;
+        return dir * (da - db);
+      });
     }
     return list;
-  }, [tracks, filterText, sortBy]);
+  }, [tracks, filterText, sortBy, sortDir]);
   const filteredTracks = useMemo(
     () => filteredEntries.map(({ track }) => track),
     [filteredEntries],
   );
 
-  const [ar, ag, ab] = sanitizeAmbientBgRgb(
-    adaptiveArtColor ? ambientRgb : null,
-  );
-  const [br, bg, bb] = sanitizeAccentRgb(
-    adaptiveArtColor ? ambientRgb : null,
-  );
-
   if (loading && tracks.length === 0) {
     return (
-      <div className="flex h-full items-center justify-center text-sm text-[var(--ink-secondary)]">
+      <div className="flex h-full items-center justify-center text-sm text-[var(--md-on-surface-variant)]">
         {t.loading}
       </div>
     );
   }
 
   return (
-    <div className="sonata-scroll h-full overflow-y-auto pb-36">
-      {/* Matte radial ambient header matching research/theme/Screenshot-2026-11-26-181639.png */}
-      <div
-        className="relative px-5 @md:px-8 pt-16 pb-7"
-        style={{
-          background: `radial-gradient(ellipse 95% 115% at 55% 0%, rgba(${ar}, ${ag}, ${ab}, 0.72) 0%, rgba(${ar}, ${ag}, ${ab}, 0.16) 58%, transparent 100%)`,
-        }}
-      >
-        <div className="hero-enter flex flex-col @md:flex-row items-start @md:items-end gap-5 @md:gap-7">
+    <div className="sonata-scroll h-full overflow-y-auto pb-12">
+      {/* Zero-noise flat-canvas detail hero (Deezer 04 & 06 proportions in M3 Expressive) */}
+      <div className="px-6 @md:px-10 pt-8 pb-6">
+        <div className="flex flex-col @md:flex-row items-start @md:items-center gap-6 @lg:gap-8">
           <ArtworkImage
             src={coverUrl}
             alt={title}
-            className="size-36 @md:size-48 @lg:size-52 shrink-0 shadow-2xl border-white/15"
+            className="size-44 @md:size-52 @lg:size-60 shrink-0 shadow-lg"
             rounded="rounded-2xl"
           />
 
-          <div className="min-w-0 flex-1 flex flex-col gap-3">
-            <h1 className="text-2xl @md:text-3xl @lg:text-4xl font-bold tracking-tight text-[var(--ink-primary)] line-clamp-2">
+          <div className="min-w-0 flex-1 flex flex-col gap-2.5">
+            <h1 className="text-3xl @md:text-4xl @lg:text-[46px] font-extrabold leading-[1.06] tracking-[-0.03em] text-[var(--md-on-surface)] line-clamp-2">
               {title || t.collectionLabel}
             </h1>
 
             {subtitle &&
               (isPlaylist ? (
-                <div className="inline-flex items-center gap-2 text-sm font-medium text-[var(--ink-primary)]/90">
+                <div className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--md-on-surface)]">
                   <span>{subtitle}</span>
                 </div>
               ) : (
@@ -216,26 +251,31 @@ export function AlbumView({ mode }: AlbumViewProps) {
                       void dispatch({ type: "OpenArtistByName", name: album.artist });
                     }
                   }}
-                  className="inline-flex items-center gap-2 text-sm font-medium text-[var(--ink-primary)]/90 hover:underline"
+                  className="inline-flex w-fit items-center gap-1.5 text-sm font-semibold text-[var(--md-on-surface)] hover:underline"
                 >
                   <span>{subtitle}</span>
-                  <BadgeCheck className="h-4 w-4 text-[var(--ink-secondary)]" />
+                  <BadgeCheck className="h-4 w-4 text-[var(--md-primary)]" />
                 </button>
               ))}
 
-            <div className="flex flex-wrap items-center gap-2">
-              {year && <Badge>{year}</Badge>}
-              <Badge>
-                <Music2 className="h-3 w-3" />
+            <div className="flex flex-wrap items-center gap-2 text-[13px] text-[var(--md-on-surface-variant)]">
+              <span>
                 {tracks.length} {t.tracks}
-              </Badge>
+              </span>
+              {year && (
+                <>
+                  <span aria-hidden="true">•</span>
+                  <span>{year}</span>
+                </>
+              )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-              <div className="flex items-center gap-2.5">
-                <Button
-                  size="pill"
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3">
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
                   disabled={tracks.length === 0}
+                  aria-label={t.play}
                   onClick={() =>
                     void dispatch({
                       type: "PlayTracks",
@@ -244,18 +284,14 @@ export function AlbumView({ mode }: AlbumViewProps) {
                       shuffle: false,
                     })
                   }
-                  style={{
-                    backgroundColor: `rgb(${br}, ${bg}, ${bb})`,
-                    color: "#111113",
-                  }}
-                  className="font-semibold"
+                  className="matte-btn flex size-12 shrink-0 items-center justify-center rounded-full bg-[var(--md-primary)] text-[var(--md-on-primary)] shadow-md hover:opacity-92 disabled:opacity-40"
                 >
-                  <Play className="h-4 w-4 fill-current" />
-                  {t.play}
-                </Button>
+                  <Play className="size-5 translate-x-[1px] fill-current" />
+                </button>
 
                 <Button
                   size="pill"
+                  variant="tonal"
                   disabled={tracks.length === 0}
                   onClick={() =>
                     void dispatch({
@@ -265,10 +301,6 @@ export function AlbumView({ mode }: AlbumViewProps) {
                       shuffle: true,
                     })
                   }
-                  style={{
-                    backgroundColor: `rgb(${br}, ${bg}, ${bb})`,
-                    color: "#111113",
-                  }}
                   className="font-semibold"
                 >
                   <Shuffle className="h-4 w-4" />
@@ -413,7 +445,7 @@ export function AlbumView({ mode }: AlbumViewProps) {
                         {isCollectionSynced ? t.removePlaylistDownloads : t.downloadAll}
                       </DropdownMenuItem>
                     )}
-                    {isPersonalPlaylist && (
+                    {(isPersonalPlaylist || canEditPlaylist) && (
                       <>
                         <DropdownMenuSeparator />
                         <DropdownMenuItem
@@ -444,40 +476,66 @@ export function AlbumView({ mode }: AlbumViewProps) {
       </div>
 
       {/* Inline filter + sort bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-5 @md:px-8 pb-3">
-        <div className="relative w-full max-w-64">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
+      <div className="flex flex-wrap items-center justify-between gap-3 px-6 @md:px-10 pb-3">
+        <div className="relative w-full max-w-[320px]">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--md-outline)]" />
           <input
             type="text"
             value={filterText}
             onChange={(e) => setFilterText(e.target.value)}
             placeholder={t.filterTracks}
-            className="h-8 w-full rounded-lg border border-transparent bg-transparent pl-8 pr-3 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] hover:bg-[var(--bg-elevated)] focus:bg-[var(--bg-elevated)] focus:border-[var(--border-hairline)] focus:outline-none"
+            className="h-9 w-full rounded-xl bg-[var(--md-surface-container-high)] pl-9 pr-3 text-xs text-[var(--md-on-surface)] placeholder:text-[var(--md-outline)] focus:bg-[var(--md-surface-container-highest)] focus:outline-none focus:ring-1 focus:ring-[var(--md-primary)]"
           />
         </div>
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button size="sm" variant="ghost" aria-label={t.sortTracks}>
+            <Button size="sm" variant={sortBy === "default" ? "ghost" : "tonal"} aria-label={t.sortTracks}>
               <ArrowDownUp className="h-3.5 w-3.5" />
+              <span className="text-xs">
+                {sortBy === "title"
+                  ? `${t.sortTitle} ${sortDir === "asc" ? "↑" : "↓"}`
+                  : sortBy === "artist"
+                    ? `${t.sortArtist} ${sortDir === "asc" ? "↑" : "↓"}`
+                    : sortBy === "duration"
+                      ? `${t.sortDuration} ${sortDir === "asc" ? "↑" : "↓"}`
+                      : t.sortOrder}
+              </span>
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={() => setSortBy("default")}>
+            <DropdownMenuItem onSelect={() => selectSort("default")}>
+              <Check className={sortBy === "default" ? "h-3.5 w-3.5 opacity-100" : "h-3.5 w-3.5 opacity-0"} />
               {t.sortOrder}
             </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setSortBy("title")}>
+            <DropdownMenuItem onSelect={() => selectSort("title")}>
+              <Check className={sortBy === "title" ? "h-3.5 w-3.5 opacity-100" : "h-3.5 w-3.5 opacity-0"} />
               {t.sortTitle}
             </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setSortBy("duration")}>
+            <DropdownMenuItem onSelect={() => selectSort("artist")}>
+              <Check className={sortBy === "artist" ? "h-3.5 w-3.5 opacity-100" : "h-3.5 w-3.5 opacity-0"} />
+              {t.sortArtist}
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => selectSort("duration")}>
+              <Check className={sortBy === "duration" ? "h-3.5 w-3.5 opacity-100" : "h-3.5 w-3.5 opacity-0"} />
               {t.sortDuration}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
 
-      {/* Track table */}
-      <div className="px-3 @md:px-6">
+      {/* Crisp table column header with single 1px hairline (Deezer 04 & 06) */}
+      <div className="px-6 @md:px-10">
+        {filteredTracks.length > 0 && (
+          <div className="mb-1.5 flex items-center gap-3 border-b border-[var(--border-hairline)] px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--md-outline)]">
+            <span className="w-7 text-center">#</span>
+            <span className="flex-1">{t.songs}</span>
+            {isPlaylist && <span className="hidden @xl:block w-48">{t.albumLabel}</span>}
+            <span className="flex w-[112px] justify-end pr-10">
+              <Clock3 className="size-3.5" />
+            </span>
+          </div>
+        )}
         {filteredTracks.length === 0 ? (
           <div className="py-12 text-center text-sm text-[var(--ink-muted)]">
             {t.noMatchingTracks}
@@ -518,28 +576,46 @@ export function AlbumView({ mode }: AlbumViewProps) {
                   to_index: originalIndex + 1,
                 })
               }
-              onDragStart={() => {
+              onDragStart={(e) => {
+                dragIndexRef.current = originalIndex;
                 setDragIndex(originalIndex);
                 setDropTargetIndex(originalIndex);
+                if (e.dataTransfer) {
+                  e.dataTransfer.effectAllowed = "move";
+                  e.dataTransfer.setData("text/plain", String(originalIndex));
+                }
               }}
               onDragOver={(e) => {
                 if (!canReorderTracks) return;
                 e.preventDefault();
+                if (e.dataTransfer) {
+                  e.dataTransfer.dropEffect = "move";
+                }
                 setDropTargetIndex(originalIndex);
               }}
-              onDrop={() => {
-                if (canReorderTracks && dragIndex !== null && dragIndex !== originalIndex) {
+              onDrop={(e) => {
+                e.preventDefault();
+                const raw = e.dataTransfer?.getData("text/plain");
+                const parsed =
+                  raw != null && raw !== "" ? Number.parseInt(raw, 10) : Number.NaN;
+                const fromIdx =
+                  dragIndexRef.current ??
+                  dragIndex ??
+                  (Number.isInteger(parsed) ? parsed : null);
+                if (canReorderTracks && fromIdx !== null && fromIdx !== originalIndex) {
                   void dispatch({
                     type: isPersonalPlaylist ? "ReorderPersonalPlaylistTrack" : "ReorderPlaylistTrack",
                     playlist_id: id,
-                    from_index: dragIndex,
+                    from_index: fromIdx,
                     to_index: originalIndex,
                   });
                 }
+                dragIndexRef.current = null;
                 setDragIndex(null);
                 setDropTargetIndex(null);
               }}
               onDragEnd={() => {
+                dragIndexRef.current = null;
                 setDragIndex(null);
                 setDropTargetIndex(null);
               }}

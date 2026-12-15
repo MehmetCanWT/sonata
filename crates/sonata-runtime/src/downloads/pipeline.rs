@@ -10,6 +10,7 @@
 //!    output audio extensions and enforces strict same-origin matching for authenticated artwork.
 
 use super::{DownloadCollectionRef, DownloadStore, DownloadTrackInput, LIKED_MUSIC_COLLECTION_ID};
+use crate::catalog::CatalogSession;
 use crate::i18n::AppLanguage;
 use crate::media;
 use crate::process::LinuxStreamResolver;
@@ -274,6 +275,27 @@ async fn fetch_download_artwork(
     }
 }
 
+/// Summary of an automated or manual lossy-to-FLAC offline download upgrade pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LosslessUpgradeReport {
+    pub checked: usize,
+    pub upgraded: usize,
+    pub unavailable: usize,
+    pub failed: usize,
+}
+
+/// Returns true when a download badge or container already represents lossless audio.
+pub fn is_lossless_audio_badge(badge: &str, container: &str) -> bool {
+    let b = badge.to_ascii_lowercase();
+    let c = container.to_ascii_lowercase();
+    matches!(c.as_str(), "flac" | "alac" | "wav" | "aiff")
+        || b.contains("flac")
+        || b.contains("alac")
+        || b.contains("lossless")
+        || b.contains("hi-res")
+        || b.contains("24-bit")
+}
+
 /// Resolves, downloads (or copies if local), and saves `track` into `ctx.store`.
 ///
 /// When `track` is already downloaded, attaches `collection` ownership (or promotes manual
@@ -296,16 +318,48 @@ pub async fn download_track_into_store(
         return Ok(());
     }
 
-    let mut resolved = ctx.resolver.resolve_fast(track).await?;
-    if !track.is_self_hosted() && ctx.hifi {
-        if let Some(upgraded) = ctx
-            .resolver
-            .resolve_hifi_upgrade(track, &resolved, true)
-            .await
-        {
-            resolved = upgraded;
+    let native_lossless_provider = matches!(
+        track.source,
+        sonata_core::providers::ProviderSource::Deezer
+            | sonata_core::providers::ProviderSource::Tidal
+            | sonata_core::providers::ProviderSource::Qobuz
+    );
+    let resolved = if !track.is_self_hosted()
+        && !track.is_local()
+        && !native_lossless_provider
+        && ctx.hifi
+    {
+        match ctx.resolver.resolve_lossless_download(track, true).await {
+            Ok(Some(stream)) => stream,
+            Ok(None) => {
+                let mut base = ctx.resolver.resolve_fast(track).await?;
+                if let Some(upgraded) = ctx.resolver.resolve_hifi_upgrade(track, &base, true).await
+                {
+                    base = upgraded;
+                }
+                base
+            }
+            Err(err) => {
+                if sonata_core::extensions::is_verification_required_error(&err.to_string()) {
+                    return Err(err);
+                }
+                let mut base = ctx.resolver.resolve_fast(track).await?;
+                if let Some(upgraded) = ctx.resolver.resolve_hifi_upgrade(track, &base, true).await
+                {
+                    base = upgraded;
+                }
+                base
+            }
         }
-    }
+    } else {
+        let mut base = ctx.resolver.resolve_fast(track).await?;
+        if !track.is_self_hosted() && !native_lossless_provider && ctx.hifi {
+            if let Some(upgraded) = ctx.resolver.resolve_hifi_upgrade(track, &base, true).await {
+                base = upgraded;
+            }
+        }
+        base
+    };
 
     let artwork_url = match track
         .thumbnail_url
@@ -396,6 +450,162 @@ pub async fn download_track_into_store(
         let _ = ctx.store.prune_to_limit_async(limit).await;
     }
     Ok(())
+}
+
+/// Scans existing offline downloads and replaces lossy tracks with verified lossless FLAC streams
+/// whenever available, keeping the original file intact if resolution or transfer fails.
+pub async fn upgrade_lossy_downloads_in_store(
+    ctx: &DownloadTrackContext<'_>,
+) -> LosslessUpgradeReport {
+    let mut report = LosslessUpgradeReport::default();
+    let Ok(existing) = ctx.store.list_tracks_async().await else {
+        return report;
+    };
+
+    for item in existing {
+        if is_lossless_audio_badge(&item.audio_badge, &item.container) {
+            continue;
+        }
+        let track = item.to_track();
+        if track.is_local()
+            || track.is_self_hosted()
+            || matches!(
+                track.source,
+                sonata_core::providers::ProviderSource::Deezer
+                    | sonata_core::providers::ProviderSource::Tidal
+                    | sonata_core::providers::ProviderSource::Qobuz
+            )
+        {
+            continue;
+        }
+        report.checked += 1;
+
+        let resolved = match ctx.resolver.resolve_lossless_download(&track, false).await {
+            Ok(Some(stream)) => stream,
+            Ok(None) => {
+                report.unavailable += 1;
+                continue;
+            }
+            Err(_) => {
+                report.failed += 1;
+                continue;
+            }
+        };
+
+        let container_hint = infer_download_container(&resolved.url, None, &resolved.badge);
+        if !is_lossless_audio_badge(&resolved.badge, &container_hint) {
+            report.unavailable += 1;
+            continue;
+        }
+
+        let upgrade_res: Result<()> = async {
+            let badge = if resolved.badge.trim().is_empty() {
+                "FLAC".to_string()
+            } else {
+                resolved.badge.clone()
+            };
+            let bitrate_kbps = extract_badge_kbps(&badge);
+            if resolved.url.starts_with("http://") || resolved.url.starts_with("https://") {
+                let mut header_map = HeaderMap::new();
+                for (k, v) in &resolved.headers {
+                    if let (Ok(name), Ok(val)) = (
+                        HeaderName::from_bytes(k.as_bytes()),
+                        HeaderValue::from_str(v),
+                    ) {
+                        header_map.insert(name, val);
+                    }
+                }
+                let resp = ctx
+                    .http
+                    .get(&resolved.url)
+                    .headers(header_map)
+                    .timeout(Duration::from_secs(180))
+                    .send()
+                    .await?;
+                if !resp.status().is_success() {
+                    anyhow::bail!("HTTP {}", resp.status().as_u16());
+                }
+                let content_type = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                let container =
+                    infer_download_container(&resolved.url, content_type.as_deref(), &badge);
+                if !is_lossless_audio_badge(&badge, &container) {
+                    anyhow::bail!("Resolved download stream is not lossless");
+                }
+                let staging_dir = ctx.store.root().join("audio");
+                let mut staged =
+                    stream_response_to_staging_file(resp, &staging_dir, MAX_DOWNLOAD_AUDIO_BYTES)
+                        .await?;
+                let staged_path = staged.path().to_path_buf();
+                let input = DownloadTrackInput {
+                    track: track.clone(),
+                    audio_badge: badge,
+                    bitrate_kbps,
+                    container,
+                    artwork_url: track.thumbnail_url.clone(),
+                    collection: None,
+                };
+                ctx.store
+                    .adopt_track_from_file_async(input, staged_path, None)
+                    .await?;
+                staged.disarm();
+            } else {
+                let source_path = PathBuf::from(&resolved.url);
+                let container = infer_download_container(&resolved.url, None, &badge);
+                let input = DownloadTrackInput {
+                    track: track.clone(),
+                    audio_badge: badge,
+                    bitrate_kbps,
+                    container,
+                    artwork_url: track.thumbnail_url.clone(),
+                    collection: None,
+                };
+                ctx.store
+                    .save_track_from_file_async(input, source_path, None)
+                    .await?;
+            }
+            Ok(())
+        }
+        .await;
+
+        match upgrade_res {
+            Ok(()) => report.upgraded += 1,
+            Err(_) => report.failed += 1,
+        }
+    }
+
+    if let Some(limit) = ctx.limit_bytes {
+        let _ = ctx.store.prune_to_limit_async(limit).await;
+    }
+    report
+}
+
+/// Fetches Liked Songs for the active catalog provider (`YTM`, `Deezer`, `Tidal`, `Qobuz`)
+/// for offline auto-sync, returning `(tracks, fetched_live)`.
+pub async fn fetch_liked_tracks_for_provider_sync(
+    catalog: &CatalogSession,
+    cache_db: Option<CacheDb>,
+    title: &str,
+    in_memory_liked: Option<Vec<Track>>,
+) -> (Vec<Track>, bool) {
+    match catalog.active_provider() {
+        sonata_core::providers::CatalogProvider::YouTubeMusic => {
+            fetch_liked_tracks_for_sync(&catalog.ytm(), cache_db, title, in_memory_liked).await
+        }
+        other => {
+            if !catalog.is_provider_signed_in(other) {
+                return (in_memory_liked.unwrap_or_default(), false);
+            }
+            let liked_id = catalog.active_liked_collection_id();
+            match catalog.fetch_collection_tracks(liked_id).await {
+                Ok(tracks) => (tracks, true),
+                Err(_) => (in_memory_liked.unwrap_or_default(), false),
+            }
+        }
+    }
 }
 
 /// Fetches YouTube Music Liked Songs (`VLLM`) for offline auto-sync, preferring a fresh live fetch

@@ -548,9 +548,16 @@ fun LyricFontPickerSheet(
                             LyricFontSource.LOCAL_IMPORT -> fpStrings.imported
                             LyricFontSource.GOOGLE_FONTS -> fpStrings.downloaded
                         }
+                        val categoryLabel = when (installed.category) {
+                            LyricFontCategory.SANS -> fpStrings.categorySans
+                            LyricFontCategory.SERIF -> fpStrings.categorySerif
+                            LyricFontCategory.MONO -> fpStrings.categoryMono
+                            LyricFontCategory.DISPLAY -> fpStrings.categoryDisplay
+                            LyricFontCategory.CUSTOM -> fpStrings.categoryCustom
+                        }
                         LyricFontPreviewCard(
                             title = installed.displayName,
-                            subtitle = installed.category.name.lowercase().replaceFirstChar { it.uppercase() },
+                            subtitle = categoryLabel,
                             badge = sourceBadge,
                             previewLine1 = cleanPreviewLine1,
                             previewLine2 = cleanPreviewLine2,
@@ -586,7 +593,7 @@ fun LyricFontPickerSheet(
                         }
                         LyricFontPreviewCard(
                             title = curated.familyName,
-                            subtitle = curated.styleHint,
+                            subtitle = fpStrings.styleHintFor(curated.id, curated.styleHint),
                             badge = if (isDownloading) fpStrings.downloading else null,
                             previewLine1 = cleanPreviewLine1,
                             previewLine2 = cleanPreviewLine2,

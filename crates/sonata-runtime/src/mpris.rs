@@ -224,29 +224,37 @@ mod linux_impl {
                 };
                 let local = tokio::task::LocalSet::new();
                 local.block_on(&rt, async move {
-                    let player = match Player::builder("sonata")
-                        .identity("Sonata")
-                        .desktop_entry(config.desktop_entry)
-                        .can_quit(true)
-                        .can_raise(config.can_raise)
-                        .can_control(true)
-                        .can_play(true)
-                        .can_pause(true)
-                        .can_go_next(false)
-                        .can_go_previous(false)
-                        .can_seek(true)
-                        .build()
-                        .await
-                    {
+                    let build_player = |bus_suffix: &str| {
+                        Player::builder(bus_suffix)
+                            .identity("Sonata")
+                            .desktop_entry(config.desktop_entry)
+                            .can_quit(true)
+                            .can_raise(config.can_raise)
+                            .can_control(true)
+                            .can_play(true)
+                            .can_pause(true)
+                            .can_go_next(false)
+                            .can_go_previous(false)
+                            .can_seek(true)
+                            .build()
+                    };
+                    let player = match build_player("sonata").await {
                         Ok(player) => player,
-                        Err(err) => {
-                            tracing::warn!(
-                                ?err,
-                                thread = config.thread_name,
-                                "MPRIS D-Bus unavailable; draining updates"
-                            );
-                            while rx.recv().await.is_some() {}
-                            return;
+                        Err(primary_err) => {
+                            let fallback_suffix = format!("sonata.instance{}", std::process::id());
+                            match build_player(&fallback_suffix).await {
+                                Ok(player) => player,
+                                Err(err) => {
+                                    tracing::warn!(
+                                        ?primary_err,
+                                        ?err,
+                                        thread = config.thread_name,
+                                        "MPRIS D-Bus unavailable; draining updates"
+                                    );
+                                    while rx.recv().await.is_some() {}
+                                    return;
+                                }
+                            }
                         }
                     };
 

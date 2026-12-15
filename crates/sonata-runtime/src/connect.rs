@@ -798,7 +798,7 @@ pub struct ConnectHandle {
     shared: Arc<ConnectServerState>,
     state_tx: watch::Sender<ConnectStateSnapshot>,
     local_addr: SocketAddr,
-    tasks: Mutex<Vec<JoinHandle<()>>>,
+    tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 impl ConnectHandle {
@@ -881,23 +881,34 @@ impl ConnectHandle {
             cmd_tx,
         });
 
-        let mut tasks = Vec::new();
+        let tasks = Arc::new(Mutex::new(Vec::new()));
 
         let accept_state = Arc::clone(&shared);
-        tasks.push(tokio::spawn(async move {
-            run_http_accept_loop(listener, accept_state).await;
-        }));
+        let accept_tasks = Arc::clone(&tasks);
+        let accept_handle = tokio::spawn(async move {
+            run_http_accept_loop(listener, accept_state, accept_tasks).await;
+        });
 
         let sweep_state = Arc::clone(&shared);
-        tasks.push(tokio::spawn(async move {
+        let sweep_handle = tokio::spawn(async move {
             run_pair_expiry_loop(sweep_state).await;
-        }));
+        });
 
-        if config.enable_udp_beacon {
+        let beacon_handle = if config.enable_udp_beacon {
             let beacon_state = Arc::clone(&shared);
-            tasks.push(tokio::spawn(async move {
+            Some(tokio::spawn(async move {
                 run_udp_beacon_loop(beacon_state).await;
-            }));
+            }))
+        } else {
+            None
+        };
+
+        if let Ok(mut guard) = tasks.lock() {
+            guard.push(accept_handle);
+            guard.push(sweep_handle);
+            if let Some(handle) = beacon_handle {
+                guard.push(handle);
+            }
         }
 
         tracing::info!(
@@ -913,7 +924,7 @@ impl ConnectHandle {
                 shared,
                 state_tx,
                 local_addr,
-                tasks: Mutex::new(tasks),
+                tasks,
             },
             cmd_rx,
         ))
@@ -1193,7 +1204,11 @@ async fn run_udp_beacon_loop(state: Arc<ConnectServerState>) {
     }
 }
 
-async fn run_http_accept_loop(listener: TcpListener, state: Arc<ConnectServerState>) {
+async fn run_http_accept_loop(
+    listener: TcpListener,
+    state: Arc<ConnectServerState>,
+    tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
+) {
     let connection_slots = Arc::new(Semaphore::new(MAX_CONCURRENT_HTTP_CONNECTIONS));
     loop {
         let Ok(permit) = Arc::clone(&connection_slots).acquire_owned().await else {
@@ -1213,7 +1228,7 @@ async fn run_http_accept_loop(listener: TcpListener, state: Arc<ConnectServerSta
             }
         };
         let conn_state = Arc::clone(&state);
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             let _permit = permit;
             if let Err(err) = handle_http_connection(stream, conn_state).await {
                 tracing::debug!(
@@ -1223,6 +1238,10 @@ async fn run_http_accept_loop(listener: TcpListener, state: Arc<ConnectServerSta
                 );
             }
         });
+        if let Ok(mut guard) = tasks.lock() {
+            guard.retain(|h| !h.is_finished());
+            guard.push(handle);
+        }
     }
 }
 

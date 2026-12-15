@@ -1109,9 +1109,10 @@ impl DiscordRpcHandle {
     pub async fn shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
         let handle = self.task.lock().await.take();
-        if let Some(join_handle) = handle {
-            if timeout(SHUTDOWN_TIMEOUT, join_handle).await.is_err() {
-                tracing::debug!("Discord RPC actor shutdown timed out");
+        if let Some(mut join_handle) = handle {
+            if timeout(SHUTDOWN_TIMEOUT, &mut join_handle).await.is_err() {
+                join_handle.abort();
+                tracing::debug!("Discord RPC actor shutdown timed out; aborted");
             }
         }
     }
@@ -1204,9 +1205,16 @@ async fn run_discord_actor<F>(
                 let _ = status_tx.send(DiscordRpcStatus::Disconnected);
                 next_retry = Some(Instant::now() + backoff);
                 backoff = (backoff * 2).min(MAX_RECONNECT_BACKOFF);
+            } else if *shutdown_rx.borrow() {
+                break;
             } else {
                 let _ = status_tx.send(DiscordRpcStatus::Connecting);
-                match IpcConnection::connect(&sockets, &desired_app_id).await {
+                let connect_res = tokio::select! {
+                    biased;
+                    _ = shutdown_rx.changed() => break,
+                    res = IpcConnection::connect(&sockets, &desired_app_id) => res,
+                };
+                match connect_res {
                     Ok(established) => {
                         tracing::info!(
                             socket = %established.socket_path.display(),

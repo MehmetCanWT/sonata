@@ -24,7 +24,7 @@ use sonata_core::auth::ExtractedCookies;
 use sonata_core::playlists::PERSONAL_PLAYLIST_ID_PREFIX;
 use sonata_core::providers::servers::parse_server_item_id;
 use sonata_core::providers::ytmusic::{ArtistPage, HomeShelf, MoodChip, YtMusicClient};
-use sonata_core::providers::Track;
+use sonata_core::providers::{ProviderSource, Track};
 use sonata_runtime::auth::extract_ytm_cookies_from_browser;
 use sonata_runtime::hyprland;
 use sonata_runtime::media;
@@ -60,7 +60,11 @@ fn extract_primary_artist_name(raw: &str) -> String {
 }
 
 pub(super) fn is_liked_songs_playlist_id(id: &str) -> bool {
-    matches!(id.trim().strip_prefix("VL").unwrap_or(id.trim()), "LM")
+    let trimmed = id.trim();
+    matches!(trimmed.strip_prefix("VL").unwrap_or(trimmed), "LM")
+        || trimmed == sonata_core::providers::TIDAL_LIKED_ID
+        || trimmed == sonata_core::providers::QOBUZ_LIKED_ID
+        || trimmed == sonata_core::providers::DEEZER_LIKED_ID
 }
 
 impl BackendEngine {
@@ -299,15 +303,357 @@ impl BackendEngine {
         });
     }
 
-    pub(super) fn refresh_account(&mut self) {
-        if !self.ytm.is_authenticated() {
-            if let Some(browser_id) = self.signed_in_browser.clone() {
-                self.start_sign_in(browser_id);
+    pub(super) fn clear_provider_catalog_state(&mut self) {
+        self.ytm_playlists.clear();
+        self.library_albums.clear();
+        self.library_artists.clear();
+        self.library_extras_loading = false;
+        self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
+
+        self.history_tracks.clear();
+        self.history_loading = false;
+        self.revisions.history = self.revisions.history.wrapping_add(1);
+
+        self.home_shelves.clear();
+        self.home_chips.clear();
+        self.active_home_chip = None;
+        self.home_error = None;
+        self.revisions.home = self.revisions.home.wrapping_add(1);
+
+        self.explore_shelves.clear();
+        self.mood_tiles.clear();
+        self.revisions.explore = self.revisions.explore.wrapping_add(1);
+
+        self.radio_shelves.clear();
+        self.revisions.radio = self.revisions.radio.wrapping_add(1);
+
+        self.clear_all_track_likes();
+    }
+
+    pub(super) async fn set_active_provider(
+        &mut self,
+        provider: sonata_core::providers::CatalogProvider,
+    ) {
+        match self
+            .catalog
+            .set_active_provider(provider, self.ytm_profile.clone())
+            .await
+        {
+            Ok(state) => {
+                let next_profile = state
+                    .accounts
+                    .iter()
+                    .find(|a| a.provider == provider && a.signed_in)
+                    .and_then(|a| a.profile.clone());
+                self.provider_state = state;
+                self.user_profile = next_profile;
+                self.user_avatar_path = None;
+                self.revisions.auth = self.revisions.auth.wrapping_add(1);
+                self.clear_provider_catalog_state();
+                self.status_line = format!("Active catalog: {}", provider.display_name());
+                self.refresh_account();
             }
+            Err(err) => {
+                self.status_line = format!("Could not switch provider: {err}");
+            }
+        }
+    }
+
+    pub(super) async fn sign_out_provider(
+        &mut self,
+        provider: sonata_core::providers::CatalogProvider,
+    ) {
+        if provider == sonata_core::providers::CatalogProvider::YouTubeMusic {
+            self.sign_out().await;
             return;
         }
+        let state = self
+            .catalog
+            .sign_out_provider(provider, self.ytm_profile.clone())
+            .await;
+        let active = state.active_provider;
+        let next_profile = state
+            .accounts
+            .iter()
+            .find(|a| a.provider == active && a.signed_in)
+            .and_then(|a| a.profile.clone());
+        self.provider_state = state;
+        self.user_profile = next_profile;
+        self.user_avatar_path = None;
+        self.tidal_device_auth = None;
+        self.revisions.auth = self.revisions.auth.wrapping_add(1);
+        self.clear_provider_catalog_state();
+        self.status_line = format!("Signed out of {}", provider.display_name());
+        self.refresh_account();
+    }
+
+    pub(super) fn sign_in_deezer_arl(&mut self, raw_arl: String) {
+        self.auth_req_id = self.auth_req_id.wrapping_add(1);
         let req_id = self.auth_req_id;
-        let ytm = self.ytm.clone();
+        self.signing_in = true;
+        self.sign_in_error = None;
+        self.revisions.auth = self.revisions.auth.wrapping_add(1);
+        self.status_line = "Signing in to Deezer...".to_string();
+        let catalog = std::sync::Arc::clone(&self.catalog);
+        let http = self.http.clone();
+        let paths = self.paths.clone();
+        let cache_limit = self.config.cache_limit_bytes();
+        let int_tx = self.int_tx.clone();
+        tokio::spawn(async move {
+            match catalog.sign_in_deezer_arl(&raw_arl).await {
+                Ok(profile) => {
+                    let mut avatar_path = None;
+                    if let Some(url) = profile.avatar_url.as_ref() {
+                        let _ = media::fetch_and_decode_art(&http, url, &paths, cache_limit).await;
+                        let path = media::art_cache_path_in(&paths, url);
+                        if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+                            avatar_path = Some(path);
+                        }
+                    }
+                    let playlists = catalog.fetch_library_playlists().await.unwrap_or_default();
+                    let _ = int_tx.send(InternalEvent::ProviderAuthFinished {
+                        req_id,
+                        provider: sonata_core::providers::CatalogProvider::Deezer,
+                        profile: Some(profile),
+                        avatar_path,
+                        playlists,
+                        error: None,
+                    });
+                }
+                Err(err) => {
+                    let _ = int_tx.send(InternalEvent::ProviderAuthFinished {
+                        req_id,
+                        provider: sonata_core::providers::CatalogProvider::Deezer,
+                        profile: None,
+                        avatar_path: None,
+                        playlists: Vec::new(),
+                        error: Some(err.to_string()),
+                    });
+                }
+            }
+        });
+    }
+
+    pub(super) fn sign_in_qobuz_credentials(
+        &mut self,
+        email_or_username: String,
+        password: String,
+    ) {
+        self.auth_req_id = self.auth_req_id.wrapping_add(1);
+        let req_id = self.auth_req_id;
+        self.signing_in = true;
+        self.sign_in_error = None;
+        self.revisions.auth = self.revisions.auth.wrapping_add(1);
+        self.status_line = "Signing in to Qobuz...".to_string();
+        let catalog = std::sync::Arc::clone(&self.catalog);
+        let http = self.http.clone();
+        let paths = self.paths.clone();
+        let cache_limit = self.config.cache_limit_bytes();
+        let int_tx = self.int_tx.clone();
+        tokio::spawn(async move {
+            match catalog
+                .sign_in_qobuz_credentials(&email_or_username, &password)
+                .await
+            {
+                Ok(profile) => {
+                    let mut avatar_path = None;
+                    if let Some(url) = profile.avatar_url.as_ref() {
+                        let _ = media::fetch_and_decode_art(&http, url, &paths, cache_limit).await;
+                        let path = media::art_cache_path_in(&paths, url);
+                        if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+                            avatar_path = Some(path);
+                        }
+                    }
+                    let playlists = catalog.fetch_library_playlists().await.unwrap_or_default();
+                    let _ = int_tx.send(InternalEvent::ProviderAuthFinished {
+                        req_id,
+                        provider: sonata_core::providers::CatalogProvider::Qobuz,
+                        profile: Some(profile),
+                        avatar_path,
+                        playlists,
+                        error: None,
+                    });
+                }
+                Err(err) => {
+                    let _ = int_tx.send(InternalEvent::ProviderAuthFinished {
+                        req_id,
+                        provider: sonata_core::providers::CatalogProvider::Qobuz,
+                        profile: None,
+                        avatar_path: None,
+                        playlists: Vec::new(),
+                        error: Some(err.to_string()),
+                    });
+                }
+            }
+        });
+    }
+
+    pub(super) fn sign_in_qobuz_token(&mut self, token: String) {
+        self.auth_req_id = self.auth_req_id.wrapping_add(1);
+        let req_id = self.auth_req_id;
+        self.signing_in = true;
+        self.sign_in_error = None;
+        self.revisions.auth = self.revisions.auth.wrapping_add(1);
+        self.status_line = "Signing in to Qobuz...".to_string();
+        let catalog = std::sync::Arc::clone(&self.catalog);
+        let http = self.http.clone();
+        let paths = self.paths.clone();
+        let cache_limit = self.config.cache_limit_bytes();
+        let int_tx = self.int_tx.clone();
+        tokio::spawn(async move {
+            match catalog.sign_in_qobuz_token(&token).await {
+                Ok(profile) => {
+                    let mut avatar_path = None;
+                    if let Some(url) = profile.avatar_url.as_ref() {
+                        let _ = media::fetch_and_decode_art(&http, url, &paths, cache_limit).await;
+                        let path = media::art_cache_path_in(&paths, url);
+                        if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+                            avatar_path = Some(path);
+                        }
+                    }
+                    let playlists = catalog.fetch_library_playlists().await.unwrap_or_default();
+                    let _ = int_tx.send(InternalEvent::ProviderAuthFinished {
+                        req_id,
+                        provider: sonata_core::providers::CatalogProvider::Qobuz,
+                        profile: Some(profile),
+                        avatar_path,
+                        playlists,
+                        error: None,
+                    });
+                }
+                Err(err) => {
+                    let _ = int_tx.send(InternalEvent::ProviderAuthFinished {
+                        req_id,
+                        provider: sonata_core::providers::CatalogProvider::Qobuz,
+                        profile: None,
+                        avatar_path: None,
+                        playlists: Vec::new(),
+                        error: Some(err.to_string()),
+                    });
+                }
+            }
+        });
+    }
+
+    pub(super) fn start_tidal_device_auth(&mut self) {
+        self.signing_in = true;
+        self.sign_in_error = None;
+        self.revisions.auth = self.revisions.auth.wrapping_add(1);
+        self.status_line = "Requesting Tidal login code...".to_string();
+        let catalog = std::sync::Arc::clone(&self.catalog);
+        let int_tx = self.int_tx.clone();
+        tokio::spawn(async move {
+            let res = catalog
+                .start_tidal_device_auth()
+                .await
+                .map_err(|err| err.to_string());
+            let _ = int_tx.send(InternalEvent::TidalDeviceAuthStarted(res));
+        });
+    }
+
+    pub(super) fn poll_tidal_device_auth(&mut self, device_code: String) {
+        let catalog = std::sync::Arc::clone(&self.catalog);
+        let int_tx = self.int_tx.clone();
+        tokio::spawn(async move {
+            let result = catalog
+                .poll_tidal_device_auth(&device_code)
+                .await
+                .map_err(|err| err.to_string());
+            let _ = int_tx.send(InternalEvent::TidalDeviceAuthPolled {
+                device_code,
+                result,
+            });
+        });
+    }
+
+    pub(super) fn select_lyrics_provider(&mut self, provider_id: &str) {
+        let Some(found) = self
+            .lyrics_providers
+            .iter()
+            .find(|p| p.provider_id.eq_ignore_ascii_case(provider_id))
+            .cloned()
+        else {
+            return;
+        };
+        self.active_lyrics_provider_id = Some(found.provider_id.clone());
+        self.lyrics = sonata_runtime::player::lyrics_provider_result_to_state(&found);
+        self.translated_lyrics = None;
+        self.romanized_lyrics = None;
+        self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
+        self.refresh_lyrics_transforms();
+    }
+
+    pub(super) fn set_lyrics_provider_order(&mut self, order: Vec<String>) {
+        self.config.lyrics_provider_order =
+            sonata_runtime::config::sanitize_lyrics_provider_order(order);
+        self.revisions.config = self.revisions.config.wrapping_add(1);
+        self.save_config_async();
+        if !self.lyrics_providers.is_empty() {
+            let reordered = sonata_runtime::player::order_lyrics_provider_results(
+                std::mem::take(&mut self.lyrics_providers),
+                &self.config.lyrics_provider_order,
+            );
+            if let Some(top) = reordered.first() {
+                self.active_lyrics_provider_id = Some(top.provider_id.clone());
+                self.lyrics = sonata_runtime::player::lyrics_provider_result_to_state(top);
+                self.translated_lyrics = None;
+                self.romanized_lyrics = None;
+            }
+            self.lyrics_providers = reordered;
+            self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
+            self.refresh_lyrics_transforms();
+        }
+    }
+
+    pub(super) fn toggle_follow_artist(&mut self, channel_id: String, subscribe: bool) {
+        let lang = self.config.language;
+        let s = sonata_runtime::i18n::strings(lang);
+        if self.config.personal_only_mode {
+            self.status_line = s.personal_only_short.to_string();
+            return;
+        }
+        if !self.catalog.is_active_signed_in() {
+            self.status_line = format!(
+                "Sign in to {} first",
+                self.catalog.active_provider().display_name()
+            );
+            return;
+        }
+        if let Some(artist) = self.artist_page.as_mut() {
+            if artist.channel_id.as_deref() == Some(channel_id.as_str()) || artist.id == channel_id
+            {
+                artist.is_subscribed = subscribe;
+                self.revisions.detail = self.revisions.detail.wrapping_add(1);
+            }
+        }
+        let catalog = std::sync::Arc::clone(&self.catalog);
+        let int_tx = self.int_tx.clone();
+        tokio::spawn(async move {
+            let error = catalog
+                .set_artist_subscription(&channel_id, subscribe)
+                .await
+                .err()
+                .map(|err| err.to_string());
+            let _ = int_tx.send(InternalEvent::ArtistFollowUpdated {
+                channel_id,
+                subscribed: subscribe,
+                error,
+            });
+        });
+    }
+
+    pub(super) fn refresh_account(&mut self) {
+        let active = self.catalog.active_provider();
+        if active == sonata_core::providers::CatalogProvider::YouTubeMusic
+            && !self.ytm.is_authenticated()
+        {
+            if let Some(browser_id) = self.signed_in_browser.clone() {
+                self.start_sign_in(browser_id);
+                return;
+            }
+        }
+        let req_id = self.auth_req_id;
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let http = self.http.clone();
         let paths = self.paths.clone();
         let cache_limit = self.config.cache_limit_bytes();
@@ -317,14 +663,17 @@ impl BackendEngine {
                 db.invalidate_playlist(None);
             });
         }
-        let s = sonata_runtime::i18n::strings(self.config.language);
-        self.status_line = s.refreshing_ytm_library.to_string();
+        self.status_line = format!("Refreshing {} library...", active.display_name());
 
         tokio::spawn(async move {
-            ytm.invalidate_cache(None).await;
-            let (profile_res, playlists_res) =
-                tokio::join!(ytm.fetch_account_profile(), ytm.fetch_library_playlists());
-            let profile = profile_res.ok();
+            if active == sonata_core::providers::CatalogProvider::YouTubeMusic {
+                catalog.ytm().invalidate_cache(None).await;
+            }
+            let (profile_res, playlists_res) = tokio::join!(
+                catalog.fetch_account_profile(),
+                catalog.fetch_library_playlists()
+            );
+            let profile = profile_res.ok().flatten();
             let mut avatar_path = None;
             if let Some(url) = profile.as_ref().and_then(|p| p.avatar_url.as_ref()) {
                 let _ = media::fetch_and_decode_art(&http, url, &paths, cache_limit).await;
@@ -356,6 +705,7 @@ impl BackendEngine {
         self.cookies = ExtractedCookies::default();
         self.ytm = YtMusicClient::new(self.http.clone(), self.cookies.clone())
             .with_language(self.config.language.code());
+        self.catalog.set_ytm(self.ytm.clone());
         let prev_ext = self.resolver.extension_manager();
         self.resolver = LinuxStreamResolver::with_profile(
             self.http.clone(),
@@ -364,7 +714,11 @@ impl BackendEngine {
             self.cache_db.clone(),
             super::linux_core_paths(),
             super::linux_resolver_profile(&self.config),
-        );
+        )
+        .with_catalog_session(std::sync::Arc::clone(&self.catalog));
+        self.resolver
+            .set_quality_tier(self.config.audio_quality)
+            .await;
         if let Some(ext) = prev_ext {
             self.resolver.set_extension_manager(ext);
         }
@@ -378,9 +732,20 @@ impl BackendEngine {
             ))
             .await;
         self.signed_in_browser = None;
-        self.user_profile = None;
-        self.user_avatar_path = None;
+        self.ytm_profile = None;
         self.sign_in_error = None;
+        self.provider_state = self
+            .catalog
+            .sign_out_provider(sonata_core::providers::CatalogProvider::YouTubeMusic, None)
+            .await;
+        let fallback_active = self.provider_state.active_provider;
+        self.user_profile = self
+            .provider_state
+            .accounts
+            .iter()
+            .find(|a| a.provider == fallback_active && a.signed_in)
+            .and_then(|a| a.profile.clone());
+        self.user_avatar_path = None;
         self.revisions.auth = self.revisions.auth.wrapping_add(1);
 
         self.ytm_playlists.clear();
@@ -437,8 +802,10 @@ impl BackendEngine {
             self.playlist_loading = false;
             self.revisions.detail = self.revisions.detail.wrapping_add(1);
         }
-        let s = sonata_runtime::i18n::strings(self.config.language);
-        self.status_line = s.signed_out_ytm.to_string();
+        self.status_line = sonata_runtime::i18n::fmt_signed_out_provider(
+            self.config.language,
+            self.catalog.active_provider().display_name(),
+        );
         self.load_home_feed();
         self.load_explore();
         self.load_radio_mixes();
@@ -454,16 +821,16 @@ impl BackendEngine {
         let req_id = self.radio_req_id;
         self.radio_loading = true;
         self.revisions.radio = self.revisions.radio.wrapping_add(1);
-        let ytm = self.ytm.clone();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
-            let shelves = ytm.fetch_radio_mixes().await.unwrap_or_default();
+            let shelves = catalog.fetch_radio_mixes().await.unwrap_or_default();
             let _ = int_tx.send(InternalEvent::RadioLoaded { req_id, shelves });
         });
     }
 
     pub(super) fn load_listening_history(&mut self) {
-        if self.config.personal_only_mode || !self.ytm.is_authenticated() {
+        if self.config.personal_only_mode || !self.catalog.is_active_signed_in() {
             self.history_loading = false;
             self.revisions.history = self.revisions.history.wrapping_add(1);
             return;
@@ -471,10 +838,10 @@ impl BackendEngine {
         let req_id = self.auth_req_id;
         self.history_loading = true;
         self.revisions.history = self.revisions.history.wrapping_add(1);
-        let ytm = self.ytm.clone();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
-            let tracks = ytm.fetch_listening_history().await.unwrap_or_default();
+            let tracks = catalog.fetch_listening_history().await.unwrap_or_default();
             let _ = int_tx.send(InternalEvent::HistoryLoaded { req_id, tracks });
         });
     }
@@ -489,14 +856,14 @@ impl BackendEngine {
         let req_id = self.explore_req_id;
         self.explore_loading = true;
         self.revisions.explore = self.revisions.explore.wrapping_add(1);
-        let ytm = self.ytm.clone();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
-            if let Ok((shelves, mood_tiles)) = ytm.fetch_explore().await {
+            if let Ok(feed) = catalog.fetch_explore_feed().await {
                 let _ = int_tx.send(InternalEvent::ExploreLoaded {
                     req_id,
-                    shelves,
-                    mood_tiles,
+                    shelves: feed.shelves,
+                    mood_tiles: feed.moods,
                 });
             } else {
                 let _ = int_tx.send(InternalEvent::ExploreLoaded {
@@ -527,23 +894,27 @@ impl BackendEngine {
         self.mood_page_loading = true;
         self.revisions.explore = self.revisions.explore.wrapping_add(1);
         self.status_line = sonata_runtime::i18n::fmt_loading_item(lang, &title);
-        let ytm = self.ytm.clone();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
             let mut shelves = if browse_id.is_empty() {
                 Vec::new()
             } else {
-                ytm.fetch_mood_category(&browse_id, &params)
+                catalog
+                    .fetch_mood_category(&browse_id, &params)
                     .await
                     .unwrap_or_default()
             };
             if shelves.is_empty() && !params.is_empty() {
-                if let Ok((_, chip_shelves)) = ytm.fetch_home_with_chips(Some(&params)).await {
+                if let Ok((_, chip_shelves)) = catalog.fetch_home_with_chips(Some(&params)).await {
                     shelves = chip_shelves;
                 }
             }
-            if shelves.is_empty() && !title.trim().is_empty() {
-                if let Ok(rich) = ytm.search_rich(&title).await {
+            if shelves.is_empty()
+                && !title.trim().is_empty()
+                && catalog.is_provider_active(sonata_core::providers::CatalogProvider::YouTubeMusic)
+            {
+                if let Ok(rich) = catalog.ytm().search_rich(&title).await {
                     let s = sonata_runtime::i18n::strings(lang);
                     if !rich.playlists.is_empty() {
                         shelves.push(HomeShelf {
@@ -609,7 +980,7 @@ impl BackendEngine {
     }
 
     pub(super) fn load_library_extras(&mut self) {
-        if self.config.personal_only_mode || !self.ytm.is_authenticated() {
+        if self.config.personal_only_mode || !self.catalog.is_active_signed_in() {
             self.library_extras_loading = false;
             self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
             return;
@@ -617,14 +988,17 @@ impl BackendEngine {
         let req_id = self.auth_req_id;
         self.library_extras_loading = true;
         self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
-        let ytm = self.ytm.clone();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
-            let (albums, artists) = ytm.fetch_library_albums_and_artists().await;
+            let (albums_res, artists_res) = tokio::join!(
+                catalog.fetch_saved_albums(),
+                catalog.fetch_followed_artists()
+            );
             let _ = int_tx.send(InternalEvent::LibraryExtrasLoaded {
                 req_id,
-                albums,
-                artists,
+                albums: albums_res.unwrap_or_default(),
+                artists: artists_res.unwrap_or_default(),
             });
         });
     }
@@ -654,53 +1028,28 @@ impl BackendEngine {
         self.active_home_chip = chip.clone();
         self.revisions.home = self.revisions.home.wrapping_add(1);
 
-        let ytm = self.ytm.clone();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
-            if let Some(ref c) = chip {
-                match ytm.fetch_home_with_chips(Some(&c.params)).await {
-                    Ok((chips, shelves)) => {
-                        let _ = int_tx.send(InternalEvent::HomeLoaded {
-                            req_id,
-                            chips,
-                            chip_selected: chip,
-                            shelves,
-                            error: None,
-                        });
-                    }
-                    Err(e) => {
-                        let _ = int_tx.send(InternalEvent::HomeLoaded {
-                            req_id,
-                            chips: Vec::new(),
-                            chip_selected: chip,
-                            shelves: Vec::new(),
-                            error: Some(e.to_string()),
-                        });
-                    }
+            let params_opt = chip.as_ref().map(|c| c.params.as_str());
+            match catalog.fetch_home_with_chips(params_opt).await {
+                Ok((chips, shelves)) => {
+                    let _ = int_tx.send(InternalEvent::HomeLoaded {
+                        req_id,
+                        chips,
+                        chip_selected: chip,
+                        shelves,
+                        error: None,
+                    });
                 }
-            } else {
-                let (chips_res, feed_res) =
-                    tokio::join!(ytm.fetch_home_with_chips(None), ytm.fetch_home_feed());
-                let chips = chips_res.map(|(c, _)| c).unwrap_or_default();
-                match feed_res {
-                    Ok(shelves) => {
-                        let _ = int_tx.send(InternalEvent::HomeLoaded {
-                            req_id,
-                            chips,
-                            chip_selected: None,
-                            shelves,
-                            error: None,
-                        });
-                    }
-                    Err(e) => {
-                        let _ = int_tx.send(InternalEvent::HomeLoaded {
-                            req_id,
-                            chips,
-                            chip_selected: None,
-                            shelves: Vec::new(),
-                            error: Some(e.to_string()),
-                        });
-                    }
+                Err(e) => {
+                    let _ = int_tx.send(InternalEvent::HomeLoaded {
+                        req_id,
+                        chips: Vec::new(),
+                        chip_selected: chip,
+                        shelves: Vec::new(),
+                        error: Some(e.to_string()),
+                    });
                 }
             }
         });
@@ -806,21 +1155,29 @@ impl BackendEngine {
             .and_then(|a| a.thumbnail_url.clone())
             .map(|u| media::upscale_artwork_url(&u));
 
-        let ytm = self.ytm.clone();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
-            let (artist_res, mut banner_url) = tokio::join!(
-                ytm.fetch_artist_page(&browse_id),
-                ytm.fetch_artist_banner(&browse_id),
-            );
+            let is_native_non_ytm = sonata_core::providers::is_tidal_id(&browse_id)
+                || sonata_core::providers::is_qobuz_id(&browse_id)
+                || sonata_core::providers::is_deezer_id(&browse_id);
+            let artist_res = catalog.fetch_artist_page(&browse_id).await;
+            let mut banner_url = if is_native_non_ytm {
+                None
+            } else {
+                catalog.ytm().fetch_artist_banner(&browse_id).await
+            };
             match artist_res {
                 Ok(mut artist) => {
                     if artist.thumbnail_url.is_none() {
                         artist.thumbnail_url = fallback_thumb.clone();
                     }
-                    if banner_url.is_none() && !artist.name.trim().is_empty() {
-                        if let Ok(Some(uc_id)) = ytm.resolve_artist_browse_id(&artist.name).await {
-                            banner_url = ytm.fetch_artist_banner(&uc_id).await;
+                    if !is_native_non_ytm && banner_url.is_none() && !artist.name.trim().is_empty()
+                    {
+                        if let Ok(Some(uc_id)) =
+                            catalog.ytm().resolve_artist_browse_id(&artist.name).await
+                        {
+                            banner_url = catalog.ytm().fetch_artist_banner(&uc_id).await;
                         }
                     }
                     if artist.thumbnail_url.is_none() {
@@ -871,23 +1228,30 @@ impl BackendEngine {
         self.artist_banner_url = None;
         self.revisions.detail = self.revisions.detail.wrapping_add(1);
         self.status_line = sonata_runtime::i18n::fmt_loading_artist(lang, &clean);
-        let ytm = self.ytm.clone();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
-            let mut resolved = ytm.fetch_artist_by_name(&clean).await.ok();
-            // Secondary lookup via categorized artist search so we open the Artist page directly instead of Search.
-            if resolved.is_none() {
-                if let Ok(cat) = ytm.search_rich(&clean).await {
+            let mut resolved = catalog.fetch_artist_by_name(&clean).await.ok();
+            if resolved.is_none()
+                && catalog.is_provider_active(sonata_core::providers::CatalogProvider::YouTubeMusic)
+            {
+                if let Ok(cat) = catalog.ytm().search_rich(&clean).await {
                     if let Some(first_artist) =
                         cat.artists.into_iter().find(|a| a.id.starts_with("UC"))
                     {
-                        resolved = ytm.fetch_artist_page(&first_artist.id).await.ok();
+                        resolved = catalog.ytm().fetch_artist_page(&first_artist.id).await.ok();
                     }
                 }
             }
             match resolved {
                 Some(artist) => {
-                    let banner_url = ytm.fetch_artist_banner(&artist.id).await;
+                    let banner_url = if catalog
+                        .is_provider_active(sonata_core::providers::CatalogProvider::YouTubeMusic)
+                    {
+                        catalog.ytm().fetch_artist_banner(&artist.id).await
+                    } else {
+                        artist.thumbnail_url.clone()
+                    };
                     let _ = int_tx.send(InternalEvent::ArtistLoaded {
                         req_id,
                         artist: Some(artist),
@@ -1011,7 +1375,12 @@ impl BackendEngine {
         if let Some(id) = album_id
             .as_deref()
             .map(str::trim)
-            .filter(|id| id.starts_with("MPRE"))
+            .filter(|id| {
+                id.starts_with("MPRE")
+                    || id.starts_with(sonata_core::providers::TIDAL_ALBUM_PREFIX)
+                    || id.starts_with(sonata_core::providers::QOBUZ_ALBUM_PREFIX)
+                    || id.starts_with(sonata_core::providers::DEEZER_ALBUM_PREFIX)
+            })
             .map(str::to_string)
         {
             if self.config.personal_only_mode {
@@ -1031,10 +1400,21 @@ impl BackendEngine {
                 title.trim()
             };
             self.status_line = sonata_runtime::i18n::fmt_loading_item(lang, label);
-            let ytm = self.ytm.clone();
+            let catalog = std::sync::Arc::clone(&self.catalog);
             let int_tx = self.int_tx.clone();
+            let fb_title = (!title.trim().is_empty()).then_some(title);
+            let fb_artist = (!artist.trim().is_empty()).then_some(artist);
+            let fb_cover = thumbnail_url;
             tokio::spawn(async move {
-                match ytm.fetch_album_detail(&id).await {
+                match catalog
+                    .fetch_album_detail(
+                        &id,
+                        fb_title.as_deref(),
+                        fb_artist.as_deref(),
+                        fb_cover.as_deref(),
+                    )
+                    .await
+                {
                     Ok(album) => {
                         let _ = int_tx.send(InternalEvent::AlbumDetailLoaded {
                             req_id,
@@ -1097,12 +1477,15 @@ impl BackendEngine {
         self.album_req_id = self.album_req_id.wrapping_add(1);
         let req_id = self.album_req_id;
         self.status_line = sonata_runtime::i18n::fmt_opening_album(lang, &clean_title);
-        let ytm = self.ytm.clone();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
-            match ytm.resolve_album_browse_id(&clean_title, &artist).await {
-                Ok(Some(resolved_id)) if resolved_id.starts_with("MPRE") => {
-                    match ytm.fetch_album_detail(&resolved_id).await {
+            match catalog.resolve_album_browse_id(&clean_title, &artist).await {
+                Ok(Some(resolved_id)) => {
+                    match catalog
+                        .fetch_album_detail(&resolved_id, Some(&clean_title), Some(&artist), None)
+                        .await
+                    {
                         Ok(album) => {
                             let _ = int_tx.send(InternalEvent::AlbumDetailLoaded {
                                 req_id,
@@ -1140,7 +1523,7 @@ impl BackendEngine {
         }
         self.status_line = sonata_runtime::i18n::fmt_starting_artist_radio(lang, &seed.artist);
         self.active_queue_playlist_id = None;
-        let ytm = self.ytm.clone();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         let label = sonata_runtime::i18n::fmt_artist_radio_label(lang, &seed.artist);
         let excludes: Vec<String> = self
@@ -1159,7 +1542,7 @@ impl BackendEngine {
             }
         }
         tokio::spawn(async move {
-            let mut radio = ytm
+            let mut radio = catalog
                 .fetch_endless_radio_queue(
                     std::slice::from_ref(&seed.id),
                     None,
@@ -1169,11 +1552,14 @@ impl BackendEngine {
                 .await
                 .unwrap_or_default();
             if radio.is_empty() {
-                radio = ytm.fetch_radio_queue(&seed.id).await.unwrap_or_default();
+                radio = catalog
+                    .fetch_radio_queue(&seed.id)
+                    .await
+                    .unwrap_or_default();
             }
             if radio.is_empty() {
                 let query = format!("{} {} mix", seed.artist, seed.title);
-                radio = ytm.search_songs(&query).await.unwrap_or_default();
+                radio = catalog.search_songs(&query).await.unwrap_or_default();
             }
             let mut combined = Vec::with_capacity(radio.len() + 1);
             let mut seen = std::collections::HashSet::new();
@@ -1215,12 +1601,12 @@ impl BackendEngine {
             self.start_track_radio(first_track);
             return;
         }
-        let ytm = self.ytm.clone();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         let label = s.quick_radio.to_string();
         self.status_line = s.starting_quick_radio.to_string();
         tokio::spawn(async move {
-            let tracks = ytm
+            let tracks = catalog
                 .search_songs("top hits radio mix")
                 .await
                 .unwrap_or_default();
@@ -1249,10 +1635,19 @@ impl BackendEngine {
         };
         let subtitle = if subtitle.trim().is_empty() && matched_ytm.is_some() {
             let s = sonata_runtime::i18n::strings(self.config.language);
-            if is_liked_songs_playlist_id(&id) {
-                s.ytm_liked_subtitle.to_string()
-            } else {
-                s.ytm_playlist_subtitle.to_string()
+            let matched_source = matched_ytm.map(|p| p.source);
+            match matched_source {
+                Some(ProviderSource::Deezer) => "Deezer".to_string(),
+                Some(ProviderSource::Tidal) => "Tidal".to_string(),
+                Some(ProviderSource::Qobuz) => "Qobuz".to_string(),
+                Some(ProviderSource::Spotify) => "Spotify".to_string(),
+                _ => {
+                    if is_liked_songs_playlist_id(&id) {
+                        s.ytm_liked_subtitle.to_string()
+                    } else {
+                        s.ytm_playlist_subtitle.to_string()
+                    }
+                }
             }
         } else {
             subtitle
@@ -1363,7 +1758,14 @@ impl BackendEngine {
             return;
         }
 
-        let cache_key = format!("YTM:{id}");
+        let is_non_ytm_provider = sonata_core::providers::is_tidal_id(&id)
+            || sonata_core::providers::is_qobuz_id(&id)
+            || sonata_core::providers::is_deezer_id(&id);
+        let cache_key = if is_non_ytm_provider {
+            id.clone()
+        } else {
+            format!("YTM:{id}")
+        };
         let mut had_cached = false;
         if !force_refresh {
             if let Some(db) = self.cache_db.clone() {
@@ -1389,7 +1791,7 @@ impl BackendEngine {
             self.playlist_loading = true;
         }
 
-        let ytm = self.ytm.clone();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let cache_db = self.cache_db.clone();
         let int_tx = self.int_tx.clone();
         let lang = self.config.language;
@@ -1405,12 +1807,19 @@ impl BackendEngine {
                     .await;
                 }
             }
-            // Always bypass the 5-minute in-memory playlist cache so creator edits appear live.
-            ytm.invalidate_cache(Some(&id)).await;
-
             let mut all_tracks: Vec<Track> = Vec::new();
-            let res = ytm
-                .fetch_playlist_tracks_progressive(&id, |batch, is_first| {
+            let res = if is_non_ytm_provider {
+                match catalog.fetch_collection_tracks(&id).await {
+                    Ok(tracks) => {
+                        all_tracks = tracks;
+                        Ok(())
+                    }
+                    Err(err) => Err(err),
+                }
+            } else {
+                let ytm = catalog.ytm();
+                ytm.invalidate_cache(Some(&id)).await;
+                ytm.fetch_playlist_tracks_progressive(&id, |batch, is_first| {
                     if batch.is_empty() {
                         return;
                     }
@@ -1432,7 +1841,8 @@ impl BackendEngine {
                         }
                     }
                 })
-                .await;
+                .await
+            };
 
             match res {
                 Ok(()) => {
@@ -1486,6 +1896,16 @@ impl BackendEngine {
             }
             return;
         }
+        if !self
+            .catalog
+            .is_provider_active(sonata_core::providers::CatalogProvider::YouTubeMusic)
+        {
+            if !self.search_suggestions.is_empty() {
+                self.search_suggestions.clear();
+                self.revisions.search = self.revisions.search.wrapping_add(1);
+            }
+            return;
+        }
         self.suggest_req_id = self.suggest_req_id.wrapping_add(1);
         let req_id = self.suggest_req_id;
         let ytm = self.ytm.clone();
@@ -1519,15 +1939,20 @@ impl BackendEngine {
         let req_id = self.search_req_id;
         let personal_only = self.config.personal_only_mode;
         let jiosaavn_enabled = self.config.effective_jiosaavn_enabled();
+        let provider_name = self.catalog.active_provider().display_name();
         self.status_line = if personal_only {
             sonata_runtime::i18n::fmt_searching_personal(self.config.language, &q)
         } else if jiosaavn_enabled {
-            sonata_runtime::i18n::fmt_searching_ytm_jiosaavn(self.config.language, &q)
+            sonata_runtime::i18n::fmt_searching_provider_jiosaavn(
+                self.config.language,
+                provider_name,
+                &q,
+            )
         } else {
-            sonata_runtime::i18n::fmt_searching_ytm(self.config.language, &q)
+            sonata_runtime::i18n::fmt_searching_provider(self.config.language, provider_name, &q)
         };
 
-        let ytm = self.ytm.clone();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let http = self.http.clone();
         let server_client = self.server_client.clone();
         let needle = q.to_ascii_lowercase();
@@ -1622,12 +2047,17 @@ impl BackendEngine {
                     Vec::new()
                 }
             };
-            let (ytm_res, rich_res, jio_tracks, server_results) = tokio::join!(
-                ytm.search_songs(&q),
-                ytm.search_rich(&q),
-                jio_fut,
-                servers_fut
-            );
+            let is_ytm =
+                catalog.is_provider_active(sonata_core::providers::CatalogProvider::YouTubeMusic);
+            let rich_fut = async {
+                if is_ytm {
+                    catalog.ytm().search_rich(&q).await
+                } else {
+                    Ok(crate::backend::RichSearchResult::default())
+                }
+            };
+            let (ytm_res, rich_res, jio_tracks, server_results) =
+                tokio::join!(catalog.search_songs(&q), rich_fut, jio_fut, servers_fut);
             let mut rich = rich_res.unwrap_or_default();
             let mut server_tracks = local_matches;
             for sr in server_results.into_iter().flatten() {
@@ -1680,39 +2110,6 @@ impl BackendEngine {
         });
     }
 
-    pub(super) fn dislike_track(&mut self, track: Track) {
-        let lang = self.config.language;
-        let s = sonata_runtime::i18n::strings(lang);
-        if self.config.personal_only_mode {
-            self.status_line = s.personal_only_short.to_string();
-            return;
-        }
-        if !self.ytm.is_authenticated() {
-            self.status_line = s.sign_in_ytm_rate_songs.to_string();
-            return;
-        }
-        let ytm = self.ytm.clone();
-        let int_tx = self.int_tx.clone();
-        let id = track.id.clone();
-        let title = track.title.clone();
-        tokio::spawn(async move {
-            match ytm.set_dislike_status(&id).await {
-                Ok(()) => {
-                    let _ = int_tx.send(InternalEvent::StatusMessage(
-                        sonata_runtime::i18n::fmt_disliked_track(lang, &title),
-                    ));
-                }
-                Err(e) => {
-                    let s = sonata_runtime::i18n::strings(lang);
-                    let _ = int_tx.send(InternalEvent::StatusMessage(format!(
-                        "{}: {e}",
-                        s.dislike_failed
-                    )));
-                }
-            }
-        });
-    }
-
     pub(super) fn toggle_save_album(&mut self) {
         let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
@@ -1720,26 +2117,30 @@ impl BackendEngine {
             self.status_line = s.personal_only_short.to_string();
             return;
         }
-        if !self.ytm.is_authenticated() {
-            self.status_line = s.sign_in_ytm_save_albums.to_string();
+        if !self.catalog.is_active_signed_in() {
+            self.status_line = format!(
+                "Sign in to {} first",
+                self.catalog.active_provider().display_name()
+            );
             return;
         }
         let Some(ref mut album) = self.album_detail else {
             return;
         };
-        let Some(pl_id) = album.playlist_id.clone() else {
-            self.status_line = s.release_cannot_be_saved.to_string();
-            return;
-        };
+        let save_target_id = album
+            .playlist_id
+            .clone()
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| album.id.clone());
         let album_id = album.id.clone();
         let target_save = !album.saved;
         album.saved = target_save;
         self.revisions.detail = self.revisions.detail.wrapping_add(1);
         let title = album.title.clone();
-        let ytm = self.ytm.clone();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
-            match ytm.set_playlist_saved(&pl_id, target_save).await {
+            match catalog.set_album_saved(&save_target_id, target_save).await {
                 Ok(()) => {
                     let msg = if target_save {
                         sonata_runtime::i18n::fmt_saved_to_library(lang, &title)
@@ -1796,8 +2197,11 @@ impl BackendEngine {
             self.status_line = s.personal_only_short.to_string();
             return;
         }
-        if !self.ytm.is_authenticated() {
-            self.status_line = s.sign_in_ytm_like_songs.to_string();
+        if !self.catalog.is_active_signed_in() {
+            self.status_line = format!(
+                "Sign in to {} to like songs",
+                self.catalog.active_provider().display_name()
+            );
             return;
         }
         let vllm_restore = if !target_liked
@@ -1815,21 +2219,23 @@ impl BackendEngine {
         };
         self.apply_track_like_state(&track.id, target_liked);
 
-        let ytm = self.ytm.clone();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         let cache_db = self.cache_db.clone();
         let track_for_event = track.clone();
         let title = track.title.clone();
         let original_track_id = track.id.clone();
         tokio::spawn(async move {
-            let vid = if track.source == sonata_core::providers::ProviderSource::YouTubeMusic
-                && !track.is_jiosaavn()
+            let vid = if !track.is_jiosaavn()
                 && !track.is_self_hosted()
+                && !track.is_local()
+                && !track.is_extension()
             {
                 Some(track.id)
             } else {
                 let q = format!("{} {}", track.artist, track.title);
-                ytm.search_songs(&q)
+                catalog
+                    .search_songs(&q)
                     .await
                     .ok()
                     .and_then(|v| v.into_iter().next())
@@ -1847,7 +2253,7 @@ impl BackendEngine {
                 });
                 return;
             };
-            let error = match ytm.set_like_status(&vid, target_liked).await {
+            let error = match catalog.set_like_status(&vid, target_liked).await {
                 Ok(()) => {
                     if let Some(db) = cache_db {
                         let _ = tokio::task::spawn_blocking(move || {

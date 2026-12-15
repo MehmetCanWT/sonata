@@ -31,6 +31,7 @@ pub(crate) struct FxFrameContext<'a> {
     pub track_id: Option<&'a str>,
     pub active_lyric_idx: Option<usize>,
     pub modal_open: bool,
+    pub reduce_motion: bool,
     pub theme: &'a TuiTheme,
 }
 
@@ -76,6 +77,18 @@ impl UiEffects {
             .as_millis()
             .min(100) as u32;
         self.last_frame = now;
+
+        if ctx.reduce_motion {
+            self.started = true;
+            self.last_heading = ctx.tracks_heading.to_string();
+            self.last_track_id = ctx.track_id.map(str::to_string);
+            self.last_lyric_idx = ctx.active_lyric_idx;
+            self.last_modal_open = ctx.modal_open;
+            if self.manager.is_running() {
+                self.manager = EffectManager::default();
+            }
+            return;
+        }
 
         self.sync_triggers(ctx);
         self.process_with_elapsed(
@@ -238,6 +251,7 @@ mod tests {
             track_id: None,
             active_lyric_idx: None,
             modal_open: false,
+            reduce_motion: false,
             theme: &theme,
         };
 

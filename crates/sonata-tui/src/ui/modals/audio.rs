@@ -773,8 +773,10 @@ pub(super) fn render_audio_pipeline(frame: &mut Frame<'_>, area: Rect, app: &mut
     let exclusive_active = app.config.audio_exclusive && telemetry.exclusive_supported;
     let show_fallback = telemetry.device_fallback_active;
     let show_exclusive_note = app.config.audio_exclusive && !telemetry.exclusive_supported;
+    let show_dac_busy = telemetry.dac_contention_notice.is_some();
 
-    let extra_notice_rows = u16::from(show_fallback) + u16::from(show_exclusive_note);
+    let extra_notice_rows =
+        u16::from(show_fallback) + u16::from(show_exclusive_note) + u16::from(show_dac_busy);
     let hint_rows = if area.width >= s.tui_audio_pipeline_hints.chars().count() as u16 + 6 {
         1
     } else {
@@ -1015,6 +1017,15 @@ pub(super) fn render_audio_pipeline(frame: &mut Frame<'_>, area: Rect, app: &mut
             ),
         ]));
     }
+    if show_dac_busy {
+        body_lines.push(Line::from(vec![
+            Span::raw("     "),
+            Span::styled(
+                format!("⚠ {}", s.dac_busy_notice),
+                Style::default().fg(app.theme.warning),
+            ),
+        ]));
+    }
 
     frame.render_widget(
         Paragraph::new(body_lines).wrap(Wrap { trim: false }),
@@ -1025,6 +1036,13 @@ pub(super) fn render_audio_pipeline(frame: &mut Frame<'_>, area: Rect, app: &mut
         Paragraph::new(Span::styled(rule, Style::default().fg(app.theme.border)))
             .alignment(Alignment::Center),
         chunks[3],
+    );
+    super::record_centered_text_action(
+        chunks[4],
+        s.tui_audio_pipeline_hints,
+        "b:",
+        ModalButtonAction::PipelineBitPerfect,
+        &mut app.ui_rects.modal.buttons,
     );
     super::record_centered_text_action(
         chunks[4],

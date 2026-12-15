@@ -10,8 +10,10 @@
 use crate::backend::DesktopSnapshot;
 use crate::ipc::library::sanitize_ui_tracks;
 use serde::Serialize;
-use sonata_core::lyrics::{LyricLine, LyricVoice, LyricsState};
-use sonata_core::player::RepeatMode;
+use sonata_core::lyrics::{
+    LyricLine, LyricVoice, LyricsProviderResult, LyricsState, LyricsSyncKind,
+};
+use sonata_core::player::{AudioBackendKind, AudioDeviceKind, BitPerfectState, RepeatMode};
 use sonata_core::providers::hifi::VideoQualityStream;
 use sonata_core::providers::Track;
 use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry, MixingState};
@@ -165,6 +167,9 @@ impl From<&LyricsState> for UiLyricsDto {
 pub(crate) struct AudioOutputDeviceDto {
     pub name: String,
     pub description: String,
+    pub kind: AudioDeviceKind,
+    pub backend: AudioBackendKind,
+    pub supports_exclusive: bool,
 }
 
 impl From<&AudioOutputDevice> for AudioOutputDeviceDto {
@@ -172,6 +177,9 @@ impl From<&AudioOutputDevice> for AudioOutputDeviceDto {
         Self {
             name: d.name.clone(),
             description: d.description.clone(),
+            kind: d.kind,
+            backend: d.backend,
+            supports_exclusive: d.supports_exclusive,
         }
     }
 }
@@ -195,6 +203,9 @@ pub(crate) struct AudioPipelineDto {
     pub device_fallback_active: bool,
     pub audio_exclusive: bool,
     pub exclusive_supported: bool,
+    pub bit_perfect_state: BitPerfectState,
+    pub device_kind: AudioDeviceKind,
+    pub dac_contention_notice: Option<String>,
 }
 
 impl From<&AudioPipelineTelemetry> for AudioPipelineDto {
@@ -223,6 +234,9 @@ impl From<&AudioPipelineTelemetry> for AudioPipelineDto {
             device_fallback_active: p.device_fallback_active,
             audio_exclusive: p.audio_exclusive,
             exclusive_supported: p.exclusive_supported,
+            bit_perfect_state: p.bit_perfect_state,
+            device_kind: p.device_kind,
+            dac_contention_notice: p.dac_contention_notice.clone(),
         }
     }
 }
@@ -376,8 +390,31 @@ impl From<&DesktopSnapshot> for UiAudioSliceDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub(crate) struct UiLyricsProviderDto {
+    pub provider_id: String,
+    pub provider_name: String,
+    pub sync_kind: LyricsSyncKind,
+    pub is_synced: bool,
+    pub is_word_synced: bool,
+}
+
+impl From<&LyricsProviderResult> for UiLyricsProviderDto {
+    fn from(r: &LyricsProviderResult) -> Self {
+        Self {
+            provider_id: r.provider_id.clone(),
+            provider_name: r.provider_name.clone(),
+            sync_kind: r.sync_kind,
+            is_synced: r.sync_kind != LyricsSyncKind::Plain,
+            is_word_synced: r.sync_kind == LyricsSyncKind::WordSynced,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct UiLyricsSliceDto {
     pub lyrics: UiLyricsDto,
+    pub lyrics_providers: Vec<UiLyricsProviderDto>,
+    pub active_lyrics_provider_id: Option<String>,
     pub lyrics_offset_ms: i32,
     pub translated_lyrics: Option<Vec<String>>,
     pub romanized_lyrics: Option<Vec<String>>,
@@ -387,6 +424,12 @@ impl From<&DesktopSnapshot> for UiLyricsSliceDto {
     fn from(s: &DesktopSnapshot) -> Self {
         Self {
             lyrics: UiLyricsDto::from(&s.lyrics),
+            lyrics_providers: s
+                .lyrics_providers
+                .iter()
+                .map(UiLyricsProviderDto::from)
+                .collect(),
+            active_lyrics_provider_id: s.active_lyrics_provider_id.clone(),
             lyrics_offset_ms: s.lyrics_offset_ms,
             translated_lyrics: s.translated_lyrics.clone(),
             romanized_lyrics: s.romanized_lyrics.clone(),

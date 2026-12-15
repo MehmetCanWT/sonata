@@ -421,10 +421,10 @@ fun StatsScreen(
                                                         .padding(horizontal = 8.dp, vertical = 3.dp),
                                                 ) {
                                                     Text(
-                                                        text = src.sourceTag,
+                                                        text = formatStatsSourceName(src.sourceTag, appLanguage),
                                                         style = MaterialTheme.typography.labelSmall.copy(
                                                             fontWeight = FontWeight.Bold,
-                                                            letterSpacing = 0.6.sp,
+                                                            letterSpacing = 0.2.sp,
                                                         ),
                                                         color = accent,
                                                     )
@@ -514,7 +514,7 @@ fun StatsScreen(
                                     StatsRankRow(
                                         rank = idx + 1,
                                         title = item.title,
-                                        subtitle = "${item.artist} · ${item.sourceTag}",
+                                        subtitle = "${item.artist} · ${formatStatsSourceName(item.sourceTag, appLanguage)}",
                                         trailing = "${item.plays} · ${eco.statsDurationMinutes(item.minutes)}",
                                         fraction = (item.plays.toFloat() / maxPlays.toFloat()).coerceIn(0f, 1f),
                                         primaryText = primaryText,
@@ -762,5 +762,39 @@ private fun StatsRankRow(
                     .background(if (isTopThree) accent else secondaryText.copy(alpha = 0.45f)),
             )
         }
+    }
+}
+
+private fun formatStatsSourceName(tag: String, appLanguage: AppLanguage): String {
+    val resolvedLang = when (appLanguage) {
+        AppLanguage.SYSTEM -> when (java.util.Locale.getDefault().language.lowercase(java.util.Locale.ROOT)) {
+            "tr" -> AppLanguage.TURKISH
+            "ru" -> AppLanguage.RUSSIAN
+            else -> AppLanguage.ENGLISH
+        }
+        else -> appLanguage
+    }
+    return when (tag.trim().uppercase(java.util.Locale.ROOT)) {
+        "DZR" -> "Deezer"
+        "TDL" -> "Tidal"
+        "QBZ" -> "Qobuz"
+        "YTM" -> "YouTube Music"
+        "SPF" -> "Spotify"
+        "JFN" -> "Jellyfin"
+        "SUB" -> "Subsonic"
+        "SMB" -> "SMB"
+        "DAV" -> "WebDAV"
+        "JIO" -> "JioSaavn"
+        "LOC" -> when (resolvedLang) {
+            AppLanguage.TURKISH -> "Yerel"
+            AppLanguage.RUSSIAN -> "Локальные"
+            else -> "Local"
+        }
+        "EXT" -> when (resolvedLang) {
+            AppLanguage.TURKISH -> "Eklenti"
+            AppLanguage.RUSSIAN -> "Расширение"
+            else -> "Extension"
+        }
+        else -> tag
     }
 }

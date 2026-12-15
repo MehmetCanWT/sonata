@@ -27,7 +27,9 @@ use crate::config::{
     sanitize_audio_device, sanitize_eq_bands, sanitize_eq_preamp_db, NormalizationMode,
     DEFAULT_AUDIO_DEVICE, EQ_BAND_COUNT,
 };
-use crate::player::mpv::{AudioOutputDevice, MpvController, MpvEvent};
+use crate::player::mpv::{
+    is_dac_busy_or_exclusive_error, AudioOutputDevice, MpvController, MpvEvent,
+};
 use crate::process::LinuxStreamResolver;
 use controls::{CrossfadeEntryState, DualOverlapState, PreparedCrossfadeNext, SleepTimerState};
 use quality::AudioQualityTracker;
@@ -36,8 +38,8 @@ use sonata_core::automix::TransitionPlan;
 use sonata_core::player::coordinator::{PlaybackCommand, PlaybackCoordinator, PlaybackTransition};
 use sonata_core::player::crossfade::CrossfadeDecision;
 use sonata_core::player::{
-    NextTrackPrecache, PlaybackGeneration, PlaybackState, PlaybackTask, PlaybackTaskSet,
-    PrecacheKey, RepeatMode,
+    AudioDeviceKind, BitPerfectState, NextTrackPrecache, PlaybackGeneration, PlaybackState,
+    PlaybackTask, PlaybackTaskSet, PrecacheKey, RepeatMode,
 };
 use sonata_core::providers::hifi::ResolvedStream;
 use sonata_core::providers::Track;
@@ -110,6 +112,12 @@ pub struct AudioPipelineTelemetry {
     pub device_fallback_active: bool,
     pub audio_exclusive: bool,
     pub exclusive_supported: bool,
+    #[serde(default)]
+    pub bit_perfect_state: BitPerfectState,
+    #[serde(default)]
+    pub device_kind: AudioDeviceKind,
+    #[serde(default)]
+    pub dac_contention_notice: Option<String>,
 }
 
 /// Live Automix / dual-deck transition telemetry emitted while decks overlap.
@@ -784,7 +792,11 @@ impl PlaybackSessionHandle {
         {
             return None;
         }
-        rx.await.ok().flatten()
+        tokio::time::timeout(Duration::from_millis(500), rx)
+            .await
+            .ok()?
+            .ok()
+            .flatten()
     }
 
     /// Requests bounded graceful shutdown and awaits completion of the session actor.
@@ -800,9 +812,13 @@ impl PlaybackSessionHandle {
                 tasks_joined_cleanly: true,
             };
         }
-        ack_rx.await.unwrap_or(ShutdownReport {
-            tasks_joined_cleanly: false,
-        })
+        tokio::time::timeout(Duration::from_millis(1500), ack_rx)
+            .await
+            .ok()
+            .and_then(|res| res.ok())
+            .unwrap_or(ShutdownReport {
+                tasks_joined_cleanly: false,
+            })
     }
 }
 
@@ -932,6 +948,7 @@ struct SessionActor {
     active_audio_device: String,
     device_fallback_active: bool,
     audio_exclusive: bool,
+    dac_contention_notice: Option<String>,
     available_audio_devices: Vec<AudioOutputDevice>,
     current_ao: Option<String>,
     output_sample_rate_hz: Option<u32>,
@@ -990,8 +1007,15 @@ impl SessionActor {
         let configured_audio_device = sanitize_audio_device(&config.initial_audio_device);
         let audio_exclusive = config.initial_audio_exclusive;
         driver.set_gapless(gapless_enabled);
-        driver.set_equalizer(eq_enabled, eq_bands_db, eq_preamp_db);
-        driver.set_normalization_mode(normalization_mode);
+        if audio_exclusive {
+            driver.set_equalizer(false, [0.0; EQ_BAND_COUNT], 0.0);
+            driver.set_normalization_mode(NormalizationMode::Off);
+            driver.set_skip_silence(false);
+            driver.set_speed(1.0);
+        } else {
+            driver.set_equalizer(eq_enabled, eq_bands_db, eq_preamp_db);
+            driver.set_normalization_mode(normalization_mode);
+        }
         driver.set_audio_device(&configured_audio_device);
         driver.set_audio_exclusive(audio_exclusive);
         if muted {
@@ -1023,6 +1047,7 @@ impl SessionActor {
             active_audio_device: configured_audio_device,
             device_fallback_active: false,
             audio_exclusive,
+            dac_contention_notice: None,
             available_audio_devices: Vec::new(),
             current_ao: None,
             output_sample_rate_hz: None,
@@ -1583,30 +1608,42 @@ impl SessionActor {
                 let sanitized = sanitize_eq_bands(bands_db);
                 self.eq_enabled = enabled;
                 self.eq_bands_db = sanitized;
-                self.driver
-                    .set_equalizer(enabled, sanitized, self.eq_preamp_db);
+                if !self.audio_exclusive {
+                    self.driver
+                        .set_equalizer(enabled, sanitized, self.eq_preamp_db);
+                }
+                self.maybe_emit_audio_pipeline().await;
             }
             SessionCommand::SetEqualizerPreamp(preamp_db) => {
                 let sanitized = sanitize_eq_preamp_db(preamp_db);
                 self.eq_preamp_db = sanitized;
-                self.driver
-                    .set_equalizer(self.eq_enabled, self.eq_bands_db, sanitized);
+                if !self.audio_exclusive {
+                    self.driver
+                        .set_equalizer(self.eq_enabled, self.eq_bands_db, sanitized);
+                }
+                self.maybe_emit_audio_pipeline().await;
             }
             SessionCommand::SetNormalizationMode(mode) => {
                 self.normalization_mode = mode;
-                self.driver.set_normalization_mode(mode);
+                if !self.audio_exclusive {
+                    self.driver.set_normalization_mode(mode);
+                }
+                self.maybe_emit_audio_pipeline().await;
             }
             SessionCommand::SetAudioDevice(device) => {
+                self.dac_contention_notice = None;
                 self.configured_audio_device = sanitize_audio_device(&device);
                 self.reconcile_audio_devices(true).await;
             }
             SessionCommand::SetAudioExclusive(enabled) => {
                 self.audio_exclusive = enabled;
+                self.dac_contention_notice = None;
                 if enabled {
                     self.cancel_crossfade(true).await;
                     self.prepared_crossfade_next = None;
                     self.driver.teardown_secondary_deck().await;
                 }
+                self.sync_effective_dsp_to_driver();
                 self.driver.set_audio_exclusive(enabled);
                 self.maybe_emit_audio_pipeline().await;
             }
@@ -2487,10 +2524,55 @@ impl SessionActor {
                     self.refresh_measured_audio_quality().await;
                 }
             }
+            MpvEvent::AudioOutputBusy(notice) => {
+                tracing::warn!(
+                    event = "audio_output_busy_fallback",
+                    client = self.config.client_name,
+                    active_device = %self.active_audio_device,
+                    audio_exclusive = self.audio_exclusive,
+                    notice = %notice,
+                    "audio output busy; falling back to shared auto device to prevent silent fast-forward"
+                );
+                let needs_fallback =
+                    self.audio_exclusive || self.active_audio_device != DEFAULT_AUDIO_DEVICE;
+                self.dac_contention_notice = Some(notice);
+                if needs_fallback {
+                    self.audio_exclusive = false;
+                    self.active_audio_device = DEFAULT_AUDIO_DEVICE.to_string();
+                    self.device_fallback_active = true;
+                    self.driver.set_audio_exclusive(false);
+                    self.driver.set_audio_device(DEFAULT_AUDIO_DEVICE);
+                    if let Some(stream) = self.playback.active_stream.clone() {
+                        if !self.playback.paused && !self.playback.loading_track {
+                            let restart_at = if self
+                                .stream_loaded_at
+                                .is_some_and(|t| t.elapsed() < Duration::from_secs(4))
+                            {
+                                0.0
+                            } else {
+                                self.playback.position_secs.max(0.0)
+                            };
+                            self.driver.load_stream_at(&stream, restart_at);
+                        }
+                    }
+                    self.emit(SessionEvent::AudioDevicesUpdated {
+                        devices: self.available_audio_devices.clone(),
+                        active_device: self.active_audio_device.clone(),
+                        fallback_active: self.device_fallback_active,
+                    })
+                    .await;
+                }
+                self.maybe_emit_audio_pipeline().await;
+            }
         }
     }
 
     async fn handle_playback_error(&mut self, err: String, file: Option<String>) {
+        if crate::config::is_process_shutting_down()
+            || (err == "mpv_exited_unexpectedly" && self.event_tx.is_closed())
+        {
+            return;
+        }
         tracing::warn!(
             event = "playback_error",
             client = self.config.client_name,
@@ -2503,6 +2585,10 @@ impl SessionActor {
             error = %err,
             "mpv could not continue playback"
         );
+        if self.audio_exclusive && is_dac_busy_or_exclusive_error(&err) {
+            self.dac_contention_notice = Some(err.clone());
+            self.maybe_emit_audio_pipeline().await;
+        }
         if let (Some(file), Some(active)) = (file.as_deref(), self.playback.active_stream.as_ref())
         {
             if active.url != file {
@@ -2891,14 +2977,15 @@ impl SessionActor {
             task.abort();
         }
         self.next_precache.take();
-        let tasks_joined_cleanly = self
-            .playback_tasks
-            .shutdown(self.config.shutdown_timeout)
-            .await;
+        // Shut down mpv immediately in parallel with draining background tasks so audio never
+        // keeps playing while resolver/prefetch tasks wind down.
+        let (_, tasks_joined_cleanly) = tokio::join!(
+            self.driver.shutdown(),
+            self.playback_tasks.shutdown(self.config.shutdown_timeout),
+        );
         if !tasks_joined_cleanly {
             tracing::warn!("playback tasks exceeded shutdown timeout and were aborted");
         }
-        self.driver.shutdown().await;
         ShutdownReport {
             tasks_joined_cleanly,
         }

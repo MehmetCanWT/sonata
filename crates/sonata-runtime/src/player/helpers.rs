@@ -12,11 +12,14 @@
 
 use crate::config::AppConfig;
 use crate::discord::{DiscordConfig, DiscordTrackInfo};
-use sonata_core::lyrics::{romanize_lyrics_state, translate_lyrics_state, LyricsState};
+use sonata_core::lyrics::{
+    romanize_lyrics_state, translate_lyrics_state, LyricsProviderResult, LyricsState,
+    LyricsSyncKind,
+};
 use sonata_core::paths::CorePaths;
 use sonata_core::player::PlaybackTaskSet;
 use sonata_core::providers::ytmusic::YtMusicClient;
-use sonata_core::providers::{ProviderSource, Track};
+use sonata_core::providers::{is_deezer_id, is_qobuz_id, is_tidal_id, ProviderSource, Track};
 use sonata_core::redaction::sensitive_text;
 use sonata_core::scrobble::{should_scrobble, ScrobbleClient, ScrobbleConfig, ScrobbleTrack};
 use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow};
@@ -26,7 +29,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 /// replacing an initial stream badge with live measured `mpv` codec/bitrate/bit-depth telemetry.
 pub fn merge_measured_audio_badge(existing_badge: &str, measured_badge: &str) -> String {
     const SOURCE_TAGS: &[&str] = &[
-        "Cached", "Offline", "JioSaavn", "Jellyfin", "Subsonic", "WebDAV", "Video",
+        "Cached", "Offline", "JioSaavn", "Jellyfin", "Subsonic", "WebDAV", "Video", "Tidal",
+        "Qobuz", "Deezer",
     ];
     let measured_trimmed = measured_badge.trim();
     if measured_trimmed.is_empty() {
@@ -48,7 +52,7 @@ pub fn merge_measured_audio_badge(existing_badge: &str, measured_badge: &str) ->
 }
 
 /// Maps a Sonata track to its canonical short source tag (`LOC`, `SMB`, `JFN`, `SUB`, `DAV`,
-/// `JIO`, `SPF`, `YTM`).
+/// `JIO`, `TDL`, `QBZ`, `DZR`, `EXT`, `SPF`, `YTM`).
 pub fn track_source_tag(track: &Track) -> &'static str {
     if track.id.starts_with("local:") {
         "LOC"
@@ -65,10 +69,58 @@ pub fn track_source_tag(track: &Track) -> &'static str {
         .starts_with(sonata_core::providers::jiosaavn::ID_PREFIX)
     {
         "JIO"
+    } else if is_tidal_id(&track.id) || track.source == ProviderSource::Tidal {
+        "TDL"
+    } else if is_qobuz_id(&track.id) || track.source == ProviderSource::Qobuz {
+        "QBZ"
+    } else if is_deezer_id(&track.id) || track.source == ProviderSource::Deezer {
+        "DZR"
+    } else if track.is_extension() {
+        "EXT"
     } else if track.source == ProviderSource::Spotify {
         "SPF"
     } else {
         "YTM"
+    }
+}
+
+/// Orders parallel multi-provider lyrics candidates by user-configured provider priority
+/// (default NetEase `#1`), keeping self-hosted `"server"` synced results highest and breaking
+/// ties by sync granularity (`WordSynced` > `LineSynced` > `Plain`) and quality score.
+pub fn order_lyrics_provider_results(
+    mut results: Vec<LyricsProviderResult>,
+    provider_order: &[String],
+) -> Vec<LyricsProviderResult> {
+    results.sort_by(|a, b| {
+        let rank_of = |res: &LyricsProviderResult| -> (u8, usize) {
+            let id = res.provider_id.to_ascii_lowercase();
+            if id == "server" && res.sync_kind != LyricsSyncKind::Plain {
+                return (0, 0);
+            }
+            if let Some(pos) = provider_order
+                .iter()
+                .position(|p| p.eq_ignore_ascii_case(&id))
+            {
+                return (1, pos);
+            }
+            (2, usize::MAX)
+        };
+        rank_of(a)
+            .cmp(&rank_of(b))
+            .then_with(|| b.sync_kind.cmp(&a.sync_kind))
+            .then_with(|| b.score.cmp(&a.score))
+    });
+    results
+}
+
+/// Converts a selected [`LyricsProviderResult`] into a [`LyricsState`] for rendering.
+pub fn lyrics_provider_result_to_state(result: &LyricsProviderResult) -> LyricsState {
+    if !result.lines.is_empty() && result.sync_kind != LyricsSyncKind::Plain {
+        LyricsState::Synced(result.lines.clone())
+    } else if !result.plain_lyrics.is_empty() {
+        LyricsState::Plain(result.plain_lyrics.clone())
+    } else {
+        LyricsState::NotFound
     }
 }
 
@@ -288,6 +340,69 @@ pub fn spawn_record_finalized_listen<F>(
             let _ = ytm_client.report_watchtime(&vid, played, dur).await;
         });
     }
+    record_finalized_listen_stats(finalized, stats_db, refresh_window, client_name, on_summary);
+}
+
+/// Persists a [`FinalizedListen`] with multi-provider remote history sync (`YouTubeMusic`
+/// watchtime and `Deezer` `log.listen`, strictly isolated to the active signed-in provider)
+/// and SQLite `stats_db`. Local/self-hosted tracks are never attributed to remote services.
+pub fn spawn_record_finalized_listen_for_catalog<F>(
+    finalized: FinalizedListen,
+    personal_only_mode: bool,
+    catalog: &crate::catalog::CatalogSession,
+    stats_db: Option<StatsDb>,
+    refresh_window: Option<StatsWindow>,
+    client_name: &'static str,
+    on_summary: F,
+) where
+    F: FnOnce(StatsWindow, StatsSummary) + Send + 'static,
+{
+    if !personal_only_mode
+        && !finalized.track.id.is_empty()
+        && !finalized.track.is_local()
+        && !finalized.track.is_jiosaavn()
+        && !finalized.track.is_self_hosted()
+        && !finalized.track.is_extension()
+    {
+        let catalog_clone = catalog.clone();
+        let tid = finalized.track.id.clone();
+        let played = finalized.played_secs;
+        let dur = finalized.track.duration_secs;
+        tokio::spawn(async move {
+            match catalog_clone.active_provider() {
+                sonata_core::providers::CatalogProvider::YouTubeMusic
+                    if catalog_clone.is_provider_enabled(
+                        sonata_core::providers::CatalogProvider::YouTubeMusic,
+                    ) && sonata_core::providers::is_valid_ytm_video_id(&tid) =>
+                {
+                    let _ = catalog_clone
+                        .ytm()
+                        .report_watchtime(&tid, played, dur)
+                        .await;
+                }
+                sonata_core::providers::CatalogProvider::Deezer
+                    if catalog_clone
+                        .is_provider_enabled(sonata_core::providers::CatalogProvider::Deezer)
+                        && is_deezer_id(&tid) =>
+                {
+                    let _ = catalog_clone.report_playback(&tid, None, dur).await;
+                }
+                _ => {}
+            }
+        });
+    }
+    record_finalized_listen_stats(finalized, stats_db, refresh_window, client_name, on_summary);
+}
+
+fn record_finalized_listen_stats<F>(
+    finalized: FinalizedListen,
+    stats_db: Option<StatsDb>,
+    refresh_window: Option<StatsWindow>,
+    client_name: &'static str,
+    on_summary: F,
+) where
+    F: FnOnce(StatsWindow, StatsSummary) + Send + 'static,
+{
     let Some(db) = stats_db else {
         return;
     };

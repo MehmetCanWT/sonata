@@ -10,21 +10,23 @@ use sonata_core::automix::AutomixModelsStatus;
 use sonata_core::connect::{
     ConnectAudioDevice, ConnectAudioPipeline, ConnectAudioSettings, ConnectStateSnapshot,
 };
-use sonata_core::lyrics::LyricsState;
+use sonata_core::lyrics::{LyricsProviderResult, LyricsState};
 use sonata_core::player::{PlaybackState, RepeatMode};
 #[cfg(test)]
 use sonata_core::playlists::is_personal_track_id;
 use sonata_core::playlists::PersonalPlaylist;
+use sonata_core::providers::catalog::ActiveProviderState;
 use sonata_core::providers::hifi::{ResolvedMusicVideo, VideoQualityStream};
 use sonata_core::providers::local::LocalScanResult;
 use sonata_core::providers::servers::{
     ServerHealthReport, ServerKind, ServerLibrary, ServerProfile, ServerSpeedTestReport,
 };
+use sonata_core::providers::tidal::TidalDeviceAuthSession;
 use sonata_core::providers::ytmusic::{
     AlbumDetail, ArtistPage, HomeCard, HomeShelf, MoodCategoryTile, MoodChip, MusicVideoCandidate,
     RichSearchResult, YtAccountProfile,
 };
-use sonata_core::providers::{Playlist, ProviderSource, Track};
+use sonata_core::providers::{CatalogProvider, Playlist, ProviderSource, StreamQualityTier, Track};
 use sonata_core::stats::{StatsSummary, StatsWindow};
 use sonata_core::updater::UpdateCheckResult;
 use sonata_runtime::auth::BrowserOption;
@@ -118,6 +120,29 @@ pub(crate) enum BackendCmd {
     SignInWithBrowser(String),
     ClearSignInError,
     SignOut,
+    SetActiveProvider(CatalogProvider),
+    SignOutProvider(CatalogProvider),
+    SignInDeezerArl(String),
+    SignInQobuzCredentials {
+        email_or_username: String,
+        password: String,
+    },
+    SignInQobuzToken(String),
+    StartTidalDeviceAuth,
+    PollTidalDeviceAuth(String),
+    CancelTidalDeviceAuth,
+    SetAudioQuality(StreamQualityTier),
+    SelectLyricsProvider(String),
+    SetLyricsProviderOrder(Vec<String>),
+    SetAutoUpgradeDownloadsToFlac(bool),
+    UpgradeLossyDownloads,
+    SetSmartSyncIntervalHours(u8),
+    SetActiveUserCounterEnabled(bool),
+    DeleteRemotePlaylist(String),
+    ToggleFollowArtist {
+        channel_id: String,
+        subscribe: bool,
+    },
     FetchSearchSuggestions(String),
     Search(String),
     PlayTracks {
@@ -176,7 +201,6 @@ pub(crate) enum BackendCmd {
     SetVideoMode(bool),
     SetVideoQuality(String),
     ToggleLike(Track),
-    DislikeTrack(Track),
     ToggleSaveAlbum,
     ToggleSavePlaylist {
         id: String,
@@ -322,6 +346,7 @@ pub(crate) enum BackendCmd {
     SetAudioExclusive {
         enabled: bool,
     },
+    ToggleBitPerfectMode,
     RefreshAudioDevices,
     SaveScrobbleConfig {
         lastfm_enabled: bool,
@@ -399,6 +424,8 @@ pub(crate) struct DesktopSnapshot {
     pub user_avatar_path: Option<PathBuf>,
     pub signing_in: bool,
     pub sign_in_error: Option<String>,
+    pub provider_state: ActiveProviderState,
+    pub tidal_device_auth: Option<TidalDeviceAuthSession>,
     pub ytm_playlists: Vec<Playlist>,
     pub library_albums: Vec<HomeCard>,
     pub library_artists: Vec<HomeCard>,
@@ -465,6 +492,8 @@ pub(crate) struct DesktopSnapshot {
     pub music_video_candidate: Option<MusicVideoCandidate>,
     pub available_video_qualities: Vec<VideoQualityStream>,
     pub lyrics: LyricsState,
+    pub lyrics_providers: Vec<LyricsProviderResult>,
+    pub active_lyrics_provider_id: Option<String>,
     pub lyrics_offset_ms: i32,
     pub translated_lyrics: Option<Vec<String>>,
     pub romanized_lyrics: Option<Vec<String>>,
@@ -479,6 +508,7 @@ pub(crate) struct DesktopSnapshot {
     pub synced_collection_ids: HashSet<String>,
     pub downloaded_track_ids: HashSet<String>,
     pub downloading_track_ids: HashSet<String>,
+    pub upgrading_downloads: bool,
     pub downloads_total_bytes: u64,
     pub discord_status: DiscordRpcStatus,
     pub server_profiles: Vec<ServerProfile>,
@@ -530,6 +560,14 @@ impl DesktopSnapshot {
             user_avatar_path: None,
             signing_in: false,
             sign_in_error: None,
+            provider_state: ActiveProviderState {
+                active_provider: CatalogProvider::YouTubeMusic,
+                capabilities: sonata_core::providers::catalog::ProviderCapabilities::for_provider(
+                    CatalogProvider::YouTubeMusic,
+                ),
+                accounts: Vec::new(),
+            },
+            tidal_device_auth: None,
             ytm_playlists: Vec::new(),
             library_albums: Vec::new(),
             library_artists: Vec::new(),
@@ -596,6 +634,8 @@ impl DesktopSnapshot {
             music_video_candidate: None,
             available_video_qualities: Vec::new(),
             lyrics: LyricsState::Idle,
+            lyrics_providers: Vec::new(),
+            active_lyrics_provider_id: None,
             lyrics_offset_ms: 0,
             translated_lyrics: None,
             romanized_lyrics: None,
@@ -610,6 +650,7 @@ impl DesktopSnapshot {
             synced_collection_ids: HashSet::new(),
             downloaded_track_ids: HashSet::new(),
             downloading_track_ids: HashSet::new(),
+            upgrading_downloads: false,
             downloads_total_bytes: 0,
             discord_status: DiscordRpcStatus::Disconnected,
             server_profiles: Vec::new(),
@@ -804,21 +845,17 @@ impl BackendHandle {
     }
 
     pub(crate) fn shutdown_sync(&self) {
-        if self.shutdown_completed.load(Ordering::Acquire) {
+        if self.shutdown_completed.swap(true, Ordering::AcqRel) {
             return;
         }
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         if self.cmd_tx.send(BackendCmd::Shutdown(tx)).is_ok() {
-            match rx.recv_timeout(Duration::from_secs(4)) {
-                Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    self.shutdown_completed.store(true, Ordering::Release);
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    tracing::warn!("backend shutdown timed out");
-                }
+            if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                rx.recv_timeout(Duration::from_secs(2))
+            {
+                tracing::warn!("backend shutdown timed out; force-killing managed children");
+                sonata_runtime::config::kill_all_managed_children_now();
             }
-        } else {
-            self.shutdown_completed.store(true, Ordering::Release);
         }
     }
 }
@@ -933,7 +970,31 @@ pub(super) enum InternalEvent {
         play_seq: u64,
         track_id: String,
         lyrics: LyricsState,
+        providers: Vec<LyricsProviderResult>,
     },
+    ProviderAuthFinished {
+        req_id: u64,
+        provider: CatalogProvider,
+        profile: Option<YtAccountProfile>,
+        avatar_path: Option<PathBuf>,
+        playlists: Vec<Playlist>,
+        error: Option<String>,
+    },
+    TidalDeviceAuthStarted(Result<TidalDeviceAuthSession, String>),
+    TidalDeviceAuthPolled {
+        device_code: String,
+        result: Result<sonata_core::providers::tidal::TidalDeviceAuthPollOutcome, String>,
+    },
+    RemotePlaylistDeleted {
+        playlist_id: String,
+        error: Option<String>,
+    },
+    ArtistFollowUpdated {
+        channel_id: String,
+        subscribed: bool,
+        error: Option<String>,
+    },
+    LossyDownloadsUpgraded(sonata_runtime::downloads::LosslessUpgradeReport),
     LyricsTranslated {
         play_seq: u64,
         track_id: String,
@@ -1180,6 +1241,9 @@ pub(super) fn build_connect_audio_settings(
             .map(|d| ConnectAudioDevice {
                 name: d.name.clone(),
                 description: d.description.clone(),
+                kind: d.kind,
+                backend: d.backend,
+                supports_exclusive: d.supports_exclusive,
             })
             .collect(),
     }
@@ -1210,17 +1274,18 @@ pub(super) fn build_connect_audio_pipeline(
         sanitize_crossfade_secs(config.crossfade_secs)
     };
     let effective_automix = !video_mode && !config.audio_exclusive && config.automix_enabled;
-    let bit_transparent_dsp = is_bit_transparent_dsp(
-        skip_silence,
-        video_mode,
-        config.eq_enabled,
-        &config.eq_bands_db,
-        config.eq_preamp_db,
-        config.normalization_mode,
-        playback_speed,
-        effective_crossfade,
-        effective_automix,
-    );
+    let bit_transparent_dsp = config.audio_exclusive
+        || is_bit_transparent_dsp(
+            skip_silence,
+            video_mode,
+            config.eq_enabled,
+            &config.eq_bands_db,
+            config.eq_preamp_db,
+            config.normalization_mode,
+            playback_speed,
+            effective_crossfade,
+            effective_automix,
+        );
     ConnectAudioPipeline {
         source_label: audio_pipeline.source_label.clone(),
         delivery,
@@ -1242,7 +1307,13 @@ pub(super) fn build_connect_audio_pipeline(
         audio_exclusive: audio_pipeline.audio_exclusive,
         exclusive_supported: audio_pipeline.exclusive_supported,
         bit_transparent_dsp,
-        dsp_stages: collect_connect_dsp_stages(config, video_mode, playback_speed, skip_silence),
+        dsp_stages: if config.audio_exclusive {
+            Vec::new()
+        } else {
+            collect_connect_dsp_stages(config, video_mode, playback_speed, skip_silence)
+        },
+        bit_perfect_state: audio_pipeline.bit_perfect_state,
+        device_kind: audio_pipeline.device_kind,
     }
 }
 
@@ -1711,14 +1782,8 @@ mod tests {
         desktop_snap.duration_secs = 240.0;
         desktop_snap.volume = 68;
         desktop_snap.audio_devices = vec![
-            AudioOutputDevice {
-                name: "auto".to_string(),
-                description: "System Default".to_string(),
-            },
-            AudioOutputDevice {
-                name: "alsa/hw:1,0".to_string(),
-                description: "Test USB DAC".to_string(),
-            },
+            AudioOutputDevice::new("auto", "System Default"),
+            AudioOutputDevice::new("alsa/hw:1,0", "Test USB DAC"),
         ];
         desktop_snap.audio_pipeline = AudioPipelineTelemetry {
             source_label: "Test Source".to_string(),
@@ -1738,6 +1803,7 @@ mod tests {
             device_fallback_active: false,
             audio_exclusive: true,
             exclusive_supported: true,
+            ..AudioPipelineTelemetry::default()
         };
 
         let connect_snap = build_connect_state_snapshot("test-dev-1", &desktop_snap);

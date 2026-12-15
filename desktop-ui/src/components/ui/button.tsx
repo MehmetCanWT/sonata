@@ -3,30 +3,32 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "matte-btn inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium disabled:pointer-events-none disabled:opacity-45 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+  "matte-btn inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full text-sm font-medium disabled:pointer-events-none disabled:opacity-40 [&_svg]:pointer-events-none [&_svg]:shrink-0",
   {
     variants: {
       variant: {
         default:
-          "bg-[var(--ink-primary)] text-[var(--bg-surface)] hover:opacity-90",
+          "bg-[var(--md-primary)] text-[var(--md-on-primary)] shadow-sm hover:opacity-92",
         accent:
-          "bg-[var(--accent)] text-[var(--accent-ink)] hover:brightness-110",
+          "bg-[var(--md-primary)] text-[var(--md-on-primary)] shadow-sm hover:opacity-92",
+        tonal:
+          "bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)] hover:bg-[color-mix(in_srgb,var(--md-on-secondary-container)_10%,var(--md-secondary-container))]",
         secondary:
-          "bg-[var(--bg-elevated)] text-[var(--ink-primary)] border border-[var(--border-hairline)] hover:bg-[var(--bg-hover)]",
+          "bg-[var(--md-surface-container-high)] text-[var(--md-on-surface)] border border-[var(--border-hairline)] hover:bg-[var(--md-surface-container-highest)]",
         ghost:
-          "text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]",
+          "text-[var(--md-on-surface-variant)] hover:bg-[var(--bg-hover)] hover:text-[var(--md-on-surface)]",
         outline:
-          "border border-[var(--border-hairline)] bg-transparent text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]",
+          "border border-[var(--md-outline-variant)] bg-transparent text-[var(--md-on-surface)] hover:bg-[var(--bg-hover)]",
         destructive:
-          "bg-red-600/90 text-white hover:bg-red-600",
+          "bg-[var(--md-error-container)] text-[var(--md-on-error-container)] hover:opacity-92",
       },
       size: {
-        default: "h-9 px-4 py-2",
-        sm: "h-8 px-3 text-xs",
-        lg: "h-10 px-6",
-        pill: "h-9 px-5 rounded-full",
-        icon: "h-8 w-8 rounded-lg",
-        "icon-sm": "h-7 w-7 rounded-md",
+        default: "h-10 px-5 py-2",
+        sm: "h-8 px-3.5 text-xs",
+        lg: "h-11 px-6 text-sm font-semibold",
+        pill: "h-10 px-5 rounded-full",
+        icon: "h-9 w-9 rounded-full",
+        "icon-sm": "h-8 w-8 rounded-full",
       },
     },
     defaultVariants: {

@@ -280,6 +280,7 @@ data class SonataSettingsState(
     val automixEnabled: Boolean = false,
     val normalizationMode: NormalizationMode = NormalizationMode.OFF,
     val skipSilenceEnabled: Boolean = false,
+    val usbBitPerfectEnabled: Boolean = false,
     val sleepTimerFadeOut: Boolean = true,
     val playbackSpeed: Float = 1.0f,
     val eqEnabled: Boolean = false,
@@ -306,7 +307,7 @@ data class SonataSettingsState(
 
     // Downloads
     val downloadQuality: DownloadQualityTier = DownloadQualityTier.HIGH,
-    val downloadIncludeJioSaavn: Boolean = true,
+    val downloadIncludeJioSaavn: Boolean = false,
     val downloadIncludeExtensions: Boolean = true,
     val autoDownloadPlayedFlac: Boolean = false,
     val autoUpgradeDownloadsToFlac: Boolean = false,
@@ -779,6 +780,7 @@ class SonataPreferences(
                     legacyEnabled = prefs.getBoolean(KEY_LOUDNESS_NORM_ENABLED, false),
                 ),
                 skipSilenceEnabled = prefs.getBoolean(KEY_SKIP_SILENCE_ENABLED, defaults.skipSilenceEnabled),
+                usbBitPerfectEnabled = prefs.getBoolean(KEY_USB_BIT_PERFECT_ENABLED, defaults.usbBitPerfectEnabled),
                 sleepTimerFadeOut = prefs.getBoolean(KEY_SLEEP_TIMER_FADE_OUT, defaults.sleepTimerFadeOut),
                 playbackSpeed = prefs.getFloat(KEY_PLAYBACK_SPEED, defaults.playbackSpeed),
                 eqEnabled = prefs.getBoolean(KEY_EQ_ENABLED, defaults.eqEnabled),
@@ -974,6 +976,7 @@ class SonataPreferences(
             .putString(KEY_NORMALIZATION_MODE, state.normalizationMode.id)
             .putBoolean(KEY_LOUDNESS_NORM_ENABLED, state.loudnessNormEnabled)
             .putBoolean(KEY_SKIP_SILENCE_ENABLED, state.skipSilenceEnabled)
+            .putBoolean(KEY_USB_BIT_PERFECT_ENABLED, state.usbBitPerfectEnabled)
             .putBoolean(KEY_SLEEP_TIMER_FADE_OUT, state.sleepTimerFadeOut)
             .putFloat(KEY_PLAYBACK_SPEED, state.playbackSpeed)
             .putBoolean(KEY_EQ_ENABLED, state.eqEnabled)
@@ -1195,6 +1198,10 @@ class SonataPreferences(
                         skipSilenceEnabled = settingsObj.optBoolean(
                             KEY_SKIP_SILENCE_ENABLED,
                             defaults.skipSilenceEnabled,
+                        ),
+                        usbBitPerfectEnabled = settingsObj.optBoolean(
+                            KEY_USB_BIT_PERFECT_ENABLED,
+                            defaults.usbBitPerfectEnabled,
                         ),
                         sleepTimerFadeOut = settingsObj.optBoolean(
                             KEY_SLEEP_TIMER_FADE_OUT,
@@ -1912,6 +1919,7 @@ class SonataPreferences(
         private const val KEY_NORMALIZATION_MODE = "normalization_mode"
         private const val KEY_LOUDNESS_NORM_ENABLED = "loudness_norm_enabled"
         private const val KEY_SKIP_SILENCE_ENABLED = "skip_silence_enabled"
+        private const val KEY_USB_BIT_PERFECT_ENABLED = "usb_bit_perfect_enabled"
         private const val KEY_SLEEP_TIMER_FADE_OUT = "sleep_timer_fade_out"
         private const val KEY_PLAYBACK_SPEED = "playback_speed"
         private const val KEY_EQ_ENABLED = "eq_enabled"
@@ -2026,6 +2034,7 @@ class SonataPreferences(
                 put(KEY_NORMALIZATION_MODE, current.normalizationMode.id)
                 put(KEY_LOUDNESS_NORM_ENABLED, current.loudnessNormEnabled)
                 put(KEY_SKIP_SILENCE_ENABLED, current.skipSilenceEnabled)
+                put(KEY_USB_BIT_PERFECT_ENABLED, current.usbBitPerfectEnabled)
                 put(KEY_SLEEP_TIMER_FADE_OUT, current.sleepTimerFadeOut)
                 put(KEY_PLAYBACK_SPEED, current.playbackSpeed.toDouble())
                 put(KEY_EQ_ENABLED, current.eqEnabled)

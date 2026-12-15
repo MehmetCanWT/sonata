@@ -9,14 +9,14 @@ export const Switch = React.forwardRef<
   <SwitchPrimitive.Root
     ref={ref}
     className={cn(
-      "peer inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-transparent bg-white/15 transition-colors focus-visible:outline-none data-[state=checked]:bg-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50",
+      "peer inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-[var(--md-outline)] bg-[var(--md-surface-container-highest)] transition-colors duration-200 focus-visible:outline-none data-[state=checked]:border-[var(--md-primary)] data-[state=checked]:bg-[var(--md-primary)] disabled:cursor-not-allowed disabled:opacity-45",
       className,
     )}
     {...props}
   >
     <SwitchPrimitive.Thumb
       className={cn(
-        "pointer-events-none block h-4 w-4 rounded-full bg-white shadow-sm transition-transform data-[state=checked]:translate-x-4 data-[state=unchecked]:translate-x-0.5",
+        "pointer-events-none block rounded-full shadow-sm transition-all duration-200 data-[state=unchecked]:h-3.5 data-[state=unchecked]:w-3.5 data-[state=unchecked]:translate-x-1 data-[state=unchecked]:bg-[var(--md-outline)] data-[state=checked]:h-5 data-[state=checked]:w-5 data-[state=checked]:translate-x-[22px] data-[state=checked]:bg-[var(--md-on-primary)]",
       )}
     />
   </SwitchPrimitive.Root>

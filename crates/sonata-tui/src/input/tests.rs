@@ -6,7 +6,7 @@
 
 use super::handle_key;
 use crate::app::{ActiveModal, App};
-use crate::ui::modals::SettingsRow;
+use crate::ui::modals::{settings_row_index, SettingsRow};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use sonata_runtime::config::{
     AppConfig, EqPreset, NormalizationMode, EQ_BAND_COUNT, EQ_MAX_DB, EQ_MIN_DB,
@@ -109,7 +109,7 @@ async fn settings_rows_handle_normalization_equalizer_and_submodal_indices() {
     let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
 
     // Normalization row cycles forward/backward with Right/Enter/Left.
-    app.modal = ActiveModal::Settings(SettingsRow::Normalization as usize);
+    app.modal = ActiveModal::Settings(settings_row_index(&app, SettingsRow::Normalization));
     handle_key(&mut app, key(KeyCode::Right));
     assert_eq!(
         app.config.normalization_mode,
@@ -127,7 +127,7 @@ async fn settings_rows_handle_normalization_equalizer_and_submodal_indices() {
     );
 
     // Equalizer row toggles EQ on Left/Right and opens Equalizer modal on Enter.
-    app.modal = ActiveModal::Settings(SettingsRow::Equalizer as usize);
+    app.modal = ActiveModal::Settings(settings_row_index(&app, SettingsRow::Equalizer));
     assert!(!app.config.eq_enabled);
     handle_key(&mut app, key(KeyCode::Right));
     assert!(app.config.eq_enabled);
@@ -136,18 +136,20 @@ async fn settings_rows_handle_normalization_equalizer_and_submodal_indices() {
     handle_key(&mut app, key(KeyCode::Enter));
     assert_eq!(app.modal, ActiveModal::Equalizer { selected_band: 0 });
 
+    // Enable Connect so ConnectName is visible too.
+    app.config.connect_enabled = true;
     // Verify shifted sub-modal return indices stay aligned.
-    for (row, expected_modal_check) in [
-        (SettingsRow::LocalMusic as usize, true),
-        (SettingsRow::Servers as usize, true),
-        (SettingsRow::AudioPipeline as usize, true),
-        (SettingsRow::DownloadsDir as usize, true),
-        (SettingsRow::LastFm as usize, true),
-        (SettingsRow::ListenBrainz as usize, true),
-        (SettingsRow::Connect as usize, true),
-        (SettingsRow::ConnectName as usize, true),
+    for row_enum in [
+        SettingsRow::LocalMusic,
+        SettingsRow::Servers,
+        SettingsRow::AudioPipeline,
+        SettingsRow::DownloadsDir,
+        SettingsRow::LastFm,
+        SettingsRow::ListenBrainz,
+        SettingsRow::Connect,
+        SettingsRow::ConnectName,
     ] {
-        assert!(expected_modal_check);
+        let row = settings_row_index(&app, row_enum);
         app.modal = ActiveModal::Settings(row);
         handle_key(&mut app, key(KeyCode::Enter));
         assert_ne!(app.modal, ActiveModal::Settings(row));
@@ -161,14 +163,8 @@ async fn audio_pipeline_modal_keybind_and_settings_audio_rows() {
     let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
     app.pending_session_cmds.clear();
     app.audio_devices = vec![
-        AudioOutputDevice {
-            name: "auto".to_string(),
-            description: "Auto".to_string(),
-        },
-        AudioOutputDevice {
-            name: "alsa/hw:CARD=DAC,DEV=0".to_string(),
-            description: "USB DAC".to_string(),
-        },
+        AudioOutputDevice::new("auto", "Auto"),
+        AudioOutputDevice::new("alsa/hw:CARD=DAC,DEV=0", "USB DAC"),
     ];
 
     // Global 'I' opens AudioPipeline modal and 'r' refreshes devices.
@@ -184,7 +180,7 @@ async fn audio_pipeline_modal_keybind_and_settings_audio_rows() {
     handle_key(&mut app, key(KeyCode::Char('o')));
     assert_eq!(
         app.modal,
-        ActiveModal::Settings(SettingsRow::AudioDevice as usize)
+        ActiveModal::Settings(settings_row_index(&app, SettingsRow::AudioDevice))
     );
 
     // Right/Left cycles audio device; 'r' on device row refreshes devices.
@@ -200,7 +196,7 @@ async fn audio_pipeline_modal_keybind_and_settings_audio_rows() {
     assert_eq!(app.config.audio_device, "auto");
 
     // Exclusive mode row toggles on Enter/Right/Left.
-    app.modal = ActiveModal::Settings(SettingsRow::AudioExclusive as usize);
+    app.modal = ActiveModal::Settings(settings_row_index(&app, SettingsRow::AudioExclusive));
     assert!(!app.config.audio_exclusive);
     handle_key(&mut app, key(KeyCode::Enter));
     assert!(app.config.audio_exclusive);
@@ -497,7 +493,7 @@ async fn settings_automix_rows_toggle_config_and_enqueue_session_command() {
     app.pending_session_cmds.clear();
     assert!(!app.config.automix_enabled);
 
-    app.modal = ActiveModal::Settings(SettingsRow::Automix as usize);
+    app.modal = ActiveModal::Settings(settings_row_index(&app, SettingsRow::Automix));
     handle_key(&mut app, key(KeyCode::Enter));
     assert!(app.config.automix_enabled);
     assert!(matches!(
@@ -505,17 +501,19 @@ async fn settings_automix_rows_toggle_config_and_enqueue_session_command() {
         Some(SessionCommand::SetAutomix(true))
     ));
 
+    // AutomixModels row appears once Automix is enabled.
+    app.modal = ActiveModal::Settings(settings_row_index(&app, SettingsRow::AutomixModels));
+    handle_key(&mut app, key(KeyCode::Delete));
+    let s = sonata_runtime::i18n::strings(app.config.language);
+    assert_eq!(app.status_line, s.automix_models_deleted_notice);
+
+    app.modal = ActiveModal::Settings(settings_row_index(&app, SettingsRow::Automix));
     handle_key(&mut app, key(KeyCode::Left));
     assert!(!app.config.automix_enabled);
     assert!(matches!(
         app.pending_session_cmds.back(),
         Some(SessionCommand::SetAutomix(false))
     ));
-
-    app.modal = ActiveModal::Settings(SettingsRow::AutomixModels as usize);
-    handle_key(&mut app, key(KeyCode::Delete));
-    let s = sonata_runtime::i18n::strings(app.config.language);
-    assert_eq!(app.status_line, s.automix_models_deleted_notice);
 }
 
 #[tokio::test]
@@ -558,12 +556,17 @@ async fn settings_auto_download_liked_row_toggles_config() {
     let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
     assert!(!app.config.auto_download_liked);
 
-    app.modal = ActiveModal::Settings(SettingsRow::AutoDownloadLiked as usize);
+    app.modal = ActiveModal::Settings(settings_row_index(&app, SettingsRow::AutoDownloadLiked));
     handle_key(&mut app, key(KeyCode::Enter));
     assert!(app.config.auto_download_liked);
 
     handle_key(&mut app, key(KeyCode::Left));
     assert!(!app.config.auto_download_liked);
+
+    // Tab switches category tabs and resets cursor to 0.
+    handle_key(&mut app, key(KeyCode::Tab));
+    assert_eq!(app.settings_tab, 1);
+    assert_eq!(app.modal, ActiveModal::Settings(0));
 }
 
 #[tokio::test]
@@ -714,14 +717,15 @@ async fn modal_mouse_interactions_across_settings_eq_theme_stats_and_connect() {
     let (mut app, _srx, _arx) = App::new_for_test(cfg);
 
     // Settings row click toggles setting & outside click closes modal.
-    app.modal = ActiveModal::Settings(SettingsRow::AutoDownloadLiked as usize);
+    let auto_idx = settings_row_index(&app, SettingsRow::AutoDownloadLiked);
+    app.modal = ActiveModal::Settings(auto_idx);
     render_ui(&mut app);
     let auto_row_rect = app
         .ui_rects
         .modal
         .rows
         .iter()
-        .find(|(_, idx)| *idx == SettingsRow::AutoDownloadLiked as usize)
+        .find(|(_, idx)| *idx == auto_idx)
         .expect("visible settings row rect")
         .0;
     super::handle_mouse(&mut app, left_at(auto_row_rect.x, auto_row_rect.y));

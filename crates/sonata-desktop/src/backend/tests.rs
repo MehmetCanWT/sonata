@@ -802,6 +802,15 @@ fn build_test_engine(
     );
 
     let automix_service = AutomixService::new(paths.automix_models_dir(), None);
+    let catalog = Arc::new(sonata_runtime::catalog::CatalogSession::new(
+        http.clone(),
+        paths.clone(),
+        ytm.clone(),
+        None,
+        "en",
+        config.audio_quality,
+    ));
+    let provider_state = catalog.active_provider_state(None);
     let engine = BackendEngine {
         config: config.clone(),
         paths,
@@ -809,6 +818,7 @@ fn build_test_engine(
         http: http.clone(),
         cookies,
         ytm,
+        catalog,
         resolver,
         cache_db: None,
         session,
@@ -829,10 +839,13 @@ fn build_test_engine(
         status_line: String::new(),
         available_browsers: Vec::new(),
         signed_in_browser: None,
+        ytm_profile: None,
         user_profile: None,
         user_avatar_path: None,
         signing_in: false,
         sign_in_error: None,
+        provider_state,
+        tidal_device_auth: None,
         auth_req_id: 0,
         ytm_playlists: Vec::new(),
         library_albums: Vec::new(),
@@ -882,11 +895,13 @@ fn build_test_engine(
         playback: PlaybackState::new(config.volume),
         muted: false,
         lyrics: LyricsState::Idle,
+        lyrics_providers: Vec::new(),
+        active_lyrics_provider_id: None,
         lyrics_offset_ms: 0,
         art_path: None,
         motion_cover_path: None,
         motion_cover_attempted_play_seq: None,
-        missing_motion_covers: HashSet::new(),
+        missing_motion_covers: HashMap::new(),
         ambient_rgb: (0, 0, 0),
         spotify_notice: None,
         update_info: None,
@@ -911,14 +926,8 @@ fn build_test_engine(
         skip_silence: config.skip_silence,
         bit_transparent_dsp: true,
         audio_devices: vec![
-            AudioOutputDevice {
-                name: "auto".to_string(),
-                description: "System Default".to_string(),
-            },
-            AudioOutputDevice {
-                name: "alsa/hw:1,0".to_string(),
-                description: "Test USB DAC".to_string(),
-            },
+            AudioOutputDevice::new("auto", "System Default"),
+            AudioOutputDevice::new("alsa/hw:1,0", "Test USB DAC"),
         ],
         audio_pipeline: initial_audio_pipeline(&config),
         mixing_state: None,
@@ -939,6 +948,8 @@ fn build_test_engine(
         synced_collection_ids: HashSet::new(),
         downloaded_track_ids: HashSet::new(),
         downloading_track_ids: HashSet::new(),
+        upgrading_downloads: false,
+        last_smart_sync_at: None,
         in_flight_collection_owners: HashMap::new(),
         collection_download_tasks: HashMap::new(),
         downloads_total_bytes: 0,
@@ -1237,7 +1248,7 @@ fn resume_deferred_media_skips_known_missing_motion_cover() {
             })
             .await;
 
-        assert!(engine.missing_motion_covers.contains(&track.id));
+        assert!(engine.missing_motion_covers.contains_key(&track.id));
         assert_eq!(engine.motion_cover_attempted_play_seq, Some(5));
 
         // Toggling tray visibility must not clear cover_started_play_seq or retry missing motion cover.

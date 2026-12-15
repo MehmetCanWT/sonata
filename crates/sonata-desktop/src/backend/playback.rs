@@ -22,10 +22,11 @@ use sonata_runtime::motion;
 pub(crate) use sonata_runtime::player::merge_measured_audio_badge;
 pub(super) use sonata_runtime::player::{
     discord_config_from, discord_track_info, now_unix_secs, remaining_sleep_secs,
-    spawn_lyrics_transforms, spawn_record_finalized_listen, spawn_scrobble_now_playing,
-    spawn_scrobble_submit, ActiveListenSession, SessionCommand, SessionEvent,
+    spawn_lyrics_transforms, spawn_scrobble_now_playing, spawn_scrobble_submit,
+    ActiveListenSession, SessionCommand, SessionEvent,
 };
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) const VIDEO_QUALITY_OPTIONS: &[&str] = &["Auto", "1080p", "720p", "480p", "360p"];
@@ -233,10 +234,10 @@ impl BackendEngine {
         let refresh_window =
             (self.active_nav == super::types::NavTarget::Stats).then_some(self.stats_window);
         let int_tx = self.int_tx.clone();
-        spawn_record_finalized_listen(
+        sonata_runtime::player::spawn_record_finalized_listen_for_catalog(
             finalized,
             self.config.personal_only_mode,
-            &self.ytm,
+            &self.catalog,
             self.stats_db.clone(),
             refresh_window,
             "desktop",
@@ -429,49 +430,23 @@ impl BackendEngine {
                     let s = sonata_runtime::i18n::strings(self.config.language);
                     self.status_line =
                         format!("{}: {} — {}", s.playing_prefix, track.title, track.artist);
-                    if sonata_core::playlists::is_personal_track_id(&track.id) {
-                        if self.config.effective_attribute_personal_to_ytm()
-                            && !self.config.personal_only_mode
-                            && self.ytm.is_authenticated()
-                        {
-                            let ytm = self.ytm.clone();
-                            let attr_track = track.clone();
-                            tokio::spawn(async move {
-                                match ytm.attribute_personal_track_to_ytm(&attr_track).await {
-                                    Ok(Some(matched_id)) => {
-                                        tracing::debug!(
-                                            client = "desktop",
-                                            track_id = %attr_track.id,
-                                            matched_id = %matched_id,
-                                            "attributed personal track play to ytm"
-                                        );
-                                    }
-                                    Ok(None) => {}
-                                    Err(err) => {
-                                        tracing::debug!(
-                                            client = "desktop",
-                                            track_id = %attr_track.id,
-                                            error = %err,
-                                            "personal track ytm attribution failed"
-                                        );
-                                    }
-                                }
-                            });
-                        }
-                    } else if track.is_ytm_native()
+                    if !sonata_core::playlists::is_personal_track_id(&track.id)
+                        && !track.is_local()
+                        && !track.is_self_hosted()
+                        && !track.is_jiosaavn()
+                        && !track.is_extension()
                         && !self.config.personal_only_mode
-                        && self.ytm.is_authenticated()
                     {
-                        let ytm = self.ytm.clone();
-                        let vid = track.id.clone();
+                        let catalog = Arc::clone(&self.catalog);
+                        let tid = track.id.clone();
                         let duration = track.duration_secs;
                         tokio::spawn(async move {
-                            if let Err(err) = ytm.report_playback(&vid, None, duration).await {
+                            if let Err(err) = catalog.report_playback(&tid, None, duration).await {
                                 tracing::debug!(
                                     client = "desktop",
-                                    track_id = %vid,
+                                    track_id = %tid,
                                     error = %err,
-                                    "ytm playback reporting failed"
+                                    "remote playback reporting failed"
                                 );
                             }
                         });
@@ -568,8 +543,11 @@ impl BackendEngine {
                         let lyrics_paths = self.paths.clone();
                         let lyrics_limit = self.config.cache_limit_bytes();
                         let lyrics_ext = self.resolver.extension_manager();
+                        let allow_ytm_native = self.catalog.is_provider_enabled(
+                            sonata_core::providers::CatalogProvider::YouTubeMusic,
+                        );
                         self.media_tasks.spawn(async move {
-                            let lyrics = lrclib::fetch_lyrics_with_extensions(
+                            let providers = lrclib::fetch_all_lyrics_providers_with_options(
                                 &lyrics_http,
                                 &lyrics_ytm,
                                 &lyrics_track,
@@ -577,12 +555,18 @@ impl BackendEngine {
                                 &lyrics_paths,
                                 lyrics_limit,
                                 lyrics_ext.as_deref(),
+                                allow_ytm_native,
                             )
                             .await;
+                            let lyrics = providers
+                                .first()
+                                .map(sonata_runtime::player::lyrics_provider_result_to_state)
+                                .unwrap_or(LyricsState::NotFound);
                             let _ = lyrics_tx.send(InternalEvent::LyricsReady {
                                 play_seq,
                                 track_id: lyrics_track.id,
                                 lyrics,
+                                providers,
                             });
                         });
                     }
@@ -674,7 +658,7 @@ impl BackendEngine {
                     let excludes = self.endless_autoplay_excludes();
                     let preferred_artists = self.listener_preferred_artists();
                     let playlist_id = self.active_queue_playlist_id.clone();
-                    let ytm = self.ytm.clone();
+                    let catalog = Arc::clone(&self.catalog);
                     let int_tx = self.int_tx.clone();
                     let s = sonata_runtime::i18n::strings(self.config.language);
                     self.playback.loading_track = true;
@@ -682,7 +666,7 @@ impl BackendEngine {
                     self.playback.stream_badge = s.badge_radio.to_string();
                     self.status_line = s.finding_similar_tracks.to_string();
                     self.media_tasks.spawn(async move {
-                        let tracks = ytm
+                        let tracks = catalog
                             .fetch_endless_radio_queue(
                                 &seeds,
                                 playlist_id.as_deref(),
@@ -1266,12 +1250,21 @@ impl BackendEngine {
         self.start_motion_cover_for_track(play_seq, &track);
     }
 
+    fn is_motion_cover_negative_cached(&self, track_id: &str) -> bool {
+        const NEGATIVE_MOTION_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+        self.missing_motion_covers
+            .get(track_id)
+            .is_some_and(|at| at.elapsed() < NEGATIVE_MOTION_CACHE_TTL)
+    }
+
     fn start_motion_cover_for_track(&mut self, play_seq: u64, track: &Track) {
         if self.config.personal_only_mode
             || !self.config.motion_covers
+            || self.config.reduce_motion
+            || !self.window_visible
             || self.motion_cover_path.is_some()
             || self.motion_cover_attempted_play_seq == Some(play_seq)
-            || self.missing_motion_covers.contains(&track.id)
+            || self.is_motion_cover_negative_cached(&track.id)
         {
             return;
         }
@@ -1315,9 +1308,10 @@ impl BackendEngine {
             let needs_cover = self.cover_started_play_seq != Some(play_seq);
             let needs_motion = !self.config.personal_only_mode
                 && self.config.motion_covers
+                && !self.config.reduce_motion
                 && self.motion_cover_path.is_none()
                 && self.motion_cover_attempted_play_seq != Some(play_seq)
-                && !self.missing_motion_covers.contains(&track.id);
+                && !self.is_motion_cover_negative_cached(&track.id);
             if needs_cover || needs_motion {
                 self.start_cover_enrichment();
             }
@@ -1330,7 +1324,12 @@ impl BackendEngine {
             return;
         }
 
-        if !self.config.personal_only_mode && track.is_ytm_native() {
+        if !self.config.personal_only_mode
+            && track.is_ytm_native()
+            && self
+                .catalog
+                .is_provider_active(sonata_core::providers::CatalogProvider::YouTubeMusic)
+        {
             let mv_ytm = self.ytm.clone();
             let mv_track = track.clone();
             let mv_tx = self.int_tx.clone();
@@ -1406,6 +1405,8 @@ impl BackendEngine {
 
         // Always resolve lyrics even while hidden/compact so now_playing.json and lyrics.json stay live.
         self.lyrics = LyricsState::Loading;
+        self.lyrics_providers.clear();
+        self.active_lyrics_provider_id = None;
         self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
         let lyrics_track = track.clone();
         let lyrics_http = self.http.clone();
@@ -1415,8 +1416,11 @@ impl BackendEngine {
         let lyrics_limit = self.config.cache_limit_bytes();
         let lyrics_tx = self.int_tx.clone();
         let lyrics_ext = self.resolver.extension_manager();
+        let allow_ytm_native = self
+            .catalog
+            .is_provider_enabled(sonata_core::providers::CatalogProvider::YouTubeMusic);
         self.media_tasks.spawn(async move {
-            let lyrics = lrclib::fetch_lyrics_with_extensions(
+            let providers = lrclib::fetch_all_lyrics_providers_with_options(
                 &lyrics_http,
                 &lyrics_ytm,
                 &lyrics_track,
@@ -1424,12 +1428,18 @@ impl BackendEngine {
                 &lyrics_paths,
                 lyrics_limit,
                 lyrics_ext.as_deref(),
+                allow_ytm_native,
             )
             .await;
+            let lyrics = providers
+                .first()
+                .map(sonata_runtime::player::lyrics_provider_result_to_state)
+                .unwrap_or(LyricsState::NotFound);
             let _ = lyrics_tx.send(InternalEvent::LyricsReady {
                 play_seq,
                 track_id: lyrics_track.id,
                 lyrics,
+                providers,
             });
         });
 
@@ -1650,7 +1660,7 @@ impl BackendEngine {
                 self.translated_lyrics.as_deref(),
                 self.romanized_lyrics.as_deref(),
             );
-            media::write_lyrics_export(&full_lyrics);
+            media::write_lyrics_export_bg(full_lyrics);
         }
 
         let fingerprint = ExportFingerprint::from_export(
@@ -1659,6 +1669,7 @@ impl BackendEngine {
             &export,
             self.translated_lyrics.is_some(),
             self.romanized_lyrics.is_some(),
+            i64::from(self.lyrics_offset_ms),
             art_path_str,
             motion_art_path_str,
             pos_secs,
@@ -1669,7 +1680,7 @@ impl BackendEngine {
             return;
         }
         self.last_exported_state = Some(fingerprint);
-        media::write_now_playing(&export);
+        media::write_now_playing_bg(export);
     }
 }
 
@@ -1825,14 +1836,18 @@ mod tests {
         let fp_a = ExportFingerprint {
             track_id: "test-track-1".to_string(),
             status: "Playing".to_string(),
+            liked: false,
+            quality: Some("FLAC".to_string()),
             lyric: None,
             lyric_index: None,
             lyric_word_index: None,
             lyrics_state: "Idle".to_string(),
             has_translation: false,
             has_romanization: false,
+            lyrics_offset_ms: 0,
             art_path: None,
             motion_art_path: None,
+            ambient_rgb: Some([10, 20, 30]),
             pos_secs: 10,
             dur_secs: 180,
             audio: Some(audio_a.clone()),
@@ -1842,6 +1857,20 @@ mod tests {
             ..fp_a.clone()
         };
         assert_ne!(fp_a, fp_b);
+        assert_ne!(
+            fp_a,
+            ExportFingerprint {
+                liked: true,
+                ..fp_a.clone()
+            }
+        );
+        assert_ne!(
+            fp_a,
+            ExportFingerprint {
+                lyrics_offset_ms: 250,
+                ..fp_a.clone()
+            }
+        );
 
         let export = media::NowPlayingExport::build(media::NowPlayingInput {
             client: "desktop",

@@ -13,7 +13,6 @@ mod ipc;
 mod settings;
 
 use crate::backend::{spawn_backend, BackendCmd, BackendHandle, UiWindowCmd};
-use crate::integrations::tray::is_tray_active;
 use crate::ipc::{
     dispatch_cmd, extensions_add_registry, extensions_check_health, extensions_clear_session,
     extensions_complete_grant, extensions_fetch_registry, extensions_get_album,
@@ -94,11 +93,87 @@ fn spawn_signal_watcher(win_tx: mpsc::UnboundedSender<UiWindowCmd>) {
         else {
             return;
         };
-        tokio::select! {
-            _ = sigterm.recv() => {}
-            _ = sigint.recv() => {}
+        let Ok(mut sighup) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+        else {
+            return;
+        };
+        let mut received_once = false;
+        loop {
+            tokio::select! {
+                _ = sigterm.recv() => {}
+                _ = sigint.recv() => {}
+                _ = sighup.recv() => {}
+            }
+            sonata_runtime::config::kill_all_managed_children_now();
+            cleanup_single_instance_socket();
+            if received_once {
+                sonata_runtime::media::clear_now_playing();
+                sonata_runtime::config::terminate_process_immediately(143);
+            }
+            received_once = true;
+            EXPLICIT_QUIT.store(true, Ordering::Release);
+            sonata_runtime::config::spawn_hard_exit_watchdog(
+                std::time::Duration::from_millis(1800),
+                || {
+                    cleanup_single_instance_socket();
+                    sonata_runtime::media::clear_now_playing();
+                },
+            );
+            let _ = win_tx.send(UiWindowCmd::QuitApp);
         }
-        let _ = win_tx.send(UiWindowCmd::QuitApp);
+    });
+}
+
+#[cfg(windows)]
+fn spawn_signal_watcher(win_tx: mpsc::UnboundedSender<UiWindowCmd>) {
+    tauri::async_runtime::spawn(async move {
+        let Ok(mut ctrl_c) = tokio::signal::windows::ctrl_c() else {
+            return;
+        };
+        let mut ctrl_break = tokio::signal::windows::ctrl_break().ok();
+        let mut ctrl_close = tokio::signal::windows::ctrl_close().ok();
+        let mut ctrl_shutdown = tokio::signal::windows::ctrl_shutdown().ok();
+        let mut received_once = false;
+        loop {
+            tokio::select! {
+                _ = ctrl_c.recv() => {}
+                _ = async {
+                    if let Some(ref mut s) = ctrl_break {
+                        let _ = s.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {}
+                _ = async {
+                    if let Some(ref mut s) = ctrl_close {
+                        let _ = s.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {}
+                _ = async {
+                    if let Some(ref mut s) = ctrl_shutdown {
+                        let _ = s.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {}
+            }
+            sonata_runtime::config::kill_all_managed_children_now();
+            if received_once {
+                sonata_runtime::media::clear_now_playing();
+                sonata_runtime::config::terminate_process_immediately(0);
+            }
+            received_once = true;
+            EXPLICIT_QUIT.store(true, Ordering::Release);
+            sonata_runtime::config::spawn_hard_exit_watchdog(
+                std::time::Duration::from_millis(1800),
+                || {
+                    sonata_runtime::media::clear_now_playing();
+                },
+            );
+            let _ = win_tx.send(UiWindowCmd::QuitApp);
+        }
     });
 }
 
@@ -464,6 +539,51 @@ fn main() -> anyhow::Result<()> {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    {
+        // Prefer native Wayland over XWayland for 120Hz frame pacing and crisp scrolling.
+        if std::env::var_os("WAYLAND_DISPLAY").is_some()
+            && std::env::var_os("GDK_BACKEND").is_none()
+        {
+            std::env::set_var("GDK_BACKEND", "wayland");
+        }
+
+        let has_nvidia = std::path::Path::new("/proc/driver/nvidia/version").exists()
+            || std::path::Path::new("/sys/module/nvidia").exists();
+        let has_mesa_igpu = std::fs::read_dir("/sys/class/drm")
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                let name = entry.file_name();
+                let s = name.to_string_lossy();
+                if !s.starts_with("card") || s.contains('-') {
+                    return false;
+                }
+                std::fs::read_to_string(entry.path().join("device/vendor"))
+                    .map(|v| {
+                        let t = v.trim().to_ascii_lowercase();
+                        t == "0x8086" || t == "0x1002"
+                    })
+                    .unwrap_or(false)
+            });
+        let force_software = std::env::var("SONATA_SOFTWARE_RENDER")
+            .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
+
+        if has_nvidia && std::env::var_os("__NV_DISABLE_EXPLICIT_SYNC").is_none() {
+            std::env::set_var("__NV_DISABLE_EXPLICIT_SYNC", "1");
+        }
+        // Keep zero-copy DMA-BUF GPU acceleration enabled on Intel/AMD Mesa (including hybrid
+        // Intel/AMD + NVIDIA laptops) for 120Hz smooth scrolling; fall back only on pure-NVIDIA
+        // setups or explicit SONATA_SOFTWARE_RENDER=1.
+        if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+            && (force_software || (has_nvidia && !has_mesa_igpu))
+        {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
+    }
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-v" || a == "--version") {
         println!("sonata-desktop {}", env!("CARGO_PKG_VERSION"));
@@ -487,6 +607,17 @@ fn main() -> anyhow::Result<()> {
 
     let (win_tx, mut win_rx) = mpsc::unbounded_channel::<UiWindowCmd>();
     #[cfg(unix)]
+    let _single_instance_guard = match acquire_single_instance(win_tx.clone()) {
+        SingleInstanceStatus::Primary(guard) => Some(guard),
+        SingleInstanceStatus::DelegatedToExisting => return Ok(()),
+    };
+    #[cfg(windows)]
+    let _single_instance_guard =
+        match tauri_rt.block_on(acquire_windows_single_instance(win_tx.clone())) {
+            SingleInstanceStatus::Primary(guard) => Some(guard),
+            SingleInstanceStatus::DelegatedToExisting => return Ok(()),
+        };
+    #[cfg(any(unix, windows))]
     spawn_signal_watcher(win_tx.clone());
 
     let app = tauri::Builder::default()
@@ -528,17 +659,23 @@ fn main() -> anyhow::Result<()> {
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main"
-                    && !EXPLICIT_QUIT.load(Ordering::Relaxed)
-                    && is_tray_active()
-                {
-                    api.prevent_close();
-                    let _ = window.hide();
-                    WINDOW_VISIBLE.store(false, Ordering::Relaxed);
-                    if let Some(state) = window.app_handle().try_state::<AppState>() {
-                        state.backend.send(BackendCmd::SetWindowVisible(false));
+                if window.label() == "main" {
+                    if !EXPLICIT_QUIT.load(Ordering::Acquire)
+                        && crate::integrations::tray::is_tray_active()
+                    {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        WINDOW_VISIBLE.store(false, Ordering::Relaxed);
+                        if let Some(state) = window.app_handle().try_state::<AppState>() {
+                            state.backend.send(BackendCmd::SetWindowVisible(false));
+                        }
+                        trim_allocator_heap();
+                    } else if !EXPLICIT_QUIT.swap(true, Ordering::AcqRel) {
+                        api.prevent_close();
+                        if let Some(state) = window.app_handle().try_state::<AppState>() {
+                            let _ = state.win_tx.send(UiWindowCmd::QuitApp);
+                        }
                     }
-                    trim_allocator_heap();
                 }
             }
         })
@@ -644,14 +781,25 @@ fn main() -> anyhow::Result<()> {
                             }
                         }
                         UiWindowCmd::QuitApp => {
-                            EXPLICIT_QUIT.store(true, Ordering::Relaxed);
+                            EXPLICIT_QUIT.store(true, Ordering::Release);
+                            #[cfg(unix)]
+                            cleanup_single_instance_socket();
                             #[cfg(not(target_os = "linux"))]
                             clear_tray_sink();
+                            sonata_runtime::config::spawn_hard_exit_watchdog(
+                                std::time::Duration::from_millis(2000),
+                                || {
+                                    #[cfg(unix)]
+                                    cleanup_single_instance_socket();
+                                    sonata_runtime::media::clear_now_playing();
+                                },
+                            );
                             let shutdown_handle = backend_win.clone();
                             let _ = tokio::task::spawn_blocking(move || {
                                 shutdown_handle.shutdown_sync();
                             })
                             .await;
+                            sonata_runtime::config::kill_all_managed_children_now();
                             app_win.exit(0);
                             break;
                         }
@@ -675,23 +823,44 @@ fn main() -> anyhow::Result<()> {
         .build(tauri::generate_context!())?;
 
     app.run(|app_handle, event| match event {
-        RunEvent::ExitRequested { api, .. } => {
-            if !EXPLICIT_QUIT.load(Ordering::Relaxed) && is_tray_active() {
-                api.prevent_exit();
-                return;
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => {
+            if let Some(win) = app_handle.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
             }
-            #[cfg(not(target_os = "linux"))]
-            clear_tray_sink();
+            WINDOW_VISIBLE.store(true, Ordering::Relaxed);
             if let Some(state) = app_handle.try_state::<AppState>() {
-                state.backend.shutdown_sync();
+                state.backend.send(BackendCmd::SetWindowVisible(true));
+            }
+        }
+        RunEvent::ExitRequested { api, .. } => {
+            #[cfg(target_os = "macos")]
+            {
+                // On macOS, Cmd+Q / Dock Quit emits ExitRequested while closing the window via
+                // the red traffic-light button already hides to tray/Dock in CloseRequested.
+                let _ = api;
+                EXPLICIT_QUIT.store(true, Ordering::Release);
+            }
+            #[cfg(not(target_os = "macos"))]
+            if !EXPLICIT_QUIT.load(Ordering::Acquire) && crate::integrations::tray::is_tray_active()
+            {
+                api.prevent_exit();
             }
         }
         RunEvent::Exit => {
+            EXPLICIT_QUIT.store(true, Ordering::Release);
+            sonata_runtime::config::mark_process_shutting_down();
+            #[cfg(unix)]
+            cleanup_single_instance_socket();
             #[cfg(not(target_os = "linux"))]
             clear_tray_sink();
             if let Some(state) = app_handle.try_state::<AppState>() {
                 state.backend.shutdown_sync();
             }
+            sonata_runtime::media::clear_now_playing();
+            sonata_runtime::config::kill_all_managed_children_now();
         }
         _ => {}
     });
@@ -699,8 +868,282 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+static SINGLE_INSTANCE_SOCK: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(unix)]
+struct SingleInstanceGuard {
+    path: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(any(unix, windows))]
+enum SingleInstanceStatus {
+    Primary(SingleInstanceGuard),
+    DelegatedToExisting,
+}
+
+#[cfg(windows)]
+struct SingleInstanceGuard {
+    _task: Option<tokio::task::JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if let Some(task) = self._task.take() {
+            task.abort();
+        }
+    }
+}
+
+#[cfg(windows)]
+fn default_windows_single_instance_pipe_name() -> String {
+    let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
+    let safe_user: String = user
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(32)
+        .collect();
+    let suffix = if safe_user.is_empty() {
+        "user"
+    } else {
+        safe_user.as_str()
+    };
+    format!(r"\\.\pipe\sonata-desktop-single-instance-{suffix}")
+}
+
+#[cfg(windows)]
+async fn acquire_windows_single_instance(
+    win_tx: mpsc::UnboundedSender<UiWindowCmd>,
+) -> SingleInstanceStatus {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
+
+    let pipe_name = default_windows_single_instance_pipe_name();
+    match ServerOptions::new()
+        .first_pipe_instance(true)
+        .create(&pipe_name)
+    {
+        Ok(mut server) => {
+            let task = tokio::spawn(async move {
+                loop {
+                    if server.connect().await.is_err() {
+                        break;
+                    }
+                    let mut connected = server;
+                    server = match ServerOptions::new().create(&pipe_name) {
+                        Ok(next) => next,
+                        Err(_) => {
+                            let mut req = [0u8; 8];
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_millis(200),
+                                connected.read(&mut req),
+                            )
+                            .await;
+                            let _ = connected.write_all(b"ok\n").await;
+                            let _ = connected.flush().await;
+                            let _ = win_tx.send(UiWindowCmd::ShowWindow);
+                            break;
+                        }
+                    };
+                    let mut req = [0u8; 8];
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_millis(200),
+                        connected.read(&mut req),
+                    )
+                    .await;
+                    let _ = connected.write_all(b"ok\n").await;
+                    let _ = connected.flush().await;
+                    let _ = win_tx.send(UiWindowCmd::ShowWindow);
+                }
+            });
+            SingleInstanceStatus::Primary(SingleInstanceGuard { _task: Some(task) })
+        }
+        Err(_) => {
+            for _ in 0..5 {
+                if let Ok(mut client) = ClientOptions::new().open(&pipe_name) {
+                    let delegated =
+                        tokio::time::timeout(std::time::Duration::from_millis(500), async {
+                            client.write_all(b"show\n").await.ok()?;
+                            client.flush().await.ok()?;
+                            let mut ack = [0u8; 8];
+                            let n = client.read(&mut ack).await.ok()?;
+                            ack[..n].starts_with(b"ok").then_some(())
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some();
+                    if delegated {
+                        return SingleInstanceStatus::DelegatedToExisting;
+                    }
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            }
+            SingleInstanceStatus::Primary(SingleInstanceGuard { _task: None })
+        }
+    }
+}
+
+#[cfg(unix)]
+fn cleanup_single_instance_socket() {
+    if let Some(path) = SINGLE_INSTANCE_SOCK.get() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(unix)]
+fn default_single_instance_socket_path() -> std::path::PathBuf {
+    const MAX_UNIX_SOCK_BYTES: usize = 100;
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        let candidate = std::path::PathBuf::from(dir).join("sonata-desktop-single-instance.sock");
+        if candidate.as_os_str().len() <= MAX_UNIX_SOCK_BYTES {
+            return candidate;
+        }
+    }
+    let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
+    let safe_user: String = user
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(24)
+        .collect();
+    let suffix = if safe_user.is_empty() {
+        "user"
+    } else {
+        safe_user.as_str()
+    };
+    let candidate = std::env::temp_dir().join(format!("sonata-desktop-{suffix}.sock"));
+    if candidate.as_os_str().len() <= MAX_UNIX_SOCK_BYTES {
+        candidate
+    } else {
+        // Keep well below macOS's 104-byte sockaddr_un.sun_path limit.
+        std::path::PathBuf::from(format!("/tmp/snt-desk-{suffix}.sock"))
+    }
+}
+
+#[cfg(unix)]
+fn acquire_single_instance(win_tx: mpsc::UnboundedSender<UiWindowCmd>) -> SingleInstanceStatus {
+    let path = default_single_instance_socket_path();
+    let status = acquire_single_instance_at(&path, win_tx);
+    if matches!(status, SingleInstanceStatus::Primary(_)) {
+        let _ = SINGLE_INSTANCE_SOCK.set(path);
+    }
+    status
+}
+
+#[cfg(unix)]
+fn acquire_single_instance_at(
+    path: &std::path::Path,
+    win_tx: mpsc::UnboundedSender<UiWindowCmd>,
+) -> SingleInstanceStatus {
+    use std::io::{Read as _, Write as _};
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    if let Ok(mut stream) = UnixStream::connect(path) {
+        let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+        if stream.write_all(b"show\n").is_ok() && stream.flush().is_ok() {
+            let mut ack = [0u8; 8];
+            if let Ok(n) = stream.read(&mut ack) {
+                if ack[..n].starts_with(b"ok") {
+                    return SingleInstanceStatus::DelegatedToExisting;
+                }
+            }
+        }
+        // Existing listener failed to acknowledge within 500ms (hung instance); replace socket.
+    }
+
+    let _ = std::fs::remove_file(path);
+    match UnixListener::bind(path) {
+        Ok(listener) => {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+            let _ = std::thread::Builder::new()
+                .name("sonata-single-instance".into())
+                .spawn(move || {
+                    for mut conn in listener.incoming().flatten() {
+                        let _ = conn.set_write_timeout(Some(std::time::Duration::from_millis(250)));
+                        let _ = conn.write_all(b"ok\n");
+                        let _ = conn.flush();
+                        let _ = win_tx.send(UiWindowCmd::ShowWindow);
+                    }
+                });
+            SingleInstanceStatus::Primary(SingleInstanceGuard {
+                path: path.to_path_buf(),
+            })
+        }
+        Err(_) => SingleInstanceStatus::Primary(SingleInstanceGuard {
+            path: std::path::PathBuf::new(),
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn single_instance_socket_delegates_second_launch_to_existing_window() {
+        let sock = std::env::temp_dir().join(format!(
+            "sonata-single-inst-test-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&sock);
+        let (tx1, mut rx1) = tokio::sync::mpsc::unbounded_channel();
+        let first = super::acquire_single_instance_at(&sock, tx1);
+        assert!(matches!(first, super::SingleInstanceStatus::Primary(_)));
+
+        let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+        let second = super::acquire_single_instance_at(&sock, tx2);
+        assert!(matches!(
+            second,
+            super::SingleInstanceStatus::DelegatedToExisting
+        ));
+
+        let received = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            while start.elapsed() < std::time::Duration::from_secs(2) {
+                if let Ok(cmd) = rx1.try_recv() {
+                    return matches!(cmd, super::UiWindowCmd::ShowWindow);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            false
+        })
+        .join()
+        .expect("receiver thread");
+        assert!(received);
+        drop(first);
+        assert!(!sock.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn single_instance_takes_over_unresponsive_hung_socket() {
+        use std::os::unix::net::UnixListener;
+
+        let sock = std::env::temp_dir().join(format!(
+            "sonata-single-inst-hung-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&sock);
+        // Bind a listener that never accepts/ACKs (simulating a frozen previous instance).
+        let _hung_listener = UnixListener::bind(&sock).expect("bind hung listener");
+
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let status = super::acquire_single_instance_at(&sock, tx);
+        assert!(matches!(status, super::SingleInstanceStatus::Primary(_)));
+        drop(status);
+        assert!(!sock.exists());
+    }
+
     #[test]
     fn tauri_asset_protocol_scope_excludes_broad_user_directories() {
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))

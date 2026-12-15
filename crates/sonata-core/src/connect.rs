@@ -7,7 +7,7 @@
 //! 3. **HMAC-SHA1 Signing (`sign_payload`, `verify_signature`, `sign_request`)**: Authenticates control requests
 //!    with timestamp/nonce replay protection and constant-time comparison so forged or replayed LAN packets are rejected.
 
-use crate::player::RepeatMode;
+use crate::player::{AudioBackendKind, AudioDeviceKind, BitPerfectState, RepeatMode};
 use crate::providers::Track;
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
@@ -110,6 +110,12 @@ pub struct TrustCheckResponse {
 pub struct ConnectAudioDevice {
     pub name: String,
     pub description: String,
+    #[serde(default)]
+    pub kind: AudioDeviceKind,
+    #[serde(default)]
+    pub backend: AudioBackendKind,
+    #[serde(default)]
+    pub supports_exclusive: bool,
 }
 
 /// Active audio pipeline and DSP telemetry reported by a Sonata Connect host.
@@ -132,6 +138,10 @@ pub struct ConnectAudioPipeline {
     pub exclusive_supported: bool,
     pub bit_transparent_dsp: bool,
     pub dsp_stages: Vec<String>,
+    #[serde(default)]
+    pub bit_perfect_state: BitPerfectState,
+    #[serde(default)]
+    pub device_kind: AudioDeviceKind,
 }
 
 /// Active equalizer, normalization, and audio output settings reported by a Sonata Connect host.
@@ -671,10 +681,16 @@ mod tests {
                 ConnectAudioDevice {
                     name: "auto".to_string(),
                     description: "System Default".to_string(),
+                    kind: AudioDeviceKind::SystemDefault,
+                    backend: AudioBackendKind::Auto,
+                    supports_exclusive: false,
                 },
                 ConnectAudioDevice {
                     name: "alsa/hw:1,0".to_string(),
                     description: "USB DAC".to_string(),
+                    kind: AudioDeviceKind::UsbDac,
+                    backend: AudioBackendKind::AlsaDirect,
+                    supports_exclusive: true,
                 },
             ],
         };
@@ -696,6 +712,8 @@ mod tests {
             exclusive_supported: true,
             bit_transparent_dsp: false,
             dsp_stages: vec!["equalizer".to_string(), "replaygain".to_string()],
+            bit_perfect_state: BitPerfectState::BypassedByDsp,
+            device_kind: AudioDeviceKind::UsbDac,
         };
 
         let snapshot = ConnectStateSnapshot {

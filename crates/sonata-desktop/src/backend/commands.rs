@@ -17,7 +17,7 @@ use sonata_core::cache::{
 };
 use sonata_core::playlists::{PersonalPlaylist, PERSONAL_PLAYLIST_ID_PREFIX};
 use sonata_core::providers::local::LocalScanResult;
-use sonata_core::providers::Track;
+use sonata_core::providers::{ProviderSource, Track};
 use sonata_core::redaction::sensitive_text;
 use sonata_runtime::config::{sanitize_audio_device, sanitize_crossfade_secs, AppConfig};
 use sonata_runtime::player::SessionCommand;
@@ -300,10 +300,21 @@ impl BackendEngine {
                             self.ytm_playlists.iter().find(|p| p.id == pl_id).cloned()
                         {
                             let s = sonata_runtime::i18n::strings(self.config.language);
-                            let subtitle = if pl.id == "VLLM" {
-                                s.ytm_liked_subtitle.to_string()
+                            let provider_label = match pl.source {
+                                ProviderSource::Deezer => "Deezer",
+                                ProviderSource::Tidal => "Tidal",
+                                ProviderSource::Qobuz => "Qobuz",
+                                ProviderSource::Spotify => "Spotify",
+                                _ => "YouTube Music",
+                            };
+                            let subtitle = if pl.source == ProviderSource::YouTubeMusic {
+                                if pl.id == "VLLM" || pl.id == "LM" {
+                                    s.ytm_liked_subtitle.to_string()
+                                } else {
+                                    s.ytm_playlist_subtitle.to_string()
+                                }
                             } else {
-                                s.ytm_playlist_subtitle.to_string()
+                                provider_label.to_string()
                             };
                             self.open_collection(
                                 pl.id,
@@ -422,6 +433,88 @@ impl BackendEngine {
             }
             BackendCmd::SignOut => {
                 self.sign_out().await;
+            }
+            BackendCmd::SetActiveProvider(provider) => {
+                self.set_active_provider(provider).await;
+            }
+            BackendCmd::SignOutProvider(provider) => {
+                self.sign_out_provider(provider).await;
+            }
+            BackendCmd::SignInDeezerArl(arl) => {
+                self.sign_in_deezer_arl(arl);
+            }
+            BackendCmd::SignInQobuzCredentials {
+                email_or_username,
+                password,
+            } => {
+                self.sign_in_qobuz_credentials(email_or_username, password);
+            }
+            BackendCmd::SignInQobuzToken(token) => {
+                self.sign_in_qobuz_token(token);
+            }
+            BackendCmd::StartTidalDeviceAuth => {
+                self.start_tidal_device_auth();
+            }
+            BackendCmd::PollTidalDeviceAuth(device_code) => {
+                self.poll_tidal_device_auth(device_code);
+            }
+            BackendCmd::CancelTidalDeviceAuth => {
+                self.tidal_device_auth = None;
+                self.revisions.auth = self.revisions.auth.wrapping_add(1);
+            }
+            BackendCmd::SetAudioQuality(tier) => {
+                self.config.audio_quality = tier;
+                self.revisions.config = self.revisions.config.wrapping_add(1);
+                self.save_config_async();
+                self.resolver.set_quality_tier(tier).await;
+                self.status_line = format!("Audio quality: {}", tier.display_label());
+            }
+            BackendCmd::SelectLyricsProvider(provider_id) => {
+                self.select_lyrics_provider(&provider_id);
+            }
+            BackendCmd::SetLyricsProviderOrder(order) => {
+                self.set_lyrics_provider_order(order);
+            }
+            BackendCmd::SetAutoUpgradeDownloadsToFlac(enabled) => {
+                self.config.auto_upgrade_downloads_to_flac = enabled;
+                self.revisions.config = self.revisions.config.wrapping_add(1);
+                self.save_config_async();
+                if enabled {
+                    self.upgrade_lossy_downloads().await;
+                }
+            }
+            BackendCmd::UpgradeLossyDownloads => {
+                self.upgrade_lossy_downloads().await;
+            }
+            BackendCmd::SetSmartSyncIntervalHours(hours) => {
+                let snapped = sonata_runtime::config::sanitize_smart_sync_interval_hours(hours);
+                self.config.smart_sync_interval_hours = snapped;
+                self.revisions.config = self.revisions.config.wrapping_add(1);
+                self.save_config_async();
+                self.status_line = format!("Smart offline sync interval: {snapped}h");
+            }
+            BackendCmd::SetActiveUserCounterEnabled(enabled) => {
+                self.config.active_user_counter_enabled = enabled;
+                self.revisions.config = self.revisions.config.wrapping_add(1);
+                self.save_config_async();
+                if enabled {
+                    sonata_runtime::active_users::spawn_heartbeat(
+                        self.http.clone(),
+                        self.paths.clone(),
+                        true,
+                        "desktop",
+                        env!("CARGO_PKG_VERSION"),
+                    );
+                }
+            }
+            BackendCmd::DeleteRemotePlaylist(playlist_id) => {
+                self.delete_remote_playlist(playlist_id);
+            }
+            BackendCmd::ToggleFollowArtist {
+                channel_id,
+                subscribe,
+            } => {
+                self.toggle_follow_artist(channel_id, subscribe);
             }
             BackendCmd::FetchSearchSuggestions(q) => {
                 self.fetch_search_suggestions(&q);
@@ -1059,9 +1152,6 @@ impl BackendEngine {
             BackendCmd::ToggleLike(track) => {
                 self.toggle_like_track(track);
             }
-            BackendCmd::DislikeTrack(track) => {
-                self.dislike_track(track);
-            }
             BackendCmd::ToggleSaveAlbum => {
                 self.toggle_save_album();
             }
@@ -1472,6 +1562,9 @@ impl BackendEngine {
             }
             BackendCmd::SetAudioExclusive { enabled } => {
                 self.apply_audio_exclusive_command(enabled).await;
+            }
+            BackendCmd::ToggleBitPerfectMode => {
+                self.toggle_bit_perfect_mode_command().await;
             }
             BackendCmd::RefreshAudioDevices => {
                 let _ = self.session.send(SessionCommand::RefreshAudioDevices).await;

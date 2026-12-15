@@ -144,6 +144,8 @@ impl BackendEngine {
                 || prev.user_avatar_path != self.user_avatar_path
                 || prev.signing_in != self.signing_in
                 || prev.sign_in_error != self.sign_in_error
+                || prev.provider_state != self.provider_state
+                || prev.tidal_device_auth != self.tidal_device_auth
             {
                 revs.auth = revs.auth.wrapping_add(1);
             }
@@ -191,6 +193,8 @@ impl BackendEngine {
                 revs.audio = revs.audio.wrapping_add(1);
             }
             if prev.lyrics != self.lyrics
+                || prev.lyrics_providers != self.lyrics_providers
+                || prev.active_lyrics_provider_id != self.active_lyrics_provider_id
                 || prev.lyrics_offset_ms != self.lyrics_offset_ms
                 || prev.translated_lyrics != self.translated_lyrics
                 || prev.romanized_lyrics != self.romanized_lyrics
@@ -202,6 +206,7 @@ impl BackendEngine {
                 || prev.synced_collection_ids != self.synced_collection_ids
                 || prev.downloaded_track_ids != self.downloaded_track_ids
                 || prev.downloading_track_ids != self.downloading_track_ids
+                || prev.upgrading_downloads != self.upgrading_downloads
                 || prev.downloads_total_bytes != self.downloads_total_bytes
             {
                 revs.downloads = revs.downloads.wrapping_add(1);
@@ -246,6 +251,8 @@ impl BackendEngine {
                 user_avatar_path: self.user_avatar_path.clone(),
                 signing_in: self.signing_in,
                 sign_in_error: self.sign_in_error.clone(),
+                provider_state: self.provider_state.clone(),
+                tidal_device_auth: self.tidal_device_auth.clone(),
                 ytm_playlists: self.ytm_playlists.clone(),
                 library_albums: self.library_albums.clone(),
                 library_artists: self.library_artists.clone(),
@@ -312,6 +319,8 @@ impl BackendEngine {
                 music_video_candidate: self.music_video_candidate.clone(),
                 available_video_qualities: avail_video_qualities,
                 lyrics: self.lyrics.clone(),
+                lyrics_providers: self.lyrics_providers.clone(),
+                active_lyrics_provider_id: self.active_lyrics_provider_id.clone(),
                 lyrics_offset_ms: self.lyrics_offset_ms,
                 translated_lyrics: self.translated_lyrics.clone(),
                 romanized_lyrics: self.romanized_lyrics.clone(),
@@ -326,6 +335,7 @@ impl BackendEngine {
                 synced_collection_ids: self.synced_collection_ids.clone(),
                 downloaded_track_ids: self.downloaded_track_ids.clone(),
                 downloading_track_ids: self.downloading_track_ids.clone(),
+                upgrading_downloads: self.upgrading_downloads,
                 downloads_total_bytes: self.downloads_total_bytes,
                 discord_status,
                 server_profiles: self.server_profiles.clone(),
@@ -415,6 +425,9 @@ impl BackendEngine {
 
     pub(super) async fn shutdown(&mut self) {
         self.finalize_listen_stats();
+        for (_, handle) in self.collection_download_tasks.drain() {
+            handle.abort();
+        }
         if let Some(handle) = self.connect_handle.take() {
             handle.shutdown();
         }
@@ -440,12 +453,12 @@ impl BackendEngine {
         let tray = self.tray_handle.take();
         let (report, media_joined, _, _, save_res, _) = tokio::join!(
             self.session.shutdown(),
-            self.media_tasks.shutdown(Duration::from_millis(1200)),
+            self.media_tasks.shutdown(Duration::from_millis(800)),
             self.discord_rpc.shutdown(),
             async {
                 if let Some(addr) = hyprland_addr {
                     let _ = tokio::time::timeout(
-                        Duration::from_millis(500),
+                        Duration::from_millis(400),
                         hyprland::set_window_opacity(&addr, 1.0),
                     )
                     .await;
@@ -470,6 +483,7 @@ impl BackendEngine {
                 }
             },
         );
+        sonata_runtime::config::kill_all_managed_children_now();
         if !media_joined {
             tracing::warn!(client = "desktop", "media task shutdown timed out");
         }

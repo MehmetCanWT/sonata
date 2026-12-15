@@ -8,8 +8,9 @@ use crate::backend::BackendEngine;
 use sonata_core::providers::{ProviderSource, Track};
 use sonata_runtime::config::AppConfig;
 use sonata_runtime::downloads::{
-    download_track_into_store, fetch_liked_tracks_for_sync, normalize_collection_ownership_id,
-    sync_liked_tracks_into_store, DownloadCollectionRef, DownloadStore, DownloadTrackContext,
+    download_track_into_store, fetch_liked_tracks_for_provider_sync,
+    normalize_collection_ownership_id, sync_liked_tracks_into_store,
+    upgrade_lossy_downloads_in_store, DownloadCollectionRef, DownloadStore, DownloadTrackContext,
     LIKED_MUSIC_COLLECTION_ID,
 };
 use std::collections::HashSet;
@@ -476,7 +477,7 @@ impl BackendEngine {
         };
         let lang = self.config.language;
         let title = self.liked_collection_title();
-        let ytm = self.ytm.clone();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let cache_db = self.cache_db.clone();
         let resolver = self.resolver.clone();
         let http = self.http.clone();
@@ -491,8 +492,13 @@ impl BackendEngine {
             .filter(|v| !v.is_empty());
 
         tokio::spawn(async move {
-            let (tracks, live_ok) =
-                fetch_liked_tracks_for_sync(&ytm, cache_db.clone(), &title, in_memory_vllm).await;
+            let (tracks, live_ok) = fetch_liked_tracks_for_provider_sync(
+                &catalog,
+                cache_db.clone(),
+                &title,
+                in_memory_vllm,
+            )
+            .await;
             if tracks.is_empty() {
                 return;
             }
@@ -619,5 +625,36 @@ impl BackendEngine {
                 self.config.downloads_limit_gb
             )
         );
+    }
+
+    pub(in crate::backend) async fn upgrade_lossy_downloads(&mut self) {
+        if self.upgrading_downloads || self.config.personal_only_mode {
+            return;
+        }
+        let Some(store) = self.ensure_download_store().await else {
+            return;
+        };
+        self.upgrading_downloads = true;
+        self.revisions.downloads = self.revisions.downloads.wrapping_add(1);
+        self.status_line = "Checking downloads for lossless FLAC upgrades...".to_string();
+        let resolver = self.resolver.clone();
+        let http = self.http.clone();
+        let cache_db = self.cache_db.clone();
+        let limit_bytes = self.config.downloads_limit_bytes();
+        let lang = self.config.language;
+        let int_tx = self.int_tx.clone();
+        tokio::spawn(async move {
+            let ctx = DownloadTrackContext {
+                store: &store,
+                resolver: &resolver,
+                http: &http,
+                cache_db: cache_db.as_ref(),
+                hifi: true,
+                limit_bytes,
+                lang,
+            };
+            let report = upgrade_lossy_downloads_in_store(&ctx).await;
+            let _ = int_tx.send(InternalEvent::LossyDownloadsUpgraded(report));
+        });
     }
 }

@@ -23,6 +23,10 @@ impl ExtensionHostBridge for RuntimeExtensionBridge {
             .arg("-nostdin")
             .arg("-loglevel")
             .arg("error")
+            .arg("-protocol_whitelist")
+            .arg("file,pipe")
+            .arg("-enable_drefs")
+            .arg("0")
             .arg("-i")
             .arg(input);
         match codec.unwrap_or("copy") {
@@ -40,14 +44,51 @@ impl ExtensionHostBridge for RuntimeExtensionBridge {
                 cmd.arg("-c").arg("copy");
             }
         }
-        cmd.arg(output);
+        cmd.arg(output)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
 
-        let out = cmd.output().context("spawn ffmpeg for extension remux")?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
+        let mut child = cmd.spawn().context("spawn ffmpeg for extension remux")?;
+        let pid = child.id();
+        crate::config::register_managed_child_pid(pid);
+        let stderr_reader = child.stderr.take().map(|stderr| {
+            std::thread::spawn(move || {
+                use std::io::Read as _;
+                let mut buf = Vec::new();
+                let _ = stderr.take(64 * 1024).read_to_end(&mut buf);
+                buf
+            })
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(anyhow::anyhow!("ffmpeg remux timed out after 60s"));
+                }
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(err.into());
+                }
+            }
+        };
+        crate::config::unregister_managed_child_pid(pid);
+        let status = status?;
+        let stderr_bytes = stderr_reader
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        if !status.success() {
+            let stderr = String::from_utf8_lossy(&stderr_bytes);
             bail!(
                 "ffmpeg remux failed ({}): {}",
-                out.status,
+                status,
                 sonata_core::redaction::sensitive_text(stderr.trim())
             );
         }

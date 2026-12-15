@@ -53,6 +53,7 @@ async fn settings_row_count_matches_built_entries_and_includes_dsp_rows() {
         normalization_mode: NormalizationMode::Dynamic,
         audio_device: "pipewire".to_string(),
         audio_exclusive: true,
+        automix_enabled: true,
         ..Default::default()
     };
     let (mut app, _srx, _arx) = crate::app::App::new_for_test(cfg);
@@ -60,44 +61,58 @@ async fn settings_row_count_matches_built_entries_and_includes_dsp_rows() {
     app.audio_pipeline.exclusive_supported = false;
 
     let entries = build_settings_entries(&app);
-    assert_eq!(entries.len(), SettingsRow::COUNT);
+    let find_row = |row: SettingsRow| {
+        entries
+            .iter()
+            .find(|e| e.row == row)
+            .expect("expected settings row")
+    };
     let s = sonata_runtime::i18n::strings(AppLanguage::En);
-    assert_eq!(entries[SettingsRow::Automix as usize].label, s.automix);
+    assert_eq!(find_row(SettingsRow::Automix).label, s.automix);
     assert_eq!(
-        entries[SettingsRow::AutomixModels as usize].label,
+        find_row(SettingsRow::AutomixModels).label,
         s.automix_models_label
     );
+    assert_eq!(find_row(SettingsRow::Normalization).label, s.normalization);
+    assert_eq!(find_row(SettingsRow::Equalizer).label, s.equalizer_title);
+    assert_eq!(find_row(SettingsRow::AudioDevice).label, s.output_device);
     assert_eq!(
-        entries[SettingsRow::Normalization as usize].label,
-        s.normalization
-    );
-    assert_eq!(
-        entries[SettingsRow::Equalizer as usize].label,
-        s.equalizer_title
-    );
-    assert_eq!(
-        entries[SettingsRow::AudioDevice as usize].label,
-        s.output_device
-    );
-    assert_eq!(
-        entries[SettingsRow::AudioDevice as usize].description,
+        find_row(SettingsRow::AudioDevice).description,
         s.output_device_fallback_notice
     );
     assert_eq!(
-        entries[SettingsRow::AudioExclusive as usize].label,
+        find_row(SettingsRow::AudioExclusive).label,
         s.exclusive_mode
     );
     assert_eq!(
-        entries[SettingsRow::AudioExclusive as usize].description,
+        find_row(SettingsRow::AudioExclusive).description,
         s.exclusive_unsupported_notice
     );
     assert!(matches!(
-        &entries[SettingsRow::AudioExclusive as usize].value,
+        &find_row(SettingsRow::AudioExclusive).value,
         SettingValueKind::Text(txt) if txt.contains(s.enabled) && txt.contains(s.output_shared)
     ));
     assert_eq!(
-        entries[SettingsRow::AudioPipeline as usize].label,
+        find_row(SettingsRow::AudioPipeline).label,
         s.audio_pipeline_title
+    );
+
+    // Lossless platforms (Deezer) hide YTM-only FLAC upgrade & JioSaavn rows.
+    let _ = app
+        .catalog
+        .set_active_provider(sonata_core::providers::CatalogProvider::Deezer, None)
+        .await;
+    let deezer_entries = build_settings_entries(&app);
+    assert!(
+        !deezer_entries.iter().any(|e| matches!(
+            e.row,
+            SettingsRow::HifiSubstitution
+                | SettingsRow::JioSaavn
+                | SettingsRow::AutoUpgradeFlac
+                | SettingsRow::UpdateDownloadsNow
+                | SettingsRow::BrowserSession
+        )),
+        "YTM-only upgrade rows must be hidden on Deezer"
     );
 }
 
@@ -186,10 +201,10 @@ async fn audio_pipeline_modal_renders_four_stages_for_bit_transparent_and_dsp_mo
         ..Default::default()
     };
     let (mut app, _srx, _arx) = crate::app::App::new_for_test(cfg_bt);
-    app.audio_devices = vec![AudioOutputDevice {
-        name: "alsa/hw:CARD=DAC,DEV=0".to_string(),
-        description: "USB Hi-Fi DAC".to_string(),
-    }];
+    app.audio_devices = vec![AudioOutputDevice::new(
+        "alsa/hw:CARD=DAC,DEV=0",
+        "USB Hi-Fi DAC",
+    )];
     app.audio_pipeline = AudioPipelineTelemetry {
         source_label: "Local".to_string(),
         delivery: "cached".to_string(),
@@ -208,6 +223,7 @@ async fn audio_pipeline_modal_renders_four_stages_for_bit_transparent_and_dsp_mo
         device_fallback_active: false,
         audio_exclusive: true,
         exclusive_supported: true,
+        ..Default::default()
     };
     app.modal = crate::app::ActiveModal::AudioPipeline;
 
@@ -248,6 +264,7 @@ async fn audio_pipeline_modal_renders_four_stages_for_bit_transparent_and_dsp_mo
         device_fallback_active: true,
         audio_exclusive: true,
         exclusive_supported: false,
+        ..Default::default()
     };
     let dsp_screen = render_screen(&mut app, 96, 32);
     assert!(dsp_screen.contains("Active DSP"));
@@ -401,4 +418,49 @@ async fn import_playlist_modal_renders_localized_prompt_and_hint() {
     let add_screen = render_screen(&mut app, 84, 24);
     assert!(add_screen.contains("SafeName"));
     assert!(!add_screen.contains("evil"));
+}
+
+#[tokio::test]
+async fn deezer_playlists_remain_visible_even_with_legacy_spotify_provider_mode() {
+    use sonata_core::providers::{CatalogProvider, Playlist, ProviderSource};
+    use sonata_runtime::config::{AppConfig, ProviderMode};
+
+    let cfg = AppConfig {
+        provider_mode: ProviderMode::Spotify,
+        ..Default::default()
+    };
+    let (mut app, _srx, _arx) = crate::app::App::new_for_test(cfg);
+    let _ = app
+        .catalog
+        .set_active_provider(CatalogProvider::Deezer, None)
+        .await;
+    app.ytm_playlists = vec![
+        Playlist {
+            id: "DEEZER:LIKED".to_string(),
+            name: "Liked Songs".to_string(),
+            source: ProviderSource::Deezer,
+            track_count: Some(12),
+            thumbnail_url: None,
+            is_owned: true,
+        },
+        Playlist {
+            id: "deezer:playlist:42".to_string(),
+            name: "Late Night Jazz".to_string(),
+            source: ProviderSource::Deezer,
+            track_count: Some(8),
+            thumbnail_url: None,
+            is_owned: true,
+        },
+    ];
+    app.rebuild_sidebar();
+
+    let visible_names: Vec<String> = app
+        .sidebar_items
+        .iter()
+        .filter_map(|item| match item {
+            crate::app::SidebarEntry::Playlist(p) => Some(p.name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(visible_names, vec!["Liked Songs", "Late Night Jazz"]);
 }

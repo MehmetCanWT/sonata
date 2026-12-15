@@ -13,7 +13,7 @@ use crate::config::AppConfig;
 use image::DynamicImage;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use sonata_core::auth::write_private_file_atomic;
+use sonata_core::auth::{ensure_private_dir, write_private_file_atomic};
 use sonata_core::cache::prune_media_cache_in;
 use sonata_core::paths::CorePaths;
 use std::ops::{Deref, DerefMut};
@@ -125,6 +125,7 @@ pub fn path_to_file_url(path: &Path) -> Option<String> {
 
 static NOW_PLAYING_SEQ: AtomicU64 = AtomicU64::new(0);
 static LYRICS_EXPORT_SEQ: AtomicU64 = AtomicU64::new(0);
+static EPHEMERAL_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 static EXPORT_WRITE_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
 
 fn export_write_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -134,12 +135,79 @@ fn export_write_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|p| p.into_inner())
 }
 
+/// Atomically writes ephemeral live telemetry (`now_playing.json`, `lyrics.json`) with private
+/// `0600` permissions on Unix and without per-tick `fsync` overhead on Windows/macOS disks.
+fn write_ephemeral_file_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    use std::fs::{self, OpenOptions};
+    use std::io::Write as _;
+    #[cfg(unix)]
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        ensure_private_dir(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("export");
+    let seq = EPHEMERAL_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut file = opts.open(&tmp_path)?;
+        #[cfg(unix)]
+        {
+            fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(content)?;
+        drop(file);
+        #[cfg(windows)]
+        {
+            // Retry briefly if an external bar/widget temporarily holds a read handle on Windows.
+            let mut last_err = None;
+            for attempt in 0..3 {
+                match fs::rename(&tmp_path, path) {
+                    Ok(()) => {
+                        last_err = None;
+                        break;
+                    }
+                    Err(err) if attempt < 2 => {
+                        last_err = Some(err);
+                        std::thread::sleep(std::time::Duration::from_millis(8));
+                    }
+                    Err(err) => {
+                        last_err = Some(err);
+                    }
+                }
+            }
+            if let Some(err) = last_err {
+                return Err(err);
+            }
+        }
+        #[cfg(not(windows))]
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
 fn write_atomic_pretty_json_ordered<T: serde::Serialize>(
     path: PathBuf,
     payload: &T,
     seq_counter: Option<(&AtomicU64, u64)>,
 ) {
     let _guard = export_write_lock();
+    if crate::config::is_process_shutting_down() {
+        return;
+    }
     if let Some((counter, seq)) = seq_counter {
         if seq < counter.load(Ordering::Acquire) {
             return;
@@ -148,10 +216,13 @@ fn write_atomic_pretty_json_ordered<T: serde::Serialize>(
     let Ok(bytes) = serde_json::to_vec_pretty(payload) else {
         return;
     };
-    let _ = write_private_file_atomic(&path, &bytes);
+    let _ = write_ephemeral_file_atomic(&path, &bytes);
 }
 
 pub fn write_now_playing(payload: &NowPlayingExport) {
+    if crate::config::is_process_shutting_down() {
+        return;
+    }
     let seq = NOW_PLAYING_SEQ
         .fetch_add(1, Ordering::AcqRel)
         .saturating_add(1);
@@ -159,6 +230,9 @@ pub fn write_now_playing(payload: &NowPlayingExport) {
 }
 
 pub fn write_now_playing_bg(payload: NowPlayingExport) {
+    if crate::config::is_process_shutting_down() {
+        return;
+    }
     let seq = NOW_PLAYING_SEQ
         .fetch_add(1, Ordering::AcqRel)
         .saturating_add(1);
@@ -180,6 +254,9 @@ pub fn write_now_playing_bg(payload: NowPlayingExport) {
 }
 
 pub fn write_lyrics_export(payload: &LyricsExport) {
+    if crate::config::is_process_shutting_down() {
+        return;
+    }
     let seq = LYRICS_EXPORT_SEQ
         .fetch_add(1, Ordering::AcqRel)
         .saturating_add(1);
@@ -191,6 +268,9 @@ pub fn write_lyrics_export(payload: &LyricsExport) {
 }
 
 pub fn write_lyrics_export_bg(payload: LyricsExport) {
+    if crate::config::is_process_shutting_down() {
+        return;
+    }
     let seq = LYRICS_EXPORT_SEQ
         .fetch_add(1, Ordering::AcqRel)
         .saturating_add(1);
@@ -217,6 +297,18 @@ pub fn clear_now_playing() {
     let _ = LYRICS_EXPORT_SEQ.fetch_add(1, Ordering::AcqRel);
     let _ = std::fs::remove_file(now_playing_path());
     let _ = std::fs::remove_file(lyrics_export_path());
+}
+
+/// Decodes PNG bytes into network-byte-order ARGB32 pixels suitable for Linux StatusNotifierItem (`ksni::Icon`).
+pub fn decode_png_to_argb32(png_bytes: &[u8]) -> Option<(i32, i32, Vec<u8>)> {
+    let img = image::load_from_memory(png_bytes).ok()?.to_rgba8();
+    let width = i32::try_from(img.width()).ok()?;
+    let height = i32::try_from(img.height()).ok()?;
+    let mut argb = Vec::with_capacity(img.as_raw().len());
+    for px in img.as_raw().as_chunks::<4>().0 {
+        argb.extend_from_slice(&[px[3], px[0], px[1], px[2]]);
+    }
+    Some((width, height, argb))
 }
 
 /// Trims symmetric near-black pillarbox (left/right) or letterbox (top/bottom) bars commonly baked
@@ -486,14 +578,18 @@ pub fn extract_ambient_rgb(img: &DynamicImage) -> (u8, u8, u8) {
 pub struct ExportFingerprint {
     pub track_id: String,
     pub status: String,
+    pub liked: bool,
+    pub quality: Option<String>,
     pub lyric: Option<String>,
     pub lyric_index: Option<usize>,
     pub lyric_word_index: Option<usize>,
     pub lyrics_state: String,
     pub has_translation: bool,
     pub has_romanization: bool,
+    pub lyrics_offset_ms: i64,
     pub art_path: Option<String>,
     pub motion_art_path: Option<String>,
+    pub ambient_rgb: Option<[u8; 3]>,
     pub pos_secs: u64,
     pub dur_secs: u64,
     pub audio: Option<NowPlayingAudioTelemetry>,
@@ -508,6 +604,7 @@ impl ExportFingerprint {
         export: &NowPlayingExport,
         has_translation: bool,
         has_romanization: bool,
+        lyrics_offset_ms: i64,
         art_path: Option<String>,
         motion_art_path: Option<String>,
         pos_secs: u64,
@@ -517,6 +614,8 @@ impl ExportFingerprint {
         Self {
             track_id,
             status: status.to_string(),
+            liked: export.liked,
+            quality: export.quality.clone(),
             lyric: export.lyric.clone(),
             lyric_index: export.lyrics.active_index,
             lyric_word_index: export
@@ -527,8 +626,10 @@ impl ExportFingerprint {
             lyrics_state: export.lyrics.state.clone(),
             has_translation,
             has_romanization,
+            lyrics_offset_ms,
             art_path,
             motion_art_path,
+            ambient_rgb: export.artwork.ambient_rgb,
             pos_secs,
             dur_secs,
             audio,

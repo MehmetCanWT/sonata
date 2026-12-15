@@ -251,7 +251,16 @@ pub(crate) fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 
     if app.picker.protocol_type() == ProtocolType::Kitty {
         if app.kitty_art_png.is_some() || has_motion {
-            app.last_art_rect = Some(center_square_area(inner, app.picker.font_size()));
+            let art_rect = center_square_area(inner, app.picker.font_size());
+            app.last_art_rect = Some(art_rect);
+            if let Some(image_id) = app.prepare_kitty_artwork_id(art_rect) {
+                super::kitty::render_unicode_placeholders(
+                    frame.buffer_mut(),
+                    art_rect,
+                    image_id,
+                    app.theme.surface,
+                );
+            }
         } else {
             app.last_art_rect = None;
             let placeholder = if app.playback.current_track().is_some() {
@@ -273,7 +282,12 @@ pub(crate) fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         };
         if let Some(art_state) = art_state {
             let art_rect = center_square_area(inner, font_size);
-            let widget = StatefulImage::default().resize(Resize::Fit(Some(FilterType::Lanczos3)));
+            let filter = if has_motion {
+                FilterType::Triangle
+            } else {
+                FilterType::Lanczos3
+            };
+            let widget = StatefulImage::default().resize(Resize::Fit(Some(filter)));
             frame.render_stateful_widget(widget, art_rect, art_state);
         } else {
             let placeholder = if app.playback.current_track().is_some() {
@@ -289,6 +303,15 @@ pub(crate) fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 pub(crate) fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let s = sonata_runtime::i18n::strings(app.config.language);
     let mut title_tags: Vec<String> = Vec::new();
+    if let Some(active_id) = app.active_lyrics_provider_id.as_deref() {
+        if let Some(prov) = app
+            .lyrics_providers
+            .iter()
+            .find(|p| p.provider_id.eq_ignore_ascii_case(active_id))
+        {
+            title_tags.push(prov.provider_name.clone());
+        }
+    }
     if app.config.lyrics_romanize {
         title_tags.push(s.tui_badge_romanize.to_string());
     }
@@ -528,30 +551,38 @@ pub(crate) fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             // Critically damped spring glides the viewport smoothly into center ahead of the beat.
             let focus_center = focus_start_row as f32 + (focus_row_count as f32 - 1.0) * 0.5;
             let target_scroll = focus_center - (visible_rows.saturating_sub(1) as f32) * 0.5;
-            app.lyrics_scroll_target = target_scroll;
-            let dt = app
-                .lyrics_last_step
-                .elapsed()
-                .as_secs_f32()
-                .clamp(0.001, 0.05);
-            app.lyrics_last_step = std::time::Instant::now();
+            let manual_scroll_active = app
+                .lyrics_manual_scroll_until
+                .is_some_and(|until| std::time::Instant::now() < until);
+            if !manual_scroll_active {
+                app.lyrics_manual_scroll_until = None;
+                app.lyrics_scroll_target = target_scroll;
+                let dt = app
+                    .lyrics_last_step
+                    .elapsed()
+                    .as_secs_f32()
+                    .clamp(0.001, 0.05);
+                app.lyrics_last_step = std::time::Instant::now();
 
-            if !app.lyrics_scroll_init
-                || app.config.reduce_motion
-                || (target_scroll - app.lyrics_scroll_row).abs() > (visible_rows as f32 * 1.5)
-            {
-                app.lyrics_scroll_row = target_scroll;
-                app.lyrics_scroll_vel = 0.0;
-                app.lyrics_scroll_init = true;
+                if !app.lyrics_scroll_init
+                    || app.config.reduce_motion
+                    || (target_scroll - app.lyrics_scroll_row).abs() > (visible_rows as f32 * 1.5)
+                {
+                    app.lyrics_scroll_row = target_scroll;
+                    app.lyrics_scroll_vel = 0.0;
+                    app.lyrics_scroll_init = true;
+                } else {
+                    let (next_pos, next_vel) = step_tui_scroll_spring(
+                        app.lyrics_scroll_row,
+                        app.lyrics_scroll_vel,
+                        target_scroll,
+                        dt,
+                    );
+                    app.lyrics_scroll_row = next_pos;
+                    app.lyrics_scroll_vel = next_vel;
+                }
             } else {
-                let (next_pos, next_vel) = step_tui_scroll_spring(
-                    app.lyrics_scroll_row,
-                    app.lyrics_scroll_vel,
-                    target_scroll,
-                    dt,
-                );
-                app.lyrics_scroll_row = next_pos;
-                app.lyrics_scroll_vel = next_vel;
+                app.lyrics_last_step = std::time::Instant::now();
             }
 
             let scroll_f = app.lyrics_scroll_row;
@@ -647,7 +678,6 @@ pub(crate) fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                         ..
                     } => {
                         if is_active || is_active_bg {
-                            let next_time = Some(tui_line_end_secs(lines, line_idx));
                             let active_fg = if is_active && arrive_eased < 1.0 {
                                 blend_color(
                                     app.theme.lyrics_inactive,
@@ -659,12 +689,10 @@ pub(crate) fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                             };
                             rendered.push(render_active_tui_lyric_slice(
                                 item,
-                                next_time,
-                                pos,
                                 *row_c_start,
                                 *row_c_end,
                                 active_fg,
-                                app.theme.lyrics_inactive,
+                                is_active_bg && !is_active,
                             ));
                         } else {
                             let is_bg = is_tui_bg_line(text);
@@ -714,14 +742,7 @@ pub(crate) fn active_karaoke_line(app: &App) -> Option<Line<'static>> {
             let pos = sonata_core::cache::apply_lyric_offset_secs(raw_pos, app.lyrics_offset_ms);
             let idx = active_line_index(lines, pos)?;
             let item = &lines[idx];
-            let next_time = lines.get(idx + 1).map(|n| n.time_secs);
-            Some(render_active_tui_lyric_line(
-                item,
-                next_time,
-                pos,
-                app.theme.lyrics_active,
-                app.theme.lyrics_inactive,
-            ))
+            Some(render_active_tui_lyric_line(item, app.theme.lyrics_active))
         }
         LyricsState::Plain(lines) if !lines.is_empty() => {
             let dur = app.playback.duration_secs.max(1.0);
@@ -768,108 +789,6 @@ fn blend_color(a: Color, b: Color, t: f32) -> Color {
 fn ease_out_cubic(t: f32) -> f32 {
     let u = 1.0 - t.clamp(0.0, 1.0);
     1.0 - u * u * u
-}
-
-fn ceil_char_boundary(s: &str, idx: usize) -> usize {
-    if idx >= s.len() {
-        return s.len();
-    }
-    let mut i = idx;
-    while i < s.len() && !s.is_char_boundary(i) {
-        i += 1;
-    }
-    i
-}
-
-/// Computes continuous illuminated character position (`0.0..=char_count`) for smooth karaoke sweep.
-fn compute_tui_sweep_chars(item: &LyricLine, next_time: Option<f64>, pos: f64) -> f32 {
-    let clean = super::sanitize_tui_text(item.text.trim());
-    let text = clean.as_str();
-    let total_chars = text.chars().count();
-    if total_chars == 0 {
-        return 0.0;
-    }
-
-    if !item.words.is_empty() {
-        let mut cursor_byte = 0usize;
-        for (wi, word) in item.words.iter().enumerate() {
-            let tok = super::sanitize_tui_text(word.text.trim());
-            let start_byte = if tok.is_empty() {
-                cursor_byte
-            } else {
-                text[cursor_byte..]
-                    .find(tok.as_str())
-                    .map(|off| cursor_byte + off)
-                    .unwrap_or(cursor_byte)
-            };
-            let end_byte = ceil_char_boundary(text, (start_byte + tok.len()).min(text.len()));
-            let w_start = if wi == 0 {
-                item.time_secs.min(word.start_secs)
-            } else {
-                word.start_secs
-            };
-            let w_end = word
-                .end_secs
-                .or_else(|| item.words.get(wi + 1).map(|n| n.start_secs))
-                .or(next_time)
-                .unwrap_or(w_start + 0.42)
-                .max(w_start + 0.14);
-
-            if pos < w_start {
-                return text[..start_byte].chars().count() as f32;
-            }
-            if pos < w_end {
-                let raw = ((pos - w_start) / (w_end - w_start)).clamp(0.0, 1.0) as f32;
-                let eased = ease_out_cubic(raw);
-                let before = text[..start_byte].chars().count() as f32;
-                let span_chars = text[start_byte..end_byte].chars().count() as f32;
-                return before + span_chars * eased;
-            }
-            cursor_byte = end_byte;
-        }
-        return total_chars as f32;
-    }
-
-    // Weighted word-by-word cadence for line-synced tracks without per-word timings.
-    let raw_span = next_time
-        .map(|n| (n - item.time_secs - 0.08).clamp(0.55, 6.2))
-        .unwrap_or(2.8);
-    let elapsed = (pos - item.time_secs).max(0.0);
-    if elapsed <= 0.0 {
-        return 0.0;
-    }
-    if elapsed >= raw_span {
-        return total_chars as f32;
-    }
-
-    let words: Vec<&str> = text.split_inclusive(char::is_whitespace).collect();
-    let weights: Vec<f64> = words
-        .iter()
-        .map(|w| {
-            let trimmed = w.trim();
-            let base = trimmed.chars().count().max(1) as f64;
-            let pause = match trimmed.chars().last() {
-                Some(',' | ';' | ':') => 0.55,
-                Some('.' | '!' | '?') => 0.85,
-                _ => 0.0,
-            };
-            base + pause
-        })
-        .collect();
-    let total_w: f64 = weights.iter().sum::<f64>().max(1.0);
-    let mut t_cursor = 0.0_f64;
-    let mut char_cursor = 0usize;
-    for (w_str, weight) in words.into_iter().zip(weights) {
-        let w_dur = (raw_span * (weight / total_w)).max(0.06);
-        let w_chars = w_str.chars().count();
-        if elapsed < t_cursor + w_dur {
-            let raw = ((elapsed - t_cursor) / w_dur).clamp(0.0, 1.0) as f32;
-            return char_cursor as f32 + (w_chars as f32) * ease_out_cubic(raw);
-        }
-        t_cursor += w_dur;
-        char_cursor += w_chars;
-    }
-    total_chars as f32
 }
 
 fn char_slice_bounds(s: &str, start_char: usize, end_char: usize) -> &str {
@@ -1015,45 +934,30 @@ fn wrap_char_ranges(text: &str, width: u16) -> Vec<(usize, usize)> {
     rows
 }
 
-fn render_active_tui_lyric_line(
-    item: &LyricLine,
-    next_time: Option<f64>,
-    pos: f64,
-    theme_accent: Color,
-    inactive_color: Color,
-) -> Line<'static> {
+fn render_active_tui_lyric_line(item: &LyricLine, active_color: Color) -> Line<'static> {
     let text = super::sanitize_tui_text(item.text.trim());
-    render_active_tui_lyric_slice(
-        item,
-        next_time,
-        pos,
-        0,
-        text.chars().count(),
-        theme_accent,
-        inactive_color,
-    )
+    render_active_tui_lyric_slice(item, 0, text.chars().count(), active_color, false)
 }
 
+/// Illuminates the entire active lyric sentence uniformly so the whole line glows cleanly.
 fn render_active_tui_lyric_slice(
     item: &LyricLine,
-    next_time: Option<f64>,
-    pos: f64,
     row_start: usize,
     row_end: usize,
-    theme_accent: Color,
-    inactive_color: Color,
+    active_color: Color,
+    is_bg_only: bool,
 ) -> Line<'static> {
-    let lit_style = Style::default()
-        .fg(theme_accent)
+    let mut glow_style = Style::default()
+        .fg(active_color)
         .add_modifier(Modifier::BOLD);
-    let unsung_style = Style::default()
-        .fg(inactive_color)
-        .add_modifier(Modifier::DIM);
+    if is_bg_only || item.voice == LyricVoice::Counter {
+        glow_style = glow_style.add_modifier(Modifier::ITALIC);
+    }
 
     let clean = super::sanitize_tui_text(item.text.trim());
     let text = clean.as_str();
     if text.is_empty() {
-        return Line::from(Span::styled("♪", lit_style));
+        return Line::from(Span::styled("♪", glow_style));
     }
 
     let total_chars = text.chars().count();
@@ -1063,50 +967,10 @@ fn render_active_tui_lyric_slice(
         return Line::raw("");
     }
 
-    let lit_f = compute_tui_sweep_chars(item, next_time, pos).clamp(0.0, total_chars as f32);
-    let full_chars = (lit_f.floor() as usize).min(total_chars);
-    let frac = (lit_f - full_chars as f32).clamp(0.0, 1.0);
-
-    let mut spans = Vec::with_capacity(4);
-    let lit_end = full_chars.clamp(rs, re);
-    if lit_end > rs {
-        spans.push(Span::styled(
-            char_slice_bounds(text, rs, lit_end).to_string(),
-            lit_style,
-        ));
-    }
-
-    // Soft 2-character luminous wavefront right at the active letter.
-    let mut tail_start = lit_end;
-    if full_chars >= rs && full_chars < re && frac > 0.02 {
-        let lead_color = blend_color(
-            blend_color(inactive_color, theme_accent, 0.35 + 0.65 * frac),
-            Color::Rgb(255, 255, 255),
-            0.30 * frac,
-        );
-        spans.push(Span::styled(
-            char_slice_bounds(text, full_chars, full_chars + 1).to_string(),
-            Style::default().fg(lead_color).add_modifier(Modifier::BOLD),
-        ));
-        tail_start = full_chars + 1;
-        if tail_start < re && frac > 0.35 {
-            let soft_color = blend_color(inactive_color, theme_accent, (frac - 0.35) * 0.55);
-            spans.push(Span::styled(
-                char_slice_bounds(text, tail_start, tail_start + 1).to_string(),
-                Style::default().fg(soft_color),
-            ));
-            tail_start += 1;
-        }
-    }
-
-    if tail_start < re {
-        spans.push(Span::styled(
-            char_slice_bounds(text, tail_start, re).to_string(),
-            unsung_style,
-        ));
-    }
-
-    Line::from(spans)
+    Line::from(Span::styled(
+        char_slice_bounds(text, rs, re).to_string(),
+        glow_style,
+    ))
 }
 
 /// Counts exact word-wrapped visual rows matching `wrap_char_ranges`.
@@ -1151,14 +1015,12 @@ pub(crate) fn secondary_lyric_slices<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        compute_tui_sweep_chars, render_active_tui_lyric_line, secondary_lyric_slices, wrapped_rows,
-    };
+    use super::{render_active_tui_lyric_line, secondary_lyric_slices, wrapped_rows};
     use ratatui::style::{Color, Modifier};
     use sonata_core::lyrics::{LyricLine, LyricVoice, LyricWord};
 
     #[test]
-    fn active_lyric_sweeps_character_by_character_without_word_underline() {
+    fn active_lyric_glows_full_sentence_without_word_split() {
         let line = LyricLine {
             time_secs: 10.0,
             text: "around like no one knows".to_string(),
@@ -1176,21 +1038,21 @@ mod tests {
             ],
             voice: LyricVoice::Lead,
         };
-        let mid =
-            render_active_tui_lyric_line(&line, Some(14.0), 10.5, Color::Cyan, Color::DarkGray);
-        assert!(mid
-            .spans
-            .iter()
-            .all(|s| !s.style.add_modifier.contains(Modifier::UNDERLINED)));
-        let joined: String = mid.spans.iter().map(|s| s.content.as_ref()).collect();
-        assert_eq!(joined, "around like no one knows");
-        assert!(mid.spans.len() >= 2);
-        assert!(mid.spans[0].style.add_modifier.contains(Modifier::BOLD));
-
-        let done =
-            render_active_tui_lyric_line(&line, Some(14.0), 13.5, Color::Cyan, Color::DarkGray);
-        let done_texts: Vec<&str> = done.spans.iter().map(|s| s.content.as_ref()).collect();
-        assert_eq!(done_texts, vec!["around like no one knows"]);
+        let rendered = render_active_tui_lyric_line(&line, Color::Cyan);
+        assert_eq!(rendered.spans.len(), 1);
+        assert_eq!(
+            rendered.spans[0].content.as_ref(),
+            "around like no one knows"
+        );
+        assert_eq!(rendered.spans[0].style.fg, Some(Color::Cyan));
+        assert!(rendered.spans[0]
+            .style
+            .add_modifier
+            .contains(Modifier::BOLD));
+        assert!(!rendered.spans[0]
+            .style
+            .add_modifier
+            .contains(Modifier::UNDERLINED));
         assert_eq!(wrapped_rows("hello world again", 12), 2);
     }
 
@@ -1209,44 +1071,21 @@ mod tests {
     }
 
     #[test]
-    fn compute_tui_sweep_chars_never_panics_on_unmatched_multibyte_tokens() {
-        let cases = [
-            (
-                "İstanbul şarkısı güneş",
-                vec!["X", "unmatched", "ğüşıöç", "a"],
-            ),
-            ("こんにちは世界", vec!["a", "ab", "xyz", "日本語"]),
-            ("🎵🔥✨🎶", vec!["a", "bb", "ccc", "🚀"]),
-        ];
-        for (text, tokens) in cases {
+    fn active_lyric_handles_multibyte_lines_cleanly() {
+        for text in ["İstanbul şarkısı güneş", "こんにちは世界", "🎵🔥✨🎶"] {
             let line = LyricLine {
                 time_secs: 10.0,
                 text: text.to_string(),
-                words: tokens
-                    .iter()
-                    .enumerate()
-                    .map(|(i, tok)| LyricWord {
-                        start_secs: 10.0 + i as f64,
-                        end_secs: Some(11.0 + i as f64),
-                        text: (*tok).to_string(),
-                    })
-                    .collect(),
+                words: Vec::new(),
                 voice: LyricVoice::Lead,
             };
-            let max_chars = text.chars().count() as f32;
-            for pos in [9.5, 10.0, 10.5, 11.2, 12.5, 13.7, 15.0] {
-                let sweep = compute_tui_sweep_chars(&line, Some(15.0), pos);
-                assert!(sweep >= 0.0 && sweep <= max_chars + 0.01);
-                let rendered = render_active_tui_lyric_line(
-                    &line,
-                    Some(15.0),
-                    pos,
-                    Color::Cyan,
-                    Color::DarkGray,
-                );
-                let joined: String = rendered.spans.iter().map(|s| s.content.as_ref()).collect();
-                assert_eq!(joined, text);
-            }
+            let rendered = render_active_tui_lyric_line(&line, Color::Cyan);
+            let joined: String = rendered.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert_eq!(joined, text);
+            assert!(rendered.spans[0]
+                .style
+                .add_modifier
+                .contains(Modifier::BOLD));
         }
     }
 

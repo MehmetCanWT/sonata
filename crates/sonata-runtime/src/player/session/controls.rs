@@ -122,7 +122,26 @@ impl DualOverlapState {
 
 impl SessionActor {
     pub(super) fn effective_skip_silence(&self) -> bool {
-        self.skip_silence_pref && !self.video_mode
+        self.skip_silence_pref && !self.video_mode && !self.audio_exclusive
+    }
+
+    /// Synchronizes software DSP state with the audio driver, non-destructively bypassing
+    /// EQ, normalization, skip-silence, and playback speed whenever Exclusive Mode is active.
+    pub(super) fn sync_effective_dsp_to_driver(&self) {
+        if self.audio_exclusive {
+            self.driver
+                .set_equalizer(false, [0.0; crate::config::EQ_BAND_COUNT], 0.0);
+            self.driver
+                .set_normalization_mode(crate::config::NormalizationMode::Off);
+            self.driver.set_skip_silence(false);
+            self.driver.set_speed(1.0);
+        } else {
+            self.driver
+                .set_equalizer(self.eq_enabled, self.eq_bands_db, self.eq_preamp_db);
+            self.driver.set_normalization_mode(self.normalization_mode);
+            self.driver.set_skip_silence(self.effective_skip_silence());
+            self.driver.set_speed(self.playback_speed);
+        }
     }
 
     pub(super) fn effective_crossfade_secs(&self) -> u8 {
@@ -857,12 +876,14 @@ impl SessionActor {
             self.pos_anchor = Some((cur, Instant::now()));
         }
         self.playback_speed = clamped;
+        let effective_speed = if self.audio_exclusive { 1.0 } else { clamped };
         if self.dual_overlap.is_some() {
-            self.driver.set_active_speed(clamped);
+            self.driver.set_active_speed(effective_speed);
         } else {
-            self.driver.set_speed(clamped);
+            self.driver.set_speed(effective_speed);
         }
         self.emit_playback_options_changed().await;
+        self.maybe_emit_audio_pipeline().await;
     }
 
     pub(super) async fn set_skip_silence(&mut self, enabled: bool) {
@@ -870,6 +891,7 @@ impl SessionActor {
         let effective = self.effective_skip_silence();
         self.driver.set_skip_silence(effective);
         self.emit_playback_options_changed().await;
+        self.maybe_emit_audio_pipeline().await;
     }
 
     pub(super) async fn set_crossfade(&mut self, secs: u8) {

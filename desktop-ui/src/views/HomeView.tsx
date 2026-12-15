@@ -3,6 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { ArtworkImage } from "@/components/ArtworkImage";
 import { HorizontalScroller } from "@/components/HorizontalScroller";
 import { MediaCard } from "@/components/MediaCard";
+import { TrackContextMenu } from "@/components/TrackContextMenu";
 import { Button } from "@/components/ui/button";
 import { getStrings } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -33,11 +34,11 @@ export function HomeView() {
 
   if (personalOnlyMode) {
     return (
-      <div className="sonata-scroll h-full overflow-y-auto px-5 @md:px-8 pt-5 pb-32 flex flex-col gap-6">
+      <div className="sonata-scroll h-full overflow-y-auto px-6 @md:px-10 pt-6 pb-10 flex flex-col gap-6">
         <div className="flex shrink-0 items-center justify-between">
-          <h1 className="text-3xl font-bold tracking-tight">{t.personalOnlyMode}</h1>
+          <h1 className="text-3xl font-extrabold tracking-tight">{t.personalOnlyMode}</h1>
         </div>
-        <p className="text-sm text-[var(--ink-secondary)]">
+        <p className="text-sm text-[var(--md-on-surface-variant)]">
           {t.personalOnlyHomeDesc}
         </p>
       </div>
@@ -49,12 +50,14 @@ export function HomeView() {
   );
 
   return (
-    <div className="sonata-scroll h-full overflow-y-auto px-5 @md:px-8 pt-5 pb-36 flex flex-col gap-7">
+    <div className="sonata-scroll h-full overflow-y-auto px-6 @md:px-10 pt-6 pb-12 flex flex-col gap-8">
       <div className="flex shrink-0 items-center justify-between">
-        <h1 className="text-3xl font-bold tracking-tight">{t.home}</h1>
+        <h1 className="text-[30px] font-extrabold tracking-tight text-[var(--md-on-surface)]">
+          {t.home}
+        </h1>
         <Button
           size="sm"
-          variant="ghost"
+          variant="tonal"
           onClick={() => void dispatch({ type: "RefreshHome" })}
         >
           <RefreshCw className={cn("h-3.5 w-3.5", homeLoading && "animate-spin")} />
@@ -62,12 +65,9 @@ export function HomeView() {
         </Button>
       </div>
 
-      {/* Mood chips strip — zero scrollbar */}
+      {/* Mood / Flow filter pills (Deezer 02 rhythm in M3 tonal pills) */}
       {homeChips.length > 0 && (
-        <HorizontalScroller
-          scrollStep={280}
-          contentClassName="gap-2 py-0.5"
-        >
+        <HorizontalScroller scrollStep={280} contentClassName="gap-2 py-0.5">
           {homeChips.map((chip) => {
             const active = activeHomeChip?.params === chip.params;
             return (
@@ -81,10 +81,10 @@ export function HomeView() {
                   })
                 }
                 className={cn(
-                  "matte-btn shrink-0 rounded-full border px-3.5 py-1.5 text-xs font-medium",
+                  "matte-btn shrink-0 rounded-full border px-4 py-1.5 text-xs font-semibold transition-colors",
                   active
-                    ? "border-transparent bg-[var(--ink-primary)] text-[var(--bg-surface)]"
-                    : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+                    ? "border-[var(--md-primary)] bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]"
+                    : "border-[var(--border-hairline)] bg-[var(--md-surface-container-low)] text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] hover:text-[var(--md-on-surface)]",
                 )}
               >
                 {chip.title}
@@ -101,61 +101,76 @@ export function HomeView() {
       )}
 
       {homeLoading && visibleShelves.length === 0 ? (
-        <div className="py-12 text-sm text-[var(--ink-muted)]">{t.loadingHomeShelves}</div>
+        <div className="py-12 text-sm text-[var(--md-outline)]">{t.loadingHomeShelves}</div>
       ) : (
         visibleShelves.map((shelf) => (
-          <section key={shelf.title} className="shrink-0 flex flex-col gap-3">
-            <div className="flex items-center justify-between">
+          <section key={shelf.title} className="sonata-shelf shrink-0 flex flex-col gap-3.5">
+            <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={() => void dispatch({ type: "OpenShelfDetail", shelf })}
-                className="group inline-flex items-center gap-1 text-lg font-semibold tracking-tight text-[var(--ink-primary)]"
+                className="group inline-flex items-center gap-1 text-[20px] font-bold tracking-tight text-[var(--md-on-surface)]"
               >
                 <span>{shelf.title}</span>
-                <ChevronRight className="h-4 w-4 text-[var(--ink-muted)] transition-transform group-hover:translate-x-0.5" />
+                <ChevronRight className="h-4 w-4 text-[var(--md-outline)] transition-transform group-hover:translate-x-0.5" />
               </button>
             </div>
 
             {shelf.tracks.length > 0 ? (
-              <div className="grid grid-cols-1 @lg:grid-cols-2 @2xl:grid-cols-3 gap-2">
-                {shelf.tracks.slice(0, 12).map((track, idx) => (
-                  <button
-                    key={`${track.id}-${idx}`}
-                    type="button"
-                    onClick={() =>
-                      void dispatch({
-                        type: "PlayTracks",
-                        tracks: shelf.tracks,
-                        start_index: idx,
-                        shuffle: false,
-                      })
-                    }
-                    className="group flex items-center gap-3 rounded-xl border border-transparent bg-[var(--bg-elevated)]/40 p-2 text-left hover:border-[var(--border-hairline)] hover:bg-[var(--bg-elevated)] transition-colors"
-                  >
-                    <div className="relative h-11 w-11 shrink-0">
-                      <ArtworkImage
-                        src={track.thumbnail_url}
-                        alt={track.title}
-                        className="h-11 w-11"
-                        rounded="rounded-lg"
-                      />
-                      <span className="absolute inset-0 flex items-center justify-center rounded-lg bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity">
-                        <Play className="h-4 w-4 fill-current text-white" />
-                      </span>
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-[13px] font-medium text-[var(--ink-primary)]">
-                        {track.title}
-                      </div>
-                      <div className="truncate text-xs text-[var(--ink-secondary)]">
-                        {track.artist}
-                      </div>
-                    </div>
-                  </button>
-                ))}
+              /* Dense 3x3 horizontal track cards (Deezer 01-home-top pattern) */
+              <div className="grid grid-cols-1 @lg:grid-cols-2 @2xl:grid-cols-3 gap-x-4 gap-y-2.5">
+                {shelf.tracks.slice(0, 9).map((track, idx) => {
+                  const playTrack = () =>
+                    void dispatch({
+                      type: "PlayTracks",
+                      tracks: shelf.tracks,
+                      start_index: idx,
+                      shuffle: false,
+                    });
+                  return (
+                    <TrackContextMenu
+                      key={`${track.id}-${idx}`}
+                      track={track}
+                      onPlay={playTrack}
+                    >
+                      <button
+                        type="button"
+                        onClick={playTrack}
+                        className="group flex min-w-0 items-center gap-3.5 rounded-xl bg-[var(--md-surface-container-low)] p-2 pr-3.5 text-left transition-colors hover:bg-[var(--md-surface-container-high)]"
+                      >
+                        <div className="relative size-14 shrink-0">
+                          <ArtworkImage
+                            src={track.thumbnail_url}
+                            alt={track.title}
+                            className="size-14"
+                            rounded="rounded-lg"
+                          />
+                          <span className="absolute inset-0 flex items-center justify-center rounded-lg bg-black/55 opacity-0 transition-opacity group-hover:opacity-100">
+                            <Play className="h-4 w-4 fill-current text-white" />
+                          </span>
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-[13.5px] font-semibold text-[var(--md-on-surface)]">
+                              {track.title}
+                            </span>
+                            {track.is_explicit && (
+                              <span className="inline-flex h-3.5 min-w-3.5 shrink-0 items-center justify-center rounded-[3px] bg-[var(--md-on-surface-variant)]/25 px-1 text-[9px] font-bold leading-none text-[var(--md-on-surface-variant)]">
+                                E
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 truncate text-xs text-[var(--md-on-surface-variant)]">
+                            {track.artist}
+                          </div>
+                        </div>
+                      </button>
+                    </TrackContextMenu>
+                  );
+                })}
               </div>
             ) : (
-              <HorizontalScroller contentClassName="gap-3 py-1">
+              <HorizontalScroller contentClassName="gap-3.5 py-0.5">
                 {shelf.cards.map((card) => (
                   <MediaCard
                     key={`${shelf.title}-${card.id}`}

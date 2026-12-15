@@ -57,13 +57,7 @@ impl Drop for AutomixTempFileGuard {
         if path.as_os_str().is_empty() {
             return;
         }
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn_blocking(move || {
-                let _ = std::fs::remove_file(&path);
-            });
-        } else {
-            let _ = std::fs::remove_file(&path);
-        }
+        let _ = std::fs::remove_file(&path);
     }
 }
 

@@ -2,7 +2,13 @@ import { Activity, ExternalLink, RefreshCw, RotateCcw, Upload, X } from "lucide-
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Badge } from "@/components/ui/badge";
+import { ArtworkImage } from "@/components/ArtworkImage";
 import { ExtensionsSettingsSection } from "@/components/ExtensionsSettingsSection";
+import {
+  getCatalogProviderLabel,
+  ProviderBrandIcon,
+  StreamingPlatformPicker,
+} from "@/components/StreamingPlatformPicker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -26,10 +32,12 @@ import {
   EQ_PRESETS,
   EQ_STEP_DB,
   evaluateEqCurveDb,
+  formatBitPerfectStateLabel,
   getActiveDspStages,
   NORMALIZATION_MODES,
   normalizeEqBands,
   parseAutoEqText,
+  resolveBitPerfectState,
   resolveDeviceDisplayName,
   resolveEqPresetDisplayLabel,
 } from "@/lib/audioPipeline";
@@ -39,6 +47,7 @@ import { cn } from "@/lib/utils";
 import { useSonataStore } from "@/store/useSonataStore";
 import type {
   AppLanguage,
+  StreamQualityTier,
   ThemeModePref,
 } from "@/types/sonata";
 
@@ -249,13 +258,13 @@ function SettingRow({
 }) {
   return (
     <div className="flex flex-col @sm:flex-row @sm:items-center justify-between gap-3 py-3 border-b border-[var(--border-hairline)] last:border-b-0">
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1">
         <div className="text-sm font-medium text-[var(--ink-primary)]">{label}</div>
         {description && (
-          <div className="text-xs text-[var(--ink-secondary)] mt-0.5">{description}</div>
+          <div className="text-xs text-[var(--ink-secondary)] mt-0.5 break-words">{description}</div>
         )}
       </div>
-      <div className="shrink-0">{children}</div>
+      <div className="flex max-w-full flex-wrap items-center gap-2 shrink-0">{children}</div>
     </div>
   );
 }
@@ -275,6 +284,10 @@ export function SettingsView() {
       automix_models_total_bytes: s.snapshot.automix_models_total_bytes,
       automix_models_error: s.snapshot.automix_models_error,
       signed_in_browser: s.snapshot.signed_in_browser,
+      provider_state: s.snapshot.provider_state,
+      user_profile: s.snapshot.user_profile,
+      user_avatar_path: s.snapshot.user_avatar_path,
+      upgrading_downloads: s.snapshot.upgrading_downloads,
       discord_status: s.snapshot.discord_status,
       connect_running: s.snapshot.connect_running,
       connect_http_port: s.snapshot.connect_http_port,
@@ -579,8 +592,21 @@ export function SettingsView() {
           </p>
         </div>
 
+        {/* Streaming Platforms (pinned at top, matching Android v1.1.8) */}
+        <section className="space-y-3 rounded-[24px] border border-[var(--border-hairline)] bg-[var(--md-surface-container-low)] px-5 py-4">
+          <div>
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+              {t.streamingPlatforms}
+            </h2>
+            <p className="mt-1 text-xs text-[var(--ink-secondary)]">
+              {t.streamingPlatformsDesc}
+            </p>
+          </div>
+          <StreamingPlatformPicker />
+        </section>
+
         {/* Appearance */}
-        <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-5 py-2">
+        <section className="rounded-[24px] border border-[var(--border-hairline)] bg-[var(--md-surface-container-low)] px-5 py-2.5">
           <h2 className="py-3 text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
             {t.appearance}
           </h2>
@@ -648,26 +674,52 @@ export function SettingsView() {
         </section>
 
         {/* Playback & Audio */}
-        <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-5 py-2">
+        <section className="rounded-[24px] border border-[var(--border-hairline)] bg-[var(--md-surface-container-low)] px-5 py-2.5">
           <h2 className="py-3 text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
             {t.playbackAndAudio}
           </h2>
-          <SettingRow
-            label={t.hiFiSubstitution}
-            description={t.hiFiSubstitutionDesc}
-          >
-            <Switch
-              checked={snapshot.config.hifi_substitution}
-              onCheckedChange={() => void dispatch({ type: "ToggleHiFi" })}
-            />
+          <SettingRow label={t.audioQuality} description={t.audioQualityDesc}>
+            <Select
+              value={snapshot.config.audio_quality ?? "lossless"}
+              onValueChange={(tier) =>
+                void dispatch({
+                  type: "SetAudioQuality",
+                  tier: tier as StreamQualityTier,
+                })
+              }
+            >
+              <SelectTrigger aria-label={t.audioQuality} className="w-44">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="lossless">{t.qualityLossless}</SelectItem>
+                <SelectItem value="high">{t.qualityHigh}</SelectItem>
+                <SelectItem value="medium">{t.qualityMedium}</SelectItem>
+                <SelectItem value="low">{t.qualityLow}</SelectItem>
+              </SelectContent>
+            </Select>
           </SettingRow>
 
-          <SettingRow label={t.jiosaavnFallback}>
-            <Switch
-              checked={snapshot.config.jiosaavn_enabled}
-              onCheckedChange={() => void dispatch({ type: "ToggleJioSaavn" })}
-            />
-          </SettingRow>
+          {(snapshot.provider_state?.active_provider ?? "you_tube_music") === "you_tube_music" && (
+            <>
+              <SettingRow
+                label={t.hiFiSubstitution}
+                description={t.hiFiSubstitutionDesc}
+              >
+                <Switch
+                  checked={snapshot.config.hifi_substitution}
+                  onCheckedChange={() => void dispatch({ type: "ToggleHiFi" })}
+                />
+              </SettingRow>
+
+              <SettingRow label={t.jiosaavnFallback}>
+                <Switch
+                  checked={snapshot.config.jiosaavn_enabled}
+                  onCheckedChange={() => void dispatch({ type: "ToggleJioSaavn" })}
+                />
+              </SettingRow>
+            </>
+          )}
 
           <SettingRow label={t.gaplessPlayback}>
             <Switch
@@ -788,6 +840,55 @@ export function SettingsView() {
             />
           </SettingRow>
 
+          {/* One-Click Bit-Perfect DAC Hero Card (Material 3 Expressive) */}
+          <div
+            data-testid="bit-perfect-one-click-card"
+            className="my-3 flex flex-col justify-between gap-3 rounded-[20px] bg-[var(--md-primary-container)]/30 p-4 @sm:flex-row @sm:items-center"
+          >
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-semibold text-[var(--md-on-surface)]">
+                  {t.bitPerfectMode}
+                </span>
+                <Badge
+                  className={
+                    resolveBitPerfectState(snapshot.audio_pipeline, snapshot.bit_transparent_dsp) ===
+                    "active"
+                      ? "bg-[var(--md-success-container)] text-[var(--md-on-success-container)] normal-case tracking-normal"
+                      : "bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)] normal-case tracking-normal"
+                  }
+                >
+                  {formatBitPerfectStateLabel(
+                    resolveBitPerfectState(snapshot.audio_pipeline, snapshot.bit_transparent_dsp),
+                    t,
+                  )}
+                </Badge>
+              </div>
+              <p className="text-xs text-[var(--md-on-surface-variant)]">
+                {t.bitPerfectOneClickDesc}
+              </p>
+              {snapshot.config.audio_exclusive && (
+                <p className="text-[11px] text-[var(--md-primary)]">
+                  {t.bitPerfectAutoBypassNotice}
+                </p>
+              )}
+              {snapshot.audio_pipeline.dac_contention_notice && (
+                <p className="text-[11px] text-[var(--md-error)]">{t.dacContentionNotice}</p>
+              )}
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant={snapshot.config.audio_exclusive ? "default" : "tonal"}
+              data-testid="settings-bitperfect-toggle"
+              className="shrink-0"
+              onClick={() => void dispatch({ type: "ToggleBitPerfectMode" })}
+            >
+              <Activity className="h-3.5 w-3.5" />
+              {snapshot.config.audio_exclusive ? t.bitPerfectActive : t.bitPerfectMode}
+            </Button>
+          </div>
+
           <div className="border-b border-[var(--border-hairline)]">
             <div className="flex flex-col @sm:flex-row @sm:items-center justify-between gap-3 py-3">
               <div className="min-w-0">
@@ -798,12 +899,12 @@ export function SettingsView() {
                   {t.audioOutputDeviceDesc}
                 </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 max-w-full shrink-0">
                 <Select
                   value={configuredDevice}
                   onValueChange={(device) => void dispatch({ type: "SetAudioDevice", device })}
                 >
-                  <SelectTrigger aria-label={t.audioOutputDevice} className="w-52 @md:w-60">
+                  <SelectTrigger aria-label={t.audioOutputDevice} className="w-48 max-w-full @md:w-60">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -974,7 +1075,7 @@ export function SettingsView() {
                   {t.equalizerDesc}
                 </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <input
                   ref={autoEqFileRef}
                   type="file"
@@ -1319,34 +1420,82 @@ export function SettingsView() {
         </section>
 
         {/* Accounts & Integrations */}
-        <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-5 py-2">
+        <section className="rounded-[24px] border border-[var(--border-hairline)] bg-[var(--md-surface-container-low)] px-5 py-2.5">
           <h2 className="py-3 text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
             {t.accountsAndSync}
           </h2>
-          <SettingRow
-            label={t.ytmSession}
-            description={
-              snapshot.signed_in_browser
-                ? `${t.signedInVia} ${snapshot.signed_in_browser}`
-                : t.notSignedIn
-            }
-          >
-            {snapshot.signed_in_browser ? (
-              <Button size="sm" variant="secondary" onClick={() => void dispatch({ type: "SignOut" })}>
-                {t.signOut}
-              </Button>
-            ) : (
-              <Button size="sm" variant="accent" onClick={() => setModal({ type: "login" })}>
-                {t.signIn}
-              </Button>
-            )}
-          </SettingRow>
+          {(() => {
+            const activeProvider = snapshot.provider_state?.active_provider ?? "you_tube_music";
+            const activeAccount = snapshot.provider_state?.accounts.find(
+              (a) => a.provider === activeProvider,
+            );
+            const activeSignedIn = Boolean(
+              activeAccount?.signed_in ||
+                (activeProvider === "you_tube_music" && snapshot.signed_in_browser),
+            );
+            const activeProfile = activeSignedIn
+              ? (snapshot.user_profile ?? activeAccount?.profile ?? null)
+              : null;
+            const activeAvatar = activeSignedIn
+              ? snapshot.user_avatar_path || activeProfile?.avatar_url || null
+              : null;
+            const activeLabel = getCatalogProviderLabel(activeProvider);
+            const sessionDesc = activeSignedIn
+              ? activeProfile?.name?.trim()
+                ? `${activeProfile.name.trim()} · ${activeLabel}`
+                : activeProvider === "you_tube_music" && snapshot.signed_in_browser
+                  ? `${t.signedInVia} ${snapshot.signed_in_browser}`
+                  : `${t.connectedLabel} · ${activeLabel}`
+              : t.notSignedIn;
+            return (
+              <SettingRow
+                label={t.platformSessionLabel.replace("{platform}", activeLabel)}
+                description={sessionDesc}
+              >
+                <div className="flex items-center gap-2.5">
+                  {activeSignedIn && (
+                    <div className="flex items-center gap-1.5">
+                      {activeAvatar ? (
+                        <ArtworkImage
+                          src={activeAvatar}
+                          alt={t.accountAvatar}
+                          className="h-6 w-6"
+                          rounded="rounded-full"
+                        />
+                      ) : (
+                        <ProviderBrandIcon provider={activeProvider} size={16} />
+                      )}
+                    </div>
+                  )}
+                  {activeSignedIn ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        void dispatch(
+                          activeProvider === "you_tube_music"
+                            ? { type: "SignOut" }
+                            : { type: "SignOutProvider", provider: activeProvider },
+                        )
+                      }
+                    >
+                      {t.signOut}
+                    </Button>
+                  ) : (
+                    <Button size="sm" variant="accent" onClick={() => setModal({ type: "login" })}>
+                      {t.signIn}
+                    </Button>
+                  )}
+                </div>
+              </SettingRow>
+            );
+          })()}
 
           <SettingRow
             label={t.discordPresence}
             description={`${t.discordDesc} (${snapshot.discord_status})`}
           >
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Badge>{snapshot.discord_status}</Badge>
               <Button
                 size="sm"
@@ -1415,11 +1564,11 @@ export function SettingsView() {
           {snapshot.connect_running && (
             <>
               <SettingRow label={t.connectDeviceName}>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Input
                     value={connectName}
                     onChange={(e) => setConnectName(e.target.value)}
-                    className="w-40 h-8 text-xs"
+                    className="w-36 max-w-full h-8 text-xs"
                   />
                   <Button
                     size="sm"
@@ -1475,7 +1624,7 @@ export function SettingsView() {
         </section>
 
         {/* Storage & Updates */}
-        <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-5 py-2">
+        <section className="rounded-[24px] border border-[var(--border-hairline)] bg-[var(--md-surface-container-low)] px-5 py-2.5">
           <h2 className="py-3 text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
             {t.libraryAndStorage} & {t.aboutAndUpdates}
           </h2>
@@ -1502,6 +1651,83 @@ export function SettingsView() {
               checked={snapshot.config.auto_download_liked}
               onCheckedChange={(checked) =>
                 void dispatch({ type: "SetAutoDownloadLiked", enabled: checked })
+              }
+            />
+          </SettingRow>
+
+          {(snapshot.provider_state?.active_provider ?? "you_tube_music") === "you_tube_music" && (
+            <SettingRow
+              label={t.autoUpgradeDownloadsFlac}
+              description={t.autoUpgradeDownloadsFlacDesc}
+            >
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={snapshot.upgrading_downloads}
+                  onClick={() => void dispatch({ type: "UpgradeLossyDownloads" })}
+                >
+                  <RefreshCw
+                    className={cn(
+                      "h-3.5 w-3.5",
+                      snapshot.upgrading_downloads && "animate-spin",
+                    )}
+                  />
+                  {snapshot.upgrading_downloads ? t.updatingDownloads : t.updateDownloadsNow}
+                </Button>
+                <Switch
+                  aria-label={t.autoUpgradeDownloadsFlac}
+                  checked={snapshot.config.auto_upgrade_downloads_to_flac ?? false}
+                  onCheckedChange={(checked) =>
+                    void dispatch({
+                      type: "SetAutoUpgradeDownloadsToFlac",
+                      enabled: checked,
+                    })
+                  }
+                />
+              </div>
+            </SettingRow>
+          )}
+
+          <SettingRow
+            label={t.smartSyncInterval}
+            description={t.smartSyncIntervalDesc}
+          >
+            <Select
+              value={String(snapshot.config.smart_sync_interval_hours ?? 6)}
+              onValueChange={(val) =>
+                void dispatch({
+                  type: "SetSmartSyncIntervalHours",
+                  hours: Number(val),
+                })
+              }
+            >
+              <SelectTrigger aria-label={t.smartSyncInterval} className="w-36">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {[1, 3, 6, 12, 24].map((h) => (
+                  <SelectItem key={h} value={String(h)}>
+                    {t.smartSyncEveryHours.replace("{hours}", String(h))}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </SettingRow>
+
+          <SettingRow
+            label={t.activeUserCounter}
+            description={t.activeUserCounterDesc}
+          >
+            <Switch
+              aria-label={t.activeUserCounter}
+              checked={snapshot.config.active_user_counter_enabled ?? true}
+              onCheckedChange={(checked) =>
+                void dispatch({
+                  type: "SetActiveUserCounterEnabled",
+                  enabled: checked,
+                })
               }
             />
           </SettingRow>

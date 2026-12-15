@@ -5,6 +5,7 @@ import { buildCommandPaletteSections, CommandPalette } from "@/components/Comman
 import { Modals } from "@/components/Modals";
 import { PlayerDock } from "@/components/PlayerDock";
 import { QueuePanel } from "@/components/QueuePanel";
+import { Sidebar } from "@/components/Sidebar";
 import { TopBar } from "@/components/TopBar";
 import { TrackRow } from "@/components/TrackRow";
 import { AlbumView } from "@/views/AlbumView";
@@ -3305,6 +3306,241 @@ describe("Delta snapshots and debounced/throttled IPC controls", () => {
         dispatch: original.dispatch,
         immersiveOpen: original.immersiveOpen,
         activeModal: original.activeModal,
+      });
+    }
+  });
+
+  it("exposes Delete Playlist for owned remote playlists in LibraryView and unpins on delete", async () => {
+    const en = getStrings("en");
+    const original = useSonataStore.getState();
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    const updateSettingsSpy = vi.fn().mockResolvedValue(undefined);
+    const base = createEmptySnapshot();
+    useSonataStore.setState({
+      dispatch: dispatchSpy,
+      updateSettings: updateSettingsSpy,
+      librarySection: "all_playlists",
+      settings: {
+        ...original.settings,
+        pinned_collections: [
+          {
+            id: "VLPL_OWNED",
+            title: "Owned Remote Mix",
+            subtitle: "YouTube Music",
+            thumbnail_url: null,
+            is_album: false,
+            is_artist: false,
+          },
+        ],
+      },
+      snapshot: {
+        ...base,
+        ytm_playlists: [
+          {
+            id: "VLPL_OWNED",
+            name: "Owned Remote Mix",
+            source: "YouTubeMusic",
+            track_count: 4,
+            thumbnail_url: null,
+            is_owned: true,
+          },
+        ],
+      },
+    });
+
+    try {
+      const { rerender } = render(
+        <>
+          <LibraryView />
+          <Modals />
+        </>,
+      );
+      const moreBtn = screen.getByRole("button", { name: `${en.moreOptions} Owned Remote Mix` });
+      fireEvent.pointerDown(moreBtn, { button: 0, ctrlKey: false });
+      fireEvent.click(moreBtn);
+      const deleteItem = await screen.findByRole("menuitem", { name: en.deletePlaylist });
+      fireEvent.click(deleteItem);
+
+      rerender(
+        <>
+          <LibraryView />
+          <Modals />
+        </>,
+      );
+      expect(useSonataStore.getState().activeModal).toEqual({
+        type: "deletePlaylist",
+        playlistId: "VLPL_OWNED",
+        title: "Owned Remote Mix",
+      });
+
+      const confirmDelete = screen.getByRole("button", { name: en.deletePlaylist });
+      fireEvent.click(confirmDelete);
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: "DeleteRemotePlaylist",
+        playlist_id: "VLPL_OWNED",
+      });
+      expect(updateSettingsSpy).toHaveBeenCalledWith({ pinned_collections: [] });
+    } finally {
+      useSonataStore.setState({
+        snapshot: original.snapshot,
+        dispatch: original.dispatch,
+        updateSettings: original.updateSettings,
+        settings: original.settings,
+        librarySection: original.librarySection,
+        activeModal: original.activeModal,
+      });
+    }
+  });
+
+  it("supports artist/title/duration sorting with direction toggle and guards remote reorder without set_video_id", async () => {
+    const en = getStrings("en");
+    const original = useSonataStore.getState();
+    const base = createEmptySnapshot();
+    useSonataStore.setState({
+      snapshot: {
+        ...base,
+        active_nav: { kind: "Playlist", id: "DEEZER:123" },
+        playlist_id: "DEEZER:123",
+        playlist_heading: "Deezer Mix",
+        playlist_editable: true,
+        playlist_tracks: [
+          {
+            id: "dz-1",
+            title: "Zebra",
+            artist: "Beta Band",
+            album: "A",
+            duration_secs: 240,
+            thumbnail_url: null,
+            source: "Deezer",
+            audio_badge: null,
+            set_video_id: null,
+            liked: false,
+            album_id: null,
+            is_explicit: false,
+          },
+          {
+            id: "dz-2",
+            title: "Alpha",
+            artist: "Alpha Band",
+            album: "B",
+            duration_secs: 120,
+            thumbnail_url: null,
+            source: "Deezer",
+            audio_badge: null,
+            set_video_id: null,
+            liked: false,
+            album_id: null,
+            is_explicit: false,
+          },
+        ],
+      },
+    });
+
+    try {
+      render(<AlbumView mode="playlist" />);
+      // Remote playlist without set_video_id should not expose broken drag handles
+      expect(screen.queryByLabelText(en.dragToReorder)).toBeNull();
+
+      const sortTrigger = screen.getByRole("button", { name: en.sortTracks });
+      fireEvent.pointerDown(sortTrigger, { button: 0, ctrlKey: false });
+      fireEvent.click(sortTrigger);
+      fireEvent.click(await screen.findByRole("menuitem", { name: en.sortArtist }));
+      expect(sortTrigger.textContent).toContain(`${en.sortArtist} ↑`);
+
+      // Selecting the same sort flips direction to descending
+      fireEvent.pointerDown(sortTrigger, { button: 0, ctrlKey: false });
+      fireEvent.click(sortTrigger);
+      fireEvent.click(await screen.findByRole("menuitem", { name: en.sortArtist }));
+      expect(sortTrigger.textContent).toContain(`${en.sortArtist} ↓`);
+    } finally {
+      useSonataStore.setState({
+        snapshot: original.snapshot,
+      });
+    }
+  });
+
+  it("displays active streaming platform username and avatar in Sidebar instead of Sign In when signed into Deezer", () => {
+    const en = getStrings("en");
+    const original = useSonataStore.getState();
+    const base = createEmptySnapshot();
+    useSonataStore.setState({
+      snapshot: {
+        ...base,
+        signed_in_browser: null,
+        user_profile: null,
+        user_avatar_path: null,
+        provider_state: {
+          ...base.provider_state,
+          active_provider: "deezer",
+          accounts: [
+            {
+              provider: "you_tube_music",
+              signed_in: false,
+              profile: null,
+            },
+            {
+              provider: "deezer",
+              signed_in: true,
+              profile: {
+                name: "DeezerListener",
+                handle: "@deezer",
+                avatar_url: "https://cdn-images.dzcdn.net/images/user/avatar.jpg",
+              },
+            },
+          ],
+        },
+      },
+    });
+
+    try {
+      render(<Sidebar />);
+      expect(screen.getByText("DeezerListener")).toBeTruthy();
+      expect(screen.queryByText(en.signIn)).toBeNull();
+      const avatarImg = document.querySelector("img[src='https://cdn-images.dzcdn.net/images/user/avatar.jpg']");
+      expect(avatarImg).toBeTruthy();
+    } finally {
+      useSonataStore.setState({ snapshot: original.snapshot });
+    }
+  });
+
+  it("renders animated loading state in ImmersiveLyricsView and Audio Quality popover in PlayerDock", () => {
+    const en = getStrings("en");
+    const original = useSonataStore.getState();
+    const dispatchSpy = vi.fn().mockResolvedValue(undefined);
+    const base = createEmptySnapshot();
+
+    useSonataStore.setState({
+      immersiveOpen: true,
+      immersiveTab: "lyrics",
+      dispatch: dispatchSpy,
+      snapshot: {
+        ...base,
+        lyrics: { kind: "Loading" },
+      },
+    });
+
+    try {
+      render(
+        <>
+          <ImmersiveLyricsView />
+          <PlayerDock />
+        </>,
+      );
+
+      const animatedLoading = screen.getByTestId("lyrics-loading-animated");
+      expect(animatedLoading.textContent).toContain(en.loadingLyrics);
+      expect(animatedLoading.querySelectorAll(".sonata-lyric-skeleton-line").length).toBeGreaterThanOrEqual(3);
+
+      fireEvent.click(screen.getByTestId("dock-audio-settings-trigger"));
+      const popover = screen.getByTestId("dock-audio-settings-popover");
+      expect(popover).toBeTruthy();
+      fireEvent.click(within(popover).getByText(en.qualityHigh));
+      expect(dispatchSpy).toHaveBeenCalledWith({ type: "SetAudioQuality", tier: "high" });
+    } finally {
+      useSonataStore.setState({
+        snapshot: original.snapshot,
+        dispatch: original.dispatch,
+        immersiveOpen: original.immersiveOpen,
       });
     }
   });

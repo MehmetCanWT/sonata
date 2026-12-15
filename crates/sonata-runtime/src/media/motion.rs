@@ -30,22 +30,37 @@ fn prune_motion_cache_dir(cache_dir: &Path) {
     let Ok(entries) = std::fs::read_dir(cache_dir) else {
         return;
     };
-    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let name_str = name.to_str()?;
-            if !name_str.starts_with("motion_") || !name_str.ends_with(".mp4") {
-                return None;
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with("motion_") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        if name_str.ends_with(".tmp") {
+            let stale = meta
+                .modified()
+                .ok()
+                .and_then(|m| m.elapsed().ok())
+                .is_none_or(|age| age > Duration::from_secs(60));
+            if stale {
+                let _ = std::fs::remove_file(entry.path());
             }
-            let meta = entry.metadata().ok()?;
-            if !meta.is_file() {
-                return None;
-            }
+            continue;
+        }
+        if name_str.ends_with(".mp4") {
             let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-            Some((modified, entry.path()))
-        })
-        .collect();
+            files.push((modified, entry.path()));
+        }
+    }
     if files.len() <= MAX_CACHED_MOTION_MP4S {
         return;
     }
@@ -53,6 +68,32 @@ fn prune_motion_cache_dir(cache_dir: &Path) {
     let excess = files.len() - MAX_CACHED_MOTION_MP4S;
     for (_, old_path) in files.into_iter().take(excess) {
         let _ = std::fs::remove_file(old_path);
+    }
+}
+
+struct MotionTempFileGuard {
+    path: PathBuf,
+}
+
+impl MotionTempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn disarm(&mut self) {
+        self.path.clear();
+    }
+}
+
+impl Drop for MotionTempFileGuard {
+    fn drop(&mut self) {
+        if !self.path.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -368,6 +409,22 @@ fn is_ffmpeg_encoder_failure(stderr: &str) -> bool {
         || lower.contains("libopenh264")
 }
 
+async fn replace_motion_file(src: &Path, dst: &Path) -> bool {
+    if tokio::fs::rename(src, dst).await.is_ok() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // Windows `rename` fails when `dst` already exists; remove and retry atomically.
+        let _ = tokio::fs::remove_file(dst).await;
+        return tokio::fs::rename(src, dst).await.is_ok();
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 async fn transcode_hls_via_ffmpeg(hls_url: &str, cache_path: &Path) -> Option<()> {
     if !is_safe_public_https_url(hls_url) {
         return None;
@@ -376,13 +433,13 @@ async fn transcode_hls_via_ffmpeg(hls_url: &str, cache_path: &Path) -> Option<()
         let _ = tokio::task::spawn_blocking(move || sonata_core::auth::ensure_private_dir(&parent))
             .await;
     }
-    let tmp = unique_motion_tmp(cache_path, "hls.mp4");
+    let mut tmp_guard = MotionTempFileGuard::new(unique_motion_tmp(cache_path, "hls.mp4"));
     let ffmpeg_bin = resolve_distro_binary("ffmpeg");
-    let attempts = build_ffmpeg_hls_remux_attempts(hls_url, &tmp);
+    let attempts = build_ffmpeg_hls_remux_attempts(hls_url, tmp_guard.path());
 
     let mut succeeded = false;
     for args in attempts {
-        let _ = tokio::fs::remove_file(&tmp).await;
+        let _ = tokio::fs::remove_file(tmp_guard.path()).await;
         let mut cmd = tokio::process::Command::new(&ffmpeg_bin);
         crate::config::configure_background_tokio_command(&mut cmd);
         cmd.args(&args)
@@ -406,17 +463,16 @@ async fn transcode_hls_via_ffmpeg(hls_url: &str, cache_path: &Path) -> Option<()
     }
 
     if !succeeded {
-        let _ = tokio::fs::remove_file(&tmp).await;
         return None;
     }
-    let valid = tokio::fs::metadata(&tmp)
+    let valid = tokio::fs::metadata(tmp_guard.path())
         .await
         .map(|m| m.is_file() && m.len() >= MIN_VALID_MP4_BYTES)
         .unwrap_or(false);
-    if !valid || tokio::fs::rename(&tmp, cache_path).await.is_err() {
-        let _ = tokio::fs::remove_file(&tmp).await;
+    if !valid || !replace_motion_file(tmp_guard.path(), cache_path).await {
         return None;
     }
+    tmp_guard.disarm();
     Some(())
 }
 
@@ -424,6 +480,7 @@ fn is_fragmented_mp4_header(bytes: &[u8]) -> bool {
     bytes.windows(4).any(|w| w == b"moof" || w == b"hlsf")
 }
 
+#[cfg(test)]
 fn is_normalized_motion_mp4_header(bytes: &[u8]) -> bool {
     !is_fragmented_mp4_header(bytes)
         && bytes
@@ -432,20 +489,43 @@ fn is_normalized_motion_mp4_header(bytes: &[u8]) -> bool {
 }
 
 async fn is_normalized_motion_mp4_file(path: &Path) -> bool {
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
     let Ok(mut file) = tokio::fs::File::open(path).await else {
         return false;
     };
-    let mut buf = [0u8; 16_384];
-    let mut total = 0usize;
-    while total < buf.len() {
-        match file.read(&mut buf[total..]).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => total += n,
+    let file_len = file.metadata().await.map(|m| m.len()).unwrap_or(0);
+    let head_len = (file_len as usize).min(65_536);
+    let mut head = vec![0u8; head_len];
+    if file.read_exact(&mut head).await.is_err() {
+        return false;
+    }
+    if is_fragmented_mp4_header(&head) {
+        return false;
+    }
+    if head
+        .windows(SONATA_LOOP_MARKER.len())
+        .any(|w| w == SONATA_LOOP_MARKER)
+    {
+        return true;
+    }
+    if file_len > head_len as u64 {
+        let tail_start = file_len.saturating_sub(32_768);
+        if file
+            .seek(std::io::SeekFrom::Start(tail_start))
+            .await
+            .is_ok()
+        {
+            let mut tail = Vec::new();
+            if file.read_to_end(&mut tail).await.is_ok() {
+                return !is_fragmented_mp4_header(&tail)
+                    && tail
+                        .windows(SONATA_LOOP_MARKER.len())
+                        .any(|w| w == SONATA_LOOP_MARKER);
+            }
         }
     }
-    is_normalized_motion_mp4_header(&buf[..total])
+    false
 }
 
 fn build_ffmpeg_mp4_normalize_attempts(src: &Path, tmp: &Path) -> Vec<Vec<String>> {
@@ -513,6 +593,8 @@ fn build_ffmpeg_mp4_normalize_attempts(src: &Path, tmp: &Path) -> Vec<Vec<String
             "0".to_string(),
             "-pix_fmt".to_string(),
             "yuv420p".to_string(),
+            "-vf".to_string(),
+            vf.to_string(),
             "-metadata".to_string(),
             "comment=sonata-loop-v1".to_string(),
             "-movflags".to_string(),
@@ -581,12 +663,12 @@ fn build_ffmpeg_mp4_decode_args(
 }
 
 async fn normalize_motion_mp4(src: &Path, dst: &Path) -> bool {
-    let tmp = unique_motion_tmp(dst, "remux.mp4");
+    let mut tmp_guard = MotionTempFileGuard::new(unique_motion_tmp(dst, "remux.mp4"));
     let ffmpeg_bin = resolve_distro_binary("ffmpeg");
-    let attempts = build_ffmpeg_mp4_normalize_attempts(src, &tmp);
+    let attempts = build_ffmpeg_mp4_normalize_attempts(src, tmp_guard.path());
 
     for args in attempts {
-        let _ = tokio::fs::remove_file(&tmp).await;
+        let _ = tokio::fs::remove_file(tmp_guard.path()).await;
         let mut cmd = tokio::process::Command::new(&ffmpeg_bin);
         crate::config::configure_background_tokio_command(&mut cmd);
         cmd.args(&args)
@@ -599,22 +681,22 @@ async fn normalize_motion_mp4(src: &Path, dst: &Path) -> bool {
             continue;
         };
         let valid = status.success()
-            && tokio::fs::metadata(&tmp)
+            && tokio::fs::metadata(tmp_guard.path())
                 .await
                 .map(|m| m.is_file() && m.len() >= MIN_VALID_MP4_BYTES)
                 .unwrap_or(false);
-        if valid && tokio::fs::rename(&tmp, dst).await.is_ok() {
+        if valid && replace_motion_file(tmp_guard.path(), dst).await {
+            tmp_guard.disarm();
             return true;
         }
     }
 
-    let _ = tokio::fs::remove_file(&tmp).await;
     false
 }
 
 async fn persist_motion_mp4(cache_path: &Path, bytes: &[u8]) {
-    let raw_tmp = unique_motion_tmp(cache_path, "raw");
-    let raw_tmp_write = raw_tmp.clone();
+    let mut raw_guard = MotionTempFileGuard::new(unique_motion_tmp(cache_path, "raw"));
+    let raw_tmp_write = raw_guard.path().to_path_buf();
     let owned_bytes = bytes.to_vec();
     let wrote = tokio::task::spawn_blocking(move || {
         sonata_core::auth::write_private_file(&raw_tmp_write, &owned_bytes)
@@ -622,15 +704,13 @@ async fn persist_motion_mp4(cache_path: &Path, bytes: &[u8]) {
     .await
     .is_ok_and(|res| res.is_ok());
     if !wrote {
-        let _ = tokio::fs::remove_file(&raw_tmp).await;
         return;
     }
-    if normalize_motion_mp4(&raw_tmp, cache_path).await {
-        let _ = tokio::fs::remove_file(&raw_tmp).await;
+    if normalize_motion_mp4(raw_guard.path(), cache_path).await {
         return;
     }
-    if tokio::fs::rename(&raw_tmp, cache_path).await.is_err() {
-        let _ = tokio::fs::remove_file(&raw_tmp).await;
+    if replace_motion_file(raw_guard.path(), cache_path).await {
+        raw_guard.disarm();
     }
 }
 
@@ -676,6 +756,8 @@ async fn decode_mp4_via_ffmpeg_pipe(
     .await;
 
     let Ok(Ok(status)) = read_res else {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
         return None;
     };
     if (!status.success() && frames_rgba.len() < max_frames) || frames_rgba.len() < 2 {

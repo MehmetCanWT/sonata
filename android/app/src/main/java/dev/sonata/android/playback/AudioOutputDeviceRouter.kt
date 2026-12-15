@@ -88,20 +88,20 @@ private fun sanitizeOutputDeviceSegment(raw: String): String {
     return normalized.ifEmpty { "default" }
 }
 
-private fun resolveTransportLabel(type: Int): String = when (type) {
-    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "Bluetooth A2DP"
-    AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER -> "Bluetooth LE Audio (LC3)"
-    AudioDeviceInfo.TYPE_HEARING_AID -> "Bluetooth ASHA"
-    AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_ACCESSORY -> "USB Audio / DAC"
-    AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "Wired 3.5mm"
-    AudioDeviceInfo.TYPE_LINE_ANALOG -> "Line Out (Analog)"
-    AudioDeviceInfo.TYPE_LINE_DIGITAL -> "Line Out (Digital)"
-    AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC, AudioDeviceInfo.TYPE_HDMI_EARC -> "HDMI"
-    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE -> "Speaker"
-    else -> "Audio Output"
+private fun resolveTransportLabel(type: Int, strings: SonataStrings): String = when (type) {
+    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> strings.audioOutput.transportBluetoothA2dp
+    AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER -> strings.audioOutput.transportBluetoothLeAudio
+    AudioDeviceInfo.TYPE_HEARING_AID -> strings.audioOutput.transportBluetoothAsha
+    AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_ACCESSORY -> strings.audioOutput.transportUsbDac
+    AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> strings.audioOutput.transportWired35mm
+    AudioDeviceInfo.TYPE_LINE_ANALOG -> strings.audioOutput.transportLineAnalog
+    AudioDeviceInfo.TYPE_LINE_DIGITAL -> strings.audioOutput.transportLineDigital
+    AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC, AudioDeviceInfo.TYPE_HDMI_EARC -> strings.audioOutput.transportHdmi
+    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE -> strings.audioOutput.transportSpeaker
+    else -> strings.audioOutput.transportFallback
 }
 
-private fun resolveHardwareProfileLabel(dev: RawOutputDevice): String {
+private fun resolveHardwareProfileLabel(dev: RawOutputDevice, strings: SonataStrings): String {
     val maxRateHz = dev.sampleRates.maxOrNull() ?: 0
     val rateStr = when {
         maxRateHz <= 0 -> ""
@@ -116,7 +116,7 @@ private fun resolveHardwareProfileLabel(dev: RawOutputDevice): String {
     }
     val codecHint = when (dev.type) {
         AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER -> "LC3"
-        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "A2DP (System BT Codec)"
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> strings.audioOutput.codecA2dpSystem
         else -> ""
     }
     return listOf(codecHint, bitStr, rateStr)
@@ -141,8 +141,8 @@ fun classifyActiveOutputDevice(
             id = "bt:$idPart",
             label = label,
             kind = OutputDeviceKind.BLUETOOTH,
-            transportLabel = resolveTransportLabel(dev.type),
-            hardwareProfileLabel = resolveHardwareProfileLabel(dev),
+            transportLabel = resolveTransportLabel(dev.type, strings),
+            hardwareProfileLabel = resolveHardwareProfileLabel(dev, strings),
         )
     }
 
@@ -155,8 +155,8 @@ fun classifyActiveOutputDevice(
             id = "usb:$idPart",
             label = label,
             kind = OutputDeviceKind.USB,
-            transportLabel = resolveTransportLabel(dev.type),
-            hardwareProfileLabel = resolveHardwareProfileLabel(dev),
+            transportLabel = resolveTransportLabel(dev.type, strings),
+            hardwareProfileLabel = resolveHardwareProfileLabel(dev, strings),
         )
     }
 
@@ -167,8 +167,8 @@ fun classifyActiveOutputDevice(
             id = "wired",
             label = label,
             kind = OutputDeviceKind.WIRED,
-            transportLabel = resolveTransportLabel(dev.type),
-            hardwareProfileLabel = resolveHardwareProfileLabel(dev),
+            transportLabel = resolveTransportLabel(dev.type, strings),
+            hardwareProfileLabel = resolveHardwareProfileLabel(dev, strings),
         )
     }
 
@@ -179,8 +179,8 @@ fun classifyActiveOutputDevice(
             id = "speaker",
             label = label,
             kind = OutputDeviceKind.SPEAKER,
-            transportLabel = resolveTransportLabel(dev.type),
-            hardwareProfileLabel = resolveHardwareProfileLabel(dev),
+            transportLabel = resolveTransportLabel(dev.type, strings),
+            hardwareProfileLabel = resolveHardwareProfileLabel(dev, strings),
         )
     }
 
@@ -193,8 +193,8 @@ fun classifyActiveOutputDevice(
             id = "other:$idPart",
             label = label,
             kind = OutputDeviceKind.OTHER,
-            transportLabel = resolveTransportLabel(dev.type),
-            hardwareProfileLabel = resolveHardwareProfileLabel(dev),
+            transportLabel = resolveTransportLabel(dev.type, strings),
+            hardwareProfileLabel = resolveHardwareProfileLabel(dev, strings),
         )
     }
 
@@ -202,7 +202,7 @@ fun classifyActiveOutputDevice(
         id = "speaker",
         label = strings.eqDeviceKindSpeaker,
         kind = OutputDeviceKind.SPEAKER,
-        transportLabel = "Speaker",
+        transportLabel = strings.audioOutput.transportSpeaker,
     )
 }
 
@@ -213,9 +213,11 @@ fun classifyActiveOutputDevice(
 class AudioOutputDeviceRouter(
     private val context: Context,
     private val onDeviceChanged: (AudioOutputDeviceInfo) -> Unit,
+    private val onUsbDeviceChanged: ((AudioDeviceInfo?) -> Unit)? = null,
 ) {
     private var audioManager: AudioManager? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
+    private var lastUsbDeviceId: Int? = null
 
     fun register(handler: Handler?) {
         unregister()
@@ -248,7 +250,13 @@ class AudioOutputDeviceRouter(
     }
 
     private fun refresh(am: AudioManager) {
-        val rawDevices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { device ->
+        val outputDevices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val activeUsb = outputDevices.firstOrNull { it.type in USB_OUTPUT_TYPES }
+        if (activeUsb?.id != lastUsbDeviceId) {
+            lastUsbDeviceId = activeUsb?.id
+            onUsbDeviceChanged?.invoke(activeUsb)
+        }
+        val rawDevices = outputDevices.map { device ->
             val profileRates = runCatching {
                 device.audioProfiles.flatMap { it.sampleRates.toList() }.distinct().toIntArray()
             }.getOrDefault(IntArray(0))

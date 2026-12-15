@@ -24,26 +24,28 @@ pub use translate::{
 };
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 /// Maximum lyrics payload size accepted by pure-Rust parsers (4 MiB).
 pub const MAX_LYRICS_INPUT_BYTES: usize = 4 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LyricVoice {
     #[default]
     Lead,
     Counter,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LyricWord {
     pub start_secs: f64,
     pub end_secs: Option<f64>,
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LyricLine {
     pub time_secs: f64,
     pub text: String,
@@ -72,7 +74,8 @@ pub enum LyricsState {
 }
 
 /// Synchronization granularity of a single lyrics provider candidate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LyricsSyncKind {
     Plain,
     LineSynced,
@@ -80,7 +83,7 @@ pub enum LyricsSyncKind {
 }
 
 /// Single provider's lyrics result returned by parallel multi-provider lookup.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LyricsProviderResult {
     /// Stable lowercase identifier (e.g. `"lrcred"`, `"unison"`, `"lrccx"`, `"lrclib"`, `"megalobiz"`).
     pub provider_id: String,

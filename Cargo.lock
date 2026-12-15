@@ -5271,7 +5271,7 @@ dependencies = [
 
 [[package]]
 name = "sonata-android"
-version = "1.1.7"
+version = "1.1.9"
 dependencies = [
  "anyhow",
  "reqwest 0.12.28",
@@ -5285,7 +5285,7 @@ dependencies = [
 
 [[package]]
 name = "sonata-core"
-version = "1.1.7"
+version = "1.1.9"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5312,7 +5312,7 @@ dependencies = [
 
 [[package]]
 name = "sonata-desktop"
-version = "1.1.7"
+version = "1.1.9"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5333,10 +5333,11 @@ dependencies = [
 
 [[package]]
 name = "sonata-runtime"
-version = "1.1.7"
+version = "1.1.9"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
+ "getrandom 0.3.4",
  "image",
  "mpris-server",
  "ort",
@@ -5344,6 +5345,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sonata-core",
  "tokio",
  "toml 0.8.2",
@@ -5355,7 +5357,7 @@ dependencies = [
 
 [[package]]
 name = "sonata-tui"
-version = "1.1.7"
+version = "1.1.9"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

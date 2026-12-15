@@ -58,13 +58,13 @@ impl BackendEngine {
             self.status_line = sonata_runtime::i18n::fmt_removed_from_library(lang, &title);
         }
         self.put_library_async("ytm", self.ytm_playlists.clone());
-        if !self.ytm.is_authenticated() {
+        if !self.catalog.is_active_signed_in() {
             return;
         }
-        let ytm = self.ytm.clone();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
-            if let Err(e) = ytm.set_playlist_saved(&id, save).await {
+            if let Err(e) = catalog.set_playlist_saved(&id, save).await {
                 let s = sonata_runtime::i18n::strings(lang);
                 let _ = int_tx.send(InternalEvent::PlaylistSaveFailed {
                     playlist_id: id,
@@ -73,6 +73,33 @@ impl BackendEngine {
                     error: format!("{}: {e}", s.library_sync_failed),
                 });
             }
+        });
+    }
+
+    pub(in crate::backend) fn delete_remote_playlist(&mut self, playlist_id: String) {
+        let lang = self.config.language;
+        let s = sonata_runtime::i18n::strings(lang);
+        if self.config.personal_only_mode {
+            self.status_line = s.personal_only_short.to_string();
+            return;
+        }
+        if !self.catalog.is_active_signed_in() {
+            self.status_line = format!(
+                "Sign in to {} first",
+                self.catalog.active_provider().display_name()
+            );
+            return;
+        }
+        let catalog = std::sync::Arc::clone(&self.catalog);
+        let int_tx = self.int_tx.clone();
+        self.status_line = "Deleting playlist...".to_string();
+        tokio::spawn(async move {
+            let error = catalog
+                .delete_playlist(&playlist_id)
+                .await
+                .err()
+                .map(|err| err.to_string());
+            let _ = int_tx.send(InternalEvent::RemotePlaylistDeleted { playlist_id, error });
         });
     }
 
@@ -87,20 +114,32 @@ impl BackendEngine {
             self.status_line = s.personal_only_short.to_string();
             return;
         }
-        if !self.ytm.is_authenticated() {
-            self.status_line = s.sign_in_ytm_first.to_string();
+        if !self.catalog.is_active_signed_in() {
+            self.status_line = format!(
+                "Sign in to {} first",
+                self.catalog.active_provider().display_name()
+            );
             return;
         }
-        let ytm = self.ytm.clone();
+        let active_provider = self.catalog.active_provider();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         self.status_line = sonata_runtime::i18n::fmt_creating_playlist(lang, &trimmed);
         tokio::spawn(async move {
-            match ytm.create_playlist(&trimmed).await {
+            match catalog.create_playlist(&trimmed, "", &[]).await {
                 Ok(pid) => {
+                    let id = if active_provider
+                        == sonata_core::providers::CatalogProvider::YouTubeMusic
+                        && !pid.starts_with("VL")
+                    {
+                        format!("VL{pid}")
+                    } else {
+                        pid
+                    };
                     let pl = Playlist {
-                        id: format!("VL{pid}"),
+                        id,
                         name: trimmed,
-                        source: ProviderSource::YouTubeMusic,
+                        source: active_provider.provider_source(),
                         track_count: Some(0),
                         thumbnail_url: None,
                         is_owned: true,
@@ -144,8 +183,11 @@ impl BackendEngine {
             self.status_line = s.personal_only_short.to_string();
             return;
         }
-        if !self.ytm.is_authenticated() {
-            self.status_line = s.sign_in_ytm_first.to_string();
+        if !self.catalog.is_active_signed_in() {
+            self.status_line = format!(
+                "Sign in to {} first",
+                self.catalog.active_provider().display_name()
+            );
             return;
         }
         let clean_title = title
@@ -166,13 +208,16 @@ impl BackendEngine {
         {
             return;
         }
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let ytm = self.ytm.clone();
         let cache_db = self.cache_db.clone();
         let int_tx = self.int_tx.clone();
-        self.status_line = s.updating_playlist_ytm.to_string();
+        let provider_name = self.catalog.active_provider().display_name();
+        self.status_line =
+            sonata_runtime::i18n::fmt_updating_playlist_provider(lang, provider_name);
         tokio::spawn(async move {
             if clean_title.is_some() || clean_description.is_some() || clean_privacy.is_some() {
-                if let Err(e) = ytm
+                if let Err(e) = catalog
                     .edit_playlist_metadata(
                         &playlist_id,
                         clean_title.as_deref(),
@@ -302,24 +347,29 @@ impl BackendEngine {
             self.status_line = s.personal_tracks_only_personal_playlists.to_string();
             return;
         }
-        if !self.ytm.is_authenticated() {
-            self.status_line = s.sign_in_ytm_edit_playlists.to_string();
+        if !self.catalog.is_active_signed_in() {
+            self.status_line = format!(
+                "Sign in to {} first",
+                self.catalog.active_provider().display_name()
+            );
             return;
         }
-        let ytm = self.ytm.clone();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let cache_db = self.cache_db.clone();
         let int_tx = self.int_tx.clone();
         self.status_line =
             sonata_runtime::i18n::fmt_adding_to_playlist(lang, &track.title, &playlist_name);
         tokio::spawn(async move {
-            let vid = if track.source == ProviderSource::YouTubeMusic
-                && !track.is_jiosaavn()
+            let vid = if !track.is_jiosaavn()
                 && !track.is_self_hosted()
+                && !track.is_local()
+                && !track.is_extension()
             {
                 Some(track.id.clone())
             } else {
                 let q = format!("{} {}", track.artist, track.title);
-                ytm.search_songs(&q)
+                catalog
+                    .search_songs(&q)
                     .await
                     .ok()
                     .and_then(|v| v.into_iter().next())
@@ -332,7 +382,10 @@ impl BackendEngine {
                 ));
                 return;
             };
-            match ytm.add_to_playlist(&playlist_id, &vid).await {
+            match catalog
+                .add_tracks_to_playlist(&playlist_id, std::slice::from_ref(&vid))
+                .await
+            {
                 Ok(()) => {
                     if let Some(db) = cache_db.clone() {
                         let cache_key = format!("YTM:{playlist_id}");
@@ -385,20 +438,27 @@ impl BackendEngine {
             self.status_line = s.personal_only_short.to_string();
             return;
         }
-        let Some(set_vid) = track.set_video_id.clone() else {
+        let is_non_ytm = sonata_core::providers::is_tidal_id(&pl_id)
+            || sonata_core::providers::is_qobuz_id(&pl_id)
+            || sonata_core::providers::is_deezer_id(&pl_id);
+        let set_vid = track.set_video_id.clone();
+        if !is_non_ytm && set_vid.is_none() {
             self.status_line = s.track_missing_set_video_id_desktop.to_string();
             return;
-        };
+        }
         let restore_track = track.clone();
         self.playlist_tracks.remove(idx);
         self.revisions.detail = self.revisions.detail.wrapping_add(1);
 
-        let ytm = self.ytm.clone();
+        let catalog = std::sync::Arc::clone(&self.catalog);
         let cache_db = self.cache_db.clone();
         let int_tx = self.int_tx.clone();
         self.status_line = sonata_runtime::i18n::fmt_removing_from_playlist(lang, &track.title);
         tokio::spawn(async move {
-            match ytm.remove_from_playlist(&pl_id, &track.id, &set_vid).await {
+            match catalog
+                .remove_track_from_playlist(&pl_id, &track.id, set_vid.as_deref())
+                .await
+            {
                 Ok(()) => {
                     if let Some(db) = cache_db.clone() {
                         let cache_key = format!("YTM:{pl_id}");
@@ -849,7 +909,9 @@ impl BackendEngine {
             None
         };
         self.revisions.detail = self.revisions.detail.wrapping_add(1);
-        self.status_line = s.reordering_playlist_ytm.to_string();
+        let provider_name = self.catalog.active_provider().display_name();
+        self.status_line =
+            sonata_runtime::i18n::fmt_reordering_playlist_provider(lang, provider_name);
 
         let ytm = self.ytm.clone();
         let cache_db = self.cache_db.clone();
@@ -878,9 +940,11 @@ impl BackendEngine {
                         })
                         .await;
                     }
-                    let s = sonata_runtime::i18n::strings(lang);
                     let _ = int_tx.send(InternalEvent::StatusMessage(
-                        s.playlist_order_updated_ytm.to_string(),
+                        sonata_runtime::i18n::fmt_playlist_order_updated_provider(
+                            lang,
+                            provider_name,
+                        ),
                     ));
                 }
                 Err(e) => {
@@ -901,12 +965,23 @@ impl BackendEngine {
         from_index: usize,
         to_index: usize,
     ) {
-        let Some(target) = self.personal_playlists.iter().find(|p| p.id == playlist_id) else {
+        let Some(target) = self
+            .personal_playlists
+            .iter_mut()
+            .find(|p| p.id == playlist_id)
+        else {
             return;
         };
         let len = target.tracks.len();
         if from_index >= len || to_index >= len || from_index == to_index {
             return;
+        }
+        let moved = target.tracks.remove(from_index);
+        target.tracks.insert(to_index, moved);
+        self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
+        if self.playlist_id.as_deref() == Some(playlist_id) {
+            self.playlist_tracks = target.tracks.clone();
+            self.revisions.detail = self.revisions.detail.wrapping_add(1);
         }
         let paths = self.paths.clone();
         let pid = playlist_id.to_string();

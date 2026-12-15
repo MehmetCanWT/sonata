@@ -32,7 +32,10 @@ use sonata_core::providers::servers::{
     load_server_profiles, parse_server_item_id, validate_server_transport, ServerClient,
 };
 use sonata_core::providers::ytmusic::YtMusicClient;
-use sonata_core::providers::{jiosaavn, ProviderSource, Track};
+use sonata_core::providers::{
+    is_deezer_id, is_qobuz_id, is_tidal_id, jiosaavn, CatalogProvider, ProviderSource,
+    StreamQualityTier, Track,
+};
 use sonata_core::redaction::{
     sensitive_text as redact_sensitive_text, stream_url as redact_stream_url,
 };
@@ -79,6 +82,7 @@ pub struct LinuxStreamResolver {
     prefetch_semaphore: Arc<Semaphore>,
     downloads_dir: Arc<std::sync::RwLock<Option<PathBuf>>>,
     downloads_store: Arc<std::sync::Mutex<Option<DownloadStore>>>,
+    catalog_session: Arc<std::sync::RwLock<Option<Arc<crate::catalog::CatalogSession>>>>,
 }
 
 impl LinuxStreamResolver {
@@ -109,7 +113,49 @@ impl LinuxStreamResolver {
             prefetch_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_PREFETCHES)),
             downloads_dir: Arc::new(std::sync::RwLock::new(None)),
             downloads_store: Arc::new(std::sync::Mutex::new(None)),
+            catalog_session: Arc::new(std::sync::RwLock::new(None)),
         }
+    }
+
+    /// Attaches a shared multi-provider [`crate::catalog::CatalogSession`] for native
+    /// Tidal/Qobuz/Deezer stream resolution and strict provider isolation.
+    pub fn with_catalog_session(self, session: Arc<crate::catalog::CatalogSession>) -> Self {
+        self.set_catalog_session(Some(session));
+        self
+    }
+
+    /// Replaces the attached [`crate::catalog::CatalogSession`].
+    pub fn set_catalog_session(&self, session: Option<Arc<crate::catalog::CatalogSession>>) {
+        if let Ok(mut guard) = self.catalog_session.write() {
+            *guard = session;
+        }
+    }
+
+    /// Returns the attached [`crate::catalog::CatalogSession`], if any.
+    pub fn catalog_session(&self) -> Option<Arc<crate::catalog::CatalogSession>> {
+        self.catalog_session
+            .read()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    /// Returns the active streaming quality tier ceiling.
+    pub fn quality_tier(&self) -> StreamQualityTier {
+        self.core.quality_tier()
+    }
+
+    /// Sets the active streaming quality tier ceiling on both core and attached catalog session.
+    pub async fn set_quality_tier(&self, tier: StreamQualityTier) {
+        self.core.set_quality_tier(tier);
+        if let Some(session) = self.catalog_session() {
+            session.set_audio_quality(tier);
+        }
+        self.core.clear_all_stream_caches().await;
+    }
+
+    fn is_ytm_allowed(&self) -> bool {
+        self.catalog_session()
+            .is_none_or(|session| session.is_provider_active(CatalogProvider::YouTubeMusic))
     }
 
     /// Returns the shared `.sflx` extension manager attached to this resolver.
@@ -278,9 +324,31 @@ impl LinuxStreamResolver {
             return self.resolve_self_hosted_stream(track).await;
         }
 
+        if is_tidal_id(&track.id) || is_qobuz_id(&track.id) || is_deezer_id(&track.id) {
+            let session = self.catalog_session().ok_or_else(|| {
+                anyhow!("Catalog session is not configured for native provider stream")
+            })?;
+            if let Some(stream) = session
+                .resolve_native_provider_stream(&track.id, None)
+                .await?
+            {
+                self.core
+                    .cache_average_bitrate_for(&track.id, &stream.badge)
+                    .await;
+                return Ok(stream);
+            }
+        }
+
         let profile = self.profile();
         if !profile.allows_external_fallback() || track.is_jiosaavn() || track.is_extension() {
             return self.core.resolve_fast(track).await;
+        }
+
+        if !self.is_ytm_allowed() {
+            return Err(CoreError::auth_required(
+                "YouTube Music is inactive while another catalog provider is selected",
+            )
+            .into());
         }
 
         if profile.cache_enabled() {
@@ -330,9 +398,28 @@ impl LinuxStreamResolver {
             return self.resolve_self_hosted_stream(track).await;
         }
 
+        if is_tidal_id(&track.id) || is_qobuz_id(&track.id) || is_deezer_id(&track.id) {
+            let session = self.catalog_session().ok_or_else(|| {
+                anyhow!("Catalog session is not configured for native provider stream")
+            })?;
+            if let Some(stream) = session
+                .resolve_native_provider_stream(&track.id, None)
+                .await?
+            {
+                return Ok(stream);
+            }
+        }
+
         let profile = self.profile();
         if !profile.allows_external_fallback() || track.is_jiosaavn() || track.is_extension() {
             return self.core.resolve_recovery(track).await;
+        }
+
+        if !self.is_ytm_allowed() {
+            return Err(CoreError::auth_required(
+                "YouTube Music is inactive while another catalog provider is selected",
+            )
+            .into());
         }
 
         self.core.invalidate_stream(&track.id).await;
@@ -384,7 +471,19 @@ impl LinuxStreamResolver {
             return None;
         }
 
-        if is_local_or_smb_track_id(&track.id) || track.is_self_hosted() {
+        if is_local_or_smb_track_id(&track.id)
+            || track.is_self_hosted()
+            || is_tidal_id(&track.id)
+            || is_qobuz_id(&track.id)
+            || is_deezer_id(&track.id)
+        {
+            return None;
+        }
+
+        if matches!(
+            self.quality_tier(),
+            StreamQualityTier::Medium | StreamQualityTier::Low
+        ) {
             return None;
         }
 
@@ -398,6 +497,9 @@ impl LinuxStreamResolver {
                 .core
                 .resolve_hifi_upgrade(track, current, allow_hifi)
                 .await;
+        }
+        if !self.is_ytm_allowed() {
+            return None;
         }
         if !profile.cache_enabled() {
             return None;
@@ -515,6 +617,47 @@ impl LinuxStreamResolver {
                 .await;
         }
         None
+    }
+
+    /// Resolves a lossless FLAC stream for offline downloads from native Tidal/Qobuz/Deezer or
+    /// enabled `.sflx` extensions first. When `allow_opus` is true and YouTube Music is active,
+    /// falls back to YouTube Opus when no lossless stream is available.
+    pub async fn resolve_lossless_download(
+        &self,
+        track: &Track,
+        allow_opus: bool,
+    ) -> Result<Option<ResolvedStream>> {
+        if is_tidal_id(&track.id) || is_qobuz_id(&track.id) || is_deezer_id(&track.id) {
+            let session = self.catalog_session().ok_or_else(|| {
+                anyhow!("Catalog session is not configured for native provider lossless download")
+            })?;
+            return session
+                .resolve_native_provider_stream(&track.id, Some(StreamQualityTier::Lossless))
+                .await;
+        }
+
+        if let Some(ext_mgr) = self.extension_manager() {
+            match ext_mgr.resolve_lossless_stream_for_track(track).await {
+                Ok(Some(stream)) => return Ok(Some(stream)),
+                Ok(None) => {}
+                Err(err) => {
+                    if sonata_core::extensions::is_verification_required_error(&err.to_string())
+                        || ext_mgr.pending_verification(None).is_some()
+                    {
+                        return Err(err);
+                    }
+                    if !allow_opus {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+
+        if !allow_opus || !self.is_ytm_allowed() {
+            return Ok(None);
+        }
+
+        Ok(self.core.resolve_youtube_opus(track).await)
     }
 
     /// Caches a higher-quality local stream for a future queue transition.

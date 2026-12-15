@@ -33,13 +33,112 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
+pub(crate) fn is_inside_tmux() -> bool {
+    std::env::var_os("TMUX").is_some_and(|v| !v.is_empty())
+}
+
+fn parse_tmux_allow_passthrough(raw: &str) -> bool {
+    matches!(raw.trim().to_ascii_lowercase().as_str(), "on" | "all")
+}
+
+fn tmux_allows_passthrough() -> bool {
+    for args in [
+        &["show-options", "-pv", "allow-passthrough"][..],
+        &["show-options", "-wv", "allow-passthrough"][..],
+        &["show-options", "-gv", "allow-passthrough"][..],
+    ] {
+        let mut cmd = std::process::Command::new("tmux");
+        sonata_runtime::config::configure_background_std_command(&mut cmd);
+        cmd.args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let Ok(mut child) = cmd.spawn() else {
+            continue;
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(800);
+        let exited_ok = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.success(),
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+            }
+        };
+        if exited_ok {
+            let mut buf = Vec::new();
+            if let Some(mut stdout) = child.stdout.take() {
+                let _ = io::Read::read_to_end(&mut stdout, &mut buf);
+            }
+            let text = String::from_utf8_lossy(&buf);
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return parse_tmux_allow_passthrough(trimmed);
+            }
+        }
+    }
+    false
+}
+
+/// Wraps a raw Kitty APC escape sequence (`\x1b_G...\x1b\\`) in a tmux DCS passthrough
+/// envelope (`\x1bPtmux;...\x1b\\`) with every inner ESC byte doubled.
+pub(crate) fn wrap_tmux_passthrough(apc: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(apc.len() + 16);
+    out.extend_from_slice(b"\x1bPtmux;");
+    for &b in apc {
+        if b == 0x1b {
+            out.push(0x1b);
+        }
+        out.push(b);
+    }
+    out.extend_from_slice(b"\x1b\\");
+    out
+}
+
+/// Writes a Kitty graphics APC command, wrapping it in tmux DCS passthrough when running inside tmux.
+pub(crate) fn write_kitty_apc(out: &mut impl io::Write, apc: &[u8]) -> io::Result<()> {
+    if is_inside_tmux() {
+        out.write_all(&wrap_tmux_passthrough(apc))
+    } else {
+        out.write_all(apc)
+    }
+}
+
+#[cfg(unix)]
+fn stdout_is_writable() -> bool {
+    let mut pfd = libc::pollfd {
+        fd: libc::STDOUT_FILENO,
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: `pfd` is a valid stack `pollfd` with count 1 and 0ms timeout.
+    let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+    rc > 0
+        && (pfd.revents & libc::POLLOUT) != 0
+        && (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) == 0
+}
+
+#[cfg(not(unix))]
+fn stdout_is_writable() -> bool {
+    true
+}
+
 fn restore_terminal_state(clear_kitty: bool) {
+    let _ = disable_raw_mode();
+    if !stdout_is_writable() {
+        return;
+    }
     let mut stdout = io::stdout();
     if clear_kitty {
-        let _ = stdout.write_all(b"\x1b_Ga=d,d=A,q=2\x1b\\");
+        let _ =
+            ui::kitty::write_delete_sonata_images(&mut stdout, ui::kitty::MAX_KITTY_MOTION_FRAMES);
         let _ = stdout.flush();
     }
-    let _ = disable_raw_mode();
     let _ = execute!(
         stdout,
         LeaveAlternateScreen,
@@ -106,10 +205,27 @@ struct InputThreadGuard {
 }
 
 impl InputThreadGuard {
+    fn signal_shutdown(&self) {
+        self.shutdown.store(true, Ordering::Relaxed);
+    }
+
+    fn detach(&mut self) {
+        self.shutdown.store(true, Ordering::Relaxed);
+        let _ = self.handle.take();
+    }
+
     fn shutdown_and_join(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            // Bounded wait: crossterm::event::read can spin indefinitely on a deleted PTY;
+            // never deadlock process shutdown or prevent mpv cleanup.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(150);
+            while !handle.is_finished() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
         }
     }
 }
@@ -165,11 +281,13 @@ fn fallback_protocol_for_env(
     term: &str,
     term_program: &str,
     has_kitty_window_id: bool,
+    has_ghostty_resources: bool,
 ) -> Option<ProtocolType> {
     let term_lower = term.to_ascii_lowercase();
     let prog_lower = term_program.to_ascii_lowercase();
     if term_lower.contains("ghostty")
         || prog_lower.contains("ghostty")
+        || has_ghostty_resources
         || term_lower.contains("kitty")
         || has_kitty_window_id
     {
@@ -185,20 +303,80 @@ fn fallback_protocol_for_env(
     }
 }
 
-fn detect_picker() -> Picker {
-    let mut picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
-    if picker.protocol_type() == ProtocolType::Halfblocks {
-        let term = std::env::var("TERM").unwrap_or_default();
-        let prog = std::env::var("TERM_PROGRAM")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .or_else(|| std::env::var("LC_TERMINAL").ok())
-            .unwrap_or_default();
-        let has_kitty = std::env::var_os("KITTY_WINDOW_ID").is_some_and(|v| !v.is_empty());
-        if let Some(proto) = fallback_protocol_for_env(&term, &prog, has_kitty) {
-            picker.set_protocol_type(proto);
+fn resolve_picker_protocol(
+    detected: ProtocolType,
+    term: &str,
+    term_program: &str,
+    has_kitty_window_id: bool,
+    has_ghostty_resources: bool,
+    in_tmux: bool,
+    tmux_passthrough: bool,
+) -> ProtocolType {
+    if in_tmux && !tmux_passthrough {
+        // Without tmux `allow-passthrough on|all`, tmux silently drops Kitty APC graphics sequences.
+        // Fall back to Halfblocks instead of leaving a blank artwork frame.
+        return if detected == ProtocolType::Kitty {
+            ProtocolType::Halfblocks
+        } else {
+            detected
+        };
+    }
+    if detected == ProtocolType::Halfblocks {
+        if let Some(proto) = fallback_protocol_for_env(
+            term,
+            term_program,
+            has_kitty_window_id,
+            has_ghostty_resources,
+        ) {
+            return proto;
         }
     }
+    detected
+}
+
+#[expect(
+    deprecated,
+    reason = "tmux stdio query falls back to hardcoded 8x16; TIOCGWINSZ provides real cell pixel ratio"
+)]
+fn picker_from_font_size(size: (u16, u16)) -> Picker {
+    Picker::from_fontsize(size)
+}
+
+fn detect_picker() -> Picker {
+    let mut picker = Picker::from_query_stdio().unwrap_or_else(|_| {
+        ui::kitty::query_tty_font_size()
+            .map(picker_from_font_size)
+            .unwrap_or_else(Picker::halfblocks)
+    });
+    let term = std::env::var("TERM").unwrap_or_default();
+    let prog = std::env::var("TERM_PROGRAM")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("LC_TERMINAL").ok())
+        .unwrap_or_default();
+    let has_kitty = std::env::var_os("KITTY_WINDOW_ID").is_some_and(|v| !v.is_empty());
+    let has_ghostty = std::env::var_os("GHOSTTY_RESOURCES_DIR").is_some_and(|v| !v.is_empty());
+    let in_tmux = is_inside_tmux();
+    let tmux_passthrough = if in_tmux {
+        tmux_allows_passthrough()
+    } else {
+        false
+    };
+    let resolved = resolve_picker_protocol(
+        picker.protocol_type(),
+        &term,
+        &prog,
+        has_kitty,
+        has_ghostty,
+        in_tmux,
+        tmux_passthrough,
+    );
+    if in_tmux && picker.font_size() == (8, 16) {
+        if let Some(real_font_size) = ui::kitty::query_tty_font_size() {
+            picker = picker_from_font_size(real_font_size);
+        }
+    }
+    picker.set_protocol_type(resolved);
     picker
 }
 
@@ -359,27 +537,124 @@ async fn main() -> Result<()> {
 
     let mut fast_tick = tokio::time::interval(std::time::Duration::from_millis(16));
     fast_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut lyrics_tick = tokio::time::interval(std::time::Duration::from_millis(90));
+    lyrics_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut calm_tick = tokio::time::interval(std::time::Duration::from_millis(250));
     calm_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut tty_watch_tick = tokio::time::interval(std::time::Duration::from_millis(500));
+    tty_watch_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     #[cfg(unix)]
-    let (mut sigterm, mut sighup, mut sigint) = (
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?,
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?,
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?,
-    );
-
-    if draw_frame(&mut term_guard, &mut app) {
-        while !app.should_quit {
-            #[cfg(unix)]
-            let term_sig = async {
+    let mut quit_sig_rx = {
+        let (sig_tx, sig_rx) = tokio::sync::watch::channel(false);
+        let clear_kitty_on_sig = is_kitty;
+        tokio::spawn(async move {
+            let Ok(mut sigterm) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            else {
+                return;
+            };
+            let Ok(mut sighup) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+            else {
+                return;
+            };
+            let Ok(mut sigint) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+            else {
+                return;
+            };
+            let mut signaled_once = false;
+            loop {
                 tokio::select! {
                     _ = sigterm.recv() => {}
                     _ = sighup.recv() => {}
                     _ = sigint.recv() => {}
                 }
+                sonata_runtime::config::kill_all_managed_children_now();
+                if signaled_once {
+                    sonata_runtime::media::clear_now_playing();
+                    restore_terminal_state(clear_kitty_on_sig);
+                    sonata_runtime::config::terminate_process_immediately(143);
+                }
+                signaled_once = true;
+                let _ = sig_tx.send(true);
+                sonata_runtime::config::spawn_hard_exit_watchdog(
+                    std::time::Duration::from_millis(1500),
+                    move || {
+                        sonata_runtime::media::clear_now_playing();
+                        restore_terminal_state(clear_kitty_on_sig);
+                    },
+                );
+            }
+        });
+        sig_rx
+    };
+
+    #[cfg(windows)]
+    let mut quit_sig_rx = {
+        let (sig_tx, sig_rx) = tokio::sync::watch::channel(false);
+        let clear_kitty_on_sig = is_kitty;
+        tokio::spawn(async move {
+            let Ok(mut ctrl_c) = tokio::signal::windows::ctrl_c() else {
+                return;
             };
-            #[cfg(not(unix))]
+            let mut ctrl_break = tokio::signal::windows::ctrl_break().ok();
+            let mut ctrl_close = tokio::signal::windows::ctrl_close().ok();
+            let mut ctrl_shutdown = tokio::signal::windows::ctrl_shutdown().ok();
+            let mut signaled_once = false;
+            loop {
+                tokio::select! {
+                    _ = ctrl_c.recv() => {}
+                    _ = async {
+                        if let Some(ref mut s) = ctrl_break {
+                            let _ = s.recv().await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    } => {}
+                    _ = async {
+                        if let Some(ref mut s) = ctrl_close {
+                            let _ = s.recv().await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    } => {}
+                    _ = async {
+                        if let Some(ref mut s) = ctrl_shutdown {
+                            let _ = s.recv().await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    } => {}
+                }
+                sonata_runtime::config::kill_all_managed_children_now();
+                if signaled_once {
+                    sonata_runtime::media::clear_now_playing();
+                    restore_terminal_state(clear_kitty_on_sig);
+                    sonata_runtime::config::terminate_process_immediately(0);
+                }
+                signaled_once = true;
+                let _ = sig_tx.send(true);
+                sonata_runtime::config::spawn_hard_exit_watchdog(
+                    std::time::Duration::from_millis(1500),
+                    move || {
+                        sonata_runtime::media::clear_now_playing();
+                        restore_terminal_state(clear_kitty_on_sig);
+                    },
+                );
+            }
+        });
+        sig_rx
+    };
+
+    if draw_frame(&mut term_guard, &mut app) {
+        while !app.should_quit {
+            #[cfg(any(unix, windows))]
+            let term_sig = async {
+                let _ = quit_sig_rx.wait_for(|&v| v).await;
+            };
+            #[cfg(not(any(unix, windows)))]
             let term_sig = std::future::pending::<()>();
 
             let playing = !app.playback.paused
@@ -395,28 +670,49 @@ async fn main() -> Result<()> {
                     && !app.anim_art_frames.is_empty()
                     && app.config.motion_covers
                     && !app.config.reduce_motion)
-                || (playing && has_synced_lyrics);
+                || (playing
+                    && has_synced_lyrics
+                    && app.lyrics_changed_at.elapsed() < std::time::Duration::from_millis(320));
 
             tokio::select! {
                 _ = term_sig => {
                     app.should_quit = true;
                 }
+                _ = tty_watch_tick.tick() => {
+                    if stdin_has_hangup() {
+                        app.should_quit = true;
+                    }
+                }
                 _ = fast_tick.tick(), if needs_fast_tick => {
-                    let prev_sec = app.playback.position_secs.floor() as i64;
                     let playback_dirty = if playing { app.tick_playback() } else { false };
                     if playback_dirty || app.fx.is_running() || app.is_lyrics_scrolling() {
                         if !draw_frame(&mut term_guard, &mut app) {
                             break;
                         }
                         app.sync_kitty_artwork();
-                        if (app.playback.position_secs.floor() as i64) != prev_sec {
+                        if playback_dirty {
                             app.export_now_playing();
                         }
                     }
                 }
-                _ = calm_tick.tick(), if (playing || app.sleep_timer_deadline.is_some()) && !needs_fast_tick => {
-                    let tick_dirty = if playing { app.tick_playback() } else { false };
-                    if tick_dirty || app.sleep_timer_deadline.is_some() {
+                _ = lyrics_tick.tick(), if playing && has_synced_lyrics && !needs_fast_tick => {
+                    if app.tick_playback() {
+                        if !draw_frame(&mut term_guard, &mut app) {
+                            break;
+                        }
+                        app.sync_kitty_artwork();
+                        app.export_now_playing();
+                    }
+                }
+                _ = calm_tick.tick(), if playing || app.sleep_timer_deadline.is_some() || app.lyrics_manual_scroll_until.is_some() || app.config.auto_download_liked || app.config.auto_upgrade_downloads_to_flac => {
+                    app.smart_sync_tick();
+                    let lyrics_realigned = app.check_lyrics_auto_realign();
+                    let tick_dirty = if playing && !needs_fast_tick {
+                        app.tick_playback()
+                    } else {
+                        false
+                    };
+                    if tick_dirty || lyrics_realigned || app.sleep_timer_deadline.is_some() {
                         if !draw_frame(&mut term_guard, &mut app) {
                             break;
                         }
@@ -462,9 +758,7 @@ async fn main() -> Result<()> {
                         continue;
                     }
                     if had_resize {
-                        app.clear_kitty_images();
                         let _ = term_guard.terminal_mut().clear();
-                        app.kitty_drawn_track = None;
                     }
                     app.flush_session_commands().await;
                     if app.connect_sync_needed {
@@ -512,56 +806,134 @@ async fn main() -> Result<()> {
         }
     }
 
-    input_guard.shutdown_and_join();
+    // Signal input thread non-blockingly and shut down mpv FIRST so a stuck PTY reader
+    // can never keep playback alive after closing the terminal.
+    input_guard.signal_shutdown();
     app.shutdown_playback_tasks().await;
     app.clear_kitty_images();
     app.clear_now_playing();
-    app.restore_hyprland_opacity().await;
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_millis(400),
+        app.restore_hyprland_opacity(),
+    )
+    .await;
     let final_cfg = app.config.clone();
-    let _ = tokio::task::spawn_blocking(move || final_cfg.save()).await;
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_millis(600),
+        tokio::task::spawn_blocking(move || final_cfg.save()),
+    )
+    .await;
+    drop(app);
+    sonata_runtime::config::kill_all_managed_children_now();
     term_guard.restore();
+    if stdin_has_hangup() {
+        input_guard.detach();
+        drop(_telemetry_guard);
+        sonata_runtime::config::terminate_process_immediately(0);
+    }
+    input_guard.shutdown_and_join();
 
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{fallback_protocol_for_env, ProtocolType};
+    use super::{
+        fallback_protocol_for_env, parse_tmux_allow_passthrough, resolve_picker_protocol,
+        wrap_tmux_passthrough, ProtocolType,
+    };
 
     #[test]
     fn fallback_protocol_for_env_detects_kitty_ghostty_iterm2_wezterm_and_plain() {
         assert_eq!(
-            fallback_protocol_for_env("xterm-ghostty", "", false),
+            fallback_protocol_for_env("xterm-ghostty", "", false, false),
             Some(ProtocolType::Kitty)
         );
         assert_eq!(
-            fallback_protocol_for_env("xterm-256color", "ghostty", false),
+            fallback_protocol_for_env("xterm-256color", "ghostty", false, false),
             Some(ProtocolType::Kitty)
         );
         assert_eq!(
-            fallback_protocol_for_env("xterm-kitty", "", false),
+            fallback_protocol_for_env("tmux-256color", "tmux", false, true),
             Some(ProtocolType::Kitty)
         );
         assert_eq!(
-            fallback_protocol_for_env("xterm-256color", "", true),
+            fallback_protocol_for_env("xterm-kitty", "", false, false),
             Some(ProtocolType::Kitty)
         );
         assert_eq!(
-            fallback_protocol_for_env("xterm-256color", "iTerm.app", false),
+            fallback_protocol_for_env("xterm-256color", "", true, false),
+            Some(ProtocolType::Kitty)
+        );
+        assert_eq!(
+            fallback_protocol_for_env("xterm-256color", "iTerm.app", false, false),
             Some(ProtocolType::Iterm2)
         );
         assert_eq!(
-            fallback_protocol_for_env("xterm-256color", "iTerm2", false),
+            fallback_protocol_for_env("xterm-256color", "iTerm2", false, false),
             Some(ProtocolType::Iterm2)
         );
         assert_eq!(
-            fallback_protocol_for_env("xterm-256color", "WezTerm", false),
+            fallback_protocol_for_env("xterm-256color", "WezTerm", false, false),
             Some(ProtocolType::Iterm2)
         );
         assert_eq!(
-            fallback_protocol_for_env("xterm-256color", "Apple_Terminal", false),
+            fallback_protocol_for_env("xterm-256color", "Apple_Terminal", false, false),
             None
         );
-        assert_eq!(fallback_protocol_for_env("", "", false), None);
+        assert_eq!(fallback_protocol_for_env("", "", false, false), None);
+    }
+
+    #[test]
+    fn tmux_passthrough_protocol_resolution_handles_ghostty_with_and_without_passthrough() {
+        // Ghostty inside tmux with allow-passthrough off -> must fall back to Halfblocks (never blank Kitty).
+        assert_eq!(
+            resolve_picker_protocol(
+                ProtocolType::Kitty,
+                "xterm-ghostty",
+                "tmux",
+                false,
+                true,
+                true,
+                false,
+            ),
+            ProtocolType::Halfblocks
+        );
+        assert_eq!(
+            resolve_picker_protocol(
+                ProtocolType::Halfblocks,
+                "tmux-256color",
+                "tmux",
+                false,
+                true,
+                true,
+                false,
+            ),
+            ProtocolType::Halfblocks
+        );
+        // Ghostty inside tmux with allow-passthrough on -> detects Kitty via GHOSTTY_RESOURCES_DIR.
+        assert_eq!(
+            resolve_picker_protocol(
+                ProtocolType::Halfblocks,
+                "tmux-256color",
+                "tmux",
+                false,
+                true,
+                true,
+                true,
+            ),
+            ProtocolType::Kitty
+        );
+        assert!(parse_tmux_allow_passthrough("on\n"));
+        assert!(parse_tmux_allow_passthrough("all"));
+        assert!(!parse_tmux_allow_passthrough("off"));
+        assert!(!parse_tmux_allow_passthrough(""));
+    }
+
+    #[test]
+    fn wrap_tmux_passthrough_doubles_inner_escapes_and_adds_dcs_frame() {
+        let apc = b"\x1b_Ga=d,d=A,q=2\x1b\\";
+        let wrapped = wrap_tmux_passthrough(apc);
+        assert_eq!(wrapped, b"\x1bPtmux;\x1b\x1b_Ga=d,d=A,q=2\x1b\x1b\\\x1b\\");
     }
 }

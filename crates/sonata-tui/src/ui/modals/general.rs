@@ -239,7 +239,10 @@ pub(super) fn render_add_to_playlist(
                 ),
             ])),
             TuiPlaylistAddTarget::Ytm(p) => ListItem::new(Line::from(vec![
-                Span::styled(" + [YTM]      ", Style::default().fg(app.theme.muted)),
+                Span::styled(
+                    format!(" + [{:<3}]      ", p.source.short_tag()),
+                    Style::default().fg(app.theme.muted),
+                ),
                 Span::styled(
                     sanitize_tui_text(&p.name),
                     Style::default().fg(app.theme.fg),
@@ -293,7 +296,7 @@ pub(super) fn render_create_playlist(
     } else {
         s.youtube
     };
-    let switch_hint = if !app.config.personal_only_mode && app.ytm.is_authenticated() {
+    let switch_hint = if !app.config.personal_only_mode && app.catalog.is_active_signed_in() {
         format!("   Tab: {}", s.switch_label)
     } else {
         String::new()
@@ -534,4 +537,276 @@ pub(super) fn render_help(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         );
     frame.render_widget(p, popup);
     super::begin_modal_mouse(frame, popup, app);
+}
+
+pub(super) fn render_provider_accounts(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    app: &mut App,
+    selected: usize,
+) {
+    let s = sonata_runtime::i18n::strings(app.config.language);
+    let state = app.catalog.active_provider_state(app.ytm_profile.clone());
+    let providers = [
+        (
+            sonata_core::providers::CatalogProvider::YouTubeMusic,
+            "▶",
+            ratatui::style::Color::Rgb(255, 0, 51),
+        ),
+        (
+            sonata_core::providers::CatalogProvider::Deezer,
+            "◈",
+            ratatui::style::Color::Rgb(162, 56, 255),
+        ),
+        (
+            sonata_core::providers::CatalogProvider::Tidal,
+            "◆",
+            ratatui::style::Color::Rgb(6, 182, 212),
+        ),
+        (
+            sonata_core::providers::CatalogProvider::Qobuz,
+            "◎",
+            ratatui::style::Color::Rgb(59, 130, 246),
+        ),
+    ];
+
+    let has_tidal_code = app.tidal_device_auth.is_some();
+    let target_h = if has_tidal_code { 14 } else { 11 };
+    let popup = sized_popup(48, 82, target_h, area);
+    frame.render_widget(Clear, popup);
+
+    let block = Block::default()
+        .title(format!(" {} ", s.provider_accounts))
+        .title_alignment(Alignment::Center)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(app.theme.accent))
+        .style(Style::default().bg(app.theme.surface).fg(app.theme.fg));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    super::begin_modal_mouse(frame, popup, app);
+
+    if inner.height < 4 || inner.width < 12 {
+        return;
+    }
+
+    let sel = selected.min(providers.len() - 1);
+    let mut lines: Vec<Line<'_>> = Vec::new();
+    for (idx, (prov, icon, brand_color)) in providers.iter().enumerate() {
+        let is_selected = idx == sel;
+        let is_active = state.active_provider == *prov;
+        let acct = state.accounts.iter().find(|a| a.provider == *prov);
+        let signed_in = acct.is_some_and(|a| a.signed_in);
+        let acct_text = if signed_in {
+            acct.and_then(|a| a.profile.as_ref())
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| s.connected_label.to_string())
+        } else {
+            s.provider_not_signed_in.to_string()
+        };
+        let row_bg = if is_selected {
+            app.theme.highlight_bg
+        } else {
+            app.theme.surface
+        };
+        let spans = vec![
+            Span::styled(
+                if is_selected { "▶ " } else { "  " },
+                Style::default().bg(row_bg).fg(app.theme.accent),
+            ),
+            Span::styled(
+                format!("{icon} "),
+                Style::default()
+                    .bg(row_bg)
+                    .fg(*brand_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{:<15}", prov.display_name()),
+                Style::default()
+                    .bg(row_bg)
+                    .fg(if is_selected {
+                        app.theme.highlight_fg
+                    } else {
+                        app.theme.fg
+                    })
+                    .add_modifier(if is_selected {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ),
+            Span::styled(
+                if is_active {
+                    format!("{:<10}", s.provider_active_badge)
+                } else {
+                    "          ".to_string()
+                },
+                Style::default()
+                    .bg(row_bg)
+                    .fg(app.theme.success)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                acct_text,
+                Style::default().bg(row_bg).fg(if signed_in {
+                    app.theme.fg
+                } else {
+                    app.theme.muted
+                }),
+            ),
+        ];
+        if inner.y + (idx as u16) < inner.y + inner.height {
+            app.ui_rects.modal.rows.push((
+                Rect {
+                    x: inner.x,
+                    y: inner.y + idx as u16,
+                    width: inner.width,
+                    height: 1,
+                },
+                idx,
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+
+    lines.push(Line::raw(""));
+    if let Some(ref auth) = app.tidal_device_auth {
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("{}: ", s.provider_tidal_code),
+                Style::default()
+                    .fg(app.theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                auth.user_code.clone(),
+                Style::default()
+                    .fg(app.theme.fg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  {}", auth.verification_uri_complete),
+                Style::default().fg(app.theme.muted),
+            ),
+        ]));
+        lines.push(Line::from(Span::styled(
+            s.provider_tidal_poll_hint,
+            Style::default().fg(app.theme.muted),
+        )));
+    }
+    lines.push(Line::from(Span::styled(
+        s.provider_accounts_hints,
+        Style::default().fg(app.theme.muted),
+    )));
+
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+pub(super) fn render_lyrics_providers(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    app: &mut App,
+    selected: usize,
+) {
+    let s = sonata_runtime::i18n::strings(app.config.language);
+    let count = app.lyrics_providers.len();
+    let target_h = (count as u16 + 6).clamp(7, 18);
+    let popup = sized_popup(42, 66, target_h, area);
+    frame.render_widget(Clear, popup);
+
+    let block = Block::default()
+        .title(format!(" {} ", s.lyrics_source))
+        .title_alignment(Alignment::Center)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(app.theme.accent))
+        .style(Style::default().bg(app.theme.surface).fg(app.theme.fg));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    super::begin_modal_mouse(frame, popup, app);
+
+    if inner.height < 3 || inner.width < 12 {
+        return;
+    }
+
+    let mut lines: Vec<Line<'_>> = Vec::new();
+    if count == 0 {
+        lines.push(Line::from(Span::styled(
+            s.no_lyrics_found,
+            Style::default().fg(app.theme.muted),
+        )));
+    } else {
+        let sel = selected.min(count - 1);
+        for (idx, prov) in app.lyrics_providers.iter().enumerate() {
+            let is_sel = idx == sel;
+            let is_active = app
+                .active_lyrics_provider_id
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(&prov.provider_id));
+            let sync_badge = match prov.sync_kind {
+                sonata_core::lyrics::LyricsSyncKind::WordSynced => s.lyrics_sync_word,
+                sonata_core::lyrics::LyricsSyncKind::LineSynced => s.lyrics_sync_line,
+                sonata_core::lyrics::LyricsSyncKind::Plain => s.lyrics_sync_plain,
+            };
+            let bg = if is_sel {
+                app.theme.highlight_bg
+            } else {
+                app.theme.surface
+            };
+            lines.push(Line::from(vec![
+                Span::styled(
+                    if is_sel { "▶ " } else { "  " },
+                    Style::default().bg(bg).fg(app.theme.accent),
+                ),
+                Span::styled(
+                    format!("{}. ", idx + 1),
+                    Style::default().bg(bg).fg(app.theme.muted),
+                ),
+                Span::styled(
+                    format!("{:<16}", prov.provider_name),
+                    Style::default()
+                        .bg(bg)
+                        .fg(if is_sel {
+                            app.theme.highlight_fg
+                        } else {
+                            app.theme.fg
+                        })
+                        .add_modifier(if is_sel {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                ),
+                Span::styled(
+                    format!("{sync_badge:<8}"),
+                    Style::default().bg(bg).fg(app.theme.accent),
+                ),
+                Span::styled(
+                    if is_active { "●" } else { " " },
+                    Style::default()
+                        .bg(bg)
+                        .fg(app.theme.success)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]));
+            if inner.y + (idx as u16) < inner.y + inner.height {
+                app.ui_rects.modal.rows.push((
+                    Rect {
+                        x: inner.x,
+                        y: inner.y + idx as u16,
+                        width: inner.width,
+                        height: 1,
+                    },
+                    idx,
+                ));
+            }
+        }
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::from(Span::styled(
+        s.lyrics_source_hint,
+        Style::default().fg(app.theme.muted),
+    )));
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }

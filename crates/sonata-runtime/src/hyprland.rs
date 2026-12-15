@@ -271,10 +271,15 @@ pub async fn set_window_opacity(addr: &str, opacity: f32) {
     #[cfg(target_os = "linux")]
     {
         if let Some(script) = lua_set_opacity_script(addr, opacity) {
-            if let Ok(out) = AsyncCommand::new("hyprctl")
-                .args(["eval", &script])
-                .output()
-                .await
+            let mut cmd = AsyncCommand::new("hyprctl");
+            crate::config::configure_background_tokio_command(&mut cmd);
+            cmd.args(["eval", &script])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true);
+            if let Ok(Ok(out)) =
+                tokio::time::timeout(std::time::Duration::from_millis(1200), cmd.output()).await
             {
                 if eval_succeeded(&out) {
                     return;
@@ -285,10 +290,15 @@ pub async fn set_window_opacity(addr: &str, opacity: f32) {
         let Some(batch) = opacity_batch_command(addr, opacity) else {
             return;
         };
-        if let Ok(out) = AsyncCommand::new("hyprctl")
-            .args(["--batch", &batch])
-            .output()
-            .await
+        let mut cmd = AsyncCommand::new("hyprctl");
+        crate::config::configure_background_tokio_command(&mut cmd);
+        cmd.args(["--batch", &batch])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        if let Ok(Ok(out)) =
+            tokio::time::timeout(std::time::Duration::from_millis(1200), cmd.output()).await
         {
             if !out.status.success() {
                 tracing::debug!(

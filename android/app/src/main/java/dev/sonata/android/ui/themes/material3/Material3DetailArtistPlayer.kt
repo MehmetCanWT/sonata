@@ -20,7 +20,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import dev.sonata.android.ui.components.DragHandleSide
+import dev.sonata.android.ui.components.buildStableOccurrenceKeys
+import dev.sonata.android.ui.components.lazyListDragReorder
+import dev.sonata.android.ui.components.rememberLazyListDragReorderState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -223,9 +226,26 @@ internal fun Material3DetailScreen(
     }
 
     SonataShimmerHost {
+        val stableTrackKeys = remember(detailState.collectionTracks) {
+            buildStableOccurrenceKeys(detailState.collectionTracks.map { it.id }, prefix = "m3d_")
+        }
+        val effectiveReordering = isReordering && onMoveTrack != null && detailState.collectionTracks.isNotEmpty()
+        val reorderState = rememberLazyListDragReorderState(
+            listState = listState,
+            headerItemCount = if (effectiveReordering) 2 else 1,
+            itemCount = detailState.collectionTracks.size,
+            onMove = { from, to -> onMoveTrack?.invoke(from, to) },
+        )
         LazyColumn(
             state = listState,
-            modifier = modifier.fillMaxSize(),
+            userScrollEnabled = !reorderState.isDragging,
+            modifier = modifier
+                .fillMaxSize()
+                .lazyListDragReorder(
+                    state = reorderState,
+                    enabled = effectiveReordering && detailState.collectionTracks.size > 1,
+                    handleSide = DragHandleSide.Start,
+                ),
             contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding() + 16.dp),
         ) {
             item(key = "m3_detail_hero") {
@@ -539,21 +559,22 @@ internal fun Material3DetailScreen(
             } else {
                 itemsIndexed(
                     items = detailState.collectionTracks,
-                    key = { idx, tr -> "m3d_${idx}_${tr.id}" },
+                    key = { idx, _ -> stableTrackKeys[idx] },
+                    contentType = { _, _ -> if (effectiveReordering) "m3_track_reorder" else "m3_track" },
                 ) { idx, track ->
-                    if (isReordering && onMoveTrack != null) {
+                    if (effectiveReordering) {
+                        val rowKey = stableTrackKeys[idx]
                         ReorderableDetailTrackRow(
-                            stableKey = "${track.id}_$idx",
+                            stableKey = rowKey,
                             track = track,
-                            index = idx,
-                            totalCount = detailState.collectionTracks.size,
                             isCurrent = track.id == activeTrackId,
+                            isDragging = reorderState.isItemDragging(rowKey),
+                            dragOffsetYProvider = { reorderState.offsetForItem(rowKey) },
                             accentColor = scheme.primary,
                             primaryInk = scheme.onSurface,
                             secondaryInk = scheme.onSurfaceVariant,
                             dividerColor = scheme.outlineVariant,
                             showDivider = idx < detailState.collectionTracks.lastIndex,
-                            onMove = onMoveTrack,
                             onRemove = onRemoveTrack?.let { rm -> { rm(track) } },
                         )
                     } else {

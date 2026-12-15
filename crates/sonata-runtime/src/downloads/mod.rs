@@ -13,9 +13,10 @@
 mod pipeline;
 
 pub use pipeline::{
-    download_track_into_store, fetch_liked_tracks_for_sync, infer_download_container,
-    sync_liked_tracks_into_store, urls_same_origin, DownloadTrackContext,
-    MAX_DOWNLOAD_ARTWORK_BYTES, MAX_DOWNLOAD_AUDIO_BYTES,
+    download_track_into_store, fetch_liked_tracks_for_provider_sync, fetch_liked_tracks_for_sync,
+    infer_download_container, is_lossless_audio_badge, sync_liked_tracks_into_store,
+    upgrade_lossy_downloads_in_store, urls_same_origin, DownloadTrackContext,
+    LosslessUpgradeReport, MAX_DOWNLOAD_ARTWORK_BYTES, MAX_DOWNLOAD_AUDIO_BYTES,
 };
 
 use anyhow::{anyhow, Context, Result};

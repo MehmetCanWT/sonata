@@ -14,13 +14,32 @@ pub use sonata_core::cache::{
 };
 use sonata_core::paths::CorePaths;
 use sonata_core::player::RepeatMode;
+use sonata_core::providers::StreamQualityTier;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub const DEFAULT_DOWNLOADS_LIMIT_GB: u8 = 10;
+pub const DEFAULT_SMART_SYNC_INTERVAL_HOURS: u8 = 6;
+pub const SMART_SYNC_INTERVAL_OPTIONS: [u8; 5] = [1, 3, 6, 12, 24];
+pub const DEFAULT_LYRICS_PROVIDER_ORDER: [&str; 13] = [
+    "netease",
+    "lrcred",
+    "unison",
+    "lrccx",
+    "betterlyrics",
+    "lyricsplus",
+    "ttml",
+    "lrclib",
+    "kugou",
+    "qqmusic",
+    "megalobiz",
+    "genius",
+    "lyricsovh",
+];
 pub const MIN_PLAYBACK_SPEED: f64 = 0.5;
 pub const MAX_PLAYBACK_SPEED: f64 = 2.0;
 pub const DEFAULT_PLAYBACK_SPEED: f64 = 1.0;
@@ -410,6 +429,44 @@ fn default_audio_device() -> String {
     DEFAULT_AUDIO_DEVICE.to_string()
 }
 
+fn default_smart_sync_interval_hours() -> u8 {
+    DEFAULT_SMART_SYNC_INTERVAL_HOURS
+}
+
+/// Returns the default lyrics provider priority list (NetEase `#1`, matching Android v1.1.8).
+pub fn default_lyrics_provider_order() -> Vec<String> {
+    DEFAULT_LYRICS_PROVIDER_ORDER
+        .iter()
+        .map(|id| (*id).to_string())
+        .collect()
+}
+
+/// Normalizes a user-saved lyrics provider priority list (lowercase, deduplicated, appending any missing known providers).
+pub fn sanitize_lyrics_provider_order(raw: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(DEFAULT_LYRICS_PROVIDER_ORDER.len());
+    for entry in raw {
+        let id = entry.trim().to_ascii_lowercase();
+        if !id.is_empty() && seen.insert(id.clone()) {
+            out.push(id);
+        }
+    }
+    for known in DEFAULT_LYRICS_PROVIDER_ORDER {
+        if seen.insert(known.to_string()) {
+            out.push(known.to_string());
+        }
+    }
+    out
+}
+
+/// Snaps `hours` to the nearest supported smart-sync interval (`1, 3, 6, 12, 24`).
+pub fn sanitize_smart_sync_interval_hours(hours: u8) -> u8 {
+    SMART_SYNC_INTERVAL_OPTIONS
+        .into_iter()
+        .min_by_key(|&opt| opt.abs_diff(hours))
+        .unwrap_or(DEFAULT_SMART_SYNC_INTERVAL_HOURS)
+}
+
 /// Trims an audio device identifier and falls back to [`DEFAULT_AUDIO_DEVICE`] (`"auto"`) when empty.
 pub fn sanitize_audio_device(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -433,7 +490,335 @@ pub fn sanitize_playback_speed(speed: f64) -> f64 {
     speed.clamp(MIN_PLAYBACK_SPEED, MAX_PLAYBACK_SPEED)
 }
 
-/// Configures a blocking `std::process::Command` so background child processes do not pop up a console window on Windows.
+const MAX_MANAGED_CHILD_PIDS: usize = 64;
+#[allow(clippy::declare_interior_mutable_const)]
+const ZERO_CHILD_PID: AtomicU32 = AtomicU32::new(0);
+static MANAGED_CHILD_PIDS: [AtomicU32; MAX_MANAGED_CHILD_PIDS] =
+    [ZERO_CHILD_PID; MAX_MANAGED_CHILD_PIDS];
+static PROCESS_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// Marks the process as shutting down so no playback retry or helper task can respawn `mpv`
+/// or background child processes after a quit/signal request.
+pub fn mark_process_shutting_down() {
+    PROCESS_SHUTTING_DOWN.store(true, Ordering::Release);
+}
+
+/// Returns `true` once process shutdown or a termination signal has been initiated.
+pub fn is_process_shutting_down() -> bool {
+    PROCESS_SHUTTING_DOWN.load(Ordering::Acquire)
+}
+
+/// Registers a long-lived child process PID (such as `mpv` or `ffmpeg`) in a lock-free
+/// process-wide registry so emergency shutdown/signal handlers can kill all children immediately.
+pub fn register_managed_child_pid(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    for slot in &MANAGED_CHILD_PIDS {
+        if slot.load(Ordering::Acquire) == pid {
+            return;
+        }
+    }
+    for slot in &MANAGED_CHILD_PIDS {
+        if slot
+            .compare_exchange(0, pid, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            return;
+        }
+    }
+}
+
+/// Removes a child process PID from the process-wide registry once reaped or terminated.
+pub fn unregister_managed_child_pid(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    for slot in &MANAGED_CHILD_PIDS {
+        let _ = slot.compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Acquire);
+    }
+}
+
+/// Sends `SIGKILL` (Unix) or `TerminateProcess` (Windows) to a specific child PID without acquiring any locks.
+pub fn kill_pid_now(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn kill(pid: std::ffi::c_int, sig: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        const SIGKILL: std::ffi::c_int = 9;
+        // SAFETY: `kill(pid, SIGKILL)` is async-signal-safe and `pid > 0` targets only the child PID.
+        unsafe {
+            let _ = kill(pid as std::ffi::c_int, SIGKILL);
+        }
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(
+                desired_access: u32,
+                inherit_handle: i32,
+                process_id: u32,
+            ) -> *mut std::ffi::c_void;
+            fn TerminateProcess(process: *mut std::ffi::c_void, exit_code: u32) -> i32;
+            fn CloseHandle(object: *mut std::ffi::c_void) -> i32;
+        }
+        const PROCESS_TERMINATE: u32 = 0x0001;
+        // SAFETY: Win32 `OpenProcess` / `TerminateProcess` / `CloseHandle` operate on a validated
+        // non-zero child PID and immediately close the opened handle.
+        unsafe {
+            let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if !handle.is_null() {
+                let _ = TerminateProcess(handle, 1);
+                let _ = CloseHandle(handle);
+            }
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+    }
+}
+
+/// Immediately marks shutdown and terminates every registered managed child process (`mpv`, `ffmpeg`, etc.)
+/// without acquiring any locks. Safe to call during signal handling or shutdown watchdogs.
+pub fn kill_all_managed_children_now() {
+    mark_process_shutting_down();
+    for slot in &MANAGED_CHILD_PIDS {
+        let pid = slot.swap(0, Ordering::AcqRel);
+        if pid != 0 {
+            kill_pid_now(pid);
+        }
+    }
+}
+
+/// Immediately kills all managed children and exits the process without running blocked destructors.
+pub fn terminate_process_immediately(exit_code: i32) -> ! {
+    kill_all_managed_children_now();
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn _exit(status: std::ffi::c_int) -> !;
+        }
+        // SAFETY: `_exit` terminates the current process immediately without touching user-space locks.
+        unsafe { _exit(exit_code as std::ffi::c_int) }
+    }
+    #[cfg(not(unix))]
+    {
+        std::process::exit(exit_code)
+    }
+}
+
+/// Spawns a detached watchdog thread that force-kills all managed children, runs `on_timeout`
+/// with a strict 200ms cap (so blocked stdout/I/O can never stall exit), and hard-exits if
+/// graceful shutdown stalls past `deadline`.
+pub fn spawn_hard_exit_watchdog<F>(deadline: std::time::Duration, on_timeout: F)
+where
+    F: FnOnce() + Send + 'static,
+{
+    let _ = std::thread::Builder::new()
+        .name("sonata-shutdown-watchdog".into())
+        .spawn(move || {
+            std::thread::sleep(deadline);
+            kill_all_managed_children_now();
+            let cleanup = std::thread::Builder::new()
+                .name("sonata-watchdog-cleanup".into())
+                .spawn(on_timeout);
+            if let Ok(handle) = cleanup {
+                let cap = std::time::Instant::now() + std::time::Duration::from_millis(200);
+                while !handle.is_finished() && std::time::Instant::now() < cap {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+            terminate_process_immediately(0);
+        });
+}
+
+#[cfg(target_os = "linux")]
+fn attach_linux_parent_death_sigkill(cmd: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt as _;
+    let parent_pid = std::process::id();
+    // SAFETY: `prctl(PR_SET_PDEATHSIG, SIGKILL)` and `getppid()` are async-signal-safe Linux
+    // syscalls ensuring child processes never survive as orphans after Sonata exits or crashes.
+    unsafe {
+        cmd.pre_exec(move || {
+            extern "C" {
+                fn prctl(option: std::ffi::c_int, ...) -> std::ffi::c_int;
+                fn getppid() -> std::ffi::c_int;
+            }
+            const PR_SET_PDEATHSIG: std::ffi::c_int = 1;
+            const SIGKILL: std::ffi::c_int = 9;
+            prctl(PR_SET_PDEATHSIG, SIGKILL, 0usize, 0usize, 0usize);
+            if getppid() as u32 != parent_pid {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "parent exited before child exec",
+                ));
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(windows)]
+fn assign_child_to_windows_kill_on_close_job(child: &std::process::Child) {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle as _;
+
+    #[repr(C)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(job_attributes: *mut c_void, name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            job: *mut c_void,
+            info_class: u32,
+            info: *const c_void,
+            info_len: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+        fn CloseHandle(object: *mut c_void) -> i32;
+    }
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    static WIN_JOB_HANDLE: OnceLock<usize> = OnceLock::new();
+    let job_addr = *WIN_JOB_HANDLE.get_or_init(|| {
+        // SAFETY: Creates an anonymous process-lifetime Win32 Job Object configured with
+        // `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so Windows kernel terminates all assigned children
+        // (such as `mpv.exe`) if Sonata crashes or is killed via Task Manager.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+            if job.is_null() {
+                return 0;
+            }
+            let mut info: JobObjectExtendedLimitInformation = std::mem::zeroed();
+            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                std::ptr::from_ref(&info).cast::<c_void>(),
+                std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+            );
+            if ok == 0 {
+                let _ = CloseHandle(job);
+                return 0;
+            }
+            job as usize
+        }
+    });
+
+    if job_addr != 0 {
+        // SAFETY: `job_addr` is a valid process-lifetime Job handle and `child.as_raw_handle()`
+        // is the live OS process handle for the newly spawned child.
+        unsafe {
+            let _ = AssignProcessToJobObject(job_addr as *mut c_void, child.as_raw_handle());
+        }
+    }
+}
+
+/// Spawns a long-lived `std::process::Command` (`mpv`) bound to the parent process lifetime:
+/// - **Linux**: spawned from an immortal `sonata-child-spawner` thread with `PR_SET_PDEATHSIG(SIGKILL)`.
+/// - **Windows**: assigned to a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object with `CREATE_NO_WINDOW`.
+/// - **macOS / other Unix**: spawned directly and tracked in [`MANAGED_CHILD_PIDS`] for signal cleanup.
+pub fn spawn_process_lifetime_std_command(
+    #[cfg_attr(target_os = "linux", allow(unused_mut))] mut cmd: std::process::Command,
+) -> std::io::Result<std::process::Child> {
+    if is_process_shutting_down() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "refusing to spawn child process during shutdown",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::sync::mpsc;
+
+        type SpawnReq = (
+            std::process::Command,
+            mpsc::SyncSender<std::io::Result<std::process::Child>>,
+        );
+        static SPAWNER_TX: OnceLock<Mutex<mpsc::Sender<SpawnReq>>> = OnceLock::new();
+
+        let tx_lock = SPAWNER_TX.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<SpawnReq>();
+            let _ = std::thread::Builder::new()
+                .name("sonata-child-spawner".into())
+                .spawn(move || {
+                    while let Ok((mut child_cmd, reply)) = rx.recv() {
+                        attach_linux_parent_death_sigkill(&mut child_cmd);
+                        let _ = reply.send(child_cmd.spawn());
+                    }
+                });
+            Mutex::new(tx)
+        });
+
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        let send_ok = tx_lock
+            .lock()
+            .ok()
+            .is_some_and(|tx| tx.send((cmd, reply_tx)).is_ok());
+        if send_ok {
+            if let Ok(res) = reply_rx.recv() {
+                return res;
+            }
+        }
+        Err(std::io::Error::other(
+            "process-lifetime child spawner unavailable",
+        ))
+    }
+    #[cfg(windows)]
+    {
+        configure_background_std_command(&mut cmd);
+        let child = cmd.spawn()?;
+        assign_child_to_windows_kill_on_close_job(&child);
+        Ok(child)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        configure_background_std_command(&mut cmd);
+        cmd.spawn()
+    }
+}
+
+/// Configures a blocking `std::process::Command` so background child processes do not pop up a
+/// console window on Windows and terminate if the spawning thread/process dies on Linux.
 pub fn configure_background_std_command(cmd: &mut std::process::Command) {
     #[cfg(windows)]
     {
@@ -441,20 +826,29 @@ pub fn configure_background_std_command(cmd: &mut std::process::Command) {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        attach_linux_parent_death_sigkill(cmd);
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = cmd;
     }
 }
 
-/// Configures a `tokio::process::Command` so background child processes do not pop up a console window on Windows.
+/// Configures a `tokio::process::Command` so background child processes do not pop up a console
+/// window on Windows and terminate if the parent dies on Linux.
 pub fn configure_background_tokio_command(cmd: &mut tokio::process::Command) {
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        attach_linux_parent_death_sigkill(cmd.as_std_mut());
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = cmd;
     }
@@ -665,6 +1059,7 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub autoplay: bool,
     pub provider_mode: ProviderMode,
+    #[serde(default)]
     pub hifi_substitution: bool,
     #[serde(default)]
     pub jiosaavn_enabled: bool,
@@ -673,7 +1068,7 @@ pub struct AppConfig {
     pub transparent_bg: bool,
     #[serde(default)]
     pub liquid_glass: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub motion_covers: bool,
     pub reduce_motion: bool,
     pub hyprland_opacity: f32,
@@ -766,9 +1161,24 @@ pub struct AppConfig {
     /// Whether exclusive hardware audio mode (`--audio-exclusive=yes`) is requested.
     #[serde(default)]
     pub audio_exclusive: bool,
-    /// Automatically download tracks in Liked Music (`VLLM`) and prune unliked orphans.
+    /// Automatically download tracks in Liked Music (`VLLM` / active provider likes) and prune unliked orphans.
     #[serde(default)]
     pub auto_download_liked: bool,
+    /// Streaming audio quality ceiling (`Lossless`, `High`, `Medium`, `Low`).
+    #[serde(default)]
+    pub audio_quality: StreamQualityTier,
+    /// Persistent priority order for parallel multi-provider lyrics lookup (default NetEase `#1`).
+    #[serde(default = "default_lyrics_provider_order")]
+    pub lyrics_provider_order: Vec<String>,
+    /// Automatically upgrade existing lossy offline downloads to lossless FLAC when available (default OFF).
+    #[serde(default)]
+    pub auto_upgrade_downloads_to_flac: bool,
+    /// Smart offline sync polling interval in hours (`1, 3, 6, 12, 24`, default `6`).
+    #[serde(default = "default_smart_sync_interval_hours")]
+    pub smart_sync_interval_hours: u8,
+    /// Whether the zero-SDK anonymous deduplicated active-user counter is enabled (default ON).
+    #[serde(default = "default_true")]
+    pub active_user_counter_enabled: bool,
 }
 
 impl Default for AppConfig {
@@ -782,12 +1192,12 @@ impl Default for AppConfig {
             repeat_mode: RepeatMode::Off,
             autoplay: true,
             provider_mode: ProviderMode::Both,
-            hifi_substitution: true,
+            hifi_substitution: false,
             jiosaavn_enabled: false,
             cache_limit_gb: DEFAULT_CACHE_LIMIT_GB,
             transparent_bg: true,
             liquid_glass: false,
-            motion_covers: true,
+            motion_covers: false,
             reduce_motion: false,
             hyprland_opacity: 0.90,
             left_pane_pct: 32,
@@ -825,6 +1235,11 @@ impl Default for AppConfig {
             audio_device: default_audio_device(),
             audio_exclusive: false,
             auto_download_liked: false,
+            audio_quality: StreamQualityTier::Lossless,
+            lyrics_provider_order: default_lyrics_provider_order(),
+            auto_upgrade_downloads_to_flac: false,
+            smart_sync_interval_hours: DEFAULT_SMART_SYNC_INTERVAL_HOURS,
+            active_user_counter_enabled: true,
         }
     }
 }
@@ -841,8 +1256,11 @@ impl AppConfig {
     }
 
     /// Returns whether local/server playback should be attributed to YouTube Music history.
+    ///
+    /// Always `false` per the Sonata v1.1.8 local-stays-local invariant: local and self-hosted
+    /// playback stays strictly local while remote services report only to their own active service.
     pub fn effective_attribute_personal_to_ytm(&self) -> bool {
-        !self.personal_only_mode && self.scrobble_servers_to_ytm
+        false
     }
 
     /// Returns the configured Sonata Connect device name or `"Sonata Linux"` when blank.
@@ -1038,6 +1456,10 @@ error = "#f38ba8"
         if self.connect_device_name.trim().is_empty() {
             self.connect_device_name = default_connect_device_name();
         }
+        let lyrics_order = std::mem::take(&mut self.lyrics_provider_order);
+        self.lyrics_provider_order = sanitize_lyrics_provider_order(lyrics_order);
+        self.smart_sync_interval_hours =
+            sanitize_smart_sync_interval_hours(self.smart_sync_interval_hours);
     }
 
     pub fn load_from(path: &Path) -> Self {
@@ -1400,7 +1822,8 @@ mod tests {
 
         assert!(cfg.streaming_enabled());
         assert!(cfg.effective_jiosaavn_enabled());
-        assert!(cfg.effective_attribute_personal_to_ytm());
+        // Local-stays-local invariant (v1.1.8): personal/self-hosted playback is never attributed to YTM.
+        assert!(!cfg.effective_attribute_personal_to_ytm());
         assert_eq!(
             cfg.effective_local_music_dirs(),
             vec![custom_dir_a.clone(), custom_dir_b.clone()]
@@ -1425,6 +1848,17 @@ mod tests {
             reloaded.effective_local_music_dirs(),
             vec![custom_dir_a.clone(), custom_dir_b.clone()]
         );
+        assert_eq!(
+            reloaded.audio_quality,
+            sonata_core::providers::StreamQualityTier::Lossless
+        );
+        assert_eq!(
+            reloaded.lyrics_provider_order.first().map(String::as_str),
+            Some("netease")
+        );
+        assert!(!reloaded.auto_upgrade_downloads_to_flac);
+        assert_eq!(reloaded.smart_sync_interval_hours, 6);
+        assert!(reloaded.active_user_counter_enabled);
 
         // Toggling Personal Only Mode back off restores streaming preferences intact.
         let mut restored = reloaded;
@@ -1434,7 +1868,7 @@ mod tests {
         assert!(!final_cfg.personal_only_mode);
         assert!(final_cfg.streaming_enabled());
         assert!(final_cfg.effective_jiosaavn_enabled());
-        assert!(final_cfg.effective_attribute_personal_to_ytm());
+        assert!(!final_cfg.effective_attribute_personal_to_ytm());
         assert!(final_cfg.jiosaavn_enabled);
         assert_eq!(final_cfg.preferred_browser.as_deref(), Some("firefox"));
         assert_eq!(final_cfg.spotify_playlists, vec!["pl-123".to_string()]);
@@ -1458,7 +1892,7 @@ mod tests {
         let aliased: AppConfig = toml::from_str("attribute_personal_to_ytm = true\n")
             .expect("attribute_personal_to_ytm alias should parse");
         assert!(aliased.scrobble_servers_to_ytm);
-        assert!(aliased.effective_attribute_personal_to_ytm());
+        assert!(!aliased.effective_attribute_personal_to_ytm());
     }
 
     #[test]

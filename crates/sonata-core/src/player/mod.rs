@@ -67,6 +67,52 @@ pub enum RepeatMode {
     One,
 }
 
+/// Measured end-to-end bit-perfect verification state across OS audio backends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BitPerfectState {
+    /// Exclusive hardware output with bit-transparent DSP and native sample rate / bit depth.
+    Active,
+    /// Shared OS mixer where output sample rate currently matches the source stream without DSP.
+    RateMatchedShared,
+    /// Output sample rate or bit depth differs from the decoded source stream.
+    Resampled,
+    /// Active DSP stage (EQ, normalization, skip-silence, crossfade, or non-1.0x speed) alters PCM.
+    BypassedByDsp,
+    /// Exclusive mode is requested, but the active device or OS audio backend does not support it.
+    UnsupportedByDeviceOrOs,
+    /// Exclusive bit-perfect mode is disabled and no live rate match is active.
+    #[default]
+    Disabled,
+}
+
+/// Coarse hardware category of a selectable audio output endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioDeviceKind {
+    UsbDac,
+    DigitalOut,
+    Wired,
+    Bluetooth,
+    Speaker,
+    #[default]
+    SystemDefault,
+}
+
+/// Underlying audio output backend reported by the platform audio layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioBackendKind {
+    AlsaDirect,
+    PipeWire,
+    PulseAudio,
+    Wasapi,
+    CoreAudio,
+    CoreAudioExclusive,
+    #[default]
+    Auto,
+}
+
 impl RepeatMode {
     pub fn next(self) -> Self {
         match self {

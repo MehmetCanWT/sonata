@@ -1,5 +1,6 @@
-import { ChevronRight, RefreshCw } from "lucide-react";
+import { ChevronRight, Play, RefreshCw } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
+import { ArtworkImage } from "@/components/ArtworkImage";
 import { HorizontalScroller } from "@/components/HorizontalScroller";
 import { MediaCard } from "@/components/MediaCard";
 import { TrackRow } from "@/components/TrackRow";
@@ -47,7 +48,7 @@ export function ExploreView({ mode }: ExploreViewProps) {
           <div className="text-sm text-[var(--ink-muted)]">{t.loading}</div>
         ) : (
           moodPageShelves.map((shelf) => (
-            <section key={shelf.title} className="space-y-3">
+            <section key={shelf.title} className="sonata-shelf space-y-3">
               <h2 className="text-lg font-semibold text-[var(--ink-primary)]">{shelf.title}</h2>
               {shelf.tracks.length > 0 ? (
                 <div>
@@ -105,13 +106,18 @@ export function ExploreView({ mode }: ExploreViewProps) {
     );
   }
 
+  const featuredTrackShelf = exploreShelves.find((s) => s.tracks.length >= 3);
+  const remainingShelves = featuredTrackShelf
+    ? exploreShelves.filter((s) => s !== featuredTrackShelf)
+    : exploreShelves;
+
   return (
-    <div className="sonata-scroll h-full overflow-y-auto px-5 @md:px-8 pt-5 pb-32 flex flex-col gap-7">
+    <div className="sonata-scroll h-full overflow-y-auto px-6 @md:px-10 pt-6 pb-12 flex flex-col gap-8">
       <div className="flex items-center justify-between">
-        <h1 className="text-3xl font-bold tracking-tight">{t.explore}</h1>
+        <h1 className="text-[30px] font-extrabold tracking-tight">{t.explore}</h1>
         <Button
           size="sm"
-          variant="ghost"
+          variant="tonal"
           onClick={() => void dispatch({ type: "RefreshExplore" })}
         >
           <RefreshCw className={cn("h-3.5 w-3.5", exploreLoading && "animate-spin")} />
@@ -120,9 +126,9 @@ export function ExploreView({ mode }: ExploreViewProps) {
       </div>
 
       {moodTiles.length > 0 && (
-        <section className="space-y-3">
-          <h2 className="text-lg font-semibold">{t.moodsAndGenres}</h2>
-          <div className="grid grid-cols-2 @md:grid-cols-3 @xl:grid-cols-4 gap-2.5">
+        <section className="space-y-3.5">
+          <h2 className="text-[20px] font-bold tracking-tight">{t.moodsAndGenres}</h2>
+          <div className="grid grid-cols-2 @md:grid-cols-3 @xl:grid-cols-5 gap-3">
             {moodTiles.map((tile) => (
               <button
                 key={`${tile.browse_id}-${tile.params}`}
@@ -135,27 +141,111 @@ export function ExploreView({ mode }: ExploreViewProps) {
                     params: tile.params,
                   })
                 }
-                className="matte-card matte-card-interactive flex h-12 items-center justify-between rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 text-left"
+                className="flex h-[74px] items-center justify-between rounded-xl bg-[var(--md-surface-container-low)] px-4 text-left transition-colors hover:bg-[var(--md-surface-container-high)]"
               >
-                <span className="truncate text-xs font-semibold text-[var(--ink-primary)]">
+                <span className="truncate text-[13px] font-bold text-[var(--md-on-surface)]">
                   {tile.title}
                 </span>
-                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+                <ChevronRight className="h-4 w-4 shrink-0 text-[var(--md-primary)]" />
               </button>
             ))}
           </div>
         </section>
       )}
 
-      {exploreShelves.map((shelf) => (
-        <section key={shelf.title} className="space-y-3">
+      {/* Featured Split Hero Card + 5-Track Live Preview (Deezer 03-explore pattern) */}
+      {featuredTrackShelf && (
+        <section className="space-y-3.5">
+          <button
+            type="button"
+            onClick={() => void dispatch({ type: "OpenShelfDetail", shelf: featuredTrackShelf })}
+            className="inline-flex items-center gap-1 text-[20px] font-bold tracking-tight text-[var(--md-on-surface)]"
+          >
+            <span>{featuredTrackShelf.title}</span>
+            <ChevronRight className="h-4 w-4 text-[var(--md-outline)]" />
+          </button>
+          <div className="grid grid-cols-1 @xl:grid-cols-2 gap-6 items-stretch">
+            <div className="flex min-h-[228px] overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--md-surface-container-low)]">
+              <div className="flex min-w-0 flex-1 flex-col justify-between p-5">
+                <div>
+                  <h3 className="line-clamp-2 text-2xl font-extrabold tracking-tight text-[var(--md-on-surface)]">
+                    {featuredTrackShelf.title}
+                  </h3>
+                  <p className="mt-1.5 text-xs text-[var(--md-on-surface-variant)]">
+                    {featuredTrackShelf.tracks.length} {t.tracks}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void dispatch({
+                      type: "PlayTracks",
+                      tracks: featuredTrackShelf.tracks,
+                      start_index: 0,
+                      shuffle: false,
+                    })
+                  }
+                  aria-label={`${t.play} ${featuredTrackShelf.title}`}
+                  className="matte-btn flex size-12 items-center justify-center rounded-full bg-[var(--md-primary)] text-[var(--md-on-primary)] shadow-md hover:opacity-92"
+                >
+                  <Play className="size-5 translate-x-[0.5px] fill-current" />
+                </button>
+              </div>
+              <div className="w-[216px] shrink-0">
+                <ArtworkImage
+                  src={featuredTrackShelf.tracks[0]?.thumbnail_url}
+                  alt={featuredTrackShelf.title}
+                  className="size-full"
+                  rounded="rounded-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col justify-center">
+              <div className="mb-1.5 px-3 text-[11px] font-semibold uppercase tracking-wider text-[var(--md-outline)]">
+                {t.tracks}
+              </div>
+              <div className="space-y-0.5">
+                {featuredTrackShelf.tracks.slice(0, 5).map((tr, idx) => (
+                  <button
+                    key={`${tr.id}-${idx}`}
+                    type="button"
+                    onClick={() =>
+                      void dispatch({
+                        type: "PlayTracks",
+                        tracks: featuredTrackShelf.tracks,
+                        start_index: idx,
+                        shuffle: false,
+                      })
+                    }
+                    className="flex w-full min-w-0 items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors hover:bg-[var(--md-surface-container-low)]"
+                  >
+                    <span className="w-5 shrink-0 text-xs font-semibold tabular-nums text-[var(--md-outline)]">
+                      {String(idx + 1).padStart(2, "0")}.
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold text-[var(--md-on-surface)]">
+                      {tr.title}
+                    </span>
+                    <span className="max-w-[40%] truncate text-xs text-[var(--md-on-surface-variant)]">
+                      {tr.artist}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {remainingShelves.map((shelf) => (
+        <section key={shelf.title} className="sonata-shelf space-y-3.5">
           <button
             type="button"
             onClick={() => void dispatch({ type: "OpenShelfDetail", shelf })}
-            className="inline-flex items-center gap-1 text-lg font-semibold text-[var(--ink-primary)]"
+            className="inline-flex items-center gap-1 text-[20px] font-bold tracking-tight text-[var(--md-on-surface)]"
           >
             <span>{shelf.title}</span>
-            <ChevronRight className="h-4 w-4 text-[var(--ink-muted)]" />
+            <ChevronRight className="h-4 w-4 text-[var(--md-outline)]" />
           </button>
           {shelf.tracks.length > 0 ? (
             <div>
@@ -170,7 +260,7 @@ export function ExploreView({ mode }: ExploreViewProps) {
               ))}
             </div>
           ) : (
-            <HorizontalScroller contentClassName="gap-3 py-1">
+            <HorizontalScroller contentClassName="gap-3.5 py-0.5">
               {shelf.cards.map((card) => (
                 <MediaCard
                   key={`${shelf.title}-${card.id}`}

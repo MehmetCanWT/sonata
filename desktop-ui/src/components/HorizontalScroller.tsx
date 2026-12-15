@@ -20,6 +20,7 @@ export function HorizontalScroller({
   const language = useSonataStore((s) => s.snapshot.config.language);
   const t = getStrings(language);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const rafIdRef = useRef<number | null>(null);
   const [canLeft, setCanLeft] = useState(false);
   const [canRight, setCanRight] = useState(false);
 
@@ -30,14 +31,28 @@ export function HorizontalScroller({
     setCanRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
   }, []);
 
+  const scheduleSyncOverflow = useCallback(() => {
+    if (rafIdRef.current !== null) return;
+    rafIdRef.current = window.requestAnimationFrame(() => {
+      rafIdRef.current = null;
+      syncOverflow();
+    });
+  }, [syncOverflow]);
+
   useEffect(() => {
     syncOverflow();
     const el = scrollerRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(syncOverflow);
+    const ro = new ResizeObserver(scheduleSyncOverflow);
     ro.observe(el);
-    return () => ro.disconnect();
-  }, [syncOverflow, children]);
+    return () => {
+      ro.disconnect();
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, [scheduleSyncOverflow, syncOverflow, children]);
 
   const scrollByDir = (dir: -1 | 1) => {
     const el = scrollerRef.current;
@@ -46,10 +61,10 @@ export function HorizontalScroller({
   };
 
   return (
-    <div className={cn("group/scroller relative shrink-0", className)}>
+    <div className={cn("group/scroller relative w-full min-w-0 shrink-0", className)}>
       <div
         ref={scrollerRef}
-        onScroll={syncOverflow}
+        onScroll={scheduleSyncOverflow}
         onWheel={(e) => {
           const el = scrollerRef.current;
           if (!el) return;
@@ -60,7 +75,7 @@ export function HorizontalScroller({
           }
         }}
         className={cn(
-          "no-scrollbar flex items-center overflow-x-auto scroll-smooth",
+          "sonata-hscroll no-scrollbar flex items-center overflow-x-auto scroll-smooth",
           contentClassName,
         )}
       >

@@ -305,6 +305,8 @@ impl From<&AlbumDetail> for UiAlbumDetailDto {
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct UiArtistPageDto {
     pub id: String,
+    pub channel_id: Option<String>,
+    pub is_subscribed: bool,
     pub name: String,
     pub description: Option<String>,
     pub thumbnail_url: Option<String>,
@@ -341,6 +343,8 @@ impl From<&ArtistPage> for UiArtistPageDto {
         }
         Self {
             id: a.id.clone(),
+            channel_id: a.channel_id.clone(),
+            is_subscribed: a.is_subscribed,
             name: a.name.clone(),
             description: a.description.clone(),
             thumbnail_url: a.thumbnail_url.clone(),
@@ -574,6 +578,7 @@ pub(crate) struct UiDownloadsSliceDto {
     pub synced_collection_ids: Vec<String>,
     pub downloaded_track_ids: Vec<String>,
     pub downloading_track_ids: Vec<String>,
+    pub upgrading_downloads: bool,
     pub downloads_total_bytes: u64,
 }
 
@@ -585,6 +590,7 @@ impl From<&DesktopSnapshot> for UiDownloadsSliceDto {
             synced_collection_ids: s.synced_collection_ids.iter().cloned().collect(),
             downloaded_track_ids: s.downloaded_track_ids.iter().cloned().collect(),
             downloading_track_ids: s.downloading_track_ids.iter().cloned().collect(),
+            upgrading_downloads: s.upgrading_downloads,
             downloads_total_bytes: s.downloads_total_bytes,
         }
     }

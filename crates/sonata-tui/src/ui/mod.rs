@@ -4,6 +4,7 @@
 //! 2. **Balanced Player Bar (`render_player_bar`)**: Uses symmetric side columns so track metadata and Shuffle/Repeat controls stay dead-center horizontally, paired with a unified thin-track progress and volume bar.
 
 pub(crate) mod fx;
+pub(crate) mod kitty;
 pub(crate) mod modals;
 pub(crate) mod now_playing;
 pub(crate) mod sidebar;
@@ -160,9 +161,36 @@ pub(crate) fn render(frame: &mut Frame<'_>, app: &mut App) {
         track_id: track_id.as_deref(),
         active_lyric_idx,
         modal_open: fx::is_modal_open(&app.modal),
+        reduce_motion: app.config.reduce_motion,
         theme: &app.theme,
     };
+    // Preserve Kitty Unicode placeholder cells (whose fg color encodes image IDs) across screen-wide fx.
+    let saved_kitty_cells: Vec<(u16, u16, ratatui::buffer::Cell)> =
+        if let Some(art_rect) = app.last_art_rect {
+            let mut saved = Vec::new();
+            let buf = frame.buffer_mut();
+            for y in art_rect.y..art_rect.y.saturating_add(art_rect.height) {
+                for x in art_rect.x..art_rect.x.saturating_add(art_rect.width) {
+                    if let Some(cell) = buf.cell((x, y)) {
+                        if cell.symbol().starts_with('\u{10EEEE}') {
+                            saved.push((x, y, cell.clone()));
+                        }
+                    }
+                }
+            }
+            saved
+        } else {
+            Vec::new()
+        };
     app.fx.sync_and_render(&fx_ctx, frame.buffer_mut());
+    if !saved_kitty_cells.is_empty() {
+        let buf = frame.buffer_mut();
+        for (x, y, cell) in saved_kitty_cells {
+            if let Some(dst) = buf.cell_mut((x, y)) {
+                *dst = cell;
+            }
+        }
+    }
 }
 
 fn render_mini_layout(frame: &mut Frame<'_>, area: Rect, app: &mut App) {

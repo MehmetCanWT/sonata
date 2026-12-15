@@ -2,89 +2,135 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-@font-face {
-  font-family: "Inter";
-  src: url("/fonts/Inter-Regular.ttf") format("truetype");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Inter";
-  src: url("/fonts/Inter-Medium.ttf") format("truetype");
-  font-weight: 500;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Inter";
-  src: url("/fonts/Inter-SemiBold.ttf") format("truetype");
-  font-weight: 600;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Inter";
-  src: url("/fonts/Inter-Bold.ttf") format("truetype");
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-}
-
 :root,
 html.dark {
-  --bg-app: #09090b;
-  --bg-sidebar: #0c0c0f;
-  --bg-surface: #111114;
-  --bg-elevated: #18181c;
-  --bg-hover: #202026;
-  --bg-dock: #121216;
-  --bg-capsule: #17171b;
-  --pill-bg: rgba(17, 17, 22, 0.72);
-  --pill-bg-hover: rgba(34, 34, 42, 0.92);
-  --pill-border: rgba(255, 255, 255, 0.12);
-  --border-hairline: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
-  --ink-primary: #f5f5f7;
-  --ink-secondary: #a1a1aa;
-  --ink-muted: #71717a;
-  --accent: #e5484d;
-  --accent-ink: #ffffff;
-  --ambient-rgb: 148, 36, 36;
-  --dock-shadow: 0 18px 42px rgba(0, 0, 0, 0.62);
+  /* Material 3 Expressive — Dark Tonal Surface Palette (aligned with Sonata Android Material3Theme.kt) */
+  --md-surface: #141218;
+  --md-surface-dim: #141218;
+  --md-surface-container-lowest: #0f0d13;
+  --md-surface-container-low: #1d1b20;
+  --md-surface-container: #211f26;
+  --md-surface-container-high: #2b2930;
+  --md-surface-container-highest: #36343b;
 
-  --m-in: 150ms;
-  --m-out: 120ms;
-  --m-press: 90ms;
-  --m-panel: 200ms;
-  --m-image: 420ms;
-  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
+  --md-on-surface: #e6e0e9;
+  --md-on-surface-variant: #cac4d0;
+  --md-outline: #938f99;
+  --md-outline-variant: #49454f;
+
+  --md-primary: #d0bcff;
+  --md-on-primary: #381e72;
+  --md-primary-container: #4f378b;
+  --md-on-primary-container: #eaddff;
+
+  --md-secondary: #ccc2dc;
+  --md-on-secondary: #332d41;
+  --md-secondary-container: #4a4458;
+  --md-on-secondary-container: #e8def8;
+
+  --md-tertiary: #efb8c8;
+  --md-on-tertiary: #492532;
+  --md-tertiary-container: #633b48;
+  --md-on-tertiary-container: #ffd8e4;
+
+  --md-error: #f2b8b5;
+  --md-error-container: #8c1d18;
+  --md-on-error-container: #f9dedc;
+
+  --md-success: #9dd6ad;
+  --md-success-container: #1f4730;
+  --md-on-success-container: #c8f1d6;
+
+  --md-warning: #f5c97a;
+  --md-warning-container: #523b10;
+
+  /* Dynamic artwork seed (overridden at runtime from album cover) */
+  --accent-r: 208;
+  --accent-g: 188;
+  --accent-b: 255;
+
+  /* Material 3 Expressive Shape & Motion Tokens */
+  --md-shape-sm: 12px;
+  --md-shape-art: 14px;
+  --md-shape-md: 18px;
+  --md-shape-card: 22px;
+  --md-shape-dock: 24px;
+  --md-shape-hero: 28px;
+  --md-shape-pill: 9999px;
+  --md-spring: cubic-bezier(0.2, 0.9, 0.25, 1);
+
+  /* Semantic Aliases for Legacy / Shared Token Consumers */
+  --bg-app: var(--md-surface);
+  --bg-canvas: var(--md-surface);
+  --bg-sidebar: var(--md-surface-container-low);
+  --bg-rail: var(--md-surface-container-low);
+  --bg-surface: var(--md-surface-container);
+  --bg-elevated: var(--md-surface-container-high);
+  --bg-hover: color-mix(in srgb, var(--md-on-surface) 8%, var(--md-surface-container-high));
+  --bg-active: var(--md-secondary-container);
+  --pill-bg: color-mix(in srgb, var(--md-surface-container-high) 92%, transparent);
+  --pill-bg-hover: var(--md-surface-container-highest);
+  --pill-border: color-mix(in srgb, var(--md-outline) 38%, transparent);
+  --ink-primary: var(--md-on-surface);
+  --ink-secondary: var(--md-on-surface-variant);
+  --ink-muted: var(--md-outline);
+  --border-hairline: color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
+  --border-strong: color-mix(in srgb, var(--md-outline) 50%, transparent);
+  --accent: var(--md-primary);
+  --accent-ink: var(--md-on-primary);
+  --accent-soft: color-mix(in srgb, var(--md-primary) 16%, transparent);
+
+  color-scheme: dark;
 }
 
+:root[data-theme="light"],
 html.light {
-  --bg-app: #f1f1f4;
-  --bg-sidebar: #e9e9ee;
-  --bg-surface: #ffffff;
-  --bg-elevated: #f4f4f6;
-  --bg-hover: #e7e7ec;
-  --bg-dock: #ffffff;
-  --bg-capsule: #f1f1f4;
-  --pill-bg: rgba(244, 244, 246, 0.88);
-  --pill-bg-hover: rgba(228, 228, 234, 0.98);
-  --pill-border: rgba(17, 17, 19, 0.14);
-  --border-hairline: rgba(17, 17, 19, 0.08);
-  --border-strong: rgba(17, 17, 19, 0.16);
-  --ink-primary: #111113;
-  --ink-secondary: #52525b;
-  --ink-muted: #71717a;
-  --accent: #dc2626;
-  --accent-ink: #ffffff;
-  --ambient-rgb: 185, 48, 48;
-  --dock-shadow: 0 14px 34px rgba(15, 15, 20, 0.12);
+  --md-surface: #fef7ff;
+  --md-surface-dim: #ded8e1;
+  --md-surface-container-lowest: #ffffff;
+  --md-surface-container-low: #f7f2fa;
+  --md-surface-container: #f3edf7;
+  --md-surface-container-high: #ece6f0;
+  --md-surface-container-highest: #e6e0e9;
+
+  --md-on-surface: #1d1b20;
+  --md-on-surface-variant: #49454f;
+  --md-outline: #79747e;
+  --md-outline-variant: #cac4d0;
+
+  --md-primary: #6750a4;
+  --md-on-primary: #ffffff;
+  --md-primary-container: #eaddff;
+  --md-on-primary-container: #21005d;
+
+  --md-secondary: #625b71;
+  --md-on-secondary: #ffffff;
+  --md-secondary-container: #e8def8;
+  --md-on-secondary-container: #1d192b;
+
+  --md-tertiary: #7d5260;
+  --md-on-tertiary: #ffffff;
+  --md-tertiary-container: #ffd8e4;
+  --md-on-tertiary-container: #31111d;
+
+  --md-error: #b3261e;
+  --md-error-container: #f9dedc;
+  --md-on-error-container: #410e0b;
+
+  --md-success: #1b6e43;
+  --md-success-container: #c8f1d6;
+  --md-on-success-container: #072916;
+
+  --md-warning: #8f5c00;
+  --md-warning-container: #ffdf9e;
+
+  --bg-hover: color-mix(in srgb, var(--md-on-surface) 7%, var(--md-surface-container-high));
+  --pill-bg: color-mix(in srgb, var(--md-surface-container-high) 94%, transparent);
+  --pill-bg-hover: var(--md-surface-container-highest);
+  --pill-border: color-mix(in srgb, var(--md-outline) 40%, transparent);
+  --border-hairline: color-mix(in srgb, var(--md-outline-variant) 75%, transparent);
+  --border-strong: color-mix(in srgb, var(--md-outline) 55%, transparent);
+  color-scheme: light;
 }
 
 @layer base {
@@ -97,13 +143,18 @@ html.light {
   body,
   #root {
     margin: 0;
-    height: 100%;
+    padding: 0;
     width: 100%;
-    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    background-color: var(--bg-app);
-    color: var(--ink-primary);
+    height: 100%;
+    overflow: hidden;
+    background-color: var(--md-surface);
+    color: var(--md-on-surface);
+    font-family:
+      "Plus Jakarta Sans", "Inter", "Cantarell", -apple-system, BlinkMacSystemFont, "Segoe UI",
+      Roboto, sans-serif;
     -webkit-font-smoothing: antialiased;
-    text-rendering: optimizeLegibility;
+    -moz-osx-font-smoothing: grayscale;
+    user-select: none;
   }
 
   button,
@@ -111,128 +162,240 @@ html.light {
     cursor: pointer;
   }
 
-  :focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
+  input,
+  textarea,
+  [contenteditable="true"] {
+    user-select: text;
   }
 }
 
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
+/* 120Hz scroll & layout containment — isolate compositing and skip off-screen paint */
+.sonata-scroll {
+  contain: layout style paint;
+  overflow-anchor: auto;
+  overscroll-behavior-y: contain;
+  will-change: scroll-position;
+}
+
+.sonata-hscroll {
+  contain: layout style paint;
+  overscroll-behavior-x: contain;
+}
+
+.sonata-shelf {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 280px;
+}
+
+.sonata-track-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 54px;
+}
+
+.sonata-media-card {
+  contain: layout style paint;
+}
+
+/* Material 3 Expressive Tonal Surfaces — clean flat canvas, zero heavy repaints */
+.m3-surface-canvas {
+  background-color: var(--md-surface);
+}
+
+.m3-card {
+  background-color: var(--md-surface-container-low);
+  border-radius: var(--md-shape-card);
+  border: 1px solid var(--border-hairline);
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+
+.m3-card:hover {
+  background-color: var(--md-surface-container-high);
+  border-color: var(--border-strong);
 }
 
 .matte-card {
   transition:
-    transform var(--m-in) var(--ease),
-    border-color var(--m-in) var(--ease),
-    background-color var(--m-in) var(--ease);
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+
+.matte-card-interactive:hover {
+  border-color: var(--border-strong);
+}
+
+.art-frame {
+  isolation: isolate;
+  contain: paint;
+}
+
+.art-zoom {
+  transition: transform 220ms var(--md-spring);
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .matte-card-interactive:hover {
-    transform: translateY(-2px);
-    border-color: var(--border-strong);
-  }
-
+  .group:hover .art-zoom,
   .matte-card-interactive:hover .art-zoom {
     transform: scale(1.03);
   }
 }
 
-.art-zoom {
-  transition: transform var(--m-image) var(--ease);
+.lyric-verse-row {
+  transition:
+    opacity 160ms ease,
+    background-color 140ms ease;
+}
+
+/* Lightweight animated equalizer bars (Queue active track + Lyrics loading) */
+@keyframes sonata-eq-bar {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.sonata-eq-bar {
+  transform-origin: bottom center;
+  animation: sonata-eq-bar 0.9s ease-in-out infinite;
+}
+
+/* Smooth GPU-cheap shimmer for animated lyrics loading skeleton */
+@keyframes sonata-lyric-loading-wave {
+  0%,
+  100% {
+    opacity: 0.22;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 0.72;
+    transform: translateY(-2px);
+  }
+}
+
+.sonata-lyric-skeleton-line {
+  animation: sonata-lyric-loading-wave 1.5s ease-in-out infinite;
+}
+
+@keyframes sonata-dot-bounce {
+  0%,
+  80%,
+  100% {
+    opacity: 0.28;
+    transform: scale(0.75);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+.sonata-loading-dot {
+  animation: sonata-dot-bounce 1.2s ease-in-out infinite;
+}
+
+.m3-card-elevated {
+  background-color: var(--md-surface-container-high);
+  border-radius: var(--md-shape-dock);
+  border: 1px solid var(--border-hairline);
+  box-shadow:
+    0 8px 28px -8px rgba(0, 0, 0, 0.38),
+    0 2px 6px rgba(0, 0, 0, 0.2);
+}
+
+.m3-pill-indicator {
+  background-color: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  border-radius: var(--md-shape-pill);
+}
+
+.m3-primary-pill {
+  background-color: var(--md-primary);
+  color: var(--md-on-primary);
+  border-radius: var(--md-shape-pill);
+}
+
+.m3-tonal-pill {
+  background-color: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  border-radius: var(--md-shape-pill);
 }
 
 .matte-btn {
   transition:
-    transform var(--m-in) var(--ease),
-    background-color var(--m-in) var(--ease),
-    color var(--m-in) var(--ease),
-    border-color var(--m-in) var(--ease);
+    background-color 160ms var(--md-spring),
+    color 160ms ease,
+    border-color 160ms ease,
+    border-radius 220ms var(--md-spring),
+    transform 140ms var(--md-spring),
+    box-shadow 180ms ease;
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .matte-btn:hover:not(:disabled) {
-    transform: translateY(-1px);
-  }
+.matte-btn:active {
+  transform: scale(0.96);
 }
 
-.matte-btn:active:not(:disabled) {
-  transform: translateY(0px) scale(0.985);
-  transition-duration: var(--m-press);
+/* Clean tonal scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
 }
 
-.hero-enter {
-  animation: sonataHeroEnter 420ms var(--ease-enter) both;
-}
-
-@keyframes sonataHeroEnter {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-/* Custom thin matte scrollbar matching obsidian aesthetic */
-.sonata-scroll::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-.sonata-scroll::-webkit-scrollbar-track {
+::-webkit-scrollbar-track {
   background: transparent;
 }
 
-.sonata-scroll::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 138, 0.25);
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--md-outline) 35%, transparent);
   border-radius: 9999px;
 }
 
-.sonata-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 128, 138, 0.42);
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--md-outline) 62%, transparent);
 }
 
-.no-scrollbar {
-  scrollbar-width: none;
-  -ms-overflow-style: none;
+/* Tauri drag region helper */
+.titlebar-drag {
+  -webkit-app-region: drag;
+}
+.titlebar-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Reduced motion */
+:root[data-reduce-motion="true"] *,
+:root[data-reduce-motion="true"] *::before,
+:root[data-reduce-motion="true"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sonata-eq-bar,
+  .sonata-lyric-skeleton-line,
+  .sonata-loading-dot {
+    animation: none !important;
+  }
+}
+
+button:focus-visible,
+[role="button"]:focus-visible,
+[role="slider"]:focus-visible,
+input:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--md-primary);
+  outline-offset: 2px;
 }
 
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
-
-.lyric-verse-row {
-  transition:
-    transform 380ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 260ms ease,
-    filter 300ms ease,
-    background-color 180ms ease;
-}
-
-.lyric-verse-blurred:hover {
-  filter: blur(0px) !important;
-}
-
-html[data-reduce-motion="true"] *,
-html[data-reduce-motion="true"] *::before,
-html[data-reduce-motion="true"] *::after {
-  animation-duration: 0.01ms !important;
-  animation-iteration-count: 1 !important;
-  transition-duration: 0.01ms !important;
-  scroll-behavior: auto !important;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }

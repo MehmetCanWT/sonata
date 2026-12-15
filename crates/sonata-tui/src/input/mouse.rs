@@ -8,7 +8,9 @@ use crate::app::{
     ActiveModal, App, FocusPane, LastFmField, ListenBrainzField, ModalButtonAction,
     ServerBrowserTab, ServerFormField, SplitTarget, StatsModalState, TextInputTarget,
 };
-use crate::ui::modals::SettingsRow;
+use crate::ui::modals::{
+    settings_row_at, settings_row_index, visible_settings_count, SettingsRow, SETTINGS_TAB_COUNT,
+};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use sonata_core::providers::servers::ServerKind;
@@ -192,14 +194,15 @@ fn handle_modal_scroll(
         .map(|(_, band)| *band);
 
     let mut eq_scroll_band: Option<usize> = None;
+    let settings_count = visible_settings_count(app);
     match &mut app.modal {
         ActiveModal::ThemePicker(sel, _) if theme_count > 0 => {
             let next = ((*sel as isize + delta).rem_euclid(theme_count as isize)) as usize;
             *sel = next;
             app.apply_theme_by_index(next);
         }
-        ActiveModal::Settings(sel) => {
-            let n = SettingsRow::COUNT as isize;
+        ActiveModal::Settings(sel) if settings_count > 0 => {
+            let n = settings_count as isize;
             *sel = ((*sel as isize + delta).rem_euclid(n)) as usize;
         }
         ActiveModal::AddToPlaylist(sel) if writable_count > 0 => {
@@ -247,41 +250,48 @@ fn close_active_modal(app: &mut App) {
         ActiveModal::Equalizer { .. } => app.close_equalizer_modal(),
         ActiveModal::AudioPipeline => {
             app.modal = if app.audio_pipeline_opened_from_settings {
-                ActiveModal::Settings(SettingsRow::AudioPipeline as usize)
+                ActiveModal::Settings(settings_row_index(app, SettingsRow::AudioPipeline))
             } else {
                 ActiveModal::None
             };
             app.audio_pipeline_opened_from_settings = false;
         }
         ActiveModal::LocalMusicManager(_) => {
-            app.modal = ActiveModal::Settings(SettingsRow::LocalMusic as usize);
+            app.modal = ActiveModal::Settings(settings_row_index(app, SettingsRow::LocalMusic));
         }
         ActiveModal::ServerManager(_) => {
-            app.modal = ActiveModal::Settings(SettingsRow::Servers as usize);
+            app.modal = ActiveModal::Settings(settings_row_index(app, SettingsRow::Servers));
         }
         ActiveModal::ExtensionManager(_) => {
-            app.modal = ActiveModal::Settings(SettingsRow::Extensions as usize);
+            app.modal = ActiveModal::Settings(settings_row_index(app, SettingsRow::Extensions));
         }
         ActiveModal::AddServer(_) => {
             app.modal = ActiveModal::ServerManager(0);
         }
         ActiveModal::LastFmConfig(_) => {
-            app.modal = ActiveModal::Settings(SettingsRow::LastFm as usize);
+            app.modal = ActiveModal::Settings(settings_row_index(app, SettingsRow::LastFm));
         }
         ActiveModal::ListenBrainzConfig(_) => {
-            app.modal = ActiveModal::Settings(SettingsRow::ListenBrainz as usize);
+            app.modal = ActiveModal::Settings(settings_row_index(app, SettingsRow::ListenBrainz));
         }
         ActiveModal::ConnectManager(_) => {
-            app.modal = ActiveModal::Settings(SettingsRow::Connect as usize);
+            app.modal = ActiveModal::Settings(settings_row_index(app, SettingsRow::Connect));
+        }
+        ActiveModal::ProviderAccounts(_) => {
+            app.modal =
+                ActiveModal::Settings(settings_row_index(app, SettingsRow::ProviderAccounts));
         }
         ActiveModal::TextInput { target, .. } => {
             app.modal = match target {
                 TextInputTarget::LocalMusicDir => ActiveModal::LocalMusicManager(0),
                 TextInputTarget::DownloadsDir => {
-                    ActiveModal::Settings(SettingsRow::DownloadsDir as usize)
+                    ActiveModal::Settings(settings_row_index(app, SettingsRow::DownloadsDir))
                 }
                 TextInputTarget::ConnectDeviceName => {
-                    ActiveModal::Settings(SettingsRow::ConnectName as usize)
+                    ActiveModal::Settings(settings_row_index(app, SettingsRow::ConnectName))
+                }
+                TextInputTarget::DeezerArl | TextInputTarget::QobuzToken => {
+                    ActiveModal::ProviderAccounts(0)
                 }
             };
         }
@@ -402,11 +412,12 @@ fn handle_modal_button(app: &mut App, action: ModalButtonAction) {
                 app.save_server_form(&form);
             }
             ActiveModal::LastFmConfig(form) => {
-                app.modal = ActiveModal::Settings(SettingsRow::LastFm as usize);
+                app.modal = ActiveModal::Settings(settings_row_index(app, SettingsRow::LastFm));
                 app.save_lastfm_form(&form);
             }
             ActiveModal::ListenBrainzConfig(form) => {
-                app.modal = ActiveModal::Settings(SettingsRow::ListenBrainz as usize);
+                app.modal =
+                    ActiveModal::Settings(settings_row_index(app, SettingsRow::ListenBrainz));
                 app.save_listenbrainz_form(&form);
             }
             _ => {}
@@ -489,10 +500,11 @@ fn handle_modal_button(app: &mut App, action: ModalButtonAction) {
         ModalButtonAction::EqAutoToggle => app.toggle_device_auto_eq(),
         ModalButtonAction::EqCycleBind => app.cycle_active_device_eq_binding(true),
         ModalButtonAction::EqNormCycle => app.step_normalization_mode(true),
+        ModalButtonAction::PipelineBitPerfect => app.toggle_bit_perfect_mode(),
         ModalButtonAction::PipelineRefresh => app.refresh_audio_devices(),
         ModalButtonAction::PipelineDevice => {
             app.audio_pipeline_opened_from_settings = false;
-            app.modal = ActiveModal::Settings(SettingsRow::AudioDevice as usize);
+            app.modal = ActiveModal::Settings(settings_row_index(app, SettingsRow::AudioDevice));
         }
         ModalButtonAction::PipelineEq => {
             app.audio_pipeline_opened_from_settings = false;
@@ -534,6 +546,13 @@ fn handle_modal_button(app: &mut App, action: ModalButtonAction) {
 }
 
 fn handle_modal_tab(app: &mut App, tab_idx: usize) {
+    if matches!(app.modal, ActiveModal::Settings(_)) {
+        if tab_idx < SETTINGS_TAB_COUNT {
+            app.settings_tab = tab_idx;
+            app.modal = ActiveModal::Settings(0);
+        }
+        return;
+    }
     match &mut app.modal {
         ActiveModal::ListeningStats(st) => {
             let win = match tab_idx {
@@ -577,7 +596,7 @@ fn handle_modal_row_click(app: &mut App, row_idx: usize, right_click: bool) {
         });
 
     if matches!(app.modal, ActiveModal::Settings(_)) {
-        if let Some(row) = SettingsRow::from_index(row_idx) {
+        if let Some(row) = settings_row_at(app, row_idx) {
             if let ActiveModal::Settings(ref mut sel) = app.modal {
                 *sel = row_idx;
             }
@@ -701,10 +720,13 @@ fn play_listening_stat_row(app: &mut App, row_idx: usize) {
     let Some(stat) = app.stats_summary.top_tracks.get(row_idx) else {
         return;
     };
-    let source = if stat.source_tag.eq_ignore_ascii_case("SPF") {
-        sonata_core::providers::ProviderSource::Spotify
-    } else {
-        sonata_core::providers::ProviderSource::YouTubeMusic
+    let source = match stat.source_tag.trim().to_ascii_uppercase().as_str() {
+        "SPF" => sonata_core::providers::ProviderSource::Spotify,
+        "DZR" => sonata_core::providers::ProviderSource::Deezer,
+        "TDL" => sonata_core::providers::ProviderSource::Tidal,
+        "QBZ" => sonata_core::providers::ProviderSource::Qobuz,
+        "EXT" => sonata_core::providers::ProviderSource::Extension,
+        _ => sonata_core::providers::ProviderSource::YouTubeMusic,
     };
     let tr = sonata_core::providers::Track {
         id: stat.track_id.clone(),
@@ -818,6 +840,8 @@ fn handle_workspace_mouse(
             } else if contains(rects.sidebar_inner, x, y) {
                 app.focus = FocusPane::Sidebar;
                 move_cursor(app, -1);
+            } else if contains(rects.lyrics_box, x, y) {
+                app.manual_scroll_lyrics(-2.0);
             } else if contains(rects.player_bar, x, y) {
                 app.adjust_volume(2);
             }
@@ -829,6 +853,8 @@ fn handle_workspace_mouse(
             } else if contains(rects.sidebar_inner, x, y) {
                 app.focus = FocusPane::Sidebar;
                 move_cursor(app, 1);
+            } else if contains(rects.lyrics_box, x, y) {
+                app.manual_scroll_lyrics(2.0);
             } else if contains(rects.player_bar, x, y) {
                 app.adjust_volume(-2);
             }

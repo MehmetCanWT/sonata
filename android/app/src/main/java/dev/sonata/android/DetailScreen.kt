@@ -8,7 +8,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import dev.sonata.android.ui.components.DragHandleSide
+import dev.sonata.android.ui.components.LazyListDragReorderState
+import dev.sonata.android.ui.components.buildStableOccurrenceKeys
+import dev.sonata.android.ui.components.lazyListDragReorder
+import dev.sonata.android.ui.components.rememberLazyListDragReorderState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -611,9 +615,26 @@ internal fun DetailScreen(
     ) {
         SonataShimmerHost {
             val detailTopInset = contentPadding.calculateTopPadding()
+            val stableTrackKeys = remember(displayedTracks) {
+                buildStableOccurrenceKeys(displayedTracks.map { it.id })
+            }
+            val headerItemCount = if (effectiveReordering && detailState.collectionTracks.isNotEmpty()) 2 else 1
+            val reorderState = rememberLazyListDragReorderState(
+                listState = listState,
+                headerItemCount = headerItemCount,
+                itemCount = displayedTracks.size,
+                onMove = { from, to -> onMoveTrack?.invoke(from, to) },
+            )
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                userScrollEnabled = !reorderState.isDragging,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .lazyListDragReorder(
+                        state = reorderState,
+                        enabled = effectiveReordering && displayedTracks.size > 1,
+                        handleSide = DragHandleSide.Start,
+                    ),
                 contentPadding = PaddingValues(
                     top = 0.dp,
                     bottom = contentPadding.calculateBottomPadding(),
@@ -728,14 +749,6 @@ internal fun DetailScreen(
                         }
                     }
                 } else {
-                    val stableTrackKeys = buildList(displayedTracks.size) {
-                        val seen = HashMap<String, Int>(displayedTracks.size)
-                        for (t in displayedTracks) {
-                            val occ = seen.getOrDefault(t.id, 0)
-                            seen[t.id] = occ + 1
-                            add(if (occ == 0) t.id else "${t.id}#$occ")
-                        }
-                    }
                     itemsIndexed(
                         items = displayedTracks,
                         key = { idx, _ -> stableTrackKeys[idx] },
@@ -747,15 +760,14 @@ internal fun DetailScreen(
                             ReorderableDetailTrackRow(
                                 stableKey = stableTrackKeys[idx],
                                 track = track,
-                                index = idx,
-                                totalCount = displayedTracks.size,
                                 isCurrent = current,
+                                isDragging = reorderState.isItemDragging(stableTrackKeys[idx]),
+                                dragOffsetYProvider = { reorderState.offsetForItem(stableTrackKeys[idx]) },
                                 accentColor = palette.accent,
                                 primaryInk = if (themeTokens.isDark) Color.White else MaterialTheme.colorScheme.onBackground,
                                 secondaryInk = if (themeTokens.isDark) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant,
                                 dividerColor = palette.divider,
                                 showDivider = themeTokens.isBasic,
-                                onMove = onMoveTrack!!,
                                 onRemove = onRemoveTrack?.let { remove -> { remove(track) } },
                             )
                         } else {
@@ -823,43 +835,31 @@ internal fun DetailScreen(
 internal fun ReorderableDetailTrackRow(
     stableKey: String,
     track: AndroidTrack,
-    index: Int,
-    totalCount: Int,
     isCurrent: Boolean,
+    isDragging: Boolean,
+    dragOffsetYProvider: () -> Float,
     accentColor: Color,
     primaryInk: Color,
     secondaryInk: Color,
     dividerColor: Color,
     showDivider: Boolean,
-    onMove: (fromIndex: Int, toIndex: Int) -> Unit,
     onRemove: (() -> Unit)? = null,
 ) {
     val haptics = LocalHapticFeedback.current
     val tokens = LocalLunariaColors.current
     val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-    val density = LocalDensity.current
-    val fallbackRowHeightPx = with(density) { 64.dp.toPx() }
-    var rowHeightPx by remember(stableKey) { mutableFloatStateOf(fallbackRowHeightPx) }
-    var dragOffsetY by remember(stableKey) { mutableFloatStateOf(0f) }
-    var isDragging by remember(stableKey) { mutableStateOf(false) }
-    var activeDragIndex by remember(stableKey) { mutableIntStateOf(index) }
-    val latestIndex by rememberUpdatedState(index)
-    val latestTotalCount by rememberUpdatedState(totalCount)
-    val latestOnMove by rememberUpdatedState(onMove)
     val thumbBorder = if (tokens.isDark) Color.White.copy(alpha = 0.16f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
 
     Column(
         modifier = Modifier
             .padding(horizontal = PAGE_GUTTER)
-            .onSizeChanged { size ->
-                if (size.height > 0) rowHeightPx = size.height.toFloat()
-            }
             .zIndex(if (isDragging) 4f else 0f)
             .graphicsLayer {
-                translationY = dragOffsetY
+                translationY = dragOffsetYProvider()
                 val scale = if (isDragging) 1.02f else 1f
                 scaleX = scale
                 scaleY = scale
+                shadowElevation = if (isDragging) 16f else 0f
             },
     ) {
         Row(
@@ -870,58 +870,18 @@ internal fun ReorderableDetailTrackRow(
                 .padding(vertical = 6.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Drag handle supporting continuous vertical drag-to-reorder across multiple rows
+            // Grab handle (gesture is tracked on the parent LazyColumn so continuous drags never cancel)
             Box(
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .pointerInput(stableKey) {
-                        detectVerticalDragGestures(
-                            onDragStart = {
-                                activeDragIndex = latestIndex
-                                isDragging = true
-                                dragOffsetY = 0f
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            },
-                            onDragEnd = {
-                                isDragging = false
-                                dragOffsetY = 0f
-                            },
-                            onDragCancel = {
-                                isDragging = false
-                                dragOffsetY = 0f
-                            },
-                            onVerticalDrag = { change, dragAmount ->
-                                change.consume()
-                                dragOffsetY += dragAmount
-                                val stepPx = rowHeightPx.coerceAtLeast(1f)
-                                val stepThreshold = stepPx * 0.65f
-                                while (dragOffsetY > stepThreshold && activeDragIndex < latestTotalCount - 1) {
-                                    val from = activeDragIndex
-                                    val to = from + 1
-                                    activeDragIndex = to
-                                    dragOffsetY -= stepPx
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    latestOnMove(from, to)
-                                }
-                                while (dragOffsetY < -stepThreshold && activeDragIndex > 0) {
-                                    val from = activeDragIndex
-                                    val to = from - 1
-                                    activeDragIndex = to
-                                    dragOffsetY += stepPx
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    latestOnMove(from, to)
-                                }
-                            },
-                        )
-                    },
+                    .size(40.dp)
+                    .clip(CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = SonataIcons.DragHandle,
                     contentDescription = strings.reorderSongs,
                     tint = if (isDragging) accentColor else secondaryInk,
-                    modifier = Modifier.size(19.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
             Spacer(Modifier.width(4.dp))
@@ -971,64 +931,23 @@ internal fun ReorderableDetailTrackRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val canMoveUp = index > 0
-                val canMoveDown = index < totalCount - 1
+            if (onRemove != null) {
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
-                        .clickable(enabled = canMoveUp) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onMove(index, index - 1)
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onRemove()
                         },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = SonataIcons.ArrowUp,
-                        contentDescription = strings.moveUp,
-                        tint = if (canMoveUp) primaryInk else secondaryInk.copy(alpha = 0.30f),
+                        imageVector = dev.sonata.android.ui.components.TrackTrashIcon,
+                        contentDescription = strings.removeFromPlaylist,
+                        tint = secondaryInk,
                         modifier = Modifier.size(18.dp),
                     )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = canMoveDown) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onMove(index, index + 1)
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = SonataIcons.ArrowDown,
-                        contentDescription = strings.moveDown,
-                        tint = if (canMoveDown) primaryInk else secondaryInk.copy(alpha = 0.30f),
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                if (onRemove != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onRemove()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = dev.sonata.android.ui.components.TrackTrashIcon,
-                            contentDescription = strings.removeFromPlaylist,
-                            tint = secondaryInk,
-                            modifier = Modifier.size(17.dp),
-                        )
-                    }
                 }
             }
         }

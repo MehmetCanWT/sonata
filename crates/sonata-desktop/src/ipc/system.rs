@@ -33,20 +33,23 @@ pub(crate) fn get_platform() -> &'static str {
 }
 
 #[cfg(any(target_os = "linux", test))]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn is_tiling_wm_env(
     hyprland_sig: Option<&str>,
     sway_sock: Option<&str>,
     i3_sock: Option<&str>,
     niri_sock: Option<&str>,
+    umbriel_sock: Option<&str>,
     xdg_current_desktop: Option<&str>,
     xdg_session_desktop: Option<&str>,
     desktop_session: Option<&str>,
 ) -> bool {
-    const TILING_WMS: [&str; 12] = [
+    const TILING_WMS: [&str; 13] = [
         "hyprland",
         "sway",
         "i3",
         "niri",
+        "umbriel",
         "river",
         "bspwm",
         "dwm",
@@ -56,7 +59,7 @@ pub(crate) fn is_tiling_wm_env(
         "herbstluftwm",
         "leftwm",
     ];
-    if [hyprland_sig, sway_sock, i3_sock, niri_sock]
+    if [hyprland_sig, sway_sock, i3_sock, niri_sock, umbriel_sock]
         .into_iter()
         .flatten()
         .any(|v| !v.trim().is_empty())
@@ -79,6 +82,7 @@ fn is_tiling_wm() -> bool {
         var("SWAYSOCK").as_deref(),
         var("I3SOCK").as_deref(),
         var("NIRI_SOCKET").as_deref(),
+        var("UMBRIEL_SOCKET").as_deref(),
         var("XDG_CURRENT_DESKTOP").as_deref(),
         var("XDG_SESSION_DESKTOP").as_deref(),
         var("DESKTOP_SESSION").as_deref(),
@@ -123,12 +127,11 @@ pub(crate) fn window_toggle_maximize(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub(crate) fn window_close(state: State<'_, AppState>) -> Result<(), String> {
-    let cmd = if crate::integrations::tray::is_tray_active() {
-        UiWindowCmd::HideWindow
+    if crate::integrations::tray::is_tray_active() {
+        let _ = state.win_tx.send(UiWindowCmd::HideWindow);
     } else {
-        UiWindowCmd::QuitApp
-    };
-    let _ = state.win_tx.send(cmd);
+        let _ = state.win_tx.send(UiWindowCmd::QuitApp);
+    }
     Ok(())
 }
 

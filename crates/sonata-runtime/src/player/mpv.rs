@@ -20,6 +20,7 @@ use crate::config::{
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sonata_core::player::{AudioBackendKind, AudioDeviceKind, BitPerfectState};
 use sonata_core::providers::hifi::{extract_badge_kbps, ResolvedStream};
 use sonata_core::redaction::{
     json_payload as sanitize_payload, sensitive_text, stream_url as redact_mpv_url,
@@ -27,7 +28,7 @@ use sonata_core::redaction::{
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -290,6 +291,321 @@ pub fn plan_mpv_filter_update(
 pub struct AudioOutputDevice {
     pub name: String,
     pub description: String,
+    #[serde(default)]
+    pub kind: AudioDeviceKind,
+    #[serde(default)]
+    pub backend: AudioBackendKind,
+    #[serde(default)]
+    pub supports_exclusive: bool,
+}
+
+impl AudioOutputDevice {
+    /// Builds an [`AudioOutputDevice`] with automatic OS-agnostic hardware and backend classification.
+    pub fn new(name: impl Into<String>, description: impl Into<String>) -> Self {
+        let name = name.into();
+        let description = description.into();
+        let (kind, backend, supports_exclusive) = classify_audio_device(&name, &description);
+        Self {
+            name,
+            description,
+            kind,
+            backend,
+            supports_exclusive,
+        }
+    }
+}
+
+/// Classifies an `mpv` audio output device into its hardware category, audio backend,
+/// and whether exclusive/direct bit-perfect output is supported on this endpoint.
+pub fn classify_audio_device(
+    name: &str,
+    description: &str,
+) -> (AudioDeviceKind, AudioBackendKind, bool) {
+    let lower_name = name.trim().to_ascii_lowercase();
+    let lower_desc = description.trim().to_ascii_lowercase();
+    let combined = format!("{lower_name} {lower_desc}");
+
+    let backend = if lower_name.is_empty() || lower_name == DEFAULT_AUDIO_DEVICE {
+        AudioBackendKind::Auto
+    } else if lower_name == "pipewire"
+        || lower_name.starts_with("pipewire/")
+        || lower_name.starts_with("pipewire:")
+        || lower_name == "alsa/pipewire"
+    {
+        AudioBackendKind::PipeWire
+    } else if lower_name == "pulse"
+        || lower_name.starts_with("pulse/")
+        || lower_name.starts_with("pulse:")
+        || lower_name == "alsa/pulse"
+    {
+        AudioBackendKind::PulseAudio
+    } else if lower_name == "wasapi"
+        || lower_name.starts_with("wasapi/")
+        || lower_name.starts_with("wasapi:")
+    {
+        AudioBackendKind::Wasapi
+    } else if lower_name == "coreaudio_exclusive"
+        || lower_name.starts_with("coreaudio_exclusive/")
+        || lower_name.starts_with("coreaudio_exclusive:")
+    {
+        AudioBackendKind::CoreAudioExclusive
+    } else if lower_name == "coreaudio"
+        || lower_name.starts_with("coreaudio/")
+        || lower_name.starts_with("coreaudio:")
+    {
+        AudioBackendKind::CoreAudio
+    } else if lower_name == "alsa" || lower_name.starts_with("alsa/") {
+        AudioBackendKind::AlsaDirect
+    } else {
+        AudioBackendKind::Auto
+    };
+
+    let kind = if lower_name.is_empty() || lower_name == DEFAULT_AUDIO_DEVICE {
+        AudioDeviceKind::SystemDefault
+    } else if [
+        "bluez",
+        "bluetooth",
+        "a2dp",
+        "airpods",
+        "bthhf",
+        "bt_",
+        "hands-free",
+    ]
+    .iter()
+    .any(|kw| combined.contains(kw))
+    {
+        AudioDeviceKind::Bluetooth
+    } else if [
+        "iec958",
+        "spdif",
+        "s/pdif",
+        "hdmi",
+        "displayport",
+        "optical",
+        "toslink",
+        "coax",
+        "aes/ebu",
+    ]
+    .iter()
+    .any(|kw| combined.contains(kw))
+    {
+        AudioDeviceKind::DigitalOut
+    } else if [
+        "usb",
+        "dac",
+        "fiio",
+        "chord",
+        "topping",
+        "smsl",
+        "ifi",
+        "schiit",
+        "focusrite",
+        "motu",
+        "rme",
+        "dragonfly",
+        "qudelix",
+        "hidizs",
+        "moondrop",
+        "shanling",
+        "hiby",
+        "dongle",
+        "khadas",
+        "xmos",
+        "sabre",
+        "akm",
+        "es90",
+        "cs431",
+        "cayin",
+        "questyle",
+        "earmen",
+        "apple usb-c",
+    ]
+    .iter()
+    .any(|kw| combined.contains(kw))
+    {
+        AudioDeviceKind::UsbDac
+    } else if [
+        "headphone",
+        "headset",
+        "earphone",
+        "line out",
+        "line-out",
+        "lineout",
+        "analog",
+        "front:",
+        "hw:",
+        "plughw:",
+    ]
+    .iter()
+    .any(|kw| combined.contains(kw))
+    {
+        AudioDeviceKind::Wired
+    } else if [
+        "speaker", "built-in", "builtin", "internal", "laptop", "macbook",
+    ]
+    .iter()
+    .any(|kw| combined.contains(kw))
+    {
+        AudioDeviceKind::Speaker
+    } else if backend == AudioBackendKind::AlsaDirect {
+        AudioDeviceKind::Wired
+    } else {
+        AudioDeviceKind::Speaker
+    };
+
+    let supports_exclusive = match backend {
+        AudioBackendKind::PipeWire | AudioBackendKind::PulseAudio => false,
+        AudioBackendKind::AlsaDirect => {
+            kind != AudioDeviceKind::Bluetooth
+                && !lower_name.starts_with("alsa/default")
+                && !lower_name.starts_with("alsa/sysdefault")
+        }
+        AudioBackendKind::Wasapi
+        | AudioBackendKind::CoreAudio
+        | AudioBackendKind::CoreAudioExclusive => kind != AudioDeviceKind::Bluetooth,
+        AudioBackendKind::Auto => cfg!(any(target_os = "windows", target_os = "macos")),
+    };
+
+    (kind, backend, supports_exclusive)
+}
+
+/// Picks the best available direct-hardware output device for one-click bit-perfect playback.
+///
+/// Keeps `current_device` when it is already a direct exclusive endpoint; otherwise prefers
+/// direct USB DACs (`alsa/hw:*`, `coreaudio_exclusive/*`, `wasapi/*`), then digital outputs,
+/// then wired direct hardware devices.
+pub fn recommend_bit_perfect_device(
+    devices: &[AudioOutputDevice],
+    current_device: &str,
+) -> Option<String> {
+    let current = sanitize_audio_device(current_device);
+    if current != DEFAULT_AUDIO_DEVICE
+        && devices
+            .iter()
+            .any(|d| d.name == current && d.supports_exclusive)
+    {
+        return Some(current);
+    }
+
+    let score = |dev: &AudioOutputDevice| -> u8 {
+        if !dev.supports_exclusive || dev.name == DEFAULT_AUDIO_DEVICE {
+            return 0;
+        }
+        let lower = dev.name.to_ascii_lowercase();
+        let lower_desc = dev.description.to_ascii_lowercase();
+        // Never auto-route to unverified HDMI/DisplayPort connectors (ALSA opens unplugged
+        // HDMI ports silently, muting laptop speakers/headphones); users can still pick them manually.
+        if lower.contains("hdmi")
+            || lower.contains("displayport")
+            || lower_desc.contains("hdmi")
+            || lower_desc.contains("displayport")
+        {
+            return 0;
+        }
+        // On Linux ALSA, only auto-route to an explicit USB DAC or dedicated S/PDIF/Optical
+        // output; hijacking built-in analog `alsa/front:*` away from PipeWire causes EBUSY or silence.
+        if dev.backend == AudioBackendKind::AlsaDirect
+            && dev.kind != AudioDeviceKind::UsbDac
+            && !lower.starts_with("alsa/iec958:")
+            && !lower_desc.contains("s/pdif")
+            && !lower_desc.contains("spdif")
+            && !lower_desc.contains("optical")
+            && !lower_desc.contains("toslink")
+        {
+            return 0;
+        }
+        let kind_bonus = match dev.kind {
+            AudioDeviceKind::UsbDac => 80,
+            AudioDeviceKind::DigitalOut => 60,
+            AudioDeviceKind::Wired => 40,
+            AudioDeviceKind::Speaker => 20,
+            AudioDeviceKind::Bluetooth | AudioDeviceKind::SystemDefault => 0,
+        };
+        let backend_bonus = if lower.starts_with("alsa/hw:")
+            || lower.starts_with("coreaudio_exclusive")
+            || dev.backend == AudioBackendKind::Wasapi
+        {
+            15
+        } else if lower.starts_with("alsa/iec958:") || dev.backend == AudioBackendKind::CoreAudio {
+            10
+        } else if lower.starts_with("alsa/plughw:") {
+            5
+        } else {
+            2
+        };
+        kind_bonus + backend_bonus
+    };
+
+    devices
+        .iter()
+        .filter(|d| score(d) > 0)
+        .max_by_key(|d| score(d))
+        .map(|d| d.name.clone())
+}
+
+/// Evaluates the truthful measured [`BitPerfectState`] from live stream parameters,
+/// DSP transparency, and backend exclusive support.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_bit_perfect_state(
+    audio_exclusive: bool,
+    exclusive_supported: bool,
+    bit_transparent_dsp: bool,
+    input_sample_rate_hz: Option<u32>,
+    output_sample_rate_hz: Option<u32>,
+    input_bit_depth: Option<u8>,
+    output_bit_depth: Option<u8>,
+    resampled: bool,
+) -> BitPerfectState {
+    let bit_depth_truncated = matches!(
+        (input_bit_depth, output_bit_depth),
+        (Some(in_bits), Some(out_bits)) if in_bits > 0 && out_bits > 0 && out_bits < in_bits
+    );
+    let sample_rate_matched = matches!(
+        (input_sample_rate_hz, output_sample_rate_hz),
+        (Some(in_hz), Some(out_hz)) if in_hz > 0 && out_hz > 0 && in_hz == out_hz
+    );
+
+    if audio_exclusive {
+        if !exclusive_supported {
+            return BitPerfectState::UnsupportedByDeviceOrOs;
+        }
+        if !bit_transparent_dsp {
+            return BitPerfectState::BypassedByDsp;
+        }
+        if resampled || bit_depth_truncated {
+            return BitPerfectState::Resampled;
+        }
+        return BitPerfectState::Active;
+    }
+
+    if resampled || bit_depth_truncated {
+        return BitPerfectState::Resampled;
+    }
+    if !bit_transparent_dsp {
+        return BitPerfectState::BypassedByDsp;
+    }
+    if sample_rate_matched {
+        return BitPerfectState::RateMatchedShared;
+    }
+    BitPerfectState::Disabled
+}
+
+/// Returns `true` when an `mpv` audio initialization error indicates exclusive DAC contention
+/// (e.g. PipeWire/PulseAudio holding an ALSA hardware device `EBUSY`, WASAPI `AUDCLNT_E_DEVICE_IN_USE`,
+/// or CoreAudio hog-mode lock).
+pub fn is_dac_busy_or_exclusive_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    [
+        "device or resource busy",
+        "ebusy",
+        "audclnt_e_device_in_use",
+        "exclusive mode",
+        "could not open/initialize audio device",
+        "failed to initialize audio",
+        "hog mode",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
 }
 
 /// Returns `true` when an `mpv` `audio-device-list` entry represents `"auto"`, a supported
@@ -382,10 +698,7 @@ pub fn parse_audio_device_list(val: &Value) -> Vec<AudioOutputDevice> {
             .filter(|s| !s.is_empty())
             .unwrap_or(name)
             .to_string();
-        let item = AudioOutputDevice {
-            name: name.to_string(),
-            description,
-        };
+        let item = AudioOutputDevice::new(name, description);
         if name == DEFAULT_AUDIO_DEVICE {
             auto_entry = Some(item);
         } else {
@@ -394,10 +707,7 @@ pub fn parse_audio_device_list(val: &Value) -> Vec<AudioOutputDevice> {
     }
 
     let mut out = Vec::with_capacity(1 + others.len());
-    out.push(auto_entry.unwrap_or_else(|| AudioOutputDevice {
-        name: DEFAULT_AUDIO_DEVICE.to_string(),
-        description: "Auto".to_string(),
-    }));
+    out.push(auto_entry.unwrap_or_else(|| AudioOutputDevice::new(DEFAULT_AUDIO_DEVICE, "Auto")));
     out.extend(others);
     out
 }
@@ -687,10 +997,22 @@ impl Default for MpvSpawnConfig<'_> {
 }
 
 /// Builds the `mpv` CLI argument list for spawning an IPC-controlled player instance.
+///
+/// When `cfg.audio_exclusive` is enabled, software DSP stages (`--af`, ReplayGain, non-1.0x speed)
+/// are automatically bypassed so PCM reaches the hardware DAC bit-transparently.
 pub fn build_mpv_spawn_args(cfg: &MpvSpawnConfig<'_>, sock_path: &Path) -> Vec<String> {
-    let clamped_speed = clamp_playback_speed(cfg.speed);
+    let clamped_speed = if cfg.audio_exclusive {
+        1.0
+    } else {
+        clamp_playback_speed(cfg.speed)
+    };
     let gapless_flag = if cfg.gapless_enabled { "yes" } else { "no" };
-    let replaygain_flag = mpv_replaygain_property_value(cfg.normalization_mode);
+    let effective_normalization = if cfg.audio_exclusive {
+        NormalizationMode::Off
+    } else {
+        cfg.normalization_mode
+    };
+    let replaygain_flag = mpv_replaygain_property_value(effective_normalization);
     let effective_device = sanitize_audio_device(cfg.audio_device);
     let exclusive_flag = if cfg.audio_exclusive { "yes" } else { "no" };
     #[cfg(target_os = "macos")]
@@ -698,7 +1020,11 @@ pub fn build_mpv_spawn_args(cfg: &MpvSpawnConfig<'_>, sock_path: &Path) -> Vec<S
     #[cfg(target_os = "windows")]
     let ao_flag = "--ao=wasapi";
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let ao_flag = "--ao=pipewire,pulse,alsa";
+    let ao_flag = if effective_device.starts_with("alsa/") || effective_device == "alsa" {
+        "--ao=alsa,pipewire,pulse"
+    } else {
+        "--ao=pipewire,pulse,alsa"
+    };
     let mut args = vec![
         "--no-config".to_string(),
         "--idle=yes".to_string(),
@@ -737,16 +1063,18 @@ pub fn build_mpv_spawn_args(cfg: &MpvSpawnConfig<'_>, sock_path: &Path) -> Vec<S
         args.push("--no-video".to_string());
         args.push("--audio-display=no".to_string());
     }
-    let af = build_mpv_af_filter(
-        cfg.skip_silence,
-        cfg.video_mode,
-        cfg.eq_enabled,
-        &cfg.eq_bands_db,
-        cfg.eq_preamp_db,
-        cfg.normalization_mode,
-    );
-    if !af.is_empty() {
-        args.push(format!("--af={af}"));
+    if !cfg.audio_exclusive {
+        let af = build_mpv_af_filter(
+            cfg.skip_silence,
+            cfg.video_mode,
+            cfg.eq_enabled,
+            &cfg.eq_bands_db,
+            cfg.eq_preamp_db,
+            cfg.normalization_mode,
+        );
+        if !af.is_empty() {
+            args.push(format!("--af={af}"));
+        }
     }
     args
 }
@@ -766,6 +1094,7 @@ pub enum MpvEvent {
     AudioDevices(Vec<AudioOutputDevice>),
     CurrentAo(Option<String>),
     FileSize(Option<u64>),
+    AudioOutputBusy(String),
 }
 
 /// Parses `mpv --version` output into `(major, minor)`.
@@ -798,13 +1127,35 @@ fn mpv_supports_loadfile_insert_index() -> bool {
         let mpv_bin = crate::config::resolve_distro_binary("mpv");
         let mut cmd = Command::new(&mpv_bin);
         crate::config::configure_background_std_command(&mut cmd);
-        let Ok(output) = cmd.arg("--version").output() else {
+        cmd.arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let Ok(mut child) = cmd.spawn() else {
             return false;
         };
-        if !output.status.success() {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let exited_ok = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.success(),
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+            }
+        };
+        if !exited_ok {
             return false;
         }
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut stdout_buf = Vec::new();
+        if let Some(mut stdout) = child.stdout.take() {
+            let _ = std::io::Read::read_to_end(&mut stdout, &mut stdout_buf);
+        }
+        let stdout = String::from_utf8_lossy(&stdout_buf);
         parse_mpv_version(&stdout).is_some_and(mpv_supports_loadfile_insert_index_for_version)
     })
 }
@@ -872,6 +1223,7 @@ struct MpvRuntimeState {
 
 pub struct MpvController {
     child: Arc<Mutex<Option<Child>>>,
+    child_pid: Arc<AtomicU32>,
     cmd_tx: std::sync::Mutex<mpsc::UnboundedSender<Value>>,
     sock_path: PathBuf,
     tmp_sock_dir: Option<PathBuf>,
@@ -892,8 +1244,10 @@ impl ChildKillGuard {
 impl Drop for ChildKillGuard {
     fn drop(&mut self) {
         if let Some(mut c) = self.0.take() {
+            let pid = c.id();
             let _ = c.kill();
             let _ = c.wait();
+            crate::config::unregister_managed_child_pid(pid);
         }
     }
 }
@@ -974,6 +1328,7 @@ impl MpvController {
         let (event_tx, _event_rx) = mpsc::channel(4);
         let ctrl = Self {
             child: Arc::new(Mutex::new(None)),
+            child_pid: Arc::new(AtomicU32::new(0)),
             cmd_tx: std::sync::Mutex::new(cmd_tx),
             sock_path: PathBuf::new(),
             tmp_sock_dir: None,
@@ -1110,24 +1465,37 @@ impl MpvController {
             ipc_generation: 1,
         }));
         let child_slot = Arc::new(Mutex::new(None));
+        let child_pid = Arc::new(AtomicU32::new(0));
         let ipc_tasks = Arc::new(std::sync::Mutex::new(Vec::new()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<Value>();
 
-        let spawned_child = Self::spawn_process_with_channel(
+        let spawned_child = match Self::spawn_process_with_channel(
             &sock_path,
             &runtime,
             &child_slot,
+            &child_pid,
             &ipc_tasks,
             event_tx.clone(),
             1,
             cmd_rx,
         )
-        .await?;
+        .await
+        {
+            Ok(child) => child,
+            Err(err) => {
+                remove_ipc_endpoint(&sock_path);
+                if let Some(ref dir) = tmp_sock_dir {
+                    let _ = std::fs::remove_dir(dir);
+                }
+                return Err(err);
+            }
+        };
         *child_slot.lock().await = Some(spawned_child);
 
         Ok(Self {
             child: child_slot,
+            child_pid,
             cmd_tx: std::sync::Mutex::new(cmd_tx),
             sock_path,
             tmp_sock_dir,
@@ -1138,10 +1506,12 @@ impl MpvController {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn spawn_process_with_channel(
         sock_path: &Path,
         runtime: &Arc<std::sync::Mutex<MpvRuntimeState>>,
         child_slot: &Arc<Mutex<Option<Child>>>,
+        child_pid_slot: &Arc<AtomicU32>,
         ipc_tasks: &Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
         event_tx: mpsc::Sender<MpvEvent>,
         ipc_generation: u64,
@@ -1180,17 +1550,18 @@ impl MpvController {
 
         let mpv_bin = crate::config::resolve_distro_binary("mpv");
         let mut cmd = Command::new(&mpv_bin);
-        crate::config::configure_background_std_command(&mut cmd);
         cmd.args(&args);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
 
-        let mut child_guard =
-            ChildKillGuard(Some(cmd.spawn().map_err(|e| {
-                anyhow!("Failed to start mpv (is mpv installed?): {e}")
-            })?));
+        let mut child_guard = ChildKillGuard(Some(
+            crate::config::spawn_process_lifetime_std_command(cmd)
+                .map_err(|e| anyhow!("Failed to start mpv (is mpv installed?): {e}"))?,
+        ));
         let mpv_pid = child_guard.0.as_ref().map_or(0, |c| c.id());
+        crate::config::register_managed_child_pid(mpv_pid);
+        child_pid_slot.store(mpv_pid, Ordering::Release);
         tracing::info!(
             event = "mpv_started",
             pid = mpv_pid,
@@ -1199,17 +1570,27 @@ impl MpvController {
             "mpv process started"
         );
         if let Some(stderr) = child_guard.0.as_mut().and_then(|c| c.stderr.take()) {
+            let stderr_event_tx = event_tx.clone();
             std::thread::spawn(move || {
                 use std::io::{BufRead, BufReader};
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                     let clean = sensitive_text(&line);
-                    if !clean.trim().is_empty() {
+                    let trimmed = clean.trim();
+                    if !trimmed.is_empty() {
                         tracing::warn!(
                             event = "mpv_stderr",
                             pid = mpv_pid,
-                            message = clean.trim(),
+                            message = trimmed,
                             "mpv reported a diagnostic"
                         );
+                        let lower = trimmed.to_ascii_lowercase();
+                        if is_dac_busy_or_exclusive_error(trimmed)
+                            || lower.contains("could not open/initialize audio device")
+                            || lower.contains("audio: no audio")
+                        {
+                            let _ = stderr_event_tx
+                                .try_send(MpvEvent::AudioOutputBusy(trimmed.to_string()));
+                        }
                     }
                 }
                 tracing::debug!(
@@ -1229,6 +1610,7 @@ impl MpvController {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let Some(stream) = stream_opt else {
+            child_pid_slot.store(0, Ordering::Release);
             if let Some(child) = child_guard.disarm() {
                 let _ = tokio::task::spawn_blocking(move || reap_child_process(child)).await;
             }
@@ -1353,6 +1735,9 @@ impl MpvController {
     }
 
     fn load_media_at(&self, url: &str, headers: &[(String, String)], start_secs: f64) {
+        if self.shutdown.load(Ordering::Acquire) || crate::config::is_process_shutting_down() {
+            return;
+        }
         let respawn_setup = {
             let mut guard = self.runtime.lock().expect("mpv runtime lock");
             guard.last_url = Some(url.to_string());
@@ -1376,10 +1761,11 @@ impl MpvController {
                 let sock_path = self.sock_path.clone();
                 let runtime = Arc::clone(&self.runtime);
                 let child_slot = Arc::clone(&self.child);
+                let child_pid = Arc::clone(&self.child_pid);
                 let ipc_tasks = Arc::clone(&self.ipc_tasks);
                 let shutdown = Arc::clone(&self.shutdown);
                 let event_tx = self.event_tx.clone();
-                handle.spawn(async move {
+                let respawn_handle = handle.spawn(async move {
                     let mut child_guard = child_slot.lock().await;
                     if shutdown.load(Ordering::Acquire)
                         || runtime.lock().is_ok_and(|g| g.ipc_generation != next_gen)
@@ -1387,6 +1773,7 @@ impl MpvController {
                         return;
                     }
                     if let Some(old_child) = child_guard.take() {
+                        child_pid.store(0, Ordering::Release);
                         let _ = tokio::task::spawn_blocking(move || reap_child_process(old_child))
                             .await;
                     }
@@ -1394,6 +1781,7 @@ impl MpvController {
                         &sock_path,
                         &runtime,
                         &child_slot,
+                        &child_pid,
                         &ipc_tasks,
                         event_tx.clone(),
                         next_gen,
@@ -1403,6 +1791,7 @@ impl MpvController {
                     {
                         Ok(new_child) => {
                             if shutdown.load(Ordering::Acquire) {
+                                child_pid.store(0, Ordering::Release);
                                 let _ = tokio::task::spawn_blocking(move || {
                                     reap_child_process(new_child)
                                 })
@@ -1428,6 +1817,9 @@ impl MpvController {
                         }
                     }
                 });
+                if let Ok(mut guard) = self.ipc_tasks.lock() {
+                    guard.push(respawn_handle);
+                }
             } else if let Ok(mut guard) = self.runtime.lock() {
                 guard.alive = false;
             }
@@ -1601,7 +1993,17 @@ impl MpvController {
         if let Ok(mut guard) = self.runtime.lock() {
             guard.audio_device = sanitized.clone();
         }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let ao = if sanitized.starts_with("alsa/") || sanitized == "alsa" {
+                "alsa,pipewire,pulse"
+            } else {
+                "pipewire,pulse,alsa"
+            };
+            self.send(json!(["set_property", "ao", ao]));
+        }
         self.send(json!(["set_property", "audio-device", sanitized]));
+        self.send(json!(["ao-reload"]));
     }
 
     /// Toggles `mpv`'s `audio-exclusive` property (`"yes"` or `"no"`) and reloads the audio output.
@@ -1673,6 +2075,7 @@ impl MpvController {
             &self.sock_path,
             &self.runtime,
             &self.child,
+            &self.child_pid,
             &self.ipc_tasks,
             self.event_tx.clone(),
             next_gen,
@@ -1710,39 +2113,63 @@ impl MpvController {
             guard.alive = false;
         }
         self.send(json!(["quit"]));
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
         if let Ok(mut guard) = self.ipc_tasks.lock() {
             for handle in guard.drain(..) {
                 handle.abort();
             }
         }
-        let child = self.child.lock().await.take();
+        let tracked_pid = self.child_pid.swap(0, Ordering::AcqRel);
+        let child = match tokio::time::timeout(Duration::from_millis(200), self.child.lock()).await
+        {
+            Ok(mut guard) => guard.take(),
+            Err(_) => {
+                if tracked_pid != 0 {
+                    crate::config::kill_pid_now(tracked_pid);
+                    crate::config::unregister_managed_child_pid(tracked_pid);
+                }
+                None
+            }
+        };
         let sock_path = self.sock_path.clone();
+        let tmp_sock_dir = self.tmp_sock_dir.clone();
         let _ = tokio::task::spawn_blocking(move || {
             if let Some(mut c) = child {
+                let pid = c.id();
                 if c.try_wait().ok().flatten().is_none() {
                     let _ = c.kill();
                     let _ = c.wait();
                 }
+                crate::config::unregister_managed_child_pid(pid);
+            } else if tracked_pid != 0 {
+                crate::config::kill_pid_now(tracked_pid);
+                crate::config::unregister_managed_child_pid(tracked_pid);
             }
             remove_ipc_endpoint(&sock_path);
+            if let Some(dir) = tmp_sock_dir {
+                let _ = std::fs::remove_dir(dir);
+            }
         })
         .await;
     }
 }
 
 fn reap_child_process(mut child: Child) {
+    let pid = child.id();
     if let Ok(Some(_)) = child.try_wait() {
+        crate::config::unregister_managed_child_pid(pid);
         return;
     }
     for _ in 0..10 {
         std::thread::sleep(Duration::from_millis(20));
         if let Ok(Some(_)) = child.try_wait() {
+            crate::config::unregister_managed_child_pid(pid);
             return;
         }
     }
     let _ = child.kill();
     let _ = child.wait();
+    crate::config::unregister_managed_child_pid(pid);
 }
 
 async fn run_ipc_reader<R: tokio::io::AsyncRead + Unpin>(
@@ -1987,9 +2414,14 @@ impl Drop for MpvController {
                 handle.abort();
             }
         }
+        let tracked_pid = self.child_pid.swap(0, Ordering::AcqRel);
+        let mut reaped_via_handle = false;
         if let Ok(mut guard) = self.child.try_lock() {
             if let Some(mut c) = guard.take() {
+                reaped_via_handle = true;
+                let pid = c.id();
                 let _ = c.kill();
+                crate::config::unregister_managed_child_pid(pid);
                 if c.try_wait().ok().flatten().is_none()
                     && std::thread::Builder::new()
                         .name("mpv-reap".into())
@@ -2001,6 +2433,10 @@ impl Drop for MpvController {
                     // Spawn failed; best-effort reap skipped to avoid blocking caller.
                 }
             }
+        }
+        if !reaped_via_handle && tracked_pid != 0 {
+            crate::config::kill_pid_now(tracked_pid);
+            crate::config::unregister_managed_child_pid(tracked_pid);
         }
         remove_ipc_endpoint(&self.sock_path);
         if let Some(ref dir) = self.tmp_sock_dir {
@@ -2780,22 +3216,10 @@ mod tests {
         assert_eq!(
             parsed,
             vec![
-                AudioOutputDevice {
-                    name: "auto".to_string(),
-                    description: "Autoselect device".to_string(),
-                },
-                AudioOutputDevice {
-                    name: "pipewire/usb-dac".to_string(),
-                    description: "USB DAC".to_string(),
-                },
-                AudioOutputDevice {
-                    name: "alsa/front:CARD=PCH,DEV=0".to_string(),
-                    description: "ALC295 Analog".to_string(),
-                },
-                AudioOutputDevice {
-                    name: "alsa/hdmi:CARD=NVidia,DEV=0".to_string(),
-                    description: "HDMI 0".to_string(),
-                },
+                AudioOutputDevice::new("auto", "Autoselect device"),
+                AudioOutputDevice::new("pipewire/usb-dac", "USB DAC"),
+                AudioOutputDevice::new("alsa/front:CARD=PCH,DEV=0", "ALC295 Analog"),
+                AudioOutputDevice::new("alsa/hdmi:CARD=NVidia,DEV=0", "HDMI 0"),
             ]
         );
 
@@ -2815,14 +3239,8 @@ mod tests {
         };
 
         let devices = vec![
-            AudioOutputDevice {
-                name: "auto".to_string(),
-                description: "Auto".to_string(),
-            },
-            AudioOutputDevice {
-                name: "alsa/front:CARD=PCH,DEV=0".to_string(),
-                description: "Built-in Analog".to_string(),
-            },
+            AudioOutputDevice::new("auto", "Auto"),
+            AudioOutputDevice::new("alsa/front:CARD=PCH,DEV=0", "Built-in Analog"),
         ];
 
         assert_eq!(
@@ -2966,11 +3384,204 @@ mod tests {
         assert!(events.iter().any(|e| matches!(
             e,
             MpvEvent::AudioDevices(devs) if devs == &vec![
-                AudioOutputDevice { name: "auto".to_string(), description: "Auto".to_string() },
-                AudioOutputDevice { name: "alsa/hw:CARD=DAC,DEV=0".to_string(), description: "USB DAC".to_string() },
+                AudioOutputDevice::new("auto", "Auto"),
+                AudioOutputDevice::new("alsa/hw:CARD=DAC,DEV=0", "USB DAC"),
             ]
         )));
         assert!(pending_reqs.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn classifies_universal_dacs_recommends_best_and_evaluates_bit_perfect_state() {
+        use super::{
+            build_mpv_spawn_args, classify_audio_device, evaluate_bit_perfect_state,
+            is_dac_busy_or_exclusive_error, recommend_bit_perfect_device, AudioBackendKind,
+            AudioDeviceKind, AudioOutputDevice, BitPerfectState, MpvSpawnConfig,
+        };
+        use crate::config::NormalizationMode;
+
+        assert_eq!(
+            classify_audio_device("alsa/hw:CARD=K7,DEV=0", "FiiO K7 USB Audio"),
+            (AudioDeviceKind::UsbDac, AudioBackendKind::AlsaDirect, true)
+        );
+        assert_eq!(
+            classify_audio_device("pipewire/alsa_output.usb-FiiO_K7", "FiiO K7"),
+            (AudioDeviceKind::UsbDac, AudioBackendKind::PipeWire, false)
+        );
+        assert_eq!(
+            classify_audio_device("pipewire/bluez_output.AA_BB", "Sony WH-1000XM5"),
+            (
+                AudioDeviceKind::Bluetooth,
+                AudioBackendKind::PipeWire,
+                false
+            )
+        );
+        assert_eq!(
+            classify_audio_device("alsa/iec958:CARD=PCH,DEV=0", "Optical S/PDIF"),
+            (
+                AudioDeviceKind::DigitalOut,
+                AudioBackendKind::AlsaDirect,
+                true
+            )
+        );
+        assert_eq!(
+            classify_audio_device("wasapi/{usb-dac}", "Topping E30 II USB DAC"),
+            (AudioDeviceKind::UsbDac, AudioBackendKind::Wasapi, true)
+        );
+        assert_eq!(
+            classify_audio_device("wasapi/{bt-headset}", "AirPods Pro Bluetooth"),
+            (AudioDeviceKind::Bluetooth, AudioBackendKind::Wasapi, false)
+        );
+        assert_eq!(
+            classify_audio_device("coreaudio_exclusive/ChordMojo2", "Chord Mojo 2"),
+            (
+                AudioDeviceKind::UsbDac,
+                AudioBackendKind::CoreAudioExclusive,
+                true
+            )
+        );
+
+        let linux_devs = vec![
+            AudioOutputDevice::new("auto", "Auto"),
+            AudioOutputDevice::new("pipewire/alsa_output.usb-FiiO_K7", "FiiO K7 (PipeWire)"),
+            AudioOutputDevice::new("alsa/iec958:CARD=PCH,DEV=0", "Optical S/PDIF"),
+            AudioOutputDevice::new("alsa/plughw:CARD=K7,DEV=0", "FiiO K7 Plug"),
+            AudioOutputDevice::new("alsa/hw:CARD=K7,DEV=0", "FiiO K7 Direct Hardware"),
+        ];
+        // Prefers direct alsa/hw USB DAC over plughw, optical, and PipeWire
+        assert_eq!(
+            recommend_bit_perfect_device(&linux_devs, "pipewire/alsa_output.usb-FiiO_K7")
+                .as_deref(),
+            Some("alsa/hw:CARD=K7,DEV=0")
+        );
+        // Preserves already-selected direct optical output
+        assert_eq!(
+            recommend_bit_perfect_device(&linux_devs, "alsa/iec958:CARD=PCH,DEV=0").as_deref(),
+            Some("alsa/iec958:CARD=PCH,DEV=0")
+        );
+        // Never auto-routes a laptop with no USB DAC onto unplugged ALSA HDMI or built-in front/sysdefault
+        let laptop_no_dac = vec![
+            AudioOutputDevice::new("auto", "Autoselect device"),
+            AudioOutputDevice::new(
+                "pipewire/alsa_output.pci-0000_00_1f.3.analog-stereo",
+                "Built-in Audio Analog Stereo",
+            ),
+            AudioOutputDevice::new("alsa/sysdefault:CARD=PCH", "HDA Intel PCH Analog"),
+            AudioOutputDevice::new("alsa/front:CARD=PCH,DEV=0", "HDA Intel PCH Front"),
+            AudioOutputDevice::new("alsa/hdmi:CARD=NVidia,DEV=0", "HDA NVidia, HDMI 0"),
+            AudioOutputDevice::new("alsa/hdmi:CARD=PCH,DEV=3", "HDA Intel PCH, HDMI 3"),
+        ];
+        assert_eq!(recommend_bit_perfect_device(&laptop_no_dac, "auto"), None);
+
+        // Truthful BitPerfectState transitions
+        assert_eq!(
+            evaluate_bit_perfect_state(
+                true,
+                true,
+                true,
+                Some(96000),
+                Some(96000),
+                Some(24),
+                Some(32),
+                false
+            ),
+            BitPerfectState::Active
+        );
+        assert_eq!(
+            evaluate_bit_perfect_state(
+                true,
+                true,
+                true,
+                Some(96000),
+                Some(48000),
+                Some(24),
+                Some(24),
+                true
+            ),
+            BitPerfectState::Resampled
+        );
+        assert_eq!(
+            evaluate_bit_perfect_state(
+                true,
+                true,
+                true,
+                Some(48000),
+                Some(48000),
+                Some(24),
+                Some(16),
+                false
+            ),
+            BitPerfectState::Resampled
+        );
+        assert_eq!(
+            evaluate_bit_perfect_state(
+                true,
+                false,
+                true,
+                Some(48000),
+                Some(48000),
+                Some(24),
+                Some(24),
+                false
+            ),
+            BitPerfectState::UnsupportedByDeviceOrOs
+        );
+        assert_eq!(
+            evaluate_bit_perfect_state(
+                true,
+                true,
+                false,
+                Some(48000),
+                Some(48000),
+                Some(24),
+                Some(24),
+                false
+            ),
+            BitPerfectState::BypassedByDsp
+        );
+        assert_eq!(
+            evaluate_bit_perfect_state(
+                false,
+                false,
+                true,
+                Some(44100),
+                Some(44100),
+                Some(16),
+                Some(32),
+                false
+            ),
+            BitPerfectState::RateMatchedShared
+        );
+        assert_eq!(
+            evaluate_bit_perfect_state(false, false, true, None, None, None, None, false),
+            BitPerfectState::Disabled
+        );
+
+        // Exclusive spawn args automatically bypass DSP stages
+        let args = build_mpv_spawn_args(
+            &MpvSpawnConfig {
+                volume: 100,
+                speed: 1.5,
+                skip_silence: true,
+                eq_enabled: true,
+                eq_bands_db: [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                normalization_mode: NormalizationMode::Dynamic,
+                audio_device: "alsa/hw:CARD=K7,DEV=0",
+                audio_exclusive: true,
+                ..Default::default()
+            },
+            Path::new("/tmp/bitperfect.sock"),
+        );
+        assert!(args.contains(&"--audio-exclusive=yes".to_string()));
+        assert!(args.contains(&"--replaygain=no".to_string()));
+        assert!(args.contains(&"--speed=1.00".to_string()));
+        assert!(!args.iter().any(|a| a.starts_with("--af=")));
+
+        assert!(is_dac_busy_or_exclusive_error(
+            "[ao/alsa] Playback open error: Device or resource busy"
+        ));
+        assert!(is_dac_busy_or_exclusive_error("AUDCLNT_E_DEVICE_IN_USE"));
+        assert!(!is_dac_busy_or_exclusive_error("network timeout"));
     }
 
     #[test]

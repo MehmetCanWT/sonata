@@ -706,7 +706,7 @@ internal fun YourDataCategoryContent(
             icon = SonataIcons.Sparkles,
             title = eco.listeningStatsTitle,
             subtitle = eco.listeningStatsSubtitle,
-            value = statsSummary?.let { "${it.totalPlays} · ${it.totalMinutes}m" } ?: "",
+            value = statsSummary?.let { "${it.totalPlays} · ${eco.statsDurationMinutes(it.totalMinutes)}" } ?: "",
             primaryText = primaryText,
             secondaryText = secondaryText,
             onClick = onOpenStats,

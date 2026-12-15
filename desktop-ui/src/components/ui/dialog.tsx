@@ -19,7 +19,7 @@ export const DialogContent = React.forwardRef<
       <DialogPrimitive.Content
         ref={ref}
         className={cn(
-          "fixed left-1/2 top-1/2 z-50 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-[var(--ink-primary)] shadow-2xl focus:outline-none",
+          "sonata-scroll fixed left-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] max-w-md max-h-[calc(100vh-2rem)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[28px] border border-[var(--border-hairline)] bg-[var(--md-surface-container-high)] p-6 text-[var(--md-on-surface)] shadow-2xl focus:outline-none",
           className,
         )}
         {...props}
@@ -27,7 +27,7 @@ export const DialogContent = React.forwardRef<
         {children}
         <DialogPrimitive.Close
           aria-label={t.closeDialog}
-          className="absolute right-4 top-4 rounded-md p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+          className="absolute right-4 top-4 rounded-full p-2 text-[var(--md-on-surface-variant)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--md-on-surface)]"
         >
           <X className="h-4 w-4" />
         </DialogPrimitive.Close>
@@ -38,13 +38,23 @@ export const DialogContent = React.forwardRef<
 DialogContent.displayName = DialogPrimitive.Content.displayName;
 
 export function DialogHeader({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("flex flex-col space-y-1.5 text-left mb-4", className)} {...props} />;
+  return <div className={cn("mb-4 flex flex-col space-y-1.5 text-left", className)} {...props} />;
 }
 
 export function DialogTitle({ className, ...props }: React.HTMLAttributes<HTMLHeadingElement>) {
-  return <DialogPrimitive.Title className={cn("text-lg font-semibold leading-none tracking-tight", className)} {...props} />;
+  return (
+    <DialogPrimitive.Title
+      className={cn("text-xl font-semibold leading-tight tracking-tight text-[var(--md-on-surface)]", className)}
+      {...props}
+    />
+  );
 }
 
 export function DialogDescription({ className, ...props }: React.HTMLAttributes<HTMLParagraphElement>) {
-  return <DialogPrimitive.Description className={cn("text-sm text-[var(--ink-secondary)]", className)} {...props} />;
+  return (
+    <DialogPrimitive.Description
+      className={cn("text-sm text-[var(--md-on-surface-variant)]", className)}
+      {...props}
+    />
+  );
 }

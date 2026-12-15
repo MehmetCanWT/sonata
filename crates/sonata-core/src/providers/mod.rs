@@ -93,7 +93,8 @@ impl CatalogProvider {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StreamQualityTier {
     #[default]
     Lossless,
@@ -109,6 +110,43 @@ impl StreamQualityTier {
             Self::High => "high",
             Self::Medium => "medium",
             Self::Low => "low",
+        }
+    }
+
+    pub fn from_key(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "lossless" | "flac" | "hires" | "hi_res" => Some(Self::Lossless),
+            "high" => Some(Self::High),
+            "medium" | "med" | "normal" => Some(Self::Medium),
+            "low" => Some(Self::Low),
+            _ => None,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Lossless => Self::High,
+            Self::High => Self::Medium,
+            Self::Medium => Self::Low,
+            Self::Low => Self::Lossless,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::Lossless => Self::Low,
+            Self::High => Self::Lossless,
+            Self::Medium => Self::High,
+            Self::Low => Self::Medium,
+        }
+    }
+
+    pub fn display_label(self) -> &'static str {
+        match self {
+            Self::Lossless => "Lossless (FLAC)",
+            Self::High => "High",
+            Self::Medium => "Medium",
+            Self::Low => "Low",
         }
     }
 }

@@ -17,6 +17,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 static TRAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Returns `true` when an active system tray host/D-Bus item is registered.
+#[allow(dead_code)]
 pub(crate) fn is_tray_active() -> bool {
     TRAY_ACTIVE.load(Ordering::Relaxed)
 }
@@ -82,67 +83,20 @@ mod linux_tray {
     }
 
     static SONATA_TRAY_ICON: LazyLock<Vec<ksni::Icon>> = LazyLock::new(|| {
-        const SIZE: i32 = 32;
-        let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-        let center = 15.5_f32;
-
-        for y in 0..SIZE {
-            for x in 0..SIZE {
-                let dx = x as f32 - center;
-                let dy = y as f32 - center;
-                let dist = (dx * dx + dy * dy).sqrt();
-
-                let mut a: u8 = 0;
-                let mut r: u8 = 0;
-                let mut g: u8 = 0;
-                let mut b: u8 = 0;
-
-                if dist <= 14.5 {
-                    let edge_alpha = (14.5 - dist).clamp(0.0, 1.0);
-                    // Matte obsidian badge (#141418 -> #1C1C22) with subtle rim (#36363E).
-                    let t = (x as f32 + y as f32) / 62.0;
-                    let bg_r = 20.0 + t * 8.0;
-                    let bg_g = 20.0 + t * 8.0;
-                    let bg_b = 24.0 + t * 10.0;
-
-                    let rim = if dist >= 12.7 { 0.45 } else { 0.0 };
-                    let fr = (bg_r + (54.0 - bg_r) * rim).round() as u8;
-                    let fg = (bg_g + (54.0 - bg_g) * rim).round() as u8;
-                    let fb = (bg_b + (62.0 - bg_b) * rim).round() as u8;
-
-                    let nx = x as f32;
-                    let ny = y as f32;
-                    let head_dist =
-                        (((nx - 12.8) / 3.6).powi(2) + ((ny - 21.0) / 2.7).powi(2)).sqrt();
-                    let in_head = head_dist <= 1.0;
-                    let in_stem = (15.0..=17.1).contains(&nx) && (8.5..=21.0).contains(&ny);
-                    let in_flag = (16.5..=22.0).contains(&nx)
-                        && (ny >= 8.5 + (nx - 16.5) * 0.55)
-                        && (ny <= 11.4 + (nx - 16.5) * 0.55);
-
-                    if in_head || in_stem || in_flag {
-                        r = 245;
-                        g = 245;
-                        b = 247;
-                        a = (edge_alpha * 255.0).round() as u8;
-                    } else {
-                        r = fr;
-                        g = fg;
-                        b = fb;
-                        a = (edge_alpha * 244.0).round() as u8;
-                    }
-                }
-
-                // StatusNotifierItem expects network byte order ARGB32.
-                data.extend_from_slice(&[a, r, g, b]);
+        const ICON_32: &[u8] = include_bytes!("../../icons/32x32.png");
+        const ICON_64: &[u8] = include_bytes!("../../icons/64x64.png");
+        let mut icons = Vec::with_capacity(2);
+        for bytes in [ICON_32, ICON_64] {
+            if let Some((width, height, data)) = sonata_runtime::media::decode_png_to_argb32(bytes)
+            {
+                icons.push(ksni::Icon {
+                    width,
+                    height,
+                    data,
+                });
             }
         }
-
-        vec![ksni::Icon {
-            width: SIZE,
-            height: SIZE,
-            data,
-        }]
+        icons
     });
 
     pub(super) struct SonataTray {
@@ -162,6 +116,10 @@ mod linux_tray {
 
         fn title(&self) -> String {
             "Sonata".to_string()
+        }
+
+        fn icon_name(&self) -> String {
+            "sonata-desktop".to_string()
         }
 
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {

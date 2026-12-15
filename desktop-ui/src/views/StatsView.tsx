@@ -34,42 +34,42 @@ export function StatsView() {
         </Tabs>
       </div>
 
-      <div className="grid grid-cols-2 @lg:grid-cols-4 gap-3">
-        <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4">
-          <div className="text-xs text-[var(--ink-muted)]">{t.totalPlays}</div>
-          <div className="mt-1 text-2xl font-bold tabular-nums">{stats.total_plays}</div>
+      <div className="grid grid-cols-2 gap-3.5 @lg:grid-cols-4">
+        <div className="rounded-[24px] bg-[var(--md-primary-container)]/35 p-5">
+          <div className="text-xs font-medium text-[var(--md-on-surface-variant)]">{t.totalPlays}</div>
+          <div className="mt-1.5 text-3xl font-bold tabular-nums text-[var(--md-on-surface)]">{stats.total_plays}</div>
         </div>
-        <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4">
-          <div className="text-xs text-[var(--ink-muted)]">{t.listeningHours}</div>
-          <div className="mt-1 text-2xl font-bold tabular-nums">{hours}{t.hoursUnit}</div>
+        <div className="rounded-[24px] bg-[var(--md-secondary-container)]/45 p-5">
+          <div className="text-xs font-medium text-[var(--md-on-surface-variant)]">{t.listeningHours}</div>
+          <div className="mt-1.5 text-3xl font-bold tabular-nums text-[var(--md-on-surface)]">{hours}{t.hoursUnit}</div>
         </div>
-        <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4">
-          <div className="text-xs text-[var(--ink-muted)]">{t.uniqueTracks}</div>
-          <div className="mt-1 text-2xl font-bold tabular-nums">{stats.unique_tracks}</div>
+        <div className="rounded-[24px] bg-[var(--md-tertiary-container)]/40 p-5">
+          <div className="text-xs font-medium text-[var(--md-on-surface-variant)]">{t.uniqueTracks}</div>
+          <div className="mt-1.5 text-3xl font-bold tabular-nums text-[var(--md-on-surface)]">{stats.unique_tracks}</div>
         </div>
-        <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4">
-          <div className="text-xs text-[var(--ink-muted)]">{t.uniqueArtists}</div>
-          <div className="mt-1 text-2xl font-bold tabular-nums">{stats.unique_artists}</div>
+        <div className="rounded-[24px] bg-[var(--md-surface-container-high)] p-5">
+          <div className="text-xs font-medium text-[var(--md-on-surface-variant)]">{t.uniqueArtists}</div>
+          <div className="mt-1.5 text-3xl font-bold tabular-nums text-[var(--md-on-surface)]">{stats.unique_artists}</div>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 @lg:grid-cols-2 gap-6">
-        <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 space-y-2.5">
-          <h2 className="text-sm font-semibold">{t.topTracks}</h2>
+      <div className="grid grid-cols-1 gap-5 @lg:grid-cols-2">
+        <section className="space-y-2.5 rounded-[24px] bg-[var(--md-surface-container-low)] p-5">
+          <h2 className="text-sm font-bold text-[var(--md-on-surface)]">{t.topTracks}</h2>
           {stats.top_tracks.length === 0 ? (
-            <p className="text-xs text-[var(--ink-muted)]">{t.noTrackPlays}</p>
+            <p className="text-xs text-[var(--md-outline)]">{t.noTrackPlays}</p>
           ) : (
             stats.top_tracks.map((row, idx) => (
               <div
                 key={`${row.title}-${idx}`}
-                className="flex items-center justify-between border-b border-[var(--border-hairline)] py-2 last:border-b-0"
+                className="flex items-center justify-between rounded-2xl px-3 py-2.5 transition-colors hover:bg-[var(--md-surface-container-high)]"
               >
                 <div className="min-w-0">
-                  <div className="truncate text-xs font-semibold">{row.title}</div>
-                  <div className="truncate text-[11px] text-[var(--ink-secondary)]">{row.artist}</div>
+                  <div className="truncate text-xs font-semibold text-[var(--md-on-surface)]">{row.title}</div>
+                  <div className="truncate text-[11px] text-[var(--md-on-surface-variant)]">{row.artist}</div>
                 </div>
-                <div className="text-right text-[11px] text-[var(--ink-muted)] tabular-nums shrink-0 ml-3">
-                  <div>{row.play_count} {t.playsLabel}</div>
+                <div className="ml-3 shrink-0 text-right text-[11px] tabular-nums text-[var(--md-outline)]">
+                  <div className="font-semibold text-[var(--md-primary)]">{row.play_count} {t.playsLabel}</div>
                   <div>{formatDuration(row.total_secs)}</div>
                 </div>
               </div>
@@ -77,18 +77,18 @@ export function StatsView() {
           )}
         </section>
 
-        <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 space-y-2.5">
-          <h2 className="text-sm font-semibold">{t.topArtists}</h2>
+        <section className="space-y-2.5 rounded-[24px] bg-[var(--md-surface-container-low)] p-5">
+          <h2 className="text-sm font-bold text-[var(--md-on-surface)]">{t.topArtists}</h2>
           {stats.top_artists.length === 0 ? (
-            <p className="text-xs text-[var(--ink-muted)]">{t.noArtistPlays}</p>
+            <p className="text-xs text-[var(--md-outline)]">{t.noArtistPlays}</p>
           ) : (
             stats.top_artists.map((row, idx) => (
               <div
                 key={`${row.artist}-${idx}`}
-                className="flex items-center justify-between border-b border-[var(--border-hairline)] py-2 last:border-b-0"
+                className="flex items-center justify-between rounded-2xl px-3 py-2.5 transition-colors hover:bg-[var(--md-surface-container-high)]"
               >
-                <div className="truncate text-xs font-semibold">{row.artist}</div>
-                <div className="text-right text-[11px] text-[var(--ink-muted)] tabular-nums shrink-0 ml-3">
+                <div className="truncate text-xs font-semibold text-[var(--md-on-surface)]">{row.artist}</div>
+                <div className="ml-3 shrink-0 text-right text-[11px] font-semibold tabular-nums text-[var(--md-primary)]">
                   <span>{row.play_count} {t.playsLabel}</span>
                 </div>
               </div>

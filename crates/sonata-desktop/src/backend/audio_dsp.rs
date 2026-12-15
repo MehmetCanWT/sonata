@@ -11,7 +11,9 @@ use sonata_runtime::config::{
     sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands, sanitize_eq_preamp_db,
     AppConfig, NormalizationMode, DEFAULT_AUDIO_DEVICE, EQ_BAND_COUNT,
 };
-use sonata_runtime::player::mpv::{audio_backend_supports_exclusive, is_bit_transparent_dsp};
+use sonata_runtime::player::mpv::{
+    audio_backend_supports_exclusive, is_bit_transparent_dsp, recommend_bit_perfect_device,
+};
 use sonata_runtime::player::SessionCommand;
 
 pub(crate) fn compute_bit_transparent_dsp(
@@ -19,12 +21,15 @@ pub(crate) fn compute_bit_transparent_dsp(
     video_mode: bool,
     playback_speed: f64,
 ) -> bool {
-    let effective_crossfade = if video_mode || config.audio_exclusive {
+    if config.audio_exclusive {
+        return true;
+    }
+    let effective_crossfade = if video_mode {
         0
     } else {
         sanitize_crossfade_secs(config.crossfade_secs)
     };
-    let effective_automix = !video_mode && !config.audio_exclusive && config.automix_enabled;
+    let effective_automix = !video_mode && config.automix_enabled;
     is_bit_transparent_dsp(
         config.skip_silence,
         video_mode,
@@ -331,7 +336,9 @@ impl BackendEngine {
         self.config.audio_exclusive = enabled;
         self.revisions.config = self.revisions.config.wrapping_add(1);
         self.audio_pipeline.audio_exclusive = enabled;
+        self.audio_pipeline.dac_contention_notice = None;
         self.revisions.audio = self.revisions.audio.wrapping_add(1);
+        self.refresh_bit_transparent_dsp();
         self.save_config_async();
         let _ = self
             .session
@@ -343,5 +350,22 @@ impl BackendEngine {
             s.exclusive_mode,
             if enabled { s.enabled } else { s.disabled }
         );
+    }
+
+    /// One-click Bit-Perfect Mode toggle: enabling automatically selects the best available
+    /// direct hardware DAC (e.g. `alsa/hw:*`, `wasapi/*`, `coreaudio*`) when the current output
+    /// is a shared mixer, then engages Exclusive Mode with non-destructive DSP bypass.
+    pub(super) async fn toggle_bit_perfect_mode_command(&mut self) {
+        let enable = !self.config.audio_exclusive;
+        if enable {
+            if let Some(best_device) =
+                recommend_bit_perfect_device(&self.audio_devices, &self.config.audio_device)
+            {
+                if best_device != sanitize_audio_device(&self.config.audio_device) {
+                    self.apply_audio_device_command(&best_device).await;
+                }
+            }
+        }
+        self.apply_audio_exclusive_command(enable).await;
     }
 }

@@ -14,7 +14,7 @@ use sonata_core::auth::ExtractedCookies;
 use sonata_core::connect::{
     ConnectAudioDevice, ConnectAudioPipeline, ConnectAudioSettings, ConnectStateSnapshot,
 };
-use sonata_core::lyrics::LyricsState;
+use sonata_core::lyrics::{LyricsProviderResult, LyricsState};
 use sonata_core::player::{PlaybackState, RepeatMode};
 use sonata_core::playlists::{is_personal_track_id, PersonalPlaylist};
 use sonata_core::providers::local::LocalScanResult;
@@ -65,6 +65,7 @@ pub(crate) enum ModalButtonAction {
     EqAutoToggle,
     EqCycleBind,
     EqNormCycle,
+    PipelineBitPerfect,
     PipelineRefresh,
     PipelineDevice,
     PipelineEq,
@@ -219,7 +220,12 @@ pub(crate) fn resolve_tui_playlist_add_targets(
         .collect();
     if !is_personal_track_id(&track.id) && !personal_only_mode && ytm_authenticated {
         for pl in ytm_playlists {
-            if pl.source == ProviderSource::YouTubeMusic && pl.id != "VLLM" {
+            if pl.source == track.source
+                && !matches!(
+                    pl.id.as_str(),
+                    "VLLM" | "LM" | "TIDAL:LIKED" | "QOBUZ:LIKED" | "DEEZER:LIKED"
+                )
+            {
                 targets.push(TuiPlaylistAddTarget::Ytm(pl.clone()));
             }
         }
@@ -239,7 +245,18 @@ pub(crate) fn count_tui_playlist_add_targets(
     if !is_personal_track_id(track_id) && !personal_only_mode && ytm_authenticated {
         count += ytm_playlists
             .iter()
-            .filter(|pl| pl.source == ProviderSource::YouTubeMusic && pl.id != "VLLM")
+            .filter(|pl| {
+                matches!(
+                    pl.source,
+                    ProviderSource::YouTubeMusic
+                        | ProviderSource::Tidal
+                        | ProviderSource::Qobuz
+                        | ProviderSource::Deezer
+                ) && !matches!(
+                    pl.id.as_str(),
+                    "VLLM" | "LM" | "TIDAL:LIKED" | "QOBUZ:LIKED" | "DEEZER:LIKED"
+                )
+            })
             .count();
     }
     count
@@ -299,6 +316,8 @@ pub(crate) enum TextInputTarget {
     DownloadsDir,
     LocalMusicDir,
     ConnectDeviceName,
+    DeezerArl,
+    QobuzToken,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -608,6 +627,8 @@ pub(crate) enum ActiveModal {
         buf: String,
     },
     Settings(usize),
+    ProviderAccounts(usize),
+    LyricsProviders(usize),
     TextInput {
         title: String,
         prompt: String,
@@ -648,6 +669,7 @@ pub(crate) enum MprisCmd {
 pub(crate) enum AppEvent {
     AuthReady {
         cookies: ExtractedCookies,
+        active_profile: Option<sonata_core::providers::catalog::AccountProfile>,
         ytm_playlists: Vec<Playlist>,
         spotify_playlists: Vec<Playlist>,
         imported_playlists: Vec<Playlist>,
@@ -668,6 +690,7 @@ pub(crate) enum AppEvent {
         play_seq: u64,
         track_id: String,
         lyrics: LyricsState,
+        providers: Vec<LyricsProviderResult>,
     },
     LyricsTranslated {
         play_seq: u64,
@@ -716,11 +739,6 @@ pub(crate) enum AppEvent {
         fps: f32,
         motion_path: std::path::PathBuf,
         frames: Vec<(Option<StatefulProtocol>, Vec<u8>)>,
-    },
-    MotionPathReady {
-        play_seq: u64,
-        track_id: String,
-        motion_path: std::path::PathBuf,
     },
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Mpris(MprisCmd),
@@ -820,6 +838,18 @@ pub(crate) enum AppEvent {
     },
     ConnectUnpairFinished {
         result: Result<bool, String>,
+    },
+    ProviderLibraryLoaded {
+        playlists: Vec<Playlist>,
+        profile: Option<sonata_core::providers::catalog::AccountProfile>,
+        message: Option<String>,
+    },
+    TidalDeviceAuthStarted(Result<sonata_core::providers::tidal::TidalDeviceAuthSession, String>),
+    TidalDeviceAuthPolled(Result<bool, String>),
+    LosslessUpgradeFinished(sonata_runtime::downloads::LosslessUpgradeReport),
+    RemotePlaylistDeleted {
+        playlist_id: String,
+        result: Result<(), String>,
     },
 }
 
@@ -927,7 +957,12 @@ impl App {
         self.rebuild_sidebar();
         let s = sonata_runtime::i18n::strings(self.config.language);
         let label = match self.active_source {
-            TuiLibrarySource::YouTube => s.youtube,
+            TuiLibrarySource::YouTube => match self.catalog.active_provider() {
+                sonata_core::providers::CatalogProvider::YouTubeMusic => s.youtube,
+                sonata_core::providers::CatalogProvider::Deezer => "Deezer",
+                sonata_core::providers::CatalogProvider::Tidal => "Tidal",
+                sonata_core::providers::CatalogProvider::Qobuz => "Qobuz",
+            },
             TuiLibrarySource::Local => s.local,
             TuiLibrarySource::Jellyfin => s.jellyfin,
             TuiLibrarySource::Subsonic => s.subsonic,
@@ -947,7 +982,12 @@ impl App {
         }
         let s = sonata_runtime::i18n::strings(self.config.language);
         let label = match self.active_source {
-            TuiLibrarySource::YouTube => s.youtube,
+            TuiLibrarySource::YouTube => match self.catalog.active_provider() {
+                sonata_core::providers::CatalogProvider::YouTubeMusic => s.youtube,
+                sonata_core::providers::CatalogProvider::Deezer => "Deezer",
+                sonata_core::providers::CatalogProvider::Tidal => "Tidal",
+                sonata_core::providers::CatalogProvider::Qobuz => "Qobuz",
+            },
             TuiLibrarySource::Local => s.local,
             TuiLibrarySource::Jellyfin => s.jellyfin,
             TuiLibrarySource::Subsonic => s.subsonic,
@@ -974,12 +1014,12 @@ impl App {
                     items.push(SidebarEntry::PersonalPlaylist(ppl.clone()));
                 }
                 if !self.config.personal_only_mode {
-                    if self.config.provider_mode.uses_ytm() {
-                        for p in &self.ytm_playlists {
-                            items.push(SidebarEntry::Playlist(p.clone()));
-                        }
+                    for p in &self.ytm_playlists {
+                        items.push(SidebarEntry::Playlist(p.clone()));
                     }
-                    if self.config.provider_mode.uses_spotify() {
+                    if self.catalog.active_provider()
+                        == sonata_core::providers::CatalogProvider::YouTubeMusic
+                    {
                         for p in &self.spotify_playlists {
                             items.push(SidebarEntry::Playlist(p.clone()));
                         }
@@ -1215,8 +1255,12 @@ impl App {
         self.save_config_async();
         if !self.config.motion_covers {
             self.anim_art_frames.clear();
+            self.kitty_motion_uploaded_frames.clear();
+            self.kitty_motion_b64.clear();
             self.motion_cover_path = None;
             self.clear_kitty_images();
+        } else {
+            self.start_motion_cover_for_current_track();
         }
         let i18n = sonata_runtime::i18n::strings(self.config.language);
         self.status_line = format!(
@@ -1439,6 +1483,9 @@ impl App {
                 .map(|dev| ConnectAudioDevice {
                     name: dev.name.clone(),
                     description: dev.description.clone(),
+                    kind: dev.kind,
+                    backend: dev.backend,
+                    supports_exclusive: dev.supports_exclusive,
                 })
                 .collect(),
         });
@@ -1487,6 +1534,8 @@ impl App {
             exclusive_supported: self.audio_pipeline.exclusive_supported,
             bit_transparent_dsp,
             dsp_stages,
+            bit_perfect_state: self.audio_pipeline.bit_perfect_state,
+            device_kind: self.audio_pipeline.device_kind,
         });
         snapshot
     }
@@ -1627,7 +1676,8 @@ mod tests {
         cfg.personal_only_mode = false;
         assert!(cfg.streaming_enabled());
         assert!(cfg.effective_jiosaavn_enabled());
-        assert!(cfg.effective_attribute_personal_to_ytm());
+        // Local stays local: personal/server tracks never attribute to YouTube Music.
+        assert!(!cfg.effective_attribute_personal_to_ytm());
     }
 
     #[test]

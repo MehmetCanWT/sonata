@@ -1,7 +1,6 @@
 import {
   ArrowDown,
   ArrowUp,
-  Check,
   Disc3,
   Download,
   GripVertical,
@@ -53,9 +52,9 @@ interface TrackRowProps {
   onMoveDown?: () => void;
   draggable?: boolean;
   isDropTarget?: boolean;
-  onDragStart?: () => void;
+  onDragStart?: (e: DragEvent<HTMLDivElement>) => void;
   onDragOver?: (e: DragEvent<HTMLDivElement>) => void;
-  onDrop?: () => void;
+  onDrop?: (e: DragEvent<HTMLDivElement>) => void;
   onDragEnd?: () => void;
 }
 
@@ -200,9 +199,9 @@ export const TrackRow = memo(function TrackRow({
           onDrop={onDrop}
           onDragEnd={onDragEnd}
           className={cn(
-            "group flex items-center gap-3 border-b border-[var(--border-hairline)] px-3 py-2.5 text-sm transition-colors hover:bg-[var(--bg-elevated)]/70",
-            isPlaying && "bg-[var(--bg-elevated)]",
-            isDropTarget && "border-t-2 border-t-[var(--accent)]",
+            "sonata-track-row group flex h-[54px] w-full min-w-0 items-center gap-3 rounded-xl px-3 text-sm transition-colors hover:bg-[var(--md-surface-container-low)]",
+            isPlaying && "bg-[var(--md-surface-container-low)]",
+            isDropTarget && "border-t-2 border-t-[var(--md-primary)] bg-[var(--md-surface-container-high)]",
           )}
         >
           {draggable && (
@@ -214,16 +213,28 @@ export const TrackRow = memo(function TrackRow({
               <GripVertical className="h-3.5 w-3.5" />
             </span>
           )}
-          {/* Index / Hover Play */}
+          {/* Index / Active Equalizer / Hover Play */}
           <button
             type="button"
             onClick={handlePlay}
             aria-label={`${t.play} ${track.title}`}
             className="flex h-6 w-7 shrink-0 items-center justify-center text-xs font-medium text-[var(--ink-muted)] tabular-nums"
           >
-            <span className={cn("group-hover:hidden", isPlaying && "text-[var(--accent)] font-semibold")}>
-              {index + 1}
-            </span>
+            {isPlaying ? (
+              <span className="flex h-3.5 items-end gap-[2px] group-hover:hidden" aria-hidden="true">
+                <span className="sonata-eq-bar h-full w-[2.5px] rounded-full bg-[var(--md-primary)]" />
+                <span
+                  className="sonata-eq-bar h-full w-[2.5px] rounded-full bg-[var(--md-primary)]"
+                  style={{ animationDelay: "0.22s" }}
+                />
+                <span
+                  className="sonata-eq-bar h-full w-[2.5px] rounded-full bg-[var(--md-primary)]"
+                  style={{ animationDelay: "0.45s" }}
+                />
+              </span>
+            ) : (
+              <span className="group-hover:hidden">{index + 1}</span>
+            )}
             <Play className="hidden h-3.5 w-3.5 fill-current text-[var(--ink-primary)] group-hover:block" />
           </button>
 
@@ -231,30 +242,34 @@ export const TrackRow = memo(function TrackRow({
             <ArtworkImage
               src={track.thumbnail_url}
               alt={track.title}
-              className="h-9 w-9"
+              className="size-10 shrink-0"
               rounded="rounded-md"
             />
           )}
 
-          {/* Title + Artist */}
+          {/* Title + Explicit + Artist */}
           <button
             type="button"
             onClick={handlePlay}
             className="min-w-0 flex-1 text-left"
           >
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
               <span
                 className={cn(
                   "truncate font-medium",
-                  isPlaying ? "text-[var(--accent)]" : "text-[var(--ink-primary)]",
+                  isPlaying ? "text-[var(--md-primary)] font-semibold" : "text-[var(--md-on-surface)]",
                 )}
               >
                 {track.title}
               </span>
-              {isLiked && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
+              {track.is_explicit && (
+                <span className="inline-flex h-3.5 min-w-3.5 shrink-0 items-center justify-center rounded-[3px] bg-[var(--md-on-surface-variant)]/25 px-1 text-[9px] font-bold leading-none text-[var(--md-on-surface-variant)]">
+                  E
+                </span>
+              )}
             </div>
             {(showCover || track.artist) && (
-              <div className="truncate text-xs text-[var(--ink-secondary)]">
+              <div className="truncate text-xs text-[var(--md-on-surface-variant)]">
                 {track.artist}
               </div>
             )}
@@ -272,15 +287,28 @@ export const TrackRow = memo(function TrackRow({
                   thumbnail_url: track.thumbnail_url,
                 })
               }
-              className="hidden @xl:block w-44 truncate text-left text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              className="hidden @xl:block w-48 truncate text-left text-xs text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]"
             >
               {track.album}
             </button>
           )}
 
-          {/* Right metadata + duration + actions */}
-          <div className="flex items-center gap-3 shrink-0">
-            <span className="w-11 text-right text-xs text-[var(--ink-muted)] tabular-nums">
+          {/* Deezer-style column-aligned inline Like + Duration + Menu */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void dispatch({ type: "ToggleLike", track })}
+              aria-label={isLiked ? t.unlike : t.like}
+              className={cn(
+                "flex size-8 items-center justify-center rounded-full transition-colors hover:bg-[var(--bg-hover)]",
+                isLiked
+                  ? "text-[var(--md-primary)] opacity-100"
+                  : "text-[var(--md-outline)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-[var(--md-on-surface)]",
+              )}
+            >
+              <Heart className={cn("size-3.5", isLiked && "fill-current")} />
+            </button>
+            <span className="w-11 text-right text-xs text-[var(--md-outline)] tabular-nums">
               {formatDuration(track.duration_secs)}
             </span>
             <DropdownMenu>
@@ -288,7 +316,7 @@ export const TrackRow = memo(function TrackRow({
                 <button
                   type="button"
                   aria-label={t.trackOptions}
-                  className="flex size-7 items-center justify-center rounded-md text-[var(--ink-muted)] opacity-60 @md:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] transition-opacity"
+                  className="flex size-8 items-center justify-center rounded-full text-[var(--md-outline)] opacity-60 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--md-on-surface)] focus-visible:opacity-100 group-hover:opacity-100 @md:opacity-0"
                 >
                   <MoreHorizontal className="h-4 w-4" />
                 </button>

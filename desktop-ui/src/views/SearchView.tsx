@@ -1,8 +1,12 @@
-import { Play, Puzzle, Search } from "lucide-react";
+import { Play, Puzzle, Radio, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ArtworkImage } from "@/components/ArtworkImage";
 import { MediaCard } from "@/components/MediaCard";
+import {
+  getCatalogProviderLabel,
+  ProviderBrandIcon,
+} from "@/components/StreamingPlatformPicker";
 import { TrackRow } from "@/components/TrackRow";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -20,6 +24,7 @@ import { useSonataStore } from "@/store/useSonataStore";
 export function SearchView() {
   const {
     language,
+    activeProvider,
     searchQuery,
     searchRich,
     searchResults,
@@ -29,6 +34,7 @@ export function SearchView() {
   } = useSonataStore(
     useShallow((s) => ({
       language: s.snapshot.config.language,
+      activeProvider: s.snapshot.provider_state?.active_provider ?? "you_tube_music",
       searchQuery: s.snapshot.search_query,
       searchRich: s.snapshot.search_rich,
       searchResults: s.snapshot.search_results,
@@ -123,16 +129,16 @@ export function SearchView() {
   const topCard = searchRich.top_result;
 
   return (
-    <div className="sonata-scroll h-full overflow-y-auto px-5 @md:px-8 pt-5 pb-36 flex flex-col gap-6">
+    <div className="sonata-scroll h-full overflow-y-auto px-6 @md:px-10 pt-6 pb-12 flex flex-col gap-6">
       <form
         onSubmit={(e) => {
           e.preventDefault();
           runSearch(query);
         }}
-        className="flex items-center gap-2.5"
+        className="flex flex-wrap items-center gap-2.5"
       >
-        <div className="relative flex-1 max-w-xl">
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
+        <div className="relative min-w-0 flex-1 max-w-xl">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--md-outline)]" />
           <input
             type="text"
             autoFocus
@@ -147,7 +153,7 @@ export function SearchView() {
               }
             }}
             placeholder={t.searchPlaceholder}
-            className="h-10 w-full rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] pl-10 pr-4 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--border-strong)] focus:outline-none"
+            className="h-11 w-full rounded-xl bg-[var(--md-surface-container-high)] pl-10 pr-4 text-sm text-[var(--md-on-surface)] placeholder:text-[var(--md-outline)] focus:bg-[var(--md-surface-container-highest)] focus:outline-none focus:ring-1 focus:ring-[var(--md-primary)]"
           />
         </div>
         <Button type="submit" size="pill" variant="default">
@@ -155,44 +161,44 @@ export function SearchView() {
         </Button>
       </form>
 
-      {metadataExts.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid="search-active-provider-pill"
+          onClick={() => {
+            setActiveExtId(null);
+            setExtResult(null);
+            setExtError(null);
+          }}
+          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition ${
+            activeExtId === null
+              ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-canvas)]"
+              : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+          }`}
+        >
+          <ProviderBrandIcon provider={activeProvider} size={14} />
+          <span>{getCatalogProviderLabel(activeProvider)}</span>
+        </button>
+        {metadataExts.map((ext) => (
           <button
+            key={ext.id}
             type="button"
             onClick={() => {
-              setActiveExtId(null);
+              setActiveExtId(ext.id);
               setExtResult(null);
               setExtError(null);
             }}
-            className={`rounded-full border px-3 py-1 text-xs transition ${
-              activeExtId === null
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition ${
+              activeExtId === ext.id
                 ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-canvas)]"
                 : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
             }`}
           >
-            Built-in
+            <Puzzle className="h-3 w-3" />
+            {ext.manifest.displayName || ext.id}
           </button>
-          {metadataExts.map((ext) => (
-            <button
-              key={ext.id}
-              type="button"
-              onClick={() => {
-                setActiveExtId(ext.id);
-                setExtResult(null);
-                setExtError(null);
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition ${
-                activeExtId === ext.id
-                  ? "border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-canvas)]"
-                  : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-              }`}
-            >
-              <Puzzle className="h-3 w-3" />
-              {ext.manifest.displayName || ext.id}
-            </button>
-          ))}
-        </div>
-      )}
+        ))}
+      </div>
 
       {activeExtId && (
         <div className="space-y-3">
@@ -268,31 +274,29 @@ export function SearchView() {
           searchRich.albums.length > 0 ||
           searchRich.artists.length > 0) && (
           <div className="space-y-6">
-            {/* Top Result Banner */}
+            {/* Unified Top Result Split Card (Deezer 07-search-results pattern) */}
             {(topCard || topTrack) && (
-              <div className="grid grid-cols-1 @lg:grid-cols-[340px_1fr] gap-5">
-                <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 flex items-center gap-4">
+              <div className="grid grid-cols-1 @xl:grid-cols-[minmax(260px,40%)_minmax(0,60%)] overflow-hidden rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--border-hairline)]">
+                {/* Left 40%: Centered Top Entity */}
+                <div className="flex flex-col items-center justify-center p-6 text-center @xl:border-r @xl:border-[var(--border-hairline)]">
                   <ArtworkImage
                     src={topCard?.thumbnail_url || topTrack?.thumbnail_url}
                     alt={topCard?.title || topTrack?.title || t.topResult}
-                    className="h-20 w-20"
-                    rounded={topCard?.is_artist ? "rounded-full" : "rounded-xl"}
+                    className="size-32 shrink-0"
+                    rounded={topCard?.is_artist ? "rounded-full" : "rounded-2xl"}
                   />
-                  <div className="min-w-0 flex-1">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                      {t.topResult}
-                    </span>
-                    <div className="mt-0.5 truncate text-lg font-bold text-[var(--ink-primary)]">
-                      {topCard?.title || topTrack?.title}
-                    </div>
-                    <div className="truncate text-xs text-[var(--ink-secondary)]">
-                      {topCard?.subtitle || topTrack?.artist}
-                    </div>
-                    {topTrack && (
+                  <div className="mt-4 max-w-full truncate text-xl font-extrabold tracking-tight text-[var(--md-on-surface)]">
+                    {topCard?.title || topTrack?.title}
+                  </div>
+                  <div className="mt-1 max-w-full truncate text-xs text-[var(--md-on-surface-variant)]">
+                    {topCard?.subtitle || topTrack?.artist}
+                  </div>
+                  {topTrack && (
+                    <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
                       <Button
                         size="sm"
-                        variant="accent"
-                        className="mt-2.5 h-7 rounded-full px-3 text-xs"
+                        variant="default"
+                        className="h-9 rounded-xl px-4 text-xs font-semibold"
                         onClick={() =>
                           void dispatch({
                             type: "PlayTracks",
@@ -302,25 +306,68 @@ export function SearchView() {
                           })
                         }
                       >
-                        <Play className="h-3 w-3 fill-current" />
+                        <Play className="h-3.5 w-3.5 fill-current" />
                         {t.play}
                       </Button>
-                    )}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-9 rounded-xl px-3.5 text-xs font-semibold"
+                        onClick={() =>
+                          void dispatch({ type: "StartTrackRadio", track: topTrack })
+                        }
+                      >
+                        <Radio className="h-3.5 w-3.5" />
+                        {t.startRadio}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Right 60%: Compact Top 5 Tracks */}
+                <div className="flex min-w-0 flex-col justify-center p-5">
+                  <div className="mb-2 px-3 text-base font-bold text-[var(--md-on-surface)]">
+                    {t.topSongs}
+                  </div>
+                  <div className="space-y-0.5">
+                    {songs.slice(0, 5).map((track, idx) => (
+                      <TrackRow
+                        key={`top-${track.id}-${idx}`}
+                        track={track}
+                        index={idx}
+                        allTracks={songs}
+                        showCover
+                      />
+                    ))}
                   </div>
                 </div>
               </div>
             )}
 
             <Tabs defaultValue="songs">
-              <TabsList>
-                <TabsTrigger value="songs">{t.songs} ({songs.length})</TabsTrigger>
-                <TabsTrigger value="albums">
+              <TabsList className="h-auto w-full justify-start gap-6 rounded-none border-b border-[var(--border-hairline)] bg-transparent p-0">
+                <TabsTrigger
+                  value="songs"
+                  className="rounded-none border-b-2 border-transparent bg-transparent px-0 pb-2.5 pt-1 text-sm font-semibold text-[var(--md-on-surface-variant)] data-[state=active]:border-[var(--md-primary)] data-[state=active]:bg-transparent data-[state=active]:text-[var(--md-on-surface)] data-[state=active]:shadow-none"
+                >
+                  {t.songs} ({songs.length})
+                </TabsTrigger>
+                <TabsTrigger
+                  value="albums"
+                  className="rounded-none border-b-2 border-transparent bg-transparent px-0 pb-2.5 pt-1 text-sm font-semibold text-[var(--md-on-surface-variant)] data-[state=active]:border-[var(--md-primary)] data-[state=active]:bg-transparent data-[state=active]:text-[var(--md-on-surface)] data-[state=active]:shadow-none"
+                >
                   {t.albums} ({searchRich.albums.length})
                 </TabsTrigger>
-                <TabsTrigger value="artists">
+                <TabsTrigger
+                  value="artists"
+                  className="rounded-none border-b-2 border-transparent bg-transparent px-0 pb-2.5 pt-1 text-sm font-semibold text-[var(--md-on-surface-variant)] data-[state=active]:border-[var(--md-primary)] data-[state=active]:bg-transparent data-[state=active]:text-[var(--md-on-surface)] data-[state=active]:shadow-none"
+                >
                   {t.artists} ({searchRich.artists.length})
                 </TabsTrigger>
-                <TabsTrigger value="playlists">
+                <TabsTrigger
+                  value="playlists"
+                  className="rounded-none border-b-2 border-transparent bg-transparent px-0 pb-2.5 pt-1 text-sm font-semibold text-[var(--md-on-surface-variant)] data-[state=active]:border-[var(--md-primary)] data-[state=active]:bg-transparent data-[state=active]:text-[var(--md-on-surface)] data-[state=active]:shadow-none"
+                >
                   {t.playlists} ({searchRich.playlists.length})
                 </TabsTrigger>
               </TabsList>

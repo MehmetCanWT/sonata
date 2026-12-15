@@ -284,9 +284,19 @@ export function buildCommandPaletteSections({
   for (const pl of snapshot.ytm_playlists) {
     if (!pl.id || seenPlaylists.has(pl.id)) continue;
     seenPlaylists.add(pl.id);
+    const providerLabel =
+      pl.source === "Deezer"
+        ? "Deezer"
+        : pl.source === "Tidal"
+          ? "Tidal"
+          : pl.source === "Qobuz"
+            ? "Qobuz"
+            : "YouTube Music";
     const subtitle =
-      pl.track_count != null ? `${pl.track_count} ${t.tracks} • ${t.ytmTag}` : t.playlistLabel;
-    if (!matchesTokens(tokens, [pl.name, subtitle, t.playlists])) continue;
+      pl.track_count != null
+        ? `${pl.track_count} ${t.tracks} • ${providerLabel}`
+        : t.playlistLabel;
+    if (!matchesTokens(tokens, [pl.name, subtitle, t.playlists, providerLabel])) continue;
     playlistItems.push({
       id: `playlist-${pl.id}`,
       section: "playlists",
@@ -298,16 +308,22 @@ export function buildCommandPaletteSections({
           ? t.cmdBadgeActive
           : undefined,
       icon: "playlist",
-      keywords: [pl.name, t.playlists, t.ytmTag],
+      keywords: [pl.name, t.playlists, providerLabel],
       action: {
         type: "dispatch",
         cmd: {
           type: "OpenCollection",
           id: pl.id,
           title: pl.name,
-          subtitle: "YouTube Music",
+          subtitle: providerLabel,
           thumbnail_url: pl.thumbnail_url ?? null,
-          editable: pl.is_owned || pl.id === "VLLM" || pl.id === "LM",
+          editable:
+            pl.is_owned ||
+            pl.id === "VLLM" ||
+            pl.id === "LM" ||
+            pl.id === "DEEZER:LIKED" ||
+            pl.id === "TIDAL:LIKED" ||
+            pl.id === "QOBUZ:LIKED",
         },
       },
     });

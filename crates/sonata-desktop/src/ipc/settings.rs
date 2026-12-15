@@ -13,7 +13,10 @@ use crate::ipc::AppState;
 use crate::settings::DesktopSettings;
 use serde::{Deserialize, Serialize};
 use sonata_core::player::RepeatMode;
+use sonata_core::providers::catalog::ActiveProviderState;
+use sonata_core::providers::tidal::TidalDeviceAuthSession;
 use sonata_core::providers::ytmusic::YtAccountProfile;
+use sonata_core::providers::StreamQualityTier;
 use sonata_core::stats::{StatsSummary, StatsWindow};
 use sonata_core::updater::UpdateCheckResult;
 use sonata_runtime::auth::BrowserOption;
@@ -206,6 +209,11 @@ pub(crate) struct UiConfigDto {
     pub audio_exclusive: bool,
     pub connect_enabled: bool,
     pub connect_device_name: String,
+    pub audio_quality: StreamQualityTier,
+    pub lyrics_provider_order: Vec<String>,
+    pub auto_upgrade_downloads_to_flac: bool,
+    pub smart_sync_interval_hours: u8,
+    pub active_user_counter_enabled: bool,
 }
 
 pub(crate) fn default_true() -> bool {
@@ -270,6 +278,11 @@ impl From<&AppConfig> for UiConfigDto {
             audio_exclusive: c.audio_exclusive,
             connect_enabled: c.connect_enabled,
             connect_device_name: c.connect_device_name.clone(),
+            audio_quality: c.audio_quality,
+            lyrics_provider_order: c.lyrics_provider_order.clone(),
+            auto_upgrade_downloads_to_flac: c.auto_upgrade_downloads_to_flac,
+            smart_sync_interval_hours: c.smart_sync_interval_hours,
+            active_user_counter_enabled: c.active_user_counter_enabled,
         }
     }
 }
@@ -316,6 +329,8 @@ pub(crate) struct UiAuthSliceDto {
     pub user_avatar_path: Option<String>,
     pub signing_in: bool,
     pub sign_in_error: Option<String>,
+    pub provider_state: ActiveProviderState,
+    pub tidal_device_auth: Option<TidalDeviceAuthSession>,
 }
 
 impl From<&DesktopSnapshot> for UiAuthSliceDto {
@@ -334,6 +349,8 @@ impl From<&DesktopSnapshot> for UiAuthSliceDto {
                 .map(|p| p.to_string_lossy().into_owned()),
             signing_in: s.signing_in,
             sign_in_error: s.sign_in_error.clone(),
+            provider_state: s.provider_state.clone(),
+            tidal_device_auth: s.tidal_device_auth.clone(),
         }
     }
 }

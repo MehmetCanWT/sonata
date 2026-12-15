@@ -1,8 +1,12 @@
-//! Settings modal row schema, entry builder, and renderer.
+//! Context-aware, category-tabbed settings modal schema, entry builder, and renderer.
 //!
-//! 1. **Row Registry (`SettingsRow`)**: Defines the 40 typed setting rows and index constants.
-//! 2. **Entry Builder (`build_settings_entries`)**: Formats localized labels, descriptions, toggles, swatches, and badges.
-//! 3. **Renderer (`render_settings`)**: Renders the scrollable settings modal with section dividers and footer hints.
+//! 1. **Row & Category Registry (`SettingsRow`, `SettingsCategory`)**: Typed setting rows organized
+//!    into 5 clean categories (`Platform`, `Audio`, `Appearance`, `Storage`, `System`) plus `All`.
+//! 2. **Context-Aware Builder (`build_settings_entries`)**: Hides obsolete or irrelevant rows
+//!    (e.g. YouTube-only FLAC upgrade/JioSaavn/browser rows on lossless platforms, Hyprland opacity
+//!    outside Hyprland, and disabled feature sub-rows).
+//! 3. **Polished Renderer (`render_settings`)**: Draws clickable category tabs, row counter,
+//!    subtle right-edge scroll indicator, crisp toggles, and localized descriptions/hints.
 
 use super::audio::audio_device_display_name;
 use super::sized_popup;
@@ -12,106 +16,86 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
+use sonata_core::providers::CatalogProvider;
 use sonata_core::updater::CURRENT_VERSION;
 use sonata_runtime::config::{sanitize_crossfade_secs, AppConfig};
 use sonata_runtime::hyprland;
 
-/// Typed identifiers for every row rendered in the TUI settings modal (`0..40`).
-#[repr(usize)]
+pub(crate) const SETTINGS_TAB_COUNT: usize = 6;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SettingsRow {
-    PersonalOnlyMode = 0,
-    JioSaavn = 1,
-    AttributePersonalToYtm = 2,
-    LocalMusic = 3,
-    Servers = 4,
-    ProviderMode = 5,
-    HifiSubstitution = 6,
-    Autoplay = 7,
-    PlaybackSpeed = 8,
-    SkipSilence = 9,
-    GaplessPlayback = 10,
-    Crossfade = 11,
-    Automix = 12,
-    AutomixModels = 13,
-    SleepTimer = 14,
-    Normalization = 15,
-    Equalizer = 16,
-    AudioDevice = 17,
-    AudioExclusive = 18,
-    AudioPipeline = 19,
-    LyricsTranslate = 20,
-    LyricsRomanize = 21,
-    Language = 22,
-    ColorTheme = 23,
-    MotionCovers = 24,
-    TransparentBg = 25,
-    HyprOpacity = 26,
-    CacheLimit = 27,
-    DownloadsLimit = 28,
-    DownloadsDir = 29,
-    ClearDownloads = 30,
-    AutoDownloadLiked = 31,
-    DiscordRpc = 32,
-    LastFm = 33,
-    ListenBrainz = 34,
-    ListeningStats = 35,
-    Connect = 36,
-    ConnectName = 37,
-    BrowserSession = 38,
-    VersionUpdates = 39,
-    Extensions = 40,
+pub(crate) enum SettingsCategory {
+    All = 0,
+    Platform = 1,
+    Audio = 2,
+    Appearance = 3,
+    Storage = 4,
+    System = 5,
 }
 
-impl SettingsRow {
-    pub(crate) const COUNT: usize = 41;
-
-    pub(crate) const fn from_index(idx: usize) -> Option<Self> {
+impl SettingsCategory {
+    pub(crate) const fn from_tab(idx: usize) -> Self {
         match idx {
-            0 => Some(Self::PersonalOnlyMode),
-            1 => Some(Self::JioSaavn),
-            2 => Some(Self::AttributePersonalToYtm),
-            3 => Some(Self::LocalMusic),
-            4 => Some(Self::Servers),
-            5 => Some(Self::ProviderMode),
-            6 => Some(Self::HifiSubstitution),
-            7 => Some(Self::Autoplay),
-            8 => Some(Self::PlaybackSpeed),
-            9 => Some(Self::SkipSilence),
-            10 => Some(Self::GaplessPlayback),
-            11 => Some(Self::Crossfade),
-            12 => Some(Self::Automix),
-            13 => Some(Self::AutomixModels),
-            14 => Some(Self::SleepTimer),
-            15 => Some(Self::Normalization),
-            16 => Some(Self::Equalizer),
-            17 => Some(Self::AudioDevice),
-            18 => Some(Self::AudioExclusive),
-            19 => Some(Self::AudioPipeline),
-            20 => Some(Self::LyricsTranslate),
-            21 => Some(Self::LyricsRomanize),
-            22 => Some(Self::Language),
-            23 => Some(Self::ColorTheme),
-            24 => Some(Self::MotionCovers),
-            25 => Some(Self::TransparentBg),
-            26 => Some(Self::HyprOpacity),
-            27 => Some(Self::CacheLimit),
-            28 => Some(Self::DownloadsLimit),
-            29 => Some(Self::DownloadsDir),
-            30 => Some(Self::ClearDownloads),
-            31 => Some(Self::AutoDownloadLiked),
-            32 => Some(Self::DiscordRpc),
-            33 => Some(Self::LastFm),
-            34 => Some(Self::ListenBrainz),
-            35 => Some(Self::ListeningStats),
-            36 => Some(Self::Connect),
-            37 => Some(Self::ConnectName),
-            38 => Some(Self::BrowserSession),
-            39 => Some(Self::VersionUpdates),
-            40 => Some(Self::Extensions),
-            _ => None,
+            1 => Self::Platform,
+            2 => Self::Audio,
+            3 => Self::Appearance,
+            4 => Self::Storage,
+            5 => Self::System,
+            _ => Self::All,
         }
     }
+}
+
+/// Typed identifiers for every row rendered in the simplified TUI settings modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsRow {
+    StreamingPlatform,
+    ProviderAccounts,
+    PersonalOnlyMode,
+    JioSaavn,
+    AttributePersonalToYtm,
+    LocalMusic,
+    Servers,
+    AudioQuality,
+    HifiSubstitution,
+    Autoplay,
+    PlaybackSpeed,
+    SkipSilence,
+    GaplessPlayback,
+    Crossfade,
+    Automix,
+    AutomixModels,
+    SleepTimer,
+    Normalization,
+    Equalizer,
+    AudioDevice,
+    AudioExclusive,
+    AudioPipeline,
+    LyricsTranslate,
+    LyricsRomanize,
+    Language,
+    ColorTheme,
+    MotionCovers,
+    TransparentBg,
+    HyprOpacity,
+    CacheLimit,
+    DownloadsLimit,
+    DownloadsDir,
+    ClearDownloads,
+    AutoDownloadLiked,
+    AutoUpgradeFlac,
+    UpdateDownloadsNow,
+    SmartSyncInterval,
+    ActiveUserCounter,
+    DiscordRpc,
+    LastFm,
+    ListenBrainz,
+    ListeningStats,
+    Connect,
+    ConnectName,
+    BrowserSession,
+    VersionUpdates,
+    Extensions,
 }
 
 #[cfg(test)]
@@ -133,6 +117,8 @@ pub(crate) enum SettingValueKind {
 }
 
 pub(crate) struct SettingEntry {
+    pub(crate) row: SettingsRow,
+    pub(crate) category: SettingsCategory,
     pub(crate) section: Option<&'static str>,
     pub(crate) label: &'static str,
     pub(crate) description: &'static str,
@@ -140,11 +126,28 @@ pub(crate) struct SettingEntry {
     pub(crate) adjustable: bool,
 }
 
+pub(crate) fn visible_settings_count(app: &App) -> usize {
+    build_settings_entries(app).len()
+}
+
+pub(crate) fn settings_row_at(app: &App, idx: usize) -> Option<SettingsRow> {
+    build_settings_entries(app).get(idx).map(|e| e.row)
+}
+
+pub(crate) fn settings_row_index(app: &App, row: SettingsRow) -> usize {
+    build_settings_entries(app)
+        .iter()
+        .position(|e| e.row == row)
+        .unwrap_or(0)
+}
+
 pub(crate) fn build_settings_entries(app: &App) -> Vec<SettingEntry> {
     let s = sonata_runtime::i18n::strings(app.config.language);
     let transparent = app.effective_transparent_bg();
     let on_hyprland = hyprland::is_hyprland();
     let opacity = app.effective_hyprland_opacity();
+    let active_provider = app.catalog.active_provider();
+    let is_ytm = active_provider == CatalogProvider::YouTubeMusic;
 
     let (update_label, has_update) = match &app.update_info {
         Some(info) if info.update_available => (
@@ -241,22 +244,96 @@ pub(crate) fn build_settings_entries(app: &App) -> Vec<SettingEntry> {
         }
     );
 
-    vec![
-        SettingEntry {
-            section: Some(s.sources),
-            label: s.personal_only_mode,
-            description: s.personal_only_mode_desc,
-            value: SettingValueKind::Toggle(app.config.personal_only_mode, s.enabled, s.disabled),
-            adjustable: true,
-        },
-        SettingEntry {
+    let provider_state = app.catalog.active_provider_state(app.ytm_profile.clone());
+    let connected_count = provider_state
+        .accounts
+        .iter()
+        .filter(|a| a.signed_in)
+        .count();
+    let active_user = app
+        .active_profile
+        .as_ref()
+        .or_else(|| {
+            provider_state
+                .accounts
+                .iter()
+                .find(|a| a.provider == active_provider && a.signed_in)
+                .and_then(|a| a.profile.as_ref())
+        })
+        .map(|p| p.name.trim())
+        .filter(|n| !n.is_empty());
+    let active_platform_value = match active_user {
+        Some(name) => format!("{} ({name})", active_provider.display_name()),
+        None => active_provider.display_name().to_string(),
+    };
+    let quality_label =
+        sonata_runtime::i18n::audio_quality_label(app.config.language, app.config.audio_quality);
+    let ext_count = app
+        .resolver
+        .extension_manager()
+        .map_or(0, |m| m.snapshot().installed.len());
+
+    let mut all = Vec::with_capacity(42);
+
+    // ── Platform & Sources ──────────────────────────────────────────────────
+    all.push(SettingEntry {
+        row: SettingsRow::StreamingPlatform,
+        category: SettingsCategory::Platform,
+        section: Some(s.sources),
+        label: s.streaming_platform,
+        description: s.streaming_platform_desc,
+        value: SettingValueKind::Text(active_platform_value),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::ProviderAccounts,
+        category: SettingsCategory::Platform,
+        section: None,
+        label: s.provider_accounts,
+        description: s.provider_accounts_desc,
+        value: SettingValueKind::Text(format!("{connected_count}/4 · {}", s.open_action)),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::PersonalOnlyMode,
+        category: SettingsCategory::Platform,
+        section: None,
+        label: s.personal_only_mode,
+        description: s.personal_only_mode_desc,
+        value: SettingValueKind::Toggle(app.config.personal_only_mode, s.enabled, s.disabled),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::LocalMusic,
+        category: SettingsCategory::Platform,
+        section: None,
+        label: s.local_music,
+        description: s.local_music_desc,
+        value: SettingValueKind::Text(local_text),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::Servers,
+        category: SettingsCategory::Platform,
+        section: None,
+        label: s.servers,
+        description: s.servers_desc,
+        value: SettingValueKind::Text(servers_text),
+        adjustable: true,
+    });
+    if is_ytm {
+        all.push(SettingEntry {
+            row: SettingsRow::JioSaavn,
+            category: SettingsCategory::Platform,
             section: None,
             label: s.jiosaavn_module,
             description: s.jiosaavn_module_desc,
             value: SettingValueKind::Toggle(app.config.jiosaavn_enabled, jio_status, s.disabled),
             adjustable: true,
-        },
-        SettingEntry {
+        });
+        all.push(SettingEntry {
+            row: SettingsRow::AttributePersonalToYtm,
+            category: SettingsCategory::Platform,
             section: None,
             label: s.attribute_personal_to_ytm,
             description: s.attribute_personal_to_ytm_desc,
@@ -266,379 +343,525 @@ pub(crate) fn build_settings_entries(app: &App) -> Vec<SettingEntry> {
                 s.disabled,
             ),
             adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.local_music,
-            description: s.local_music_desc,
-            value: SettingValueKind::Text(local_text),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.servers,
-            description: s.servers_desc,
-            value: SettingValueKind::Text(servers_text),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: Some(s.tui_sec_audio),
-            label: s.tui_providers,
-            description: s.tui_providers_desc,
-            value: SettingValueKind::Text(
-                app.config
-                    .provider_mode
-                    .label_for(app.config.language)
-                    .to_string(),
-            ),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.hifi_upgrade,
-            description: s.hifi_upgrade_desc,
-            value: SettingValueKind::Toggle(app.config.hifi_substitution, s.enabled, s.disabled),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.autoplay,
-            description: s.autoplay_desc,
-            value: SettingValueKind::Toggle(app.config.autoplay, s.enabled, s.disabled),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.playback_speed,
-            description: s.playback_speed_desc,
-            value: SettingValueKind::Text(format!("{:.2}x", app.playback_speed)),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.skip_silence,
-            description: s.skip_silence_desc,
-            value: SettingValueKind::Toggle(app.config.skip_silence, s.enabled, s.disabled),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.gapless_playback,
-            description: s.gapless_playback_desc,
-            value: SettingValueKind::Toggle(app.config.gapless_enabled, s.enabled, s.disabled),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.crossfade,
-            description: s.crossfade_desc,
-            value: SettingValueKind::Text({
-                let secs = sanitize_crossfade_secs(app.config.crossfade_secs);
-                if app.video_mode && secs > 0 {
-                    format!("{secs}s ({})", s.video)
-                } else if secs == 0 {
-                    s.off.to_string()
-                } else {
-                    format!("{secs}s")
-                }
-            }),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.automix,
-            description: s.automix_desc,
-            value: SettingValueKind::Toggle(app.config.automix_enabled, s.enabled, s.disabled),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.automix_models_label,
-            description: {
-                let status = app.automix_service.models_status();
-                if app.automix_downloading || status.downloading {
-                    s.automix_models_downloading_notice
-                } else if status.ready {
-                    s.automix_delete_models
-                } else {
-                    s.automix_download_models
-                }
-            },
-            value: SettingValueKind::Text({
-                let status = app.automix_service.models_status();
-                if app.automix_downloading || status.downloading {
-                    s.automix_models_downloading.to_string()
-                } else if status.ready {
-                    if status.total_bytes > 0 {
-                        format!(
-                            "{} ({:.1} MB)",
-                            s.automix_models_ready,
-                            (status.total_bytes as f64) / (1024.0 * 1024.0)
-                        )
-                    } else {
-                        s.automix_models_ready.to_string()
-                    }
-                } else {
-                    s.automix_models_missing.to_string()
-                }
-            }),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.sleep_timer,
-            description: s.sleep_timer_desc,
-            value: SettingValueKind::Text(match app.sleep_timer_remaining_secs() {
-                Some(secs) => crate::app::playback::format_sleep_countdown(secs),
-                None => s.off.to_string(),
-            }),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.normalization,
-            description: s.normalization_desc,
-            value: SettingValueKind::Text(
-                app.config
-                    .normalization_mode
-                    .label_for(app.config.language)
-                    .to_string(),
-            ),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.equalizer_title,
-            description: s.equalizer_desc,
-            value: SettingValueKind::Text(eq_summary),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.output_device,
-            description: device_desc,
-            value: SettingValueKind::Text(device_value),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.exclusive_mode,
-            description: exclusive_desc,
-            value: exclusive_value,
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.audio_pipeline_title,
-            description: s.tui_audio_pipeline_hints,
-            value: SettingValueKind::Text(pipeline_summary),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.translate_lyrics,
-            description: s.translate_lyrics_desc,
-            value: SettingValueKind::Toggle(app.config.lyrics_translate, s.enabled, s.disabled),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.romanize_lyrics,
-            description: s.romanize_lyrics_desc,
-            value: SettingValueKind::Toggle(app.config.lyrics_romanize, s.enabled, s.disabled),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: Some(s.tui_sec_appearance),
-            label: s.language,
-            description: s.language_desc,
-            value: SettingValueKind::Text(app.config.language.label().to_string()),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.color_theme,
-            description: s.color_theme_desc,
-            value: SettingValueKind::ThemeSwatch(
-                sonata_runtime::i18n::display_theme_name(app.config.language, &app.base_theme.name)
-                    .into_owned(),
-            ),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.motion_covers,
-            description: s.motion_covers_desc,
-            value: SettingValueKind::Toggle(
-                app.config.motion_covers && !app.config.reduce_motion,
-                s.enabled,
-                s.static_label,
-            ),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.tui_transparent_bg,
-            description: s.tui_transparent_bg_desc,
-            value: SettingValueKind::Toggle(transparent, s.enabled_glass, s.solid_label),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.tui_hypr_opacity,
-            description: s.tui_hypr_opacity_desc,
-            value: SettingValueKind::OpacityBar(opacity, on_hyprland),
-            adjustable: on_hyprland,
-        },
-        SettingEntry {
-            section: Some(s.tui_sec_storage),
-            label: s.cache_limit,
-            description: s.cache_limit_desc,
-            value: SettingValueKind::Text(AppConfig::cache_limit_label_for(
-                app.config.language,
-                app.config.cache_limit_gb,
-            )),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.downloads_limit,
-            description: s.downloads_limit_desc,
-            value: SettingValueKind::Text(dl_limit_text),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.downloads_dir,
-            description: s.downloads_dir_desc,
-            value: SettingValueKind::Text(dl_dir_text),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.clear_downloads,
-            description: s.downloads_usage,
-            value: SettingValueKind::Text(dl_usage_text),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.auto_download_liked,
-            description: s.auto_download_liked_desc,
-            value: SettingValueKind::Toggle(app.config.auto_download_liked, s.enabled, s.disabled),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.discord_rpc,
-            description: s.discord_rpc_desc,
-            value: SettingValueKind::Toggle(app.config.discord_rpc_enabled, s.enabled, s.disabled),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.lastfm_scrobbling,
-            description: s.lastfm_scrobbling_desc,
-            value: SettingValueKind::Toggle(
-                app.scrobble_config.lastfm.enabled,
-                if app.scrobble_config.lastfm.is_configured() {
-                    s.enabled
-                } else {
-                    s.incomplete
-                },
-                s.disabled,
-            ),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.listenbrainz_scrobbling,
-            description: s.listenbrainz_scrobbling_desc,
-            value: SettingValueKind::Toggle(
-                app.scrobble_config.listenbrainz.enabled,
-                if app.scrobble_config.listenbrainz.is_configured() {
-                    s.enabled
-                } else {
-                    s.incomplete
-                },
-                s.disabled,
-            ),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.listening_stats,
-            description: s.listening_stats_desc,
-            value: SettingValueKind::Text(format!(
-                "{} {} · {}{}",
-                app.stats_summary.total_plays,
-                s.total_plays,
-                app.stats_summary.total_minutes,
-                s.min_short
-            )),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.sonata_connect,
-            description: s.sonata_connect_desc,
-            value: SettingValueKind::Text(if !app.config.connect_enabled {
-                s.disabled.to_string()
-            } else {
-                let pin = app.connect_pin.as_deref().unwrap_or("------");
-                let port = app.connect_http_port.unwrap_or(0);
-                format!("PIN {pin} (:{port})")
-            }),
-            adjustable: true,
-        },
-        SettingEntry {
-            section: None,
-            label: s.connect_device_name,
-            description: s.sonata_connect_desc,
-            value: SettingValueKind::Text(app.config.effective_connect_device_name().to_string()),
-            adjustable: true,
-        },
-        SettingEntry {
+        });
+        all.push(SettingEntry {
+            row: SettingsRow::BrowserSession,
+            category: SettingsCategory::Platform,
             section: None,
             label: s.tui_browser_session,
             description: s.tui_browser_session_desc,
             value: SettingValueKind::Text(app.browser_label.clone()),
             adjustable: true,
-        },
-        SettingEntry {
+        });
+    }
+
+    // ── Audio & Playback ────────────────────────────────────────────────────
+    all.push(SettingEntry {
+        row: SettingsRow::AudioQuality,
+        category: SettingsCategory::Audio,
+        section: Some(s.tui_sec_audio),
+        label: s.audio_quality,
+        description: s.audio_quality_desc,
+        value: SettingValueKind::Text(quality_label.to_string()),
+        adjustable: true,
+    });
+    if is_ytm {
+        all.push(SettingEntry {
+            row: SettingsRow::HifiSubstitution,
+            category: SettingsCategory::Audio,
             section: None,
-            label: s.tui_version_updates,
-            description: s.tui_version_updates_desc,
-            value: SettingValueKind::UpdateBadge(update_label, has_update),
+            label: s.hifi_upgrade,
+            description: s.hifi_upgrade_desc,
+            value: SettingValueKind::Toggle(app.config.hifi_substitution, s.enabled, s.disabled),
             adjustable: true,
-        },
-        SettingEntry {
+        });
+    }
+    all.push(SettingEntry {
+        row: SettingsRow::AudioDevice,
+        category: SettingsCategory::Audio,
+        section: None,
+        label: s.output_device,
+        description: device_desc,
+        value: SettingValueKind::Text(device_value),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::AudioExclusive,
+        category: SettingsCategory::Audio,
+        section: None,
+        label: s.exclusive_mode,
+        description: exclusive_desc,
+        value: exclusive_value,
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::AudioPipeline,
+        category: SettingsCategory::Audio,
+        section: None,
+        label: s.audio_pipeline_title,
+        description: s.tui_audio_pipeline_hints,
+        value: SettingValueKind::Text(pipeline_summary),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::Equalizer,
+        category: SettingsCategory::Audio,
+        section: None,
+        label: s.equalizer_title,
+        description: s.equalizer_desc,
+        value: SettingValueKind::Text(eq_summary),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::Normalization,
+        category: SettingsCategory::Audio,
+        section: None,
+        label: s.normalization,
+        description: s.normalization_desc,
+        value: SettingValueKind::Text(
+            app.config
+                .normalization_mode
+                .label_for(app.config.language)
+                .to_string(),
+        ),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::Autoplay,
+        category: SettingsCategory::Audio,
+        section: None,
+        label: s.autoplay,
+        description: s.autoplay_desc,
+        value: SettingValueKind::Toggle(app.config.autoplay, s.enabled, s.disabled),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::GaplessPlayback,
+        category: SettingsCategory::Audio,
+        section: None,
+        label: s.gapless_playback,
+        description: s.gapless_playback_desc,
+        value: SettingValueKind::Toggle(app.config.gapless_enabled, s.enabled, s.disabled),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::Crossfade,
+        category: SettingsCategory::Audio,
+        section: None,
+        label: s.crossfade,
+        description: s.crossfade_desc,
+        value: SettingValueKind::Text({
+            let secs = sanitize_crossfade_secs(app.config.crossfade_secs);
+            if app.video_mode && secs > 0 {
+                format!("{secs}s ({})", s.video)
+            } else if secs == 0 {
+                s.off.to_string()
+            } else {
+                format!("{secs}s")
+            }
+        }),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::Automix,
+        category: SettingsCategory::Audio,
+        section: None,
+        label: s.automix,
+        description: s.automix_desc,
+        value: SettingValueKind::Toggle(app.config.automix_enabled, s.enabled, s.disabled),
+        adjustable: true,
+    });
+    if app.config.automix_enabled || app.automix_downloading {
+        let status = app.automix_service.models_status();
+        all.push(SettingEntry {
+            row: SettingsRow::AutomixModels,
+            category: SettingsCategory::Audio,
             section: None,
-            label: "Extensions",
-            description: "Manage installed extensions (Metadata, Stream, Lyrics roles)",
-            value: SettingValueKind::Text(format!(
-                "{} installed",
-                app.resolver
-                    .extension_manager()
-                    .map_or(0, |m| m.snapshot().installed.len())
-            )),
+            label: s.automix_models_label,
+            description: if app.automix_downloading || status.downloading {
+                s.automix_models_downloading_notice
+            } else if status.ready {
+                s.automix_delete_models
+            } else {
+                s.automix_download_models
+            },
+            value: SettingValueKind::Text(if app.automix_downloading || status.downloading {
+                s.automix_models_downloading.to_string()
+            } else if status.ready {
+                if status.total_bytes > 0 {
+                    format!(
+                        "{} ({:.1} MB)",
+                        s.automix_models_ready,
+                        (status.total_bytes as f64) / (1024.0 * 1024.0)
+                    )
+                } else {
+                    s.automix_models_ready.to_string()
+                }
+            } else {
+                s.automix_models_missing.to_string()
+            }),
             adjustable: true,
-        },
-    ]
+        });
+    }
+    all.push(SettingEntry {
+        row: SettingsRow::PlaybackSpeed,
+        category: SettingsCategory::Audio,
+        section: None,
+        label: s.playback_speed,
+        description: s.playback_speed_desc,
+        value: SettingValueKind::Text(format!("{:.2}x", app.playback_speed)),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::SkipSilence,
+        category: SettingsCategory::Audio,
+        section: None,
+        label: s.skip_silence,
+        description: s.skip_silence_desc,
+        value: SettingValueKind::Toggle(app.config.skip_silence, s.enabled, s.disabled),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::SleepTimer,
+        category: SettingsCategory::Audio,
+        section: None,
+        label: s.sleep_timer,
+        description: s.sleep_timer_desc,
+        value: SettingValueKind::Text(match app.sleep_timer_remaining_secs() {
+            Some(secs) => crate::app::playback::format_sleep_countdown(secs),
+            None => s.off.to_string(),
+        }),
+        adjustable: true,
+    });
+
+    // ── Appearance & Lyrics ─────────────────────────────────────────────────
+    all.push(SettingEntry {
+        row: SettingsRow::Language,
+        category: SettingsCategory::Appearance,
+        section: Some(s.tui_sec_appearance),
+        label: s.language,
+        description: s.language_desc,
+        value: SettingValueKind::Text(app.config.language.label().to_string()),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::ColorTheme,
+        category: SettingsCategory::Appearance,
+        section: None,
+        label: s.color_theme,
+        description: s.color_theme_desc,
+        value: SettingValueKind::ThemeSwatch(
+            sonata_runtime::i18n::display_theme_name(app.config.language, &app.base_theme.name)
+                .into_owned(),
+        ),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::LyricsTranslate,
+        category: SettingsCategory::Appearance,
+        section: None,
+        label: s.translate_lyrics,
+        description: s.translate_lyrics_desc,
+        value: SettingValueKind::Toggle(app.config.lyrics_translate, s.enabled, s.disabled),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::LyricsRomanize,
+        category: SettingsCategory::Appearance,
+        section: None,
+        label: s.romanize_lyrics,
+        description: s.romanize_lyrics_desc,
+        value: SettingValueKind::Toggle(app.config.lyrics_romanize, s.enabled, s.disabled),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::MotionCovers,
+        category: SettingsCategory::Appearance,
+        section: None,
+        label: s.motion_covers,
+        description: s.motion_covers_desc,
+        value: SettingValueKind::Toggle(
+            app.config.motion_covers && !app.config.reduce_motion,
+            s.enabled,
+            s.static_label,
+        ),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::TransparentBg,
+        category: SettingsCategory::Appearance,
+        section: None,
+        label: s.tui_transparent_bg,
+        description: s.tui_transparent_bg_desc,
+        value: SettingValueKind::Toggle(transparent, s.enabled_glass, s.solid_label),
+        adjustable: true,
+    });
+    if on_hyprland {
+        all.push(SettingEntry {
+            row: SettingsRow::HyprOpacity,
+            category: SettingsCategory::Appearance,
+            section: None,
+            label: s.tui_hypr_opacity,
+            description: s.tui_hypr_opacity_desc,
+            value: SettingValueKind::OpacityBar(opacity, on_hyprland),
+            adjustable: on_hyprland,
+        });
+    }
+
+    // ── Storage & Downloads ─────────────────────────────────────────────────
+    all.push(SettingEntry {
+        row: SettingsRow::CacheLimit,
+        category: SettingsCategory::Storage,
+        section: Some(s.tui_sec_storage),
+        label: s.cache_limit,
+        description: s.cache_limit_desc,
+        value: SettingValueKind::Text(AppConfig::cache_limit_label_for(
+            app.config.language,
+            app.config.cache_limit_gb,
+        )),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::DownloadsLimit,
+        category: SettingsCategory::Storage,
+        section: None,
+        label: s.downloads_limit,
+        description: s.downloads_limit_desc,
+        value: SettingValueKind::Text(dl_limit_text),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::DownloadsDir,
+        category: SettingsCategory::Storage,
+        section: None,
+        label: s.downloads_dir,
+        description: s.downloads_dir_desc,
+        value: SettingValueKind::Text(dl_dir_text),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::AutoDownloadLiked,
+        category: SettingsCategory::Storage,
+        section: None,
+        label: s.auto_download_liked,
+        description: s.auto_download_liked_desc,
+        value: SettingValueKind::Toggle(app.config.auto_download_liked, s.enabled, s.disabled),
+        adjustable: true,
+    });
+    if is_ytm {
+        all.push(SettingEntry {
+            row: SettingsRow::AutoUpgradeFlac,
+            category: SettingsCategory::Storage,
+            section: None,
+            label: s.auto_upgrade_downloads_flac,
+            description: s.auto_upgrade_downloads_flac_desc,
+            value: SettingValueKind::Toggle(
+                app.config.auto_upgrade_downloads_to_flac,
+                s.enabled,
+                s.disabled,
+            ),
+            adjustable: true,
+        });
+        all.push(SettingEntry {
+            row: SettingsRow::UpdateDownloadsNow,
+            category: SettingsCategory::Storage,
+            section: None,
+            label: s.update_downloads_now,
+            description: s.update_downloads_now_desc,
+            value: SettingValueKind::Text(if app.upgrading_downloads {
+                s.running_ellipsis.to_string()
+            } else {
+                s.open_action.to_string()
+            }),
+            adjustable: true,
+        });
+    }
+    all.push(SettingEntry {
+        row: SettingsRow::SmartSyncInterval,
+        category: SettingsCategory::Storage,
+        section: None,
+        label: s.smart_sync_interval,
+        description: s.smart_sync_interval_desc,
+        value: SettingValueKind::Text(format!(
+            "{}{}",
+            sonata_runtime::config::sanitize_smart_sync_interval_hours(
+                app.config.smart_sync_interval_hours
+            ),
+            s.hours_short
+        )),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::ClearDownloads,
+        category: SettingsCategory::Storage,
+        section: None,
+        label: s.clear_downloads,
+        description: s.downloads_usage,
+        value: SettingValueKind::Text(dl_usage_text),
+        adjustable: true,
+    });
+
+    // ── Connections & System ────────────────────────────────────────────────
+    all.push(SettingEntry {
+        row: SettingsRow::DiscordRpc,
+        category: SettingsCategory::System,
+        section: Some(s.tui_settings_sec_integrations),
+        label: s.discord_rpc,
+        description: s.discord_rpc_desc,
+        value: SettingValueKind::Toggle(app.config.discord_rpc_enabled, s.enabled, s.disabled),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::LastFm,
+        category: SettingsCategory::System,
+        section: None,
+        label: s.lastfm_scrobbling,
+        description: s.lastfm_scrobbling_desc,
+        value: SettingValueKind::Toggle(
+            app.scrobble_config.lastfm.enabled,
+            if app.scrobble_config.lastfm.is_configured() {
+                s.enabled
+            } else {
+                s.incomplete
+            },
+            s.disabled,
+        ),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::ListenBrainz,
+        category: SettingsCategory::System,
+        section: None,
+        label: s.listenbrainz_scrobbling,
+        description: s.listenbrainz_scrobbling_desc,
+        value: SettingValueKind::Toggle(
+            app.scrobble_config.listenbrainz.enabled,
+            if app.scrobble_config.listenbrainz.is_configured() {
+                s.enabled
+            } else {
+                s.incomplete
+            },
+            s.disabled,
+        ),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::ListeningStats,
+        category: SettingsCategory::System,
+        section: None,
+        label: s.listening_stats,
+        description: s.listening_stats_desc,
+        value: SettingValueKind::Text(format!(
+            "{} {} · {}{}",
+            app.stats_summary.total_plays,
+            s.total_plays,
+            app.stats_summary.total_minutes,
+            s.min_short
+        )),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::Connect,
+        category: SettingsCategory::System,
+        section: None,
+        label: s.sonata_connect,
+        description: s.sonata_connect_desc,
+        value: SettingValueKind::Text(if !app.config.connect_enabled {
+            s.disabled.to_string()
+        } else {
+            let pin = app.connect_pin.as_deref().unwrap_or("------");
+            let port = app.connect_http_port.unwrap_or(0);
+            format!("PIN {pin} (:{port})")
+        }),
+        adjustable: true,
+    });
+    if app.config.connect_enabled {
+        all.push(SettingEntry {
+            row: SettingsRow::ConnectName,
+            category: SettingsCategory::System,
+            section: None,
+            label: s.connect_device_name,
+            description: s.sonata_connect_desc,
+            value: SettingValueKind::Text(app.config.effective_connect_device_name().to_string()),
+            adjustable: true,
+        });
+    }
+    all.push(SettingEntry {
+        row: SettingsRow::Extensions,
+        category: SettingsCategory::System,
+        section: None,
+        label: s.extensions_title,
+        description: s.extensions_desc,
+        value: SettingValueKind::Text(
+            s.extensions_installed_count
+                .replace("{count}", &ext_count.to_string()),
+        ),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::ActiveUserCounter,
+        category: SettingsCategory::System,
+        section: None,
+        label: s.active_user_counter,
+        description: s.active_user_counter_desc,
+        value: SettingValueKind::Toggle(
+            app.config.active_user_counter_enabled,
+            s.enabled,
+            s.disabled,
+        ),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::VersionUpdates,
+        category: SettingsCategory::System,
+        section: None,
+        label: s.tui_version_updates,
+        description: s.tui_version_updates_desc,
+        value: SettingValueKind::UpdateBadge(update_label, has_update),
+        adjustable: true,
+    });
+
+    let active_tab = SettingsCategory::from_tab(app.settings_tab);
+    if active_tab == SettingsCategory::All {
+        all
+    } else {
+        let mut filtered: Vec<SettingEntry> = all
+            .into_iter()
+            .filter(|e| e.category == active_tab)
+            .collect();
+        for entry in &mut filtered {
+            entry.section = None;
+        }
+        filtered
+    }
 }
 
 pub(super) fn render_settings(frame: &mut Frame<'_>, area: Rect, app: &mut App, selected: usize) {
     let s = sonata_runtime::i18n::strings(app.config.language);
-    let selected = selected.min(SettingsRow::COUNT - 1);
     let entries = build_settings_entries(app);
+    let count = entries.len();
+    let selected = if count == 0 {
+        0
+    } else {
+        selected.min(count - 1)
+    };
 
-    // Total inner rows: 3 section headers + 11 items + 2 spacers + divider + description + footer.
-    let target_h = (entries.len() as u16 + 11).min(area.height);
-    let popup = sized_popup(44, 86, target_h, area);
+    let target_h = (count as u16 + 13).clamp(14, 34).min(area.height);
+    let popup = sized_popup(48, 88, target_h, area);
     frame.render_widget(Clear, popup);
 
+    let title = if count > 0 {
+        format!(
+            " {} ({}/{}) ",
+            s.tui_settings_title.trim(),
+            selected + 1,
+            count
+        )
+    } else {
+        s.tui_settings_title.to_string()
+    };
     let block = Block::default()
-        .title(s.tui_settings_title)
+        .title(title)
         .title_alignment(Alignment::Center)
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -648,22 +871,89 @@ pub(super) fn render_settings(frame: &mut Frame<'_>, area: Rect, app: &mut App, 
     frame.render_widget(block, popup);
     super::begin_modal_mouse(frame, popup, app);
 
-    if inner.height < 4 || inner.width < 12 {
+    if inner.height < 6 || inner.width < 16 {
         return;
     }
 
-    let show_desc = inner.height >= 20;
-    let show_sections = inner.height >= 17;
-    let bottom_reserved: u16 = if show_desc { 4 } else { 2 };
-    let list_avail_h = inner.height.saturating_sub(bottom_reserved);
+    // ── Category Tab Bar ────────────────────────────────────────────────────
+    let tab_labels = [
+        s.tui_settings_tab_all,
+        s.tui_settings_tab_platform,
+        s.tui_settings_tab_audio,
+        s.tui_settings_tab_appearance,
+        s.tui_settings_tab_storage,
+        s.tui_settings_tab_system,
+    ];
+    let active_tab = app.settings_tab.min(SETTINGS_TAB_COUNT - 1);
+    let tab_bar_rect = Rect {
+        x: inner.x,
+        y: inner.y,
+        width: inner.width,
+        height: 1,
+    };
+    let mut tab_spans: Vec<Span<'_>> = Vec::new();
+    let mut cur_x = tab_bar_rect.x.saturating_add(1);
+    let max_x = tab_bar_rect.x + tab_bar_rect.width;
+    tab_spans.push(Span::raw(" "));
+    for (idx, lbl) in tab_labels.iter().enumerate() {
+        let is_active = idx == active_tab;
+        let text = format!(" {lbl} ");
+        let style = if is_active {
+            Style::default()
+                .bg(app.theme.accent)
+                .fg(app.theme.highlight_fg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().bg(app.theme.surface).fg(app.theme.muted)
+        };
+        let span = Span::styled(text, style);
+        let w = span.width() as u16;
+        if cur_x < max_x {
+            app.ui_rects.modal.tabs.push((
+                Rect {
+                    x: cur_x,
+                    y: tab_bar_rect.y,
+                    width: w.min(max_x.saturating_sub(cur_x)),
+                    height: 1,
+                },
+                idx,
+            ));
+        }
+        cur_x = cur_x.saturating_add(w + 1);
+        tab_spans.push(span);
+        if idx + 1 < tab_labels.len() {
+            tab_spans.push(Span::raw(" "));
+        }
+    }
+    frame.render_widget(Paragraph::new(Line::from(tab_spans)), tab_bar_rect);
 
-    // Flatten visual lines (optional section headers + setting rows), tracking selected visual row.
+    let top_rule_rect = Rect {
+        x: inner.x,
+        y: inner.y + 1,
+        width: inner.width,
+        height: 1,
+    };
+    if top_rule_rect.width > 2 {
+        let rule = "─".repeat(top_rule_rect.width.saturating_sub(2) as usize);
+        frame.render_widget(
+            Paragraph::new(Span::styled(rule, Style::default().fg(app.theme.border)))
+                .alignment(Alignment::Center),
+            top_rule_rect,
+        );
+    }
+
+    let list_start_y = inner.y + 2;
+    let show_desc = inner.height >= 18;
+    let show_sections = active_tab == 0 && inner.height >= 16;
+    let bottom_reserved: u16 = if show_desc { 4 } else { 2 };
+    let list_avail_h = inner.height.saturating_sub(2 + bottom_reserved);
+
     enum VisualRow<'a> {
         Section(&'static str),
         Setting(usize, &'a SettingEntry),
     }
 
-    let mut visual_rows: Vec<VisualRow<'_>> = Vec::with_capacity(entries.len() + 3);
+    let mut visual_rows: Vec<VisualRow<'_>> = Vec::with_capacity(entries.len() + 6);
     let mut selected_visual_idx = 0usize;
     for (idx, entry) in entries.iter().enumerate() {
         if show_sections {
@@ -683,6 +973,14 @@ pub(super) fn render_settings(frame: &mut Frame<'_>, area: Rect, app: &mut App, 
     } else {
         (selected_visual_idx - max_rows / 2).min(visual_rows.len() - max_rows)
     };
+    let scrollable = visual_rows.len() > max_rows && max_rows > 0;
+    let thumb_y = if scrollable {
+        let max_scroll = visual_rows.len().saturating_sub(max_rows).max(1);
+        let frac = (scroll_start as f32 / max_scroll as f32).clamp(0.0, 1.0);
+        Some((frac * max_rows.saturating_sub(1) as f32).round() as usize)
+    } else {
+        None
+    };
 
     for (v_offset, v_row) in visual_rows
         .iter()
@@ -692,7 +990,7 @@ pub(super) fn render_settings(frame: &mut Frame<'_>, area: Rect, app: &mut App, 
     {
         let row_rect = Rect {
             x: inner.x,
-            y: inner.y + v_offset as u16,
+            y: list_start_y + v_offset as u16,
             width: inner.width,
             height: 1,
         };
@@ -747,12 +1045,8 @@ pub(super) fn render_settings(frame: &mut Frame<'_>, area: Rect, app: &mut App, 
                 );
                 frame.render_widget(
                     Paragraph::new(Span::styled(
-                        if is_selected { "▶" } else { "·" },
-                        row_style.fg(if is_selected {
-                            app.theme.accent
-                        } else {
-                            app.theme.muted
-                        }),
+                        if is_selected { "▶" } else { " " },
+                        row_style.fg(app.theme.accent),
                     )),
                     cols[1],
                 );
@@ -865,6 +1159,19 @@ pub(super) fn render_settings(frame: &mut Frame<'_>, area: Rect, app: &mut App, 
                     Paragraph::new(Line::from(val_spans)).alignment(Alignment::Right),
                     cols[3],
                 );
+
+                if let Some(ty) = thumb_y {
+                    let ch = if v_offset == ty { "┃" } else { "│" };
+                    let color = if v_offset == ty {
+                        app.theme.accent
+                    } else {
+                        app.theme.border
+                    };
+                    frame.render_widget(
+                        Paragraph::new(Span::styled(ch, row_style.fg(color))),
+                        cols[4],
+                    );
+                }
             }
         }
     }
@@ -911,7 +1218,7 @@ pub(super) fn render_settings(frame: &mut Frame<'_>, area: Rect, app: &mut App, 
         height: 1,
     };
     let hint = if hint_rect.width >= 66 {
-        s.tui_settings_hints_wide
+        s.tui_settings_hints_tab
     } else {
         s.tui_settings_hints_narrow
     };

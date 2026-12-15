@@ -9,6 +9,10 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ArtworkImage } from "@/components/ArtworkImage";
+import {
+  getCatalogProviderLabel,
+  StreamingPlatformPicker,
+} from "@/components/StreamingPlatformPicker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -28,9 +32,12 @@ import {
 } from "@/components/ui/select";
 import {
   formatAudioFormatSummary,
+  formatBitPerfectStateLabel,
+  formatDeviceKindLabel,
   formatSampleRateNumber,
   getActiveDspStages,
   normalizeEqBands,
+  resolveBitPerfectState,
   resolveDeviceDisplayName,
 } from "@/lib/audioPipeline";
 import { getStrings, type UiStrings } from "@/i18n";
@@ -61,8 +68,12 @@ function AudioPipelineModalContent({ t }: { t: UiStrings }) {
       bit_transparent_dsp: s.snapshot.bit_transparent_dsp,
     })),
   );
+  const dispatch = useSonataStore((s) => s.dispatch);
   const pipeline = snapshot.audio_pipeline;
   const isExclusiveActive = pipeline.audio_exclusive && pipeline.exclusive_supported;
+  const bpState = resolveBitPerfectState(pipeline, snapshot.bit_transparent_dsp);
+  const bpLabel = formatBitPerfectStateLabel(bpState, t);
+  const deviceKindLabel = formatDeviceKindLabel(pipeline.device_kind, t);
   const activeDspStages = getActiveDspStages(
     t,
     snapshot.config.eq_enabled,
@@ -121,42 +132,61 @@ function AudioPipelineModalContent({ t }: { t: UiStrings }) {
       <DialogHeader>
         <DialogTitle>{t.audioPipelineTitle}</DialogTitle>
         <DialogDescription>{t.audioPipelineSubtitle}</DialogDescription>
-        <div className="flex flex-wrap items-center gap-1.5 pt-2">
-          {snapshot.bit_transparent_dsp ? (
-            <Badge className="border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 normal-case tracking-normal">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400" aria-hidden="true" />
-              {t.bitTransparent}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {snapshot.bit_transparent_dsp ? (
+              <Badge className="bg-[var(--md-success-container)] text-[var(--md-on-success-container)] normal-case tracking-normal">
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--md-success)]" aria-hidden="true" />
+                {t.bitTransparent}
+              </Badge>
+            ) : (
+              <Badge className="bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)] normal-case tracking-normal">
+                {t.dspActiveBadge}
+              </Badge>
+            )}
+            <Badge
+              className={
+                isExclusiveActive
+                  ? "bg-[var(--md-success-container)] text-[var(--md-on-success-container)] normal-case tracking-normal"
+                  : "bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)] normal-case tracking-normal"
+              }
+            >
+              {isExclusiveActive ? t.pipelineExclusive : t.pipelineShared}
             </Badge>
-          ) : (
-            <Badge className="border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--ink-primary)] normal-case tracking-normal">
-              {t.dspActiveBadge}
+            <Badge
+              data-testid="pipeline-bitperfect-state-badge"
+              className={
+                bpState === "active"
+                  ? "bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] normal-case tracking-normal"
+                  : "bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)] normal-case tracking-normal"
+              }
+            >
+              {bpLabel}
             </Badge>
-          )}
-          <Badge
-            className={
-              isExclusiveActive
-                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 normal-case tracking-normal"
-                : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] normal-case tracking-normal"
-            }
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant={snapshot.config.audio_exclusive ? "default" : "tonal"}
+            data-testid="pipeline-bitperfect-toggle"
+            onClick={() => void dispatch({ type: "ToggleBitPerfectMode" })}
           >
-            {isExclusiveActive ? t.pipelineExclusive : t.pipelineShared}
-          </Badge>
+            {t.bitPerfectMode}
+          </Button>
         </div>
       </DialogHeader>
 
-      <div className="space-y-2.5 max-h-[65vh] overflow-y-auto sonata-scroll pr-0.5">
+      <div className="sonata-scroll max-h-[65vh] space-y-2.5 overflow-y-auto pr-0.5">
         {/* 1. Source */}
         <div
           data-testid="pipeline-stage-source"
-          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2"
+          className="space-y-2 rounded-[20px] bg-[var(--md-surface-container)] p-4"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+            <span className="text-xs font-bold uppercase tracking-wider text-[var(--md-primary)]">
               {t.pipelineStageSource}
             </span>
-            <Badge className="normal-case tracking-normal text-[var(--ink-primary)]">
-              {deliveryLabel}
-            </Badge>
+            <Badge className="normal-case tracking-normal">{deliveryLabel}</Badge>
           </div>
           <PipelineStageRow
             label={t.pipelineSourceField}
@@ -167,15 +197,13 @@ function AudioPipelineModalContent({ t }: { t: UiStrings }) {
         {/* 2. Decoder */}
         <div
           data-testid="pipeline-stage-decoder"
-          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2"
+          className="space-y-2 rounded-[20px] bg-[var(--md-surface-container)] p-4"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+            <span className="text-xs font-bold uppercase tracking-wider text-[var(--md-primary)]">
               {t.pipelineStageDecoder}
             </span>
-            <Badge className="normal-case tracking-normal tabular-nums text-[var(--ink-primary)]">
-              {bitrateLabel}
-            </Badge>
+            <Badge className="normal-case tracking-normal tabular-nums">{bitrateLabel}</Badge>
           </div>
           <PipelineStageRow
             label={t.pipelineCodecField}
@@ -187,37 +215,39 @@ function AudioPipelineModalContent({ t }: { t: UiStrings }) {
         {/* 3. Processing (DSP) */}
         <div
           data-testid="pipeline-stage-processing"
-          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2"
+          className="space-y-2 rounded-[20px] bg-[var(--md-surface-container)] p-4"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+            <span className="text-xs font-bold uppercase tracking-wider text-[var(--md-primary)]">
               {t.pipelineStageProcessing}
             </span>
             <Badge
               className={
                 snapshot.bit_transparent_dsp
-                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 normal-case tracking-normal"
-                  : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-primary)] normal-case tracking-normal"
+                  ? "bg-[var(--md-success-container)] text-[var(--md-on-success-container)] normal-case tracking-normal"
+                  : "bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)] normal-case tracking-normal"
               }
             >
               {snapshot.bit_transparent_dsp ? t.bitTransparent : t.dspActiveBadge}
             </Badge>
           </div>
+          {snapshot.config.audio_exclusive && (
+            <p className="text-[11px] text-[var(--md-on-surface-variant)]">
+              {t.bitPerfectAutoBypassNotice}
+            </p>
+          )}
           {!snapshot.bit_transparent_dsp && (
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="text-[var(--ink-muted)]">{t.pipelineDspStagesField}</span>
+              <span className="text-[var(--md-outline)]">{t.pipelineDspStagesField}</span>
               <div className="flex flex-wrap justify-end gap-1.5">
                 {activeDspStages.length > 0 ? (
                   activeDspStages.map((stage) => (
-                    <Badge
-                      key={stage}
-                      className="border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-primary)] normal-case tracking-normal"
-                    >
+                    <Badge key={stage} className="normal-case tracking-normal">
                       {stage}
                     </Badge>
                   ))
                 ) : (
-                  <span className="font-medium text-[var(--ink-primary)]">{t.dspActiveBadge}</span>
+                  <span className="font-medium text-[var(--md-on-surface)]">{t.dspActiveBadge}</span>
                 )}
               </div>
             </div>
@@ -227,18 +257,25 @@ function AudioPipelineModalContent({ t }: { t: UiStrings }) {
         {/* 4. Hardware Output */}
         <div
           data-testid="pipeline-stage-output"
-          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2"
+          className="space-y-2 rounded-[20px] bg-[var(--md-surface-container)] p-4"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
-              {t.pipelineStageOutput}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-[var(--md-primary)]">
+                {t.pipelineStageOutput}
+              </span>
+              {deviceKindLabel && (
+                <Badge className="bg-[var(--md-surface-container-highest)] text-[var(--md-on-surface-variant)] normal-case tracking-normal">
+                  {deviceKindLabel}
+                </Badge>
+              )}
+            </div>
             <Badge
               data-testid="pipeline-rate-badge"
               className={
                 pipeline.resampled
-                  ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 normal-case tracking-normal tabular-nums"
-                  : "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 normal-case tracking-normal"
+                  ? "bg-[var(--md-warning-container)] text-[var(--md-warning)] normal-case tracking-normal tabular-nums"
+                  : "bg-[var(--md-success-container)] text-[var(--md-on-success-container)] normal-case tracking-normal"
               }
             >
               {rateIndicator}
@@ -255,13 +292,18 @@ function AudioPipelineModalContent({ t }: { t: UiStrings }) {
           />
           <PipelineStageRow label={t.pipelineOutputFormatField} value={outputFormat} />
           {pipeline.device_fallback_active && (
-            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-200">
+            <div className="rounded-2xl bg-[var(--md-warning-container)] px-3 py-2 text-[11px] text-[var(--md-warning)]">
               {t.audioDeviceFallbackNotice} {deviceLabel}
             </div>
           )}
           {showExclusiveUnsupported && (
-            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-200">
+            <div className="rounded-2xl bg-[var(--md-warning-container)] px-3 py-2 text-[11px] text-[var(--md-warning)]">
               {t.exclusiveModeUnsupportedNotice}
+            </div>
+          )}
+          {pipeline.dac_contention_notice && (
+            <div className="rounded-2xl bg-[var(--md-error-container)] px-3 py-2 text-[11px] text-[var(--md-on-error-container)]">
+              {t.dacContentionNotice}
             </div>
           )}
         </div>
@@ -280,6 +322,7 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
   const snapshot = useSonataStore(
     useShallow((s) => ({
       config: s.snapshot.config,
+      provider_state: s.snapshot.provider_state,
       available_browsers: s.snapshot.available_browsers,
       signing_in: s.snapshot.signing_in,
       sign_in_error: s.snapshot.sign_in_error,
@@ -294,6 +337,9 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
   );
   const setModal = useSonataStore((s) => s.setModal);
   const dispatch = useSonataStore((s) => s.dispatch);
+  const pinnedCollections = useSonataStore((s) => s.settings.pinned_collections);
+  const updateSettings = useSonataStore((s) => s.updateSettings);
+  const trackDragIndexRef = useRef<number | null>(null);
 
   const [playlistName, setPlaylistName] = useState("");
   const [playlistDescription, setPlaylistDescription] = useState("");
@@ -423,7 +469,9 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
     >
       <DialogContent
         className={
-          activeModal.type === "audioPipeline" || activeModal.type === "editPlaylist"
+          activeModal.type === "audioPipeline" ||
+          activeModal.type === "editPlaylist" ||
+          activeModal.type === "login"
             ? "max-w-xl"
             : undefined
         }
@@ -431,29 +479,11 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
         {activeModal.type === "login" && (
           <>
             <DialogHeader>
-              <DialogTitle>{t.signInYtmTitle}</DialogTitle>
-              <DialogDescription>{t.signInYtmDesc}</DialogDescription>
+              <DialogTitle>{t.streamingPlatforms}</DialogTitle>
+              <DialogDescription>{t.streamingPlatformsDesc}</DialogDescription>
             </DialogHeader>
-            {snapshot.sign_in_error && (
-              <div className="mb-3 rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-xs text-red-300">
-                {snapshot.sign_in_error}
-              </div>
-            )}
-            <div className="space-y-2 max-h-72 overflow-y-auto sonata-scroll">
-              {snapshot.available_browsers.map((b) => (
-                <button
-                  key={b.id}
-                  type="button"
-                  disabled={snapshot.signing_in}
-                  onClick={() => void dispatch({ type: "SignInWithBrowser", browser_id: b.id })}
-                  className="flex w-full items-center justify-between rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-sm hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                >
-                  <span className="font-medium">{b.label}</span>
-                  <span className="text-xs text-[var(--ink-muted)]">
-                    {b.detected ? t.detected : t.notDetected}
-                  </span>
-                </button>
-              ))}
+            <div className="max-h-[70vh] overflow-y-auto sonata-scroll pr-0.5">
+              <StreamingPlatformPicker compact />
             </div>
           </>
         )}
@@ -463,7 +493,12 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
             <DialogHeader>
               <DialogTitle>
                 {activeModal.kind === "ytm"
-                  ? t.createYtmPlaylistTitle
+                  ? t.createYtmPlaylistTitle.replace(
+                      "{platform}",
+                      getCatalogProviderLabel(
+                        snapshot.provider_state?.active_provider ?? "YouTubeMusic",
+                      ),
+                    )
                   : t.createLocalPlaylistTitle}
               </DialogTitle>
             </DialogHeader>
@@ -530,7 +565,14 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
               <DialogHeader>
                 <DialogTitle>{t.editPlaylist}</DialogTitle>
                 {!isPersonalEdit && (
-                  <DialogDescription>{t.playlistSyncsToYtmHint}</DialogDescription>
+                  <DialogDescription>
+                    {t.playlistSyncsToYtmHint.replace(
+                      "{platform}",
+                      getCatalogProviderLabel(
+                        snapshot.provider_state?.active_provider ?? "YouTubeMusic",
+                      ),
+                    )}
+                  </DialogDescription>
                 )}
               </DialogHeader>
               <form
@@ -746,27 +788,45 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
                         <div
                           key={`${track.id}-${idx}`}
                           draggable
-                          onDragStart={() => {
+                          onDragStart={(e) => {
+                            trackDragIndexRef.current = idx;
                             setTrackDragIndex(idx);
                             setTrackDropIndex(idx);
+                            if (e.dataTransfer) {
+                              e.dataTransfer.effectAllowed = "move";
+                              e.dataTransfer.setData("text/plain", String(idx));
+                            }
                           }}
                           onDragOver={(e) => {
                             e.preventDefault();
+                            if (e.dataTransfer) {
+                              e.dataTransfer.dropEffect = "move";
+                            }
                             setTrackDropIndex(idx);
                           }}
-                          onDrop={() => {
-                            if (trackDragIndex !== null && trackDragIndex !== idx) {
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            const raw = e.dataTransfer?.getData("text/plain");
+                            const parsed =
+                              raw != null && raw !== "" ? Number.parseInt(raw, 10) : Number.NaN;
+                            const fromIndex =
+                              trackDragIndexRef.current ??
+                              trackDragIndex ??
+                              (Number.isInteger(parsed) ? parsed : null);
+                            if (fromIndex !== null && fromIndex !== idx) {
                               void dispatch({
                                 type: reorderCmdType,
                                 playlist_id: activeModal.playlistId,
-                                from_index: trackDragIndex,
+                                from_index: fromIndex,
                                 to_index: idx,
                               });
                             }
+                            trackDragIndexRef.current = null;
                             setTrackDragIndex(null);
                             setTrackDropIndex(null);
                           }}
                           onDragEnd={() => {
+                            trackDragIndexRef.current = null;
                             setTrackDragIndex(null);
                             setTrackDropIndex(null);
                           }}
@@ -859,7 +919,10 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
             <DialogHeader>
               <DialogTitle>{t.deletePlaylistTitle}</DialogTitle>
               <DialogDescription>
-                {t.deletePlaylistConfirm.replace("{title}", activeModal.title)}
+                {(activeModal.playlistId.startsWith("personal:")
+                  ? t.deletePlaylistConfirm
+                  : t.deleteRemotePlaylistConfirm
+                ).replace("{title}", activeModal.title)}
               </DialogDescription>
             </DialogHeader>
             <div className="flex justify-end gap-2 pt-2">
@@ -870,10 +933,26 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
                 type="button"
                 variant="destructive"
                 onClick={() => {
-                  void dispatch({
-                    type: "DeletePersonalPlaylist",
-                    id: activeModal.playlistId,
-                  });
+                  const targetId = activeModal.playlistId;
+                  if (targetId.startsWith("personal:")) {
+                    void dispatch({
+                      type: "DeletePersonalPlaylist",
+                      id: targetId,
+                    });
+                  } else {
+                    void dispatch({
+                      type: "DeleteRemotePlaylist",
+                      playlist_id: targetId,
+                    });
+                  }
+                  const stripVl = (v: string) => v.trim().replace(/^VL/, "");
+                  if (pinnedCollections.some((p) => stripVl(p.id) === stripVl(targetId))) {
+                    void updateSettings({
+                      pinned_collections: pinnedCollections.filter(
+                        (p) => stripVl(p.id) !== stripVl(targetId),
+                      ),
+                    });
+                  }
                   setModal(null);
                 }}
               >
@@ -952,12 +1031,21 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
                 </button>
               ))}
               {!snapshot.config.personal_only_mode &&
-                activeModal.track.source === "YouTubeMusic" &&
+                ["YouTubeMusic", "Tidal", "Qobuz", "Deezer"].includes(activeModal.track.source) &&
                 !["local:", "jellyfin:", "subsonic:", "smb:", "webdav:", "jiosaavn:"].some(
                   (prefix) => activeModal.track.id.trim().toLowerCase().startsWith(prefix),
                 ) &&
                 snapshot.ytm_playlists
-                  .filter((p) => p.is_owned && p.id !== "VLLM" && p.id !== "LM")
+                  .filter(
+                    (p) =>
+                      p.is_owned &&
+                      p.source === activeModal.track.source &&
+                      p.id !== "VLLM" &&
+                      p.id !== "LM" &&
+                      p.id !== "TIDAL:LIKED" &&
+                      p.id !== "QOBUZ:LIKED" &&
+                      p.id !== "DEEZER:LIKED",
+                  )
                   .map((pl) => (
                   <button
                     key={pl.id}

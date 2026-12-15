@@ -20,9 +20,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-pub(crate) use settings::SettingsRow;
 #[cfg(test)]
 pub(crate) use settings::{settings_label_width, settings_popup_rect};
+pub(crate) use settings::{
+    settings_row_at, settings_row_index, visible_settings_count, SettingsRow, SETTINGS_TAB_COUNT,
+};
 
 /// Records the active modal popup bounds and renders a clickable top-right `[×]` close badge.
 pub(super) fn begin_modal_mouse(frame: &mut Frame<'_>, popup: Rect, app: &mut App) {
@@ -249,6 +251,12 @@ pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             general::render_rename_personal_playlist(frame, area, app, buf)
         }
         ActiveModal::Settings(selected) => settings::render_settings(frame, area, app, *selected),
+        ActiveModal::ProviderAccounts(selected) => {
+            general::render_provider_accounts(frame, area, app, *selected)
+        }
+        ActiveModal::LyricsProviders(selected) => {
+            general::render_lyrics_providers(frame, area, app, *selected)
+        }
         ActiveModal::TextInput {
             title, prompt, buf, ..
         } => general::render_text_input(frame, area, app, title, prompt, buf),

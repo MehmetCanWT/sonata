@@ -1,4 +1,5 @@
 import {
+  Activity,
   ChevronLeft,
   ChevronRight,
   ListMusic,
@@ -10,7 +11,9 @@ import {
   RefreshCw,
   Search,
   Settings,
+  X,
 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -20,6 +23,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { WindowControls } from "@/components/WindowControls";
 import { getStrings } from "@/i18n";
+import { formatBitPerfectStateLabel, resolveBitPerfectState } from "@/lib/audioPipeline";
+import { createDebouncedCallback } from "@/lib/timing";
 import { cn } from "@/lib/utils";
 import { useSonataStore } from "@/store/useSonataStore";
 
@@ -30,10 +35,13 @@ interface TopBarProps {
 
 export function TopBar({ heroOverlay = false, isCompactQueue = false }: TopBarProps) {
   const language = useSonataStore((s) => s.snapshot.config.language);
+  const activeNavKind = useSonataStore((s) => s.snapshot.active_nav.kind);
   const queueLen = useSonataStore((s) => s.snapshot.queue.length);
   const currentTrack = useSonataStore((s) =>
     s.snapshot.current_index != null ? s.snapshot.queue[s.snapshot.current_index] : undefined,
   );
+  const audioPipeline = useSonataStore((s) => s.snapshot.audio_pipeline);
+  const bitTransparentDsp = useSonataStore((s) => s.snapshot.bit_transparent_dsp);
   const showWindowControls = useSonataStore((s) => s.showWindowControls);
   const platform = useSonataStore((s) => s.platform);
   const queueOpen = useSonataStore((s) => s.queueOpen);
@@ -52,75 +60,79 @@ export function TopBar({ heroOverlay = false, isCompactQueue = false }: TopBarPr
   const navigate = useSonataStore((s) => s.navigate);
   const dispatch = useSonataStore((s) => s.dispatch);
 
+  const [searchDraft, setSearchDraft] = useState("");
+  const debouncedSuggest = useMemo(
+    () =>
+      createDebouncedCallback((q: string) => {
+        void dispatch({ type: "FetchSearchSuggestions", query: q });
+      }, 200),
+    [dispatch],
+  );
+  useEffect(() => () => debouncedSuggest.cancel(), [debouncedSuggest]);
+
   const t = getStrings(language);
   const hasQueue = queueLen > 0;
   const shortcutHint = platform === "macos" ? "⌘K" : "Ctrl+K";
+  const bpState = resolveBitPerfectState(audioPipeline, bitTransparentDsp);
+  const bpLabel = formatBitPerfectStateLabel(bpState, t);
+
+  const submitSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = searchDraft.trim();
+    debouncedSuggest.cancel();
+    if (!q) {
+      void navigate({ kind: "Search" });
+      return;
+    }
+    void dispatch({ type: "Search", query: q });
+    void navigate({ kind: "Search" });
+  };
 
   const pillBtn = cn(
-    "flex size-8 items-center justify-center rounded-full border transition-colors",
-    "disabled:opacity-30 disabled:pointer-events-none",
-    heroOverlay
-      ? "border-white/15 bg-black/45 text-white/85 hover:bg-black/65 hover:text-white"
-      : "border-[var(--pill-border)] bg-[var(--pill-bg)] text-[var(--ink-secondary)] hover:bg-[var(--pill-bg-hover)] hover:text-[var(--ink-primary)]",
+    "matte-btn flex size-9 items-center justify-center rounded-full transition-colors",
+    "disabled:pointer-events-none disabled:opacity-30",
+    "text-[var(--md-on-surface-variant)] hover:bg-[var(--bg-hover)] hover:text-[var(--md-on-surface)]",
   );
+
+  const bpChipClass =
+    bpState === "active"
+      ? "bg-[var(--md-success-container)] text-[var(--md-on-success-container)]"
+      : bpState === "rate_matched_shared"
+        ? "bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]"
+        : bpState === "resampled" || bpState === "unsupported_by_device_or_os"
+          ? "bg-[var(--md-warning-container)] text-[var(--md-warning)]"
+          : "bg-[var(--md-surface-container-high)] text-[var(--md-on-surface-variant)]";
 
   return (
     <header
       className={cn(
-        "z-30 flex items-center justify-between gap-3 px-4 select-none",
-        heroOverlay
-          ? "pointer-events-none absolute inset-x-0 top-0 py-3 bg-gradient-to-b from-black/45 via-black/18 to-transparent"
-          : "relative h-14 shrink-0 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]",
+        "relative z-20 flex h-[68px] shrink-0 min-w-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--md-surface)] px-5 select-none",
+        heroOverlay && "border-b-transparent",
       )}
       data-tauri-drag-region
     >
-      {/* Left navigation & sidebar toggle */}
-      <div className="pointer-events-auto flex items-center gap-1.5" data-no-drag>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button type="button" aria-label={t.menu} className={pillBtn}>
-              <MoreHorizontal className="size-4" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            <DropdownMenuItem onSelect={() => void dispatch({ type: "RefreshHome" })}>
-              <RefreshCw className="size-3.5" />
-              {t.refreshHome}
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => void dispatch({ type: "StartQuickRadio" })}>
-              {t.startQuickRadio}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => setModal({ type: "sleepTimer" })}>
-              {t.sleepTimer}
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => void navigate({ kind: "Settings" })}>
-              <Settings className="size-3.5" />
-              {t.settings}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-
-        <div
+      {/* Left: Nav arrows, Sidebar toggle + Deezer-inspired embedded Search input */}
+      <div className="flex min-w-0 flex-1 items-center gap-2.5" data-no-drag>
+        <button
+          type="button"
+          onClick={toggleSidebar}
+          aria-label={t.toggleSidebar}
           className={cn(
-            "flex items-center rounded-full border p-0.5",
-            heroOverlay
-              ? "border-white/15 bg-black/45"
-              : "border-[var(--pill-border)] bg-[var(--pill-bg)]",
+            pillBtn,
+            sidebarOpen && "text-[var(--md-primary)]",
           )}
         >
+          <PanelLeft className="size-4" />
+        </button>
+
+        <div className="flex items-center gap-0.5">
           <button
             type="button"
             onClick={() => void goBack()}
             disabled={!canGoBack}
             aria-label={t.back}
             title={`${t.back} (Alt+←)`}
-            className={cn(
-              "flex size-7 items-center justify-center rounded-full transition-colors disabled:opacity-30 disabled:pointer-events-none",
-              heroOverlay
-                ? "text-white/85 hover:bg-white/10 hover:text-white"
-                : "text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]",
-            )}
+            className={pillBtn}
           >
             <ChevronLeft className="size-4" />
           </button>
@@ -130,49 +142,77 @@ export function TopBar({ heroOverlay = false, isCompactQueue = false }: TopBarPr
             disabled={!canGoForward}
             aria-label={t.forward}
             title={`${t.forward} (Alt+→)`}
-            className={cn(
-              "flex size-7 items-center justify-center rounded-full transition-colors disabled:opacity-30 disabled:pointer-events-none",
-              heroOverlay
-                ? "text-white/85 hover:bg-white/10 hover:text-white"
-                : "text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]",
-            )}
+            className={pillBtn}
           >
             <ChevronRight className="size-4" />
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={toggleSidebar}
-          aria-label={t.toggleSidebar}
-          className={cn(
-            pillBtn,
-            sidebarOpen &&
-              (heroOverlay
-                ? "text-white border-white/25 bg-black/60"
-                : "text-[var(--ink-primary)] border-[var(--border-strong)]"),
+        {/* Clean 360px rounded-xl Search Input (matching Deezer 01-07 TopBar) */}
+        <form onSubmit={submitSearch} className="relative ml-1 min-w-0 flex-1 max-w-[380px]">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-[var(--md-outline)]" />
+          <input
+            type="text"
+            value={searchDraft}
+            onChange={(e) => {
+              const next = e.target.value;
+              setSearchDraft(next);
+              if (next.trim().length > 1) {
+                debouncedSuggest.call(next);
+              } else {
+                debouncedSuggest.cancel();
+              }
+            }}
+            onFocus={() => {
+              if (activeNavKind !== "Search") {
+                void navigate({ kind: "Search" });
+              }
+            }}
+            placeholder={t.search}
+            className="h-10 w-full rounded-xl bg-[var(--md-surface-container-high)] pl-10 pr-16 text-[13px] font-medium text-[var(--md-on-surface)] placeholder:text-[var(--md-outline)] transition-colors focus:bg-[var(--md-surface-container-highest)] focus:outline-none focus:ring-1 focus:ring-[var(--md-primary)]"
+          />
+          {searchDraft ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchDraft("");
+                debouncedSuggest.cancel();
+              }}
+              aria-label={t.closeDialog}
+              className="absolute right-2.5 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-full text-[var(--md-outline)] hover:bg-[var(--bg-hover)] hover:text-[var(--md-on-surface)]"
+            >
+              <X className="size-3.5" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setModal({ type: "commandPalette" })}
+              aria-label={t.cmdPaletteTitle}
+              title={`${t.cmdPaletteTitle} (${shortcutHint})`}
+              className="absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded-md border border-[var(--border-hairline)] bg-[var(--md-surface-container)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--md-outline)] hover:text-[var(--md-on-surface)] @md:inline-block"
+            >
+              {shortcutHint}
+            </button>
           )}
-        >
-          <PanelLeft className="size-4" />
-        </button>
+        </form>
       </div>
 
-      {/* Right actions */}
-      <div className="pointer-events-auto flex items-center gap-1.5" data-no-drag>
-        {!heroOverlay && (
-          <button
-            type="button"
-            onClick={() => setModal({ type: "commandPalette" })}
-            aria-label={t.cmdPaletteTitle}
-            title={`${t.cmdPaletteTitle} (${shortcutHint})`}
-            className="hidden @sm:inline-flex h-8 items-center gap-2 rounded-full border border-[var(--pill-border)] bg-[var(--pill-bg)] px-3 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--pill-bg-hover)] hover:text-[var(--ink-primary)]"
-          >
-            <Search className="size-3.5" />
-            <kbd className="font-sans text-[11px] font-medium text-[var(--ink-muted)]">
-              {shortcutHint}
-            </kbd>
-          </button>
-        )}
+      {/* Right: Calm utility cluster + Bit-Perfect DAC badge + WindowControls */}
+      <div className="flex shrink-0 items-center gap-1" data-no-drag>
+        <button
+          type="button"
+          onClick={() => setModal({ type: "audioPipeline" })}
+          data-testid="topbar-bitperfect-pill"
+          title={`${t.bitPerfectMode} — ${t.statsForNerds}`}
+          className={cn(
+            "matte-btn mr-1 hidden h-8 max-w-[168px] items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors @md:inline-flex",
+            bpChipClass,
+          )}
+        >
+          <Activity className="size-3.5 shrink-0" />
+          <span className="truncate">{bpLabel}</span>
+        </button>
+
         <button
           type="button"
           onClick={() =>
@@ -190,13 +230,7 @@ export function TopBar({ heroOverlay = false, isCompactQueue = false }: TopBarPr
           type="button"
           onClick={() => setImmersiveOpen(!immersiveOpen)}
           aria-label={t.lyrics}
-          className={cn(
-            pillBtn,
-            immersiveOpen &&
-              (heroOverlay
-                ? "text-white border-white/30 bg-black/65"
-                : "text-[var(--accent)] border-[var(--border-strong)]"),
-          )}
+          className={cn(pillBtn, immersiveOpen && "text-[var(--md-primary)]")}
         >
           <MessageSquareQuote className="size-4" />
         </button>
@@ -205,18 +239,11 @@ export function TopBar({ heroOverlay = false, isCompactQueue = false }: TopBarPr
           type="button"
           onClick={toggleQueue}
           aria-label={t.toggleQueue}
-          className={cn(
-            pillBtn,
-            "relative",
-            queueOpen &&
-              (heroOverlay
-                ? "text-white border-white/30 bg-black/65"
-                : "text-[var(--accent)] border-[var(--border-strong)]"),
-          )}
+          className={cn(pillBtn, "relative", queueOpen && "text-[var(--md-primary)]")}
         >
           <ListMusic className="size-4" />
           {hasQueue && (
-            <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-[var(--accent)]" />
+            <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-[var(--md-primary)]" />
           )}
         </button>
 
@@ -225,16 +252,39 @@ export function TopBar({ heroOverlay = false, isCompactQueue = false }: TopBarPr
           onClick={() => void toggleMiniMode()}
           aria-label={t.miniPlayer}
           title={`${t.miniPlayer} (Shift+M)`}
-          className={cn(
-            pillBtn,
-            miniMode &&
-              (heroOverlay
-                ? "text-white border-white/30 bg-black/65"
-                : "text-[var(--accent)] border-[var(--border-strong)]"),
-          )}
+          className={cn(pillBtn, miniMode && "text-[var(--md-primary)]")}
         >
           <PictureInPicture2 className="size-4" />
         </button>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button type="button" aria-label={t.menu} className={pillBtn}>
+              <MoreHorizontal className="size-4" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={() => void dispatch({ type: "RefreshHome" })}>
+              <RefreshCw className="size-3.5" />
+              {t.refreshHome}
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void dispatch({ type: "StartQuickRadio" })}>
+              {t.startQuickRadio}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => setModal({ type: "audioPipeline" })}>
+              <Activity className="size-3.5" />
+              {t.audioPipelineTitle}
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setModal({ type: "sleepTimer" })}>
+              {t.sleepTimer}
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void navigate({ kind: "Settings" })}>
+              <Settings className="size-3.5" />
+              {t.settings}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
 
         {showWindowControls && (!queueOpen || isCompactQueue) && (
           <>

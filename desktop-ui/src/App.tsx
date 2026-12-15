@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useDeferredValue, useEffect, useRef, useState } from "react";
 import { CommandPalette } from "@/components/CommandPalette";
 import { MiniPlayerView } from "@/components/MiniPlayerView";
 import { Modals } from "@/components/Modals";
@@ -29,20 +29,38 @@ import { SearchView } from "@/views/SearchView";
 import { SettingsView } from "@/views/SettingsView";
 import { StatsView } from "@/views/StatsView";
 
-function useWindowWidth(): number {
-  const [width, setWidth] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth : 1280,
-  );
+function useLayoutBreakpoints(): { isCompactSidebar: boolean; isCompactQueue: boolean } {
+  const read = () => {
+    const w = typeof window !== "undefined" ? window.innerWidth : 1280;
+    return { isCompactSidebar: w < 860, isCompactQueue: w < 1180 };
+  };
+  const [bp, setBp] = useState(read);
   useEffect(() => {
-    const onResize = () => setWidth(window.innerWidth);
+    let rafId = 0;
+    const onResize = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const next = read();
+        setBp((prev) =>
+          prev.isCompactSidebar === next.isCompactSidebar &&
+          prev.isCompactQueue === next.isCompactQueue
+            ? prev
+            : next,
+        );
+      });
+    };
     window.addEventListener("resize", onResize, { passive: true });
-    return () => window.removeEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
   }, []);
-  return width;
+  return bp;
 }
 
-function CenterContent() {
-  const nav = useSonataStore((s) => s.snapshot.active_nav);
+const CenterContent = memo(function CenterContent() {
+  const nav = useDeferredValue(useSonataStore((s) => s.snapshot.active_nav));
   switch (nav.kind) {
     case "Home":
       return <HomeView />;
@@ -73,7 +91,7 @@ function CenterContent() {
     case "Queue":
       return <HomeView />;
   }
-}
+});
 
 export function App() {
   const init = useSonataStore((s) => s.init);
@@ -85,7 +103,7 @@ export function App() {
   const toggleMiniMode = useSonataStore((s) => s.toggleMiniMode);
   const immersiveOpen = useSonataStore((s) => s.immersiveOpen);
   const showWindowControls = useSonataStore((s) => s.showWindowControls);
-  const activeNavKind = useSonataStore((s) => s.snapshot.active_nav.kind);
+  const statusLine = useSonataStore((s) => s.snapshot.status_line);
   const language = useSonataStore((s) => s.snapshot.config.language);
   const pendingPair = useSonataStore((s) => s.snapshot.connect_pending_pair);
   const dispatch = useSonataStore((s) => s.dispatch);
@@ -95,20 +113,51 @@ export function App() {
   const goForward = useSonataStore((s) => s.goForward);
   const setImmersiveOpen = useSonataStore((s) => s.setImmersiveOpen);
 
-  const windowWidth = useWindowWidth();
-  const isCompactSidebar = windowWidth < 860;
-  const isCompactQueue = windowWidth < 1180;
-  const prevWidthRef = useRef(windowWidth);
+  const [toastText, setToastText] = useState<string | null>(null);
+  const lastStatusRef = useRef(statusLine);
 
   useEffect(() => {
-    const prev = prevWidthRef.current;
-    prevWidthRef.current = windowWidth;
-    if (prev >= 860 && windowWidth < 860) {
+    const trimmed = statusLine.trim();
+    if (!trimmed || trimmed === lastStatusRef.current) {
+      lastStatusRef.current = statusLine;
+      return;
+    }
+    lastStatusRef.current = statusLine;
+    setToastText(trimmed);
+    const timer = window.setTimeout(() => {
+      setToastText((curr) => (curr === trimmed ? null : curr));
+    }, 3600);
+    return () => window.clearTimeout(timer);
+  }, [statusLine]);
+
+  useEffect(() => {
+    const onContextMenu = (e: MouseEvent) => {
+      if (e.defaultPrevented) return;
+      const target = e.target instanceof Element ? e.target : null;
+      const isEditable =
+        (e.target instanceof HTMLElement && e.target.isContentEditable) ||
+        Boolean(target?.closest('input, textarea, [contenteditable="true"]'));
+      const hasSelection = Boolean(window.getSelection?.()?.toString().trim());
+      if (!isEditable && !hasSelection) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener("contextmenu", onContextMenu);
+    return () => window.removeEventListener("contextmenu", onContextMenu);
+  }, []);
+
+  const { isCompactSidebar, isCompactQueue } = useLayoutBreakpoints();
+  const prevCompactSidebarRef = useRef(isCompactSidebar);
+
+  useEffect(() => {
+    const prev = prevCompactSidebarRef.current;
+    prevCompactSidebarRef.current = isCompactSidebar;
+    if (!prev && isCompactSidebar) {
       setSidebarOpen(false);
-    } else if (prev < 860 && windowWidth >= 860) {
+    } else if (prev && !isCompactSidebar) {
       setSidebarOpen(true);
     }
-  }, [windowWidth, setSidebarOpen]);
+  }, [isCompactSidebar, setSidebarOpen]);
 
   useEffect(() => {
     let cleanup: (() => void) | undefined;
@@ -212,9 +261,6 @@ export function App() {
     };
   }, [dispatch, goBack, goForward, navigate, setImmersiveOpen, toggleMiniMode, toggleQueue]);
 
-  const isHeroView =
-    activeNavKind === "Artist" || activeNavKind === "Album" || activeNavKind === "Playlist";
-
   const connectPairDialog = pendingPair ? (
     <Dialog
       open={true}
@@ -228,24 +274,22 @@ export function App() {
         <DialogHeader>
           <DialogTitle>{t.connectPairRequestTitle}</DialogTitle>
           <DialogDescription>
-            <span className="font-semibold text-[var(--ink-primary)]">
+            <span className="font-semibold text-[var(--md-on-surface)]">
               {pendingPair.device_name}
             </span>{" "}
             {t.connectPairRequestDesc}
           </DialogDescription>
         </DialogHeader>
-        <div className="mb-5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs text-[var(--ink-secondary)]">
-          <div className="font-medium text-[var(--ink-primary)]">
-            {pendingPair.device_name}
-          </div>
-          <div className="mt-0.5 font-mono text-[11px] text-[var(--ink-muted)]">
+        <div className="mb-5 rounded-[18px] bg-[var(--md-surface-container)] px-4 py-3 text-xs text-[var(--md-on-surface-variant)]">
+          <div className="font-semibold text-[var(--md-on-surface)]">{pendingPair.device_name}</div>
+          <div className="mt-0.5 font-mono text-[11px] text-[var(--md-outline)]">
             {pendingPair.device_id}
           </div>
         </div>
         <div className="flex justify-end gap-2">
           <Button
             type="button"
-            variant="secondary"
+            variant="tonal"
             onClick={() =>
               void dispatch({ type: "RejectConnectPair", request_id: pendingPair.request_id })
             }
@@ -254,7 +298,7 @@ export function App() {
           </Button>
           <Button
             type="button"
-            variant="accent"
+            variant="default"
             onClick={() =>
               void dispatch({
                 type: "ApproveConnectPair",
@@ -281,10 +325,11 @@ export function App() {
   }
 
   return (
-    <div className="relative flex h-screen w-screen overflow-hidden bg-[var(--bg-app)] p-2 gap-2">
-        {/* Top-right native window controls above the inline QueuePanel */}
-        {showWindowControls && queueOpen && !isCompactQueue && (
-          <div className="absolute right-3 top-2.5 z-30">
+    <div className="m3-surface-canvas relative flex h-screen w-screen flex-col overflow-hidden bg-[var(--md-surface)]">
+      {/* Upper workspace: flush tonal Sidebar + flat Main Viewport + overlays stopping above persistent 80px PlayerDock */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {showWindowControls && (queueOpen || immersiveOpen) && (
+          <div className="absolute right-4 top-3 z-40">
             <WindowControls />
           </div>
         )}
@@ -296,51 +341,55 @@ export function App() {
               type="button"
               aria-label={t.closeSidebar}
               onClick={() => setSidebarOpen(false)}
-              className="fixed inset-0 z-25 bg-black/50"
+              className="fixed inset-0 z-25 bg-black/65"
             />
-            <div className="fixed inset-y-2 left-2 z-30 h-[calc(100vh-1rem)] overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-sidebar)] shadow-2xl">
+            <div className="fixed inset-y-0 left-0 z-30 h-[calc(100vh-80px)] overflow-hidden shadow-2xl">
               <Sidebar />
             </div>
           </>
         )}
 
-        {/* Center matte rounded-2xl main viewport */}
-        <main className="isolate @container relative flex flex-1 min-w-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
-          <TopBar heroOverlay={isHeroView} isCompactQueue={isCompactQueue} />
-          <div className="flex-1 min-h-0">
+        {/* Main Surface — flat tonal canvas, zero box-in-box border clutter */}
+        <main className="isolate @container relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--md-surface)]">
+          <TopBar heroOverlay={false} isCompactQueue={isCompactQueue} />
+          <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
             <CenterContent />
-          </div>
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-28 bg-gradient-to-t from-[var(--bg-surface)] via-[var(--bg-surface)]/75 to-transparent" />
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center">
-            <div className="pointer-events-auto w-full">
-              <PlayerDock />
-            </div>
           </div>
         </main>
 
-        {queueOpen && !isCompactQueue && (
-          <div className={showWindowControls ? "h-full pt-8" : "h-full"}>
+        {/* Full-viewport Queue Overlay stopping cleanly above the persistent 80px PlayerDock */}
+        {queueOpen && !immersiveOpen && (
+          <div className="absolute inset-0 z-30 flex overflow-hidden bg-[var(--md-surface)]">
             <QueuePanel />
           </div>
         )}
-        {queueOpen && isCompactQueue && (
-          <>
-            <button
-              type="button"
-              aria-label={t.closeQueue}
-              onClick={toggleQueue}
-              className="fixed inset-0 z-25 bg-black/50"
-            />
-            <div className="fixed inset-y-2 right-2 z-30 h-[calc(100vh-1rem)] overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-sidebar)] shadow-2xl">
-              <QueuePanel />
-            </div>
-          </>
-        )}
 
+        {/* Full-viewport Synced Lyrics Overlay stopping cleanly above the persistent 80px PlayerDock */}
         {immersiveOpen && <ImmersiveLyricsView />}
-        <Modals />
-        <CommandPalette />
-        {connectPairDialog}
       </div>
+
+      {/* Centered floating status toast aligned over the persistent 80px PlayerDock */}
+      {toastText && (
+        <div className="pointer-events-none fixed inset-x-4 bottom-[92px] z-50 flex justify-center">
+          <button
+            type="button"
+            role="status"
+            onClick={() => setToastText(null)}
+            className="pointer-events-auto max-w-[min(460px,calc(100%-2rem))] truncate rounded-full border border-[var(--border-strong)] bg-[var(--md-surface-container-highest)] px-4 py-1.5 text-xs font-medium text-[var(--md-on-surface)] shadow-lg"
+          >
+            {toastText}
+          </button>
+        </div>
+      )}
+
+      {/* Persistent full-width 80px Bottom Player Bar across Browse, Queue, and Lyrics */}
+      <div className="relative z-40 shrink-0">
+        <PlayerDock />
+      </div>
+
+      <Modals />
+      <CommandPalette />
+      {connectPairDialog}
+    </div>
   );
 }

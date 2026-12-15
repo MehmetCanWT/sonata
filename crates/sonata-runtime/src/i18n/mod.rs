@@ -637,6 +637,20 @@ pub struct UiStrings {
     pub exclusive_mode: &'static str,
     pub exclusive_mode_desc: &'static str,
     pub exclusive_unsupported_notice: &'static str,
+    pub bit_perfect_mode: &'static str,
+    pub bit_perfect_active: &'static str,
+    pub bit_perfect_rate_matched: &'static str,
+    pub bit_perfect_resampled: &'static str,
+    pub bit_perfect_dsp_bypass: &'static str,
+    pub bit_perfect_unsupported: &'static str,
+    pub bit_perfect_disabled: &'static str,
+    pub bit_perfect_auto_bypass_note: &'static str,
+    pub dac_busy_notice: &'static str,
+    pub device_kind_usb_dac: &'static str,
+    pub device_kind_digital: &'static str,
+    pub device_kind_wired: &'static str,
+    pub device_kind_bluetooth: &'static str,
+    pub device_kind_speaker: &'static str,
     pub audio_pipeline_title: &'static str,
     pub pipeline_stage_source: &'static str,
     pub pipeline_stage_decoder: &'static str,
@@ -715,6 +729,93 @@ pub struct UiStrings {
     pub auto_download_liked: &'static str,
     pub auto_download_liked_desc: &'static str,
     pub playlist_synced_offline: &'static str,
+
+    // Multi-provider, Quality, FLAC Upgrade, Smart Sync, Active User Counter & Lyrics Providers
+    pub streaming_platform: &'static str,
+    pub streaming_platform_desc: &'static str,
+    pub provider_accounts: &'static str,
+    pub provider_accounts_desc: &'static str,
+    pub audio_quality: &'static str,
+    pub audio_quality_desc: &'static str,
+    pub auto_upgrade_downloads_flac: &'static str,
+    pub auto_upgrade_downloads_flac_desc: &'static str,
+    pub update_downloads_now: &'static str,
+    pub update_downloads_now_desc: &'static str,
+    pub smart_sync_interval: &'static str,
+    pub smart_sync_interval_desc: &'static str,
+    pub active_user_counter: &'static str,
+    pub active_user_counter_desc: &'static str,
+    pub lyrics_source: &'static str,
+    pub lyrics_source_hint: &'static str,
+    pub deleted_remote_playlist: &'static str,
+
+    // Localized Quality Tiers, Extensions, Provider Auth & Simplified TUI Settings
+    pub quality_lossless: &'static str,
+    pub quality_high: &'static str,
+    pub quality_medium: &'static str,
+    pub quality_low: &'static str,
+    pub hours_short: &'static str,
+    pub running_ellipsis: &'static str,
+    pub open_action: &'static str,
+    pub extensions_title: &'static str,
+    pub extensions_desc: &'static str,
+    pub extensions_installed_count: &'static str,
+    pub extensions_registries_label: &'static str,
+    pub extensions_installed_label: &'static str,
+    pub extensions_local_network_label: &'static str,
+    pub extensions_none_installed: &'static str,
+    pub extensions_install_hint: &'static str,
+    pub extensions_hints_line1: &'static str,
+    pub extensions_hints_line2: &'static str,
+    pub provider_not_signed_in: &'static str,
+    pub provider_active_badge: &'static str,
+    pub provider_tidal_code: &'static str,
+    pub provider_tidal_poll_hint: &'static str,
+    pub provider_accounts_hints: &'static str,
+    pub lyrics_sync_word: &'static str,
+    pub lyrics_sync_line: &'static str,
+    pub lyrics_sync_plain: &'static str,
+    pub deezer_arl_title: &'static str,
+    pub deezer_arl_prompt: &'static str,
+    pub qobuz_token_title: &'static str,
+    pub qobuz_token_prompt: &'static str,
+    pub provider_active_status: &'static str,
+    pub provider_switched_status: &'static str,
+    pub provider_switch_failed: &'static str,
+    pub provider_signing_in: &'static str,
+    pub provider_signed_in_as: &'static str,
+    pub provider_signin_failed: &'static str,
+    pub provider_signed_out: &'static str,
+    pub provider_tidal_starting: &'static str,
+    pub provider_tidal_waiting: &'static str,
+    pub provider_tidal_poll_failed: &'static str,
+    pub provider_tidal_signed_in: &'static str,
+    pub provider_tidal_error: &'static str,
+    pub flac_upgrade_checking: &'static str,
+    pub flac_upgrade_summary: &'static str,
+    pub deleting_playlist_status: &'static str,
+    pub tui_settings_tab_all: &'static str,
+    pub tui_settings_tab_platform: &'static str,
+    pub tui_settings_tab_audio: &'static str,
+    pub tui_settings_tab_appearance: &'static str,
+    pub tui_settings_tab_storage: &'static str,
+    pub tui_settings_tab_system: &'static str,
+    pub tui_settings_sec_integrations: &'static str,
+    pub tui_settings_hints_tab: &'static str,
+}
+
+/// Returns the localized label for a [`sonata_core::providers::StreamQualityTier`].
+pub fn audio_quality_label(
+    lang: AppLanguage,
+    tier: sonata_core::providers::StreamQualityTier,
+) -> &'static str {
+    let s = strings(lang);
+    match tier {
+        sonata_core::providers::StreamQualityTier::Lossless => s.quality_lossless,
+        sonata_core::providers::StreamQualityTier::High => s.quality_high,
+        sonata_core::providers::StreamQualityTier::Medium => s.quality_medium,
+        sonata_core::providers::StreamQualityTier::Low => s.quality_low,
+    }
 }
 
 /// Formats a localized queue mutation notice emitted by [`crate::player::PlaybackSession`].
@@ -1044,20 +1145,28 @@ pub fn fmt_searching_personal(lang: AppLanguage, query: &str) -> String {
     }
 }
 
-pub fn fmt_searching_ytm_jiosaavn(lang: AppLanguage, query: &str) -> String {
+pub fn fmt_searching_provider_jiosaavn(lang: AppLanguage, provider: &str, query: &str) -> String {
     match lang {
-        AppLanguage::En => format!("Searching YouTube Music & JioSaavn for \"{query}\"..."),
-        AppLanguage::Tr => format!("YouTube Music ve JioSaavn'da \"{query}\" aranıyor..."),
-        AppLanguage::Ru => format!("Поиск «{query}» в YouTube Music и JioSaavn..."),
+        AppLanguage::En => format!("Searching {provider} & JioSaavn for \"{query}\"..."),
+        AppLanguage::Tr => format!("{provider} ve JioSaavn'da \"{query}\" aranıyor..."),
+        AppLanguage::Ru => format!("Поиск «{query}» в {provider} и JioSaavn..."),
+    }
+}
+
+pub fn fmt_searching_ytm_jiosaavn(lang: AppLanguage, query: &str) -> String {
+    fmt_searching_provider_jiosaavn(lang, "YouTube Music", query)
+}
+
+pub fn fmt_searching_provider(lang: AppLanguage, provider: &str, query: &str) -> String {
+    match lang {
+        AppLanguage::En => format!("Searching {provider} for \"{query}\"..."),
+        AppLanguage::Tr => format!("{provider}: \"{query}\" aranıyor..."),
+        AppLanguage::Ru => format!("Поиск «{query}» в {provider}..."),
     }
 }
 
 pub fn fmt_searching_ytm(lang: AppLanguage, query: &str) -> String {
-    match lang {
-        AppLanguage::En => format!("Searching YouTube Music for \"{query}\"..."),
-        AppLanguage::Tr => format!("YouTube Music'te \"{query}\" aranıyor..."),
-        AppLanguage::Ru => format!("Поиск «{query}» в YouTube Music..."),
-    }
+    fmt_searching_provider(lang, "YouTube Music", query)
 }
 
 pub fn fmt_loading_item(lang: AppLanguage, name: &str) -> String {
@@ -1092,42 +1201,144 @@ pub fn fmt_synced_tracks(lang: AppLanguage, count: usize) -> String {
     }
 }
 
-pub fn fmt_synced_ytm_playlists(lang: AppLanguage, count: usize) -> String {
+pub fn fmt_synced_provider_playlists(lang: AppLanguage, provider: &str, count: usize) -> String {
     match lang {
-        AppLanguage::En => format!("Synced {count} YouTube Music playlists"),
-        AppLanguage::Tr => format!("{count} YouTube Music çalma listesi eşitlendi"),
-        AppLanguage::Ru => format!("Синхронизировано плейлистов YouTube Music: {count}"),
+        AppLanguage::En => format!("Synced {count} {provider} playlists"),
+        AppLanguage::Tr => format!("{count} {provider} çalma listesi eşitlendi"),
+        AppLanguage::Ru => format!("Синхронизировано плейлистов {provider}: {count}"),
+    }
+}
+
+pub fn fmt_synced_ytm_playlists(lang: AppLanguage, count: usize) -> String {
+    fmt_synced_provider_playlists(lang, "YouTube Music", count)
+}
+
+pub fn fmt_found_provider_songs(lang: AppLanguage, provider: &str, count: usize) -> String {
+    match lang {
+        AppLanguage::En => format!("Found {count} songs on {provider}"),
+        AppLanguage::Tr => format!("{provider}: {count} şarkı bulundu"),
+        AppLanguage::Ru => format!("Найдено песен в {provider}: {count}"),
     }
 }
 
 pub fn fmt_found_ytm_songs(lang: AppLanguage, count: usize) -> String {
-    match lang {
-        AppLanguage::En => format!("Found {count} songs on YouTube Music"),
-        AppLanguage::Tr => format!("YouTube Music'te {count} şarkı bulundu"),
-        AppLanguage::Ru => format!("Найдено песен в YouTube Music: {count}"),
+    fmt_found_provider_songs(lang, "YouTube Music", count)
+}
+
+pub fn fmt_liking_on_provider(
+    lang: AppLanguage,
+    provider: &str,
+    liking: bool,
+    title: &str,
+) -> String {
+    match (lang, liking) {
+        (AppLanguage::En, true) => format!("Liking \"{title}\" on {provider}..."),
+        (AppLanguage::En, false) => format!("Unliking \"{title}\" on {provider}..."),
+        (AppLanguage::Tr, true) => format!("\"{title}\" {provider} üzerinde beğeniliyor..."),
+        (AppLanguage::Tr, false) => {
+            format!("\"{title}\" {provider} beğenilerinden kaldırılıyor...")
+        }
+        (AppLanguage::Ru, true) => format!("Добавление «{title}» в понравившиеся {provider}..."),
+        (AppLanguage::Ru, false) => {
+            format!("Удаление «{title}» из понравившихся {provider}...")
+        }
     }
 }
 
 pub fn fmt_liking_on_ytm(lang: AppLanguage, liking: bool, title: &str) -> String {
-    match (lang, liking) {
-        (AppLanguage::En, true) => format!("Liking \"{title}\" on YouTube Music..."),
-        (AppLanguage::En, false) => format!("Unliking \"{title}\" on YouTube Music..."),
-        (AppLanguage::Tr, true) => format!("\"{title}\" YouTube Music'te beğeniliyor..."),
-        (AppLanguage::Tr, false) => {
-            format!("\"{title}\" YouTube Music beğenilerinden kaldırılıyor...")
-        }
-        (AppLanguage::Ru, true) => format!("Добавление «{title}» в понравившиеся YouTube Music..."),
-        (AppLanguage::Ru, false) => {
-            format!("Удаление «{title}» из понравившихся YouTube Music...")
-        }
+    fmt_liking_on_provider(lang, "YouTube Music", liking, title)
+}
+
+pub fn fmt_saved_to_provider_liked(lang: AppLanguage, provider: &str, title: &str) -> String {
+    match lang {
+        AppLanguage::En => format!("Saved \"{title}\" to {provider} Liked Songs"),
+        AppLanguage::Tr => format!("\"{title}\" {provider} Beğenilen Şarkılara eklendi"),
+        AppLanguage::Ru => format!("«{title}» сохранён в «Понравившиеся» {provider}"),
     }
 }
 
 pub fn fmt_saved_to_liked(lang: AppLanguage, title: &str) -> String {
+    fmt_saved_to_provider_liked(lang, "YouTube Music", title)
+}
+
+pub fn fmt_signed_in_provider(lang: AppLanguage, provider: &str) -> String {
     match lang {
-        AppLanguage::En => format!("Saved \"{title}\" to YouTube Music Liked Songs"),
-        AppLanguage::Tr => format!("\"{title}\" YouTube Music Beğenilen Şarkılara eklendi"),
-        AppLanguage::Ru => format!("«{title}» сохранён в «Понравившиеся» YouTube Music"),
+        AppLanguage::En => format!("Signed in to {provider}"),
+        AppLanguage::Tr => format!("{provider} oturumu açıldı"),
+        AppLanguage::Ru => format!("Выполнен вход в {provider}"),
+    }
+}
+
+pub fn fmt_signed_out_provider(lang: AppLanguage, provider: &str) -> String {
+    match lang {
+        AppLanguage::En => format!("Signed out of {provider}"),
+        AppLanguage::Tr => format!("{provider} oturumu kapatıldı"),
+        AppLanguage::Ru => format!("Выполнен выход из {provider}"),
+    }
+}
+
+pub fn fmt_sign_in_provider_first(lang: AppLanguage, provider: &str) -> String {
+    match lang {
+        AppLanguage::En => format!("Sign in to {provider} first"),
+        AppLanguage::Tr => format!("Önce {provider} oturumu açın"),
+        AppLanguage::Ru => format!("Сначала войдите в {provider}"),
+    }
+}
+
+pub fn fmt_sign_in_provider_sync_likes(lang: AppLanguage, provider: &str) -> String {
+    match lang {
+        AppLanguage::En => format!("Sign in to {provider} to sync likes"),
+        AppLanguage::Tr => format!("Beğenileri eşitlemek için {provider} oturumu açın"),
+        AppLanguage::Ru => format!("Войдите в {provider} для синхронизации лайков"),
+    }
+}
+
+pub fn fmt_created_provider_playlist(lang: AppLanguage, provider: &str, name: &str) -> String {
+    match lang {
+        AppLanguage::En => format!("Created {provider} playlist: {name}"),
+        AppLanguage::Tr => format!("{provider} çalma listesi oluşturuldu: {name}"),
+        AppLanguage::Ru => format!("Создан плейлист {provider}: {name}"),
+    }
+}
+
+pub fn fmt_updating_playlist_provider(lang: AppLanguage, provider: &str) -> String {
+    match lang {
+        AppLanguage::En => format!("Updating playlist on {provider}..."),
+        AppLanguage::Tr => format!("{provider} çalma listesi güncelleniyor..."),
+        AppLanguage::Ru => format!("Обновление плейлиста в {provider}..."),
+    }
+}
+
+pub fn fmt_playlist_updated_provider(
+    lang: AppLanguage,
+    provider: &str,
+    cover_updated: bool,
+) -> String {
+    match (lang, cover_updated) {
+        (AppLanguage::En, true) => format!("Playlist & cover updated on {provider}"),
+        (AppLanguage::En, false) => format!("Playlist updated on {provider}"),
+        (AppLanguage::Tr, true) => {
+            format!("Çalma listesi ve kapak {provider} üzerinde güncellendi")
+        }
+        (AppLanguage::Tr, false) => format!("Çalma listesi {provider} üzerinde güncellendi"),
+        (AppLanguage::Ru, true) => format!("Плейлист и обложка обновлены в {provider}"),
+        (AppLanguage::Ru, false) => format!("Плейлист обновлён в {provider}"),
+    }
+}
+
+pub fn fmt_reordering_playlist_provider(lang: AppLanguage, provider: &str) -> String {
+    match lang {
+        AppLanguage::En => format!("Saving track order on {provider}..."),
+        AppLanguage::Tr => format!("Parça sırası {provider} üzerinde kaydediliyor..."),
+        AppLanguage::Ru => format!("Сохранение порядка треков в {provider}..."),
+    }
+}
+
+pub fn fmt_playlist_order_updated_provider(lang: AppLanguage, provider: &str) -> String {
+    match lang {
+        AppLanguage::En => format!("Playlist order saved on {provider}"),
+        AppLanguage::Tr => format!("Çalma listesi sırası {provider} üzerinde kaydedildi"),
+        AppLanguage::Ru => format!("Порядок плейлиста сохранён в {provider}"),
     }
 }
 
@@ -1211,12 +1422,20 @@ pub fn fmt_removed_from_playlist(lang: AppLanguage, title: &str) -> String {
     }
 }
 
-pub fn fmt_removed_from_ytm_playlist(lang: AppLanguage, title: &str) -> String {
+pub fn fmt_removed_from_provider_playlist(
+    lang: AppLanguage,
+    provider: &str,
+    title: &str,
+) -> String {
     match lang {
-        AppLanguage::En => format!("Removed \"{title}\" from YouTube Music playlist"),
-        AppLanguage::Tr => format!("\"{title}\" YouTube Music çalma listesinden kaldırıldı"),
-        AppLanguage::Ru => format!("«{title}» удалён из плейлиста YouTube Music"),
+        AppLanguage::En => format!("Removed \"{title}\" from {provider} playlist"),
+        AppLanguage::Tr => format!("\"{title}\" {provider} çalma listesinden kaldırıldı"),
+        AppLanguage::Ru => format!("«{title}» удалён из плейлиста {provider}"),
     }
+}
+
+pub fn fmt_removed_from_ytm_playlist(lang: AppLanguage, title: &str) -> String {
+    fmt_removed_from_provider_playlist(lang, "YouTube Music", title)
 }
 
 pub fn fmt_removed_track_from_playlist(lang: AppLanguage, playlist: &str) -> String {

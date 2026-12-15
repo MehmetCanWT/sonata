@@ -339,6 +339,7 @@ function applyThemeToDocument(mode: ThemeModePref, reduceMotion: boolean) {
   const root = document.documentElement;
   root.classList.toggle("dark", resolvedDark);
   root.classList.toggle("light", !resolvedDark);
+  root.setAttribute("data-theme", resolvedDark ? "dark" : "light");
   root.setAttribute("data-reduce-motion", reduceMotion ? "true" : "false");
 }
 
@@ -751,30 +752,40 @@ function computeInterpolatedSeconds(
 export function useInterpolatedPosition(options?: InterpolatedPositionOptions): number {
   const intervalMs = options?.intervalMs ?? 0;
   const enabled = options?.enabled ?? true;
-  const progress = useSonataStore((s) => s.progress);
-  const progressRef = useRef(progress);
-  progressRef.current = progress;
+  const paused = useSonataStore((s) => s.progress.paused);
+  const loadingTrack = useSonataStore((s) => s.progress.loading_track);
+  const progressRef = useRef(useSonataStore.getState().progress);
 
-  const [pos, setPos] = useState(() =>
-    enabled ? computeInterpolatedSeconds(progress) : progress.position_secs,
-  );
+  const [pos, setPos] = useState(() => {
+    const p = progressRef.current;
+    return enabled ? computeInterpolatedSeconds(p) : p.position_secs;
+  });
 
   useEffect(() => {
-    if (!enabled) {
-      setPos(progress.position_secs);
-      return;
-    }
-    const next = computeInterpolatedSeconds(progress);
-    setPos((prev) => {
-      if (intervalMs >= 1000 && !progress.paused && !progress.loading_track) {
-        return Math.abs(next - prev) >= 1.5 ? next : prev;
+    const syncFromStore = (nextProgress: SonataStore["progress"]) => {
+      progressRef.current = nextProgress;
+      if (!enabled) {
+        setPos(nextProgress.position_secs);
+        return;
       }
-      return next;
+      const next = computeInterpolatedSeconds(nextProgress);
+      setPos((prev) => {
+        if (intervalMs >= 1000 && !nextProgress.paused && !nextProgress.loading_track) {
+          return Math.abs(next - prev) >= 1.5 ? next : prev;
+        }
+        return next;
+      });
+    };
+    syncFromStore(useSonataStore.getState().progress);
+    return useSonataStore.subscribe((state, prevState) => {
+      if (state.progress !== prevState.progress) {
+        syncFromStore(state.progress);
+      }
     });
-  }, [enabled, intervalMs, progress]);
+  }, [enabled, intervalMs]);
 
   useEffect(() => {
-    if (!enabled || progress.paused || progress.loading_track) {
+    if (!enabled || paused || loadingTrack) {
       return;
     }
 
@@ -837,7 +848,7 @@ export function useInterpolatedPosition(options?: InterpolatedPositionOptions): 
         document.removeEventListener("visibilitychange", onVisibilityChange);
       }
     };
-  }, [enabled, intervalMs, progress.loading_track, progress.paused]);
+  }, [enabled, intervalMs, loadingTrack, paused]);
 
   return pos;
 }
